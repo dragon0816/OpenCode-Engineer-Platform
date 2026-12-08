@@ -132,44 +132,39 @@ export class Repositories {
     return { username: name, token, expiresAt: new Date(expires).toISOString() };
   }
 
-  /** The member name for a Marketplace actor: its linked member, or the first free derived name. */
-  #marketplaceName(actor: string) {
-    const linked = this.state.memberForActor(actor);
-    if (linked) return linked.username;
-    for (const wide of [false, true]) {
-      const name = marketplaceMemberName(actor, wide);
-      if (!this.state.member(name)) return name;
+  /**
+   * Issues a short-lived token for a Marketplace actor whose identity ticket the Marketplace just redeemed. The first
+   * sign-in creates the member and later ones re-enable it. Each sign-in gets its own token, so OEP on several devices
+   * does not sign the others out. The member name is the actor's linked member or the first derived name that is free;
+   * that is decided under the member lock, so a name taken meanwhile moves the actor to the longer derived name.
+   */
+  async marketplaceSignIn(actor: string, disconnect: (hash: string) => void) {
+    const linked = this.state.memberForActor(actor)?.username;
+    const names = linked ? [linked] : [marketplaceMemberName(actor), marketplaceMemberName(actor, true)];
+    for (const name of names) {
+      const issued = await this.#serialize('member:' + name, async () => {
+        let account = this.state.member(name);
+        if (account && account.marketplaceActor !== actor) return undefined;
+        const current = this.state.memberForActor(actor);
+        if (current && current.username !== name) return undefined;
+        if (account && !account.active) {
+          // A revoked or restored member starts clean: its earlier sign-in and operator tokens end first.
+          for (const token of this.state.marketplaceTokens(name)) await this.#retireMarketplaceToken(token, disconnect);
+          if (account.tokenName) await this.#retire(account);
+        }
+        this.state.linkMarketplace(name, account?.forgeId ?? (await this.#forgeUser(name)).id, actor);
+        account = this.state.member(name)!;
+        const basic = await this.#basic(name);
+        await this.forge.api('/teams/' + this.#team + '/members/' + name, 'PUT');
+        const tokenName = 'oep-mp-' + randomUUID();
+        const id = this.state.reserveMarketplaceToken(name, tokenName);
+        const token = await this.#createToken(name, tokenName, basic);
+        const expires = this.state.setMarketplaceToken(id, token);
+        return { actor, username: name, token, expiresAt: new Date(expires).toISOString() };
+      });
+      if (issued) return issued;
     }
     throw new HttpError(409, 'No free KB member name for this Marketplace account. Ask the KB server operator.');
-  }
-
-  /**
-   * Issues a short-lived token for a Marketplace actor whose session the Marketplace just confirmed. The first
-   * sign-in creates the member and later ones re-enable it. Each sign-in gets its own token, so OEP on several devices
-   * does not sign the others out.
-   */
-  marketplaceSignIn(actor: string, disconnect: (hash: string) => void) {
-    const name = this.#marketplaceName(actor);
-    return this.#serialize('member:' + name, async () => {
-      let account = this.state.member(name);
-      if (account && account.marketplaceActor !== actor) {
-        throw new HttpError(409, 'No free KB member name for this Marketplace account. Ask the KB server operator.');
-      }
-      if (account && !account.active) {
-        // A revoked or restored member starts clean: its earlier sign-in and operator tokens end first.
-        for (const token of this.state.marketplaceTokens(name)) await this.#retireMarketplaceToken(token, disconnect);
-        if (account.tokenName) await this.#retire(account);
-      }
-      this.state.linkMarketplace(name, account?.forgeId ?? (await this.#forgeUser(name)).id, actor);
-      account = this.state.member(name)!;
-      const basic = await this.#basic(name);
-      await this.forge.api('/teams/' + this.#team + '/members/' + name, 'PUT');
-      const tokenName = 'oep-mp-' + randomUUID();
-      const id = this.state.reserveMarketplaceToken(name, tokenName);
-      const token = await this.#createToken(name, tokenName, basic);
-      const expires = this.state.setMarketplaceToken(id, token);
-      return { actor, username: name, token, expiresAt: new Date(expires).toISOString() };
-    });
   }
 
   async #retireMarketplaceToken(token: MarketplaceToken, disconnect?: (hash: string) => void) {

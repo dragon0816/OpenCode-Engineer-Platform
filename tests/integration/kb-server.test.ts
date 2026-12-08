@@ -14,7 +14,7 @@ import { userInfo } from 'node:os';
 import { promisify } from 'node:util';
 import { gitBodyLimit, loadConfig, loopback, readSecrets, type Config } from '../../apps/kb-server/src/config.ts';
 import { backup, namedTunnel, retiredLauncherFiles } from '../../apps/kb-server/src/operations.ts';
-import { marketplaceMemberName, verifyMarketplaceSession } from '../../apps/kb-server/src/marketplace.ts';
+import { marketplaceMemberName, redeemMarketplaceTicket } from '../../apps/kb-server/src/marketplace.ts';
 import { certificate } from '../../apps/kb-server/src/certificate.ts';
 import { downloadGitea } from '../../apps/kb-server/src/pin.ts';
 import { startServer } from '../../apps/kb-server/src/server.ts';
@@ -355,33 +355,38 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
     } finally { state.close(); gitea.close(); }
   });
 
-  await t.test('signs Marketplace members in with short-lived tokens, refuses bad sessions and audits each sign-in', async () => {
-    const signIn = (bearer?: string, origin = lan) => fetch(origin + marketplaceAuthPath,
-      { method: 'POST', headers: bearer === undefined ? {} : { authorization: 'Bearer ' + bearer } });
-    const refused = async (response: Response, status: number, bearer?: string) => {
+  await t.test('signs Marketplace members in with single-use identity tickets for its own origin and audits each sign-in', async () => {
+    const tunnelAudience = config.tunnelOrigin!;
+    const signIn = (ticket?: unknown, origin = lan, audience?: string) => fetch(origin + marketplaceAuthPath, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...(ticket !== undefined && { ticket }), ...(audience && { audience }) }) });
+    const refused = async (response: Response, status: number, ticket?: string) => {
       assert.equal(response.status, status);
       const text = await response.text();
-      if (bearer) assert(!text.includes(bearer) && !text.includes(bearer.split(':')[1]), 'a refusal never echoes the session');
+      if (ticket) assert(!text.includes(ticket), 'a refusal never echoes the ticket');
       return JSON.parse(text).error as string;
     };
+    const grantOf = async (response: Response) => {
+      assert.equal(response.status, 200);
+      const grant = marketplaceGrant(await response.json());
+      assert(grant, 'the reply is a valid grant');
+      return grant;
+    };
     const person = 'Synthetic.Member_1';
-    const bearer = market.session(person);
-    const issued = await signIn(bearer);
-    assert.equal(issued.status, 200);
-    const grant = marketplaceGrant(await issued.json())!;
-    assert(grant, 'the reply is a valid grant');
+    const firstTicket = market.ticket(person, lan);
+    const grant = await grantOf(await signIn(firstTicket));
     assert.equal(grant.actor, person);
     assert.equal(grant.username, marketplaceMemberName(person));
     assert.match(grant.username, /^mp-synthetic-member-1-[a-f0-9]{8}$/);
     const lifetime = Date.parse(grant.expiresAt) - Date.now();
-    assert(lifetime > 11.9 * 3_600_000 && lifetime <= 12 * 3_600_000, 'a Marketplace token lasts 12 hours');
+    assert(lifetime > 1.95 * 3_600_000 && lifetime <= 2 * 3_600_000, 'a Marketplace token lasts 2 hours');
     const credential = { username: grant.username, token: grant.token };
     assert.equal((await (await metadata(lan, '/v1/me', credential)).json()).username, grant.username);
     // The same token works for Git through both routes.
     const refs = await git(['ls-remote', viaProxy + '/git/' + kb.id + '.git', 'main'], dir, credential);
     assert.match(refs.stdout, /refs\/heads\/main/);
-    // A second device signs in separately; the first device's token keeps working.
-    const second = marketplaceGrant(await (await signIn(market.session(person), viaProxy)).json())!;
+    // A second device signs in through the tunnel with a ticket for the tunnel origin; the first device keeps working.
+    const second = await grantOf(await signIn(market.ticket(person, tunnelAudience), viaProxy, tunnelAudience.toUpperCase()));
     assert.equal(second.username, grant.username);
     assert.notEqual(second.token, grant.token);
     assert.equal((await metadata(lan, '/v1/me', credential)).status, 200);
@@ -394,52 +399,80 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
     assert.notEqual(marketplaceMemberName('synthetic.member-1'), grant.username);
     assert.match(marketplaceMemberName('___'), /^mp-[a-f0-9]{8}$/);
     assert.match(marketplaceMemberName('A'.repeat(128)), /^[a-z][a-z0-9-]{1,38}$/);
-    assert.equal(marketplaceMemberName(person), grant.username);
     const crowded = 'Crowded_Actor';
     assert.equal((await operator(config, '/add', marketplaceMemberName(crowded))).status, 201);
-    const moved = marketplaceGrant(await (await signIn(market.session(crowded))).json())!;
+    const moved = await grantOf(await signIn(market.ticket(crowded, lan)));
     assert.equal(moved.username, marketplaceMemberName(crowded, true));
-    assert.match(moved.username, /^[a-z][a-z0-9-]{1,38}$/);
 
-    // Bad, expired and missing sessions are refused without echoing them.
-    assert.match(await refused(await signIn(), 401), /Marketplace sign-in is not valid/);
-    assert.match(await refused(await signIn('not a session'), 401), /Marketplace sign-in is not valid/);
-    const forged = 'sdeadbeefdeadbeef:' + 'x'.repeat(32);
-    await refused(await signIn(forged), 401, forged);
-    const expiring = market.session(person);
-    market.expire(expiring);
-    await refused(await signIn(expiring), 401, expiring);
-    // A disabled account is refused, whether the Marketplace ends its sessions or reports it as disabled.
+    // A ticket works once, for this server's own origin, and only while it is valid.
+    const redeemed = market.redeemed.length;
+    assert.match(await refused(await signIn(), 401), /ticket is not valid/);
+    assert.match(await refused(await signIn('not a ticket'), 401), /ticket is not valid/);
+    assert.match(await refused(await signIn('identity-' + 'f'.repeat(16) + ':short'), 401), /ticket is not valid/);
+    assert.equal(market.redeemed.length, redeemed, 'a malformed ticket is not sent to the Marketplace');
+    // A wrong secret is refused and leaves the real ticket usable, as in the Marketplace.
+    const genuine = market.ticket(person, lan);
+    assert.match(genuine, /^identity-[0-9a-f]{16}:[A-Za-z0-9_-]{43}$/);
+    const tampered = genuine.slice(0, -4) + (genuine.endsWith('AAAA') ? 'BBBB' : 'AAAA');
+    await refused(await signIn(tampered), 401, tampered);
+    assert.equal(marketplaceGrant(await (await signIn(genuine)).json())?.actor, person);
+    await refused(await signIn(firstTicket), 401, firstTicket);
+    market.ticketLifetime(0);
+    const expired = market.ticket(person, lan);
+    market.ticketLifetime(60);
+    await refused(await signIn(expired), 401, expired);
+    // A fake KB at another origin got a ticket for its own origin. This server redeems it for its own origin, so the
+    // Marketplace refuses it, whatever audience the client claims.
+    const fake = 'https://kb-lookalike.example.test:3180';
+    for (const claimed of [undefined, lan]) {
+      const stolen = market.ticket(person, fake);
+      await refused(await signIn(stolen, lan, claimed), 401, stolen);
+    }
+    // A ticket for the tunnel origin is refused on the LAN listener, and the reverse.
+    const crossed = market.ticket(person, tunnelAudience);
+    await refused(await signIn(crossed), 401, crossed);
+    const crossedBack = market.ticket(person, lan);
+    await refused(await signIn(crossedBack, viaProxy), 401, crossedBack);
+    // A client that connected with another address learns that before anything is redeemed.
+    const before = market.redeemed.length;
+    const mistyped = market.ticket(person, fake);
+    assert.match(await refused(await signIn(mistyped, lan, fake), 421, mistyped), /configured address/);
+    assert.equal(market.redeemed.length, before);
+    assert(market.redeemed.every(row => row.audience === lan || row.audience === tunnelAudience),
+      'the server redeems only for its own configured origins');
+    assert.equal(market.meCalls, 0, 'the KB server never sees or checks a Marketplace session');
+
+    // A disabled account: its sessions stay valid in the Marketplace, but it gets no ticket and a ticket is not redeemed.
     const leaving = 'Leaving_Member';
     const leavingSession = market.session(leaving);
-    assert.equal((await signIn(market.session(leaving))).status, 200);
+    const issue = (session: string) => fetch(market.origin + '/v1/member/tickets/identity', { method: 'POST',
+      headers: { authorization: 'Bearer ' + session, 'content-type': 'application/json' }, body: JSON.stringify({ audience: lan }) });
+    const issued = (await (await issue(leavingSession)).json()) as { ticket: string };
+    await grantOf(await signIn(issued.ticket));
+    const pending = market.ticket(leaving, lan);
     market.disable(leaving);
-    await refused(await signIn(leavingSession), 401, leavingSession);
+    assert.equal((await issue(leavingSession)).status, 403);
+    assert.match(await refused(await signIn(pending), 403, pending), /disabled or unknown/);
     market.enable(leaving);
-    const kept = market.session(leaving);
-    market.refuseDisabledOnMe(true);
-    market.disable(leaving);
-    market.enable(leaving);
-    market.disable(leaving);
-    try { assert.match(await refused(await signIn(market.session(leaving)), 403), /disabled or unknown/); }
-    finally { market.refuseDisabledOnMe(false); market.enable(leaving); }
-    await refused(await signIn(kept), 401, kept);
     // An unreachable or failing Marketplace is a temporary refusal.
     for (const mode of ['error', 'drop'] as const) {
+      const ticket = market.ticket(person, lan);
       market.fail(mode);
-      try { assert.match(await refused(await signIn(market.session(person)), 502), /could not check the sign-in/); }
+      try { assert.match(await refused(await signIn(ticket), 502, ticket), /could not check the sign-in/); }
       finally { market.fail(undefined); }
     }
 
-    // An expired KB token stops working; the next sign-in renews access.
+    // An expired KB token is refused at once and leaves Gitea after a grace period; the next sign-in renews access.
     const state = new DatabaseSync(config.stateFile);
     const gitea = new DatabaseSync(join(config.forgeDir, 'gitea.sqlite'), { readOnly: true });
     try {
-      const row = state.prepare('SELECT id, tokenName FROM marketplace_tokens WHERE hash = (SELECT hash FROM marketplace_tokens ORDER BY id LIMIT 1)').get()!;
-      state.prepare('UPDATE marketplace_tokens SET expires = 0 WHERE id = ?').run(row.id);
+      const row = state.prepare('SELECT id, tokenName FROM marketplace_tokens ORDER BY id LIMIT 1').get()!;
+      state.prepare('UPDATE marketplace_tokens SET expires = ? WHERE id = ?').run(Date.now() - 1000, row.id);
       assert.equal((await metadata(lan, '/v1/me', credential)).status, 401);
       assert.equal((await metadata(lan, '/v1/me', second)).status, 200, 'other devices keep their own tokens');
       const token = gitea.prepare('SELECT id FROM access_token WHERE name = ?');
+      assert(token.get(row.tokenName), 'Gitea keeps a just-expired token for transfers already under way');
+      state.prepare('UPDATE marketplace_tokens SET expires = 0 WHERE id = ?').run(row.id);
       const deadline = Date.now() + 30_000;
       while (token.get(row.tokenName)) {
         assert(Date.now() < deadline, 'Gitea did not remove the expired Marketplace token.');
@@ -447,43 +480,85 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
       }
       assert.equal(state.prepare('SELECT count(*) AS count FROM marketplace_tokens WHERE id = ?').get(row.id)!.count, 0);
     } finally { state.close(); gitea.close(); }
-    const renewed = marketplaceGrant(await (await signIn(market.session(person))).json())!;
+    const renewed = await grantOf(await signIn(market.ticket(person, lan)));
     assert.equal((await metadata(lan, '/v1/me', renewed)).status, 200);
 
     // Revocation ends every Marketplace token at once; the next Marketplace sign-in enables the member again.
     assert.equal((await operator(config, '/revoke', grant.username)).status, 200);
     for (const old of [second, renewed]) assert.equal((await metadata(lan, '/v1/me', old)).status, 401);
-    const returning = marketplaceGrant(await (await signIn(market.session(person))).json())!;
+    const returning = await grantOf(await signIn(market.ticket(person, lan)));
     assert.equal(returning.username, grant.username);
     assert.equal((await metadata(lan, '/v1/me', returning)).status, 200);
     for (const old of [second, renewed]) assert.equal((await metadata(lan, '/v1/me', old)).status, 401);
 
-    // Each sign-in is audited with the Marketplace actor and never a token or session.
+    // Each sign-in is audited with the Marketplace actor and never a token or ticket.
     const history = audit(config, "SELECT actor, member, action FROM member_audit WHERE action = 'marketplace-sign-in' ORDER BY seq");
     assert(history.length >= 6);
     assert(history.every(row => row.actor === 'marketplace:' + person ? row.member === grant.username : true));
     assert(history.some(row => row.actor === 'marketplace:' + crowded && row.member === moved.username));
     const auditText = JSON.stringify(audit(config, 'SELECT * FROM member_audit'));
-    for (const value of [grant.token, second.token, renewed.token, returning.token, bearer, bearer.split(':')[1]]) assert(!auditText.includes(value));
-    assert(market.seen.every(route => route === '/v1/member/me'), 'the KB server calls only /v1/member/me');
+    for (const value of [grant.token, second.token, renewed.token, returning.token, firstTicket]) assert(!auditText.includes(value));
   });
 
-  await t.test('pins a self-signed Marketplace certificate by fingerprint before sending the session', async () => {
+  await t.test('a Git transfer that starts before its Marketplace token expires finishes; a stream ends at expiry', { timeout: 180_000 }, async () => {
+    const person = 'Long.Job_Member';
+    let response: Response;
+    // The previous test used this address's sign-in quota (20 a minute); wait it out like a client would.
+    for (;;) {
+      response = await fetch(lan + marketplaceAuthPath, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ticket: market.ticket(person, lan) }) });
+      if (response.status !== 429) break;
+      await response.arrayBuffer();
+      await delay(Number(response.headers.get('retry-after') ?? 5) * 1000);
+    }
+    assert.equal(response.status, 200);
+    const grant = marketplaceGrant(await response.json())!;
+    const credential = { username: grant.username, token: grant.token };
+    const stream = await subscription(lan, kb.id, credential);
+    const transfer = new Promise<number>((resolve, reject) => {
+      const request = httpRequest(lan + '/git/' + kb.id + '.git/git-upload-pack', { method: 'POST', headers: {
+        authorization: 'Basic ' + Buffer.from(credential.username + ':' + credential.token).toString('base64'),
+        'content-type': 'application/x-git-upload-pack-request', accept: 'application/x-git-upload-pack-result' } }, reply => {
+        reply.resume();
+        reply.once('end', () => resolve(reply.statusCode ?? 0));
+        reply.once('error', reject);
+      });
+      request.once('error', reject);
+      request.write('0000');
+      // The client is still sending while the token expires and the server's expiry check runs.
+      setTimeout(() => request.end(), 25_000);
+    });
+    await delay(500);
+    const state = new DatabaseSync(config.stateFile);
+    try {
+      // Expires now, after the transfer started.
+      state.prepare('UPDATE marketplace_tokens SET expires = ? WHERE username = ?').run(Date.now() - 1, grant.username);
+    } finally { state.close(); }
+    assert.equal(await transfer, 200, 'the transfer under way finishes with its token');
+    const ended = await Promise.race([(async () => { while (await stream.read() !== undefined) { /* drain heartbeats */ } return true; })()
+      .catch(() => false), delay(30_000).then(() => false)]);
+    stream.close();
+    assert(ended, 'an event stream ends when its token expires, so a disabled account loses access');
+    assert.equal((await metadata(lan, '/v1/me', credential)).status, 401);
+  });
+
+  await t.test('pins a self-signed Marketplace certificate by fingerprint before redeeming a ticket', async () => {
     const tls = await certificate(loadConfig({ OEP_KB_ROOT: join(dir, 'marketplace-tls'), OEP_KB_GITEA: binary }));
     const pinned = await syntheticMarketplace(tls);
+    const audience = 'https://kb.example.test:3180';
     try {
       const fingerprint = new X509Certificate(tls.cert).fingerprint256;
-      const session = pinned.session('Pinned_Member');
-      assert.equal(await verifyMarketplaceSession({ marketplaceOrigin: pinned.origin, marketplaceFingerprint: fingerprint }, session), 'Pinned_Member');
+      const settings = (marketplaceFingerprint: string | undefined) => ({ marketplaceOrigin: pinned.origin, marketplaceFingerprint });
+      assert.equal(await redeemMarketplaceTicket(settings(fingerprint), pinned.ticket('Pinned_Member', audience), audience), 'Pinned_Member');
       const wrong = fingerprint.replace(/^../, fingerprint.startsWith('00') ? '01' : '00');
-      const before = pinned.meCalls;
-      await assert.rejects(verifyMarketplaceSession({ marketplaceOrigin: pinned.origin, marketplaceFingerprint: wrong }, session),
+      const before = pinned.redeemed.length;
+      await assert.rejects(redeemMarketplaceTicket(settings(wrong), pinned.ticket('Pinned_Member', audience), audience),
         { status: 502, message: /does not match OEP_KB_MARKETPLACE_FINGERPRINT/ });
-      // Without a pin a self-signed Marketplace is not trusted, and nothing is sent.
-      await assert.rejects(verifyMarketplaceSession({ marketplaceOrigin: pinned.origin, marketplaceFingerprint: undefined }, session),
-        { status: 502 });
-      assert.equal(pinned.meCalls, before);
-      await assert.rejects(verifyMarketplaceSession({ marketplaceOrigin: undefined, marketplaceFingerprint: undefined }, session), { status: 501 });
+      // Without a pin a self-signed or internally issued Marketplace certificate is not trusted, and nothing is sent.
+      await assert.rejects(redeemMarketplaceTicket(settings(undefined), pinned.ticket('Pinned_Member', audience), audience), { status: 502 });
+      assert.equal(pinned.redeemed.length, before);
+      await assert.rejects(redeemMarketplaceTicket({ marketplaceOrigin: undefined, marketplaceFingerprint: undefined }, 'x'.repeat(32), audience),
+        { status: 501 });
     } finally { await pinned.close(); }
     assert.throws(() => loadConfig({ OEP_KB_ROOT: dir, OEP_KB_MARKETPLACE_ORIGIN: 'http://192.0.2.10:8443' }), /HTTPS origin/);
     assert.throws(() => loadConfig({ OEP_KB_ROOT: dir, OEP_KB_MARKETPLACE_ORIGIN: 'https://market.example.test/v1' }), /HTTPS origin/);
@@ -657,13 +732,13 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
     const unconfigured = await new Promise<{ status?: number; body: string }>((finish, reject) => {
       void readFile(publicCert).then(ca => {
         const request = httpsRequest(restored.lanOrigin + marketplaceAuthPath, { method: 'POST', ca,
-          headers: { authorization: 'Bearer ' + 'ssynthetic:' + 'y'.repeat(24) } }, response => {
+          headers: { 'content-type': 'application/json' } }, response => {
           const chunks: Buffer[] = [];
           response.on('data', chunk => chunks.push(chunk));
           response.on('end', () => finish({ status: response.statusCode, body: Buffer.concat(chunks).toString() }));
         });
         request.on('error', reject);
-        request.end();
+        request.end(JSON.stringify({ ticket: 'synthetic-ticket-' + 'y'.repeat(24) }));
       }, reject);
     });
     assert.equal(unconfigured.status, 501);

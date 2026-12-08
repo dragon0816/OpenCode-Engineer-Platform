@@ -82,6 +82,6 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
   return Object.assign(handle, { stagePlugin: (bytes: Buffer) => connection.operate(() => publishing.stagePlugin(bytes)),
     cachedStatus: () => connection.status(), cachedCatalog: () => installations.view(),
     // The OEP Knowledge Service signs in with the person's Marketplace account.
-    marketplaceSession: () => connection.freshSession(),
+    marketplaceTicket: (audience: string) => connection.identityTicket(audience),
     cachedBinding: () => catalog.binding()?.key });
 }

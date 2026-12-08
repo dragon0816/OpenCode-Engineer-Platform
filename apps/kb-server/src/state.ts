@@ -8,6 +8,7 @@ export const replayLimit = 10_000;
 export const tokenDays = 90;
 /** A member keeps at most this many Marketplace sign-in tokens, for example one per OEP device. */
 export const marketplaceTokenLimit = 8;
+const expiredTokenGraceMs = 10 * 60_000;
 export type MemberAction = 'add' | 'enable' | 'revoke' | 'marketplace-sign-in';
 
 export type Member = {
@@ -93,8 +94,8 @@ export class State {
   }
 
   /** An operator-issued token, or a Marketplace sign-in token of an active member. `expires` is the token's own. */
-  memberForToken(hash: string) {
-    const now = Date.now();
+  /** The active member a token belongs to, if the token was valid at `now`. Revoking a member or retiring a token ends it. */
+  memberForToken(hash: string, now = Date.now()) {
     return (this.db.prepare('SELECT * FROM members WHERE hash = ? AND active = 1 AND expires > ?').get(hash, now) ??
       this.db.prepare(`SELECT m.username, m.forgeId, t.tokenName, t.hash, t.expires, m.active, m.marketplaceActor
         FROM marketplace_tokens t JOIN members m ON m.username = t.username
@@ -151,11 +152,16 @@ export class State {
   }
 
   /** Tokens past their expiry, beyond the per-member limit, or of an inactive member. */
+  /**
+   * Marketplace tokens to delete from Gitea: those of inactive members, those beyond the newest 8, and expired ones
+   * after a grace period. The facade refuses an expired token at once; the grace only lets a Git transfer that started
+   * before the expiry reach Gitea with it.
+   */
   retiredMarketplaceTokens() {
     return this.db.prepare(`SELECT t.* FROM marketplace_tokens t JOIN members m ON m.username = t.username
       WHERE t.expires <= ? OR m.active = 0 OR t.id NOT IN
         (SELECT id FROM marketplace_tokens k WHERE k.username = t.username ORDER BY id DESC LIMIT ?)`)
-      .all(Date.now(), marketplaceTokenLimit) as MarketplaceToken[];
+      .all(Date.now() - expiredTokenGraceMs, marketplaceTokenLimit) as MarketplaceToken[];
   }
 
   deleteMarketplaceToken(id: number) {

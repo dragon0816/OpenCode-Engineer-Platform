@@ -15,8 +15,8 @@ import { State, tokenHash, type KB, type Member, type MemberAction } from './sta
 import { acquireRoot } from './operations.ts';
 import { certificate, certificateStatus } from './certificate.ts';
 import { dataAclStatus } from './acl.ts';
-import { marketplaceAuthPath } from '../../../packages/contracts/src/kb-server.ts';
-import { MarketplaceRefused, sessionRefused, verifyMarketplaceSession } from './marketplace.ts';
+import { marketplaceAudience, marketplaceAuthPath } from '../../../packages/contracts/src/kb-server.ts';
+import { MarketplaceRefused, ticketRefused, redeemMarketplaceTicket } from './marketplace.ts';
 
 export const apiVersion = '0.1.0';
 const heartbeatMs = 20_000;
@@ -28,7 +28,8 @@ const webhookLimit = 4 * 1024 * 1024;
 const refSweepMs = 10_000;
 const gitPath = /^\/git\/([a-f0-9-]{36})\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/;
 type Route = 'lan' | 'tunnel';
-type Connection = { close: () => void; expires: number };
+/** A held connection. `withToken` ones end when their token stops being valid; Git transfers run to completion. */
+type Connection = { close: () => void; withToken: boolean };
 type Stream = { response: ServerResponse; flush: () => void };
 
 class Quota {
@@ -289,17 +290,24 @@ export async function startServer(config: Config) {
     }
 
     /**
-     * Exchanges a Marketplace session for a short-lived KB token. The bearer goes to the Marketplace once and is never
-     * stored or logged. Refusals carry no bearer.
+     * Exchanges a single-use Marketplace identity ticket for a short-lived KB token. The ticket is redeemed for the
+     * origin of the listener the request arrived on, from this server's configuration. The client never chooses the
+     * audience; the `audience` it may send only turns a mistyped address into a clear refusal. Refusals carry no ticket.
      */
-    async function marketplaceSignIn(request: IncomingMessage, response: ServerResponse, source: string) {
+    async function marketplaceSignIn(request: IncomingMessage, response: ServerResponse, source: string, route: Route, origin: string) {
       if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
       const retry = signInQuota.take(source, 20);
       if (retry) { response.setHeader('Retry-After', retry); throw new HttpError(429, 'Too many sign-in attempts.'); }
-      const header = request.headers.authorization ?? '';
+      const audience = marketplaceAudience(route === 'lan' ? config.lanOrigin : origin === config.tunnelOrigin ? config.tunnelOrigin : undefined);
+      if (!audience) throw new HttpError(501, 'Marketplace sign-in is not available on a Quick Tunnel. Use the LAN or named tunnel address.');
+      const input = parseJson(await readBody(request, jsonLimit));
+      const { ticket, audience: requested } = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
       try {
-        if (!/^Bearer \S{1,400}$/.test(header)) throw sessionRefused();
-        const actor = await verifyMarketplaceSession(config, header.slice(7));
+        if (typeof ticket !== 'string') throw ticketRefused();
+        if (requested !== undefined && marketplaceAudience(requested) !== audience) {
+          throw new HttpError(421, 'This KB server signs in at its configured address ' + audience + '. Connect with that address.');
+        }
+        const actor = await redeemMarketplaceTicket(config, ticket, audience);
         if (!backend.ready) throw new HttpError(503, 'Gitea is restarting. Retry shortly.');
         const issued = await repos.marketplaceSignIn(actor, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
         try { db.auditMember('marketplace:' + actor, issued.username, 'marketplace-sign-in'); }
@@ -342,8 +350,11 @@ export async function startServer(config: Config) {
       }
       activeGit.set(hash, (activeGit.get(hash) ?? 0) + 1);
       totalGit++;
+      const started = Date.now();
       const abort = new AbortController();
-      const release = hold(hash, { expires: member.expires, close: () => { abort.abort(); response.destroy(); } });
+      // A transfer that started with a valid token finishes, bounded by gitTimeoutMs, even if the token expires
+      // meanwhile; long jobs renew between transfers. Revocation still closes it at once.
+      const release = hold(hash, { withToken: false, close: () => { abort.abort(); response.destroy(); } });
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(gitTimeoutMs)]);
       const disconnected = () => { if (!response.writableFinished) abort.abort(); };
       response.on('close', disconnected);
@@ -367,7 +378,8 @@ export async function startServer(config: Config) {
             }
           } finally { signal.removeEventListener('abort', timer); await file.close(); }
         }
-        if (!db.memberForToken(hash)) throw new HttpError(401, 'Member access has expired or was revoked.');
+        // Revoked while the request body arrived; a token that merely expired meanwhile still finishes this transfer.
+        if (!db.memberForToken(hash, started)) throw new HttpError(401, 'Member access was revoked.');
         if (operation === 'git-receive-pack') releaseReceive = repos.beginReceive(id);
         const headers: Record<string, string> = { authorization: header };
         if (typeof request.headers['git-protocol'] === 'string') headers['git-protocol'] = request.headers['git-protocol'];
@@ -457,7 +469,7 @@ export async function startServer(config: Config) {
 
       const stream = { response, flush };
       streams.add(stream);
-      const release = hold(hash, { expires: member.expires, close: () => response.end() });
+      const release = hold(hash, { withToken: true, close: () => response.end() });
       response.on('drain', flush);
       response.once('close', () => { response.off('drain', flush); streams.delete(stream); release(); });
       flush();
@@ -483,7 +495,7 @@ export async function startServer(config: Config) {
             features: { git: true, branches: true, events: !(route === 'tunnel' && config.quick), serviceEvents: true, maxPushBytes: gitBodyLimit } });
           return;
         }
-        if (path === marketplaceAuthPath) { await marketplaceSignIn(request, response, source); return; }
+        if (path === marketplaceAuthPath) { await marketplaceSignIn(request, response, source, route, origin); return; }
         if (git) { await gitTransfer(request, response, url, git[1], git[2], route, source, authenticate(request, response, source, true)); return; }
         if (!path.startsWith('/v1/')) throw new HttpError(404, 'Not found.');
         const { member, hash, token } = authenticate(request, response, source, false);
@@ -549,7 +561,12 @@ export async function startServer(config: Config) {
     pulse = setInterval(() => {
       const now = Date.now();
       if (now >= nextCertificateCheck) { warnCertificate(); nextCertificateCheck = now + 3_600_000; }
-      for (const set of connections.values()) for (const connection of set) if (now >= connection.expires) connection.close();
+      // Streams end within one pulse of their token expiring, so a disabled Marketplace account loses access.
+      for (const [hash, set] of connections) {
+        if ([...set].some(connection => connection.withToken) && !db.memberForToken(hash, now)) {
+          for (const connection of set) if (connection.withToken) connection.close();
+        }
+      }
       for (const { response } of streams) {
         if (response.writableEnded) continue;
         if (response.writableNeedDrain) response.destroy();

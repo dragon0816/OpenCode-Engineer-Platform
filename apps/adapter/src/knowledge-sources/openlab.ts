@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { GitError, type GitCredential } from '../knowledge-git/git.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { SourceError } from './folder.ts';
+import { marketplaceAudience } from '../../../../packages/contracts/src/kb-server.ts';
 import { gitBranch, type SourceGit } from './git.ts';
 import { CertificateOffer, currentFingerprint, discover, memberToken, type LeafPin, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin,
   type Branch, type Repository, type ServiceInfo } from './openlab-client.ts';
@@ -13,7 +14,8 @@ import { CertificateOffer, currentFingerprint, discover, memberToken, type LeafP
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
 /** A fresh Marketplace session from OEP's own Marketplace sign-in. It throws when the person is not signed in. */
-export type MarketplaceSessions = () => Promise<{ bearer: string; actor: string }>;
+/** Issues a single-use Marketplace identity ticket for a KB origin (the audience). The session never leaves OEP. */
+export type MarketplaceTickets = (audience: string) => Promise<{ ticket: string; actor: string }>;
 // `pin` holds a system-trusted leaf an earlier connect code named. Every request that carries the token must reach it.
 // `auth: 'marketplace'` marks a token from a Marketplace sign-in, which OEP renews before `tokenExpires` and on 401.
 // A connection without `auth` keeps the operator token it was made with until that token stops working.
@@ -35,9 +37,11 @@ type Failure = (error: unknown) => { issue: string };
 const isBusy = (issue: string) => issue === 'git-busy' || issue === 'service-busy';
 const offline = (issue: string) => issue === 'service-offline' || issue === 'git-offline';
 const needsSignIn = (issue: string) => issue === 'service-auth' || issue === 'git-auth';
-// Renew a Marketplace token this long before it expires, so a long Git transfer never starts with a dying token.
-const renewMarginMs = 30 * 60_000;
-const marketplaceIssues = ['service-marketplace-sign-in', 'service-marketplace-account', 'service-marketplace-offline'];
+// Renew a Marketplace token this long before it expires. A Git transfer takes at most 5 minutes on the server, so one
+// that starts with the old token still finishes before that token expires.
+const renewMarginMs = 15 * 60_000;
+const marketplaceIssues = ['service-marketplace-sign-in', 'service-marketplace-account', 'service-marketplace-offline',
+  'service-marketplace-unsupported'];
 
 /** Maps a failure of OEP's Marketplace sign-in to a source issue without carrying anything from the session. */
 function marketplaceIssue(error: unknown) {
@@ -45,6 +49,8 @@ function marketplaceIssue(error: unknown) {
   const code = (error as { detail?: { code?: unknown } } | undefined)?.detail?.code;
   if (code === 'share-sign-in-required' || code === 'share-portal-required') return new SourceError('service-marketplace-sign-in');
   if (code === 'share-denied' || code === 'share-sign-in-account-disabled') return new SourceError('service-marketplace-account');
+  // The Marketplace answered, but has no identity tickets yet.
+  if (code === 'share-platform-refused') return new SourceError('service-marketplace-unsupported');
   return new SourceError('service-marketplace-offline');
 }
 const jitter = (max: number) => Math.floor(Math.random() * max);
@@ -85,7 +91,7 @@ export class OpenLab {
   readonly #status = new Map<string, Status>();
   readonly #refreshes = new Map<string, AbortController>();
   readonly #renewals = new Map<string, Promise<void>>();
-  #marketplace?: MarketplaceSessions;
+  #marketplace?: MarketplaceTickets;
   #enabled = false;
   #closed = false;
   #stateUnreadable = false;
@@ -126,7 +132,7 @@ export class OpenLab {
   }
 
   /** Connects OEP's Marketplace sign-in, which provides the sessions exchanged for KB tokens. */
-  useMarketplace(sessions: MarketplaceSessions) { this.#marketplace = sessions; }
+  useMarketplace(tickets: MarketplaceTickets) { this.#marketplace = tickets; }
 
   start() {
     if (this.#closed) return;
@@ -220,27 +226,32 @@ export class OpenLab {
     }
   }
 
-  private async marketplaceSession() {
+  /** A single-use identity ticket for the KB origin OEP is about to send it to, and the signed-in actor. */
+  private async marketplaceTicket(origin: string) {
     if (!this.#marketplace) throw new SourceError('service-marketplace-sign-in');
-    try { return await this.#marketplace(); }
+    const audience = marketplaceAudience(origin);
+    if (!audience) throw new SourceError('service-url');
+    try { return { audience, ...await this.#marketplace(audience) }; }
     catch (error) { throw marketplaceIssue(error); }
   }
 
   /**
-   * Exchanges a fresh Marketplace session for a new KB token on a saved connection. The saved certificate or pin
-   * must still match; a changed certificate stops here with `service-pin-changed`. One renewal runs per service.
+   * Exchanges a new identity ticket for a new KB token on a saved connection. The saved certificate or pin must still
+   * match; a changed certificate stops here with `service-pin-changed`. One renewal runs per service, with its own
+   * time limit, so a caller that stops waiting does not cancel it for the others.
    */
   private renew(serviceId: string, signal: AbortSignal) {
     let renewal = this.#renewals.get(serviceId);
     if (!renewal) {
+      const own = AbortSignal.timeout(metadataTimeout);
       renewal = (async () => {
         const connection = this.connection(serviceId);
-        const session = await this.marketplaceSession();
-        signal.throwIfAborted();
+        const { ticket, audience, actor } = await this.marketplaceTicket(connection.origin);
+        own.throwIfAborted();
         const client = new OpenLabClient(connection.origin, '', connection.certificate, connection.pin?.fingerprint);
-        const grant = await client.exchangeMarketplace(session.bearer, signal);
-        if (grant.actor !== session.actor) throw new SourceError('service-protocol');
-        const username = await new OpenLabClient(connection.origin, grant.token, connection.certificate, connection.pin?.fingerprint).member(signal);
+        const grant = await client.exchangeMarketplace(ticket, audience, own);
+        if (grant.actor !== actor) throw new SourceError('service-protocol');
+        const username = await new OpenLabClient(connection.origin, grant.token, connection.certificate, connection.pin?.fingerprint).member(own);
         if (username !== grant.username) throw new SourceError('service-protocol');
         if (this.#closed) throw new GitError('cancelled');
         this.saveToken({ ...this.connection(serviceId), username, auth: 'marketplace', actor: grant.actor,
@@ -277,7 +288,8 @@ export class OpenLab {
   private async connect(input: Record<string, unknown>, signal: AbortSignal) {
     if (input.action === 'reconnect') {
       const connection = this.connection(input.serviceId);
-      return this.connectMarketplace(connection.origin, undefined, false, signal);
+      // A changed certificate is trusted here only with the fingerprint OEP showed the person.
+      return this.connectMarketplace(connection.origin, input.fingerprint, input.useSystemTrust === true, signal);
     }
     const origin = serviceOrigin(input.url);
     // People sign in with their Marketplace account. An operator token is still accepted here for service use.
@@ -333,17 +345,17 @@ export class OpenLab {
   /** Signs in to the KB server with OEP's Marketplace sign-in. Nothing is typed besides the server address. */
   private async connectMarketplace(origin: string, fingerprint: unknown, useSystemTrust: boolean, signal: AbortSignal) {
     const { discovered, confirmed } = await this.trustedService(origin, fingerprint, useSystemTrust, signal);
-    const session = await this.marketplaceSession();
+    const { ticket, audience, actor } = await this.marketplaceTicket(origin);
     signal.throwIfAborted();
     const pinChanged = (error: unknown): never => {
-      // The leaf changed after the identity check. Neither the session nor a token was sent to it.
+      // The leaf changed after the identity check. Neither the ticket nor a token was sent to it.
       if (error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue)) {
         throw new SourceError('service-pin-changed');
       }
       throw error;
     };
-    const grant = await new OpenLabClient(origin, '', discovered.cert, confirmed).exchangeMarketplace(session.bearer, signal).catch(pinChanged);
-    if (grant.actor !== session.actor) throw new SourceError('service-protocol');
+    const grant = await new OpenLabClient(origin, '', discovered.cert, confirmed).exchangeMarketplace(ticket, audience, signal).catch(pinChanged);
+    if (grant.actor !== actor) throw new SourceError('service-protocol');
     return this.signIn(origin, grant.token, discovered, signal, grant.username, confirmed,
       { auth: 'marketplace', actor: grant.actor, tokenExpires: Date.parse(grant.expiresAt) }).catch(pinChanged);
   }

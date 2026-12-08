@@ -430,7 +430,7 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       assert.equal((await readerAPI.post(route + '/enable', {})).status, 200);
       await until(async () => host.activeStreams === 1 || undefined, 15_000);
 
-      // A revoked KB token ends the stream; OEP renews it with a fresh Marketplace session and the stream returns.
+      // A revoked KB token ends the stream; OEP renews it with a fresh single-use Marketplace ticket and the stream returns.
       const signIns = () => {
         const db = new DatabaseSync(host.config.stateFile, { readOnly: true });
         try {
@@ -451,6 +451,21 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await press(readerBrowser, '#kb-live-sources [data-service-action=reconnect]');
       await until(async () => host.activeStreams === 1 && (await live()).state === 'live' && (await live()).issue === undefined || undefined, 60_000);
       await readerBrowser.ready(`!document.querySelector('#kb-live-sources [data-service-action=reconnect]').checkVisibility()`, 15_000);
+
+      // A disabled Marketplace account gets no new ticket, so access ends at the next renewal; enabling it restores access.
+      market.disable(accounts.reader);
+      assert.equal((await operator(host.config, '/revoke', readerMember)).status, 200);
+      await until(async () => (await live()).issue === 'service-marketplace-account' || undefined, 60_000);
+      assert.equal(host.activeStreams, 0);
+      market.enable(accounts.reader);
+      await readerBrowser.ready(`document.querySelector('#kb-live-sources [data-service-action=reconnect]')?.checkVisibility()`, 15_000);
+      await press(readerBrowser, '#kb-live-sources [data-service-action=reconnect]');
+      await until(async () => host.activeStreams === 1 && (await live()).state === 'live' && (await live()).issue === undefined || undefined, 60_000);
+
+      // The KB server redeemed only tickets bound to the address OEP connected to, on both routes.
+      const origins = [host.config.lanOrigin, host.proxyOrigin].map(origin => new URL(origin!).origin);
+      assert(market.redeemed.length > 0 && market.redeemed.every(({ audience }) => origins.includes(String(audience))));
+      assert.deepEqual(new Set(market.redeemed.map(({ audience }) => audience)), new Set(origins));
 
       // Re-enter the Library to refresh its list of removable published imports.
       await click(readerBrowser, '#capability-plugins');

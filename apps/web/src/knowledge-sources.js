@@ -63,6 +63,8 @@ const issues = {
   'service-marketplace-account': message('kbSources.service-marketplace-account'),
   'service-marketplace-offline': message('kbSources.service-marketplace-offline'),
   'service-marketplace-unconfigured': message('kbSources.service-marketplace-unconfigured'),
+  'service-marketplace-address': message('kbSources.service-marketplace-address'),
+  'service-marketplace-unsupported': message('kbSources.service-marketplace-unsupported'),
   'live-unavailable': message('kbSources.live-unavailable'),
   'live-branch-missing': message('kbSources.live-branch-missing'),
   'live-diverged': message('kbSources.live-diverged'),
@@ -607,24 +609,41 @@ function liveSubscriptions(open, visible, refresh) {
         } catch (error) { setText(failure, errorText(error)); }
         finally { resume.disabled = false; }
       });
-      // One step back in after a sign-in ends: OEP signs in again with the Marketplace account.
-      const reconnect = button(message('kbSources.reconnect'), async () => {
-        reconnect.disabled = true;
+      // One step back in after a sign-in ends or the certificate changes: OEP signs in again with the Marketplace
+      // account. A changed certificate shows its new fingerprint and the trust action right here.
+      let offered;
+      async function signInAgain(trust) {
+        reconnect.disabled = trustCertificate.disabled = true;
         try {
-          const result = await serviceRequest('reconnect', { serviceId: row.item.serviceId });
+          const result = await serviceRequest('reconnect', { serviceId: row.item.serviceId,
+            ...(trust && { fingerprint: trust.fingerprint, useSystemTrust: trust.useSystemTrust }) });
+          offered = undefined;
           if (result.issue === 'service-marketplace-sign-in' || result.issue === 'service-marketplace-session') {
             setText(failure, issueMessage(result.issue));
             openMarketplaceSignIn();
+            return;
+          }
+          if ((result.issue === 'service-pin-changed' || result.issue === 'service-use-system-trust') && result.fingerprint) {
+            offered = { fingerprint: result.fingerprint, useSystemTrust: result.issue === 'service-use-system-trust' };
+            setText(failure, offered.useSystemTrust ? message('kbSources.service-use-system-trust', result) :
+              joinText([issueMessage(result.issue), message('kbSources.fingerprint', { fingerprint: offered.fingerprint })]));
             return;
           }
           sourceResult(result);
           setText(failure, '');
           await poll();
         } catch (error) { setText(failure, errorText(error)); }
-        finally { reconnect.disabled = false; }
-      });
+        finally {
+          reconnect.disabled = trustCertificate.disabled = false;
+          trustCertificate.hidden = !offered;
+        }
+      }
+      const reconnect = button(message('kbSources.reconnect'), () => void signInAgain());
       reconnect.dataset.serviceAction = 'reconnect';
-      actions.append(openVault, stop, resume, reconnect);
+      const trustCertificate = button(message('kbSources.trust'), () => void signInAgain(offered));
+      trustCertificate.dataset.serviceAction = 'trust';
+      trustCertificate.hidden = true;
+      actions.append(openVault, stop, resume, reconnect, trustCertificate);
       element.append(heading, line, detail, actions, failure);
       list.append(element);
       row = { element, heading, line, detail, openVault, stop, resume, reconnect };
@@ -641,8 +660,8 @@ function liveSubscriptions(open, visible, refresh) {
     row.openVault.hidden = !item.vault;
     row.stop.hidden = item.stopped;
     row.resume.hidden = item.issue !== 'live-diverged' || item.stopped;
-    row.reconnect.hidden = item.stopped || !['service-auth', 'git-auth', 'service-marketplace-sign-in', 'service-marketplace-account']
-      .includes(item.issue);
+    row.reconnect.hidden = item.stopped || !['service-auth', 'git-auth', 'service-marketplace-sign-in', 'service-marketplace-account',
+      'service-pin-changed', 'git-certificate'].includes(item.issue);
   }
 
   async function poll() {

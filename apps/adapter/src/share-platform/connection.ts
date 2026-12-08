@@ -5,6 +5,7 @@ import type { EndpointName, Settings } from './storage.ts';
 import { ShareStorage } from './storage.ts';
 import type { Endpoint } from './transport.ts';
 import { bridgeRoutes, certificateFingerprint, endpointOrigin, invalidReply, portalRoutes, ShareTransport } from './transport.ts';
+import { marketplaceTicket } from '../../../../packages/contracts/src/kb-server.ts';
 
 // AEP wire contract at dragon0816/agentic-engineering-platform@861d0c0,
 // src/control_plane/member_http.py and src/common/member.py.
@@ -330,16 +331,15 @@ export class ShareConnection {
   }
 
   /**
-   * A freshly issued Marketplace session for the OEP Knowledge Service. Refreshing it makes the Marketplace check that
-   * the account is still active, so the KB server never receives an older session. The session is not kept here
-   * beyond the usual cache.
+   * A single-use Marketplace identity ticket for the OEP Knowledge Service at `audience` (its normalized origin). Only
+   * the ticket leaves OEP; the Marketplace session stays here. The Marketplace refuses a disabled account.
    */
-  async freshSession() {
+  async identityTicket(audience: string) {
     const member = this.current.member;
     if (!member || this.needsSignIn) throw signInRequired();
-    this.session = undefined;
-    const session = await this.memberSession();
-    return { bearer: session.value, actor: member.actor };
+    const reply = await this.memberRequest(portalRoutes.identityTicket, { audience });
+    if (typeof reply.ticket !== 'string' || !marketplaceTicket.test(reply.ticket)) throw invalidReply();
+    return { ticket: reply.ticket, actor: member.actor };
   }
 
   async memberRequest(route: PortalRoute, body: object = {}) {

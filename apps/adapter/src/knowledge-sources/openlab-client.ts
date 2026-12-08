@@ -170,6 +170,7 @@ function requestFailure(error: NodeJS.ErrnoException, signal: AbortSignal, pinne
 function exchangeIssue(code: number) {
   if (code === 401) return 'service-marketplace-session';
   if (code === 403) return 'service-marketplace-account';
+  if (code === 421) return 'service-marketplace-address';
   if (code === 404 || code === 501) return 'service-marketplace-unconfigured';
   if (code === 502) return 'service-marketplace-offline';
   return httpIssue(code);
@@ -265,9 +266,13 @@ export class OpenLabClient {
    * Exchanges a fresh Marketplace session for a short-lived KB token. The session goes only to this server, after the
    * same certificate checks as every other request, and is never kept.
    */
-  async exchangeMarketplace(session: string, signal: AbortSignal) {
-    const grant = marketplaceGrant(await this.json(marketplaceAuthPath, signal, {}, undefined, undefined,
-      { authorization: 'Bearer ' + session, issue: exchangeIssue }));
+  /**
+   * Exchanges a single-use Marketplace identity ticket for a KB token. The ticket is bound to `audience`, the origin
+   * OEP connected to; no Marketplace session or other credential is sent.
+   */
+  async exchangeMarketplace(ticket: string, audience: string, signal: AbortSignal) {
+    const grant = marketplaceGrant(await this.json(marketplaceAuthPath, signal, { ticket, audience }, undefined, undefined,
+      { issue: exchangeIssue }));
     if (!grant) throw new SourceError('service-protocol');
     return grant;
   }

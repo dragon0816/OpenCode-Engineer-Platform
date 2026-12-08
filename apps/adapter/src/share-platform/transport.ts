@@ -110,6 +110,7 @@ export const portalRoutes = {
   landing: '/', health: '/v1/member/health',
   password: '/v1/member/sign-in/password', session: '/v1/member/session', me: '/v1/member/me',
   issue: '/v1/member/logins/issue-agent', revokeLogin: '/v1/member/logins/revoke',
+  identityTicket: '/v1/member/tickets/identity',
   enroll: '/v1/member/bridges/enroll', catalog: '/v1/member/catalog', manifest: '/v1/member/assets/manifest',
   select: '/v1/member/select', replace: '/v1/member/replace', revokeAsset: '/v1/member/revoke',
   nextVersion: '/v1/member/assets/next-version', submit: '/v1/member/assets/submit',

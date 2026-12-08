@@ -7,14 +7,16 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
-import { knowledgeServerOrigin, marketplaceAuthPath, marketplaceGrant, normalizeFingerprint }
+import { knowledgeServerOrigin, marketplaceAudience, marketplaceAuthPath, marketplaceGrant, marketplaceTicket, marketplaceTicketRoutes,
+  normalizeFingerprint }
   from '../../packages/contracts/src/kb-server.ts';
 import { classify } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { leafPin, serviceOrigin } from '../../apps/adapter/src/knowledge-sources/openlab-client.ts';
-import { OpenLab, serviceKey, type MarketplaceSessions } from '../../apps/adapter/src/knowledge-sources/openlab.ts';
+import { OpenLab, serviceKey, type MarketplaceTickets } from '../../apps/adapter/src/knowledge-sources/openlab.ts';
 import { sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import type { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { close, listen } from '../fixtures/knowledge/kb-server.ts';
+import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
 import { memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
@@ -45,6 +47,89 @@ test('a typed server address becomes an HTTPS origin on port 3180 unless a port 
   assert.equal(normalizeFingerprint(fingerprintSample.replaceAll(':', '').toLowerCase()), fingerprintSample);
   assert.equal(normalizeFingerprint('AB:CD'), undefined);
   assert.equal(normalizeFingerprint(fingerprintSample.replace(':', '::')), undefined);
+});
+
+test('a ticket audience is the origin normalized as the Marketplace does', () => {
+  const kb = 'https://kb.example.test';
+  // The Marketplace's own cases (tests/test_identity_ticket.py at 6411d20b, with a documentation address for its private one), then ours.
+  for (const [value, expected] of [['https://KB.example.TEST', kb], ['https://kb.example.test:443', kb], ['https://kb.example.test:0443', kb],
+    ['https://kb.example.test:8443/', kb + ':8443'], ['https://kb.example.test.', kb], ['https://kb.example.test.:443/', kb],
+    ['https://[::1]:8443', 'https://[::1]:8443'], ['https://[0:0:0:0:0:0:0:1]', 'https://[::1]'], ['https://[FE80::1]', 'https://[fe80::1]'],
+    ['https://127.1', 'https://127.0.0.1'], ['https://0x7f.1', 'https://127.0.0.1'], ['https://0x7F.0.0.1:8443', 'https://127.0.0.1:8443'],
+    ['https://2130706433', 'https://127.0.0.1'], ['https://0177.0.0.1', 'https://127.0.0.1'], ['https://192.0.2.5.', 'https://192.0.2.5'],
+    ['http://127.0.0.1:4100', 'http://127.0.0.1:4100'], ['http://127.1:4100', 'http://127.0.0.1:4100'], ['http://LOCALHOST:80', 'http://localhost'],
+    ['http://[::1]:4100', 'http://[::1]:4100'],
+    ['https://KB.Example.Test:3180', 'https://kb.example.test:3180'], ['HTTPS://kb.example.test:443', kb],
+    ['https://[2001:DB8::10]:3180/', 'https://[2001:db8::10]:3180'], ['https://[::ffff:1.2.3.4]', 'https://[::ffff:102:304]']] as const) {
+    assert.equal(marketplaceAudience(value), expected, value);
+  }
+  for (const value of ['http://192.0.2.5', 'http://kb.example.test', 'https://[::1]x', 'https://[::1]x:443', 'https://[::1]:', 'https://[v1.x]',
+    'https://[127.0.0.1]', 'https://[fe80::1%25eth0]', 'https://[::1', 'https://kb.example.test:0', 'https://kb.example.test:',
+    'https://kb.example.test:65536', 'https://kb.example.test:+443', 'https://kb.example.test:1:2', 'https://-kb.example.test',
+    'https://kb-.example.test', 'https://kb.-example.test', 'https://kb..example.test', 'https://.kb.example.test', 'https://kb.example.test..',
+    'https://kb_x.example.test', 'https://256.0.0.1', 'https://1.2.3.4.5', 'https://0x100.1', 'https://09.0.0.1', 'https://4294967296',
+    'https://user@kb.example.test', 'https://kb.example.test\\x', 'https://kb.example.test//', 'https:kb.example.test', 'https://', '',
+    ['https://user', 'pw@kb.example.test'].join(':'), 'https://kb.example.test/path', 'https://kb.example.test?x=1', 'https://kb.example.test#frag',
+    'ftp://kb.example.test', 'kb.example.test', ' https://kb.example.test', 'https://kb.example.test:99999',
+    undefined, 'x'.repeat(3000), 'https://' + 'k'.repeat(250) + '.test']) {
+    assert.equal(marketplaceAudience(value), undefined, String(value).slice(0, 40));
+  }
+});
+
+test('OEP and the KB server compute the same audience for shorthand and trailing-dot addresses', () => {
+  // OEP asks for a ticket for the origin it connects to; the KB server redeems for its configured origin.
+  for (const [typed, configured] of [['KB.Example.Test', 'https://kb.example.test:3180'], ['kb.example.test.:3180', 'https://kb.example.test:3180'],
+    ['https://kb.example.test.', 'https://kb.example.test:3180'], ['127.1:3180', 'https://127.0.0.1:3180'],
+    ['https://0x7f.1:3180', 'https://127.0.0.1:3180'], ['https://2130706433:3180/', 'https://127.0.0.1:3180'],
+    ['https://kb.example.test:443', 'https://kb.example.test.:443']] as const) {
+    const client = marketplaceAudience(serviceOrigin(typed));
+    assert(client, typed);
+    assert.equal(client, marketplaceAudience(configured), typed + ' vs ' + configured);
+  }
+});
+
+test('the synthetic Marketplace follows the identity ticket contract the KB server relies on', async t => {
+  const market = await syntheticMarketplace();
+  t.after(() => market.close());
+  const audience = 'https://kb.example.test:3180';
+  const post = (route: string, body: unknown, session?: string) => fetch(market.origin + route, { method: 'POST',
+    headers: { 'content-type': 'application/json', ...session ? { authorization: 'Bearer ' + session } : {} }, body: JSON.stringify(body) });
+  const issue = async (body: unknown, session = market.session('Contract_Member')) => {
+    const reply = await post(marketplaceTicketRoutes.issue, body, session);
+    return { status: reply.status, body: await reply.json() as Record<string, unknown> };
+  };
+  const redeem = async (ticket: unknown, to: unknown = audience) => {
+    const reply = await post(marketplaceTicketRoutes.redeem, { ticket, audience: to });
+    return { status: reply.status, body: await reply.json() as Record<string, unknown> };
+  };
+  const issued = await issue({ audience: 'HTTPS://KB.Example.Test:3180/' });
+  assert.equal(issued.status, 200);
+  assert.match(String(issued.body.ticket), marketplaceTicket);
+  assert(Date.parse(String(issued.body.expires_at)) - Date.now() <= 60_000);
+  assert.equal((await post(marketplaceTicketRoutes.issue, { audience })).status, 401, 'issue needs the session');
+  for (const body of [{ audience, extra: 1 }, {}, { audience: 'http://kb.example.test' }, { audience: audience + '/v1' }]) {
+    assert.deepEqual(await issue(body), { status: 400, body: { code: 'invalid_request' } }, JSON.stringify(body));
+  }
+  // Single use, for the bound audience only; a matched secret is used up even when the audience is wrong.
+  assert.deepEqual(await redeem(issued.body.ticket), { status: 200, body: { actor: 'Contract_Member', role: 'member', groups: [] } });
+  assert.deepEqual(await redeem(issued.body.ticket), { status: 401, body: { code: 'authentication_failed' } });
+  const wrong = (await issue({ audience })).body.ticket;
+  assert.equal((await redeem(wrong, 'https://kb-lookalike.example.test:3180')).status, 401);
+  assert.equal((await redeem(wrong)).status, 401);
+  for (const bad of [undefined, 42, 'identity-0000000000000000:x', 'garbage']) assert.equal((await redeem(bad)).status, 401);
+  // At most five open tickets per member: the oldest goes.
+  const session = market.session('Busy_Member');
+  const six = [];
+  for (let index = 0; index < 6; index++) six.push((await issue({ audience }, session)).body.ticket);
+  assert.equal((await redeem(six[0])).status, 401);
+  assert.equal((await redeem(six[5])).status, 200);
+  // A disabled actor: its session is not ended, but /me, issue and redeem refuse it with 403 actor_disabled.
+  const leaving = market.session('Leaving_Member');
+  const pending = (await issue({ audience }, leaving)).body.ticket;
+  market.disable('Leaving_Member');
+  assert.deepEqual(await issue({ audience }, leaving), { status: 403, body: { code: 'actor_disabled' } });
+  assert.deepEqual(await redeem(pending), { status: 403, body: { code: 'actor_disabled' } });
+  assert.equal((await fetch(market.origin + '/v1/member/me', { method: 'POST', headers: { authorization: 'Bearer ' + leaving } })).status, 403);
 });
 
 test('a Marketplace grant is validated before it is used', () => {
@@ -99,28 +184,37 @@ function caIssuedLeaves(root: string) {
 
 /**
  * A synthetic KB server: service info, the Marketplace exchange, the member check and an empty KB list. The exchange
- * accepts only sessions the synthetic Marketplace below issued and records every request that carried a credential.
+ * accepts only unused tickets the synthetic Marketplace below issued for this server's own origin, as the real KB
+ * server's redeem does, and records every request that carried a credential (a token or a ticket).
  */
 async function syntheticService(t: TestContext, tls: { key: Buffer; cert: string }) {
   const serviceId = randomUUID();
   const tokens = new Map<string, string>();
-  const bearers = new Set<string>();
+  const issued = new Map<string, string>();
   const credentialed: string[] = [];
-  const state = { exchangeStatus: 200, lifetimeMs: 12 * 3_600_000, grantActor: undefined as string | undefined, malformed: false,
-    refused: 0 };
-  const server = createServer(tls, (req: IncomingMessage, res: ServerResponse) => {
+  const state = { exchangeStatus: 200, lifetimeMs: 2 * 3_600_000, grantActor: undefined as string | undefined, malformed: false,
+    refused: 0, exchangeDelayMs: 0, exchangeHeaders: [] as (string | undefined)[], claimed: [] as unknown[] };
+  const server = createServer(tls, async (req: IncomingMessage, res: ServerResponse) => {
     const json = (value: object, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
     const authorization = req.headers.authorization ?? '';
-    if (authorization) credentialed.push(req.url ?? '');
-    req.resume();
+    const exchange = req.url === marketplaceAuthPath && req.method === 'POST';
+    if (authorization || exchange) credentialed.push(req.url ?? '');
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
     if (req.url === '/v1/info') {
       json({ serviceId, version: '0.1.0', giteaVersion: 'synthetic', features: { git: true, branches: true, events: true, maxPushBytes: 1000 } });
       return;
     }
-    if (req.url === marketplaceAuthPath && req.method === 'POST') {
-      const bearer = authorization.replace(/^Bearer /, '');
+    if (exchange) {
+      state.exchangeHeaders.push(req.headers.authorization);
+      const { ticket, audience } = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      state.claimed.push(audience);
+      if (state.exchangeDelayMs) await new Promise(resolve => setTimeout(resolve, state.exchangeDelayMs));
       if (state.exchangeStatus !== 200) { json({ error: 'synthetic refusal' }, state.exchangeStatus); return; }
-      if (!bearers.delete(bearer)) { json({ error: 'Marketplace sign-in is not valid.' }, 401); return; }
+      // Redeemed for this server's own origin, once.
+      const bound = issued.get(ticket);
+      issued.delete(ticket);
+      if (bound !== origin) { json({ error: 'The Marketplace sign-in ticket is not valid.' }, 401); return; }
       if (state.malformed) { json({ actor }); return; }
       const token = randomBytes(20).toString('hex');
       tokens.set(token, member);
@@ -136,19 +230,23 @@ async function syntheticService(t: TestContext, tls: { key: Buffer; cert: string
   const origin = 'https://127.0.0.1:' + await listen(server);
   t.after(() => close(server));
 
-  // The synthetic Marketplace sign-in OEP uses: each call is a fresh session for the signed-in actor.
-  const market = { mode: 'signed-in' as 'signed-in' | 'signed-out' | 'disabled' | 'offline', calls: 0, issued: [] as string[] };
-  const sessions: MarketplaceSessions = async () => {
+  // The synthetic Marketplace sign-in OEP uses: each call issues a single-use ticket for the audience OEP names.
+  const market = { mode: 'signed-in' as 'signed-in' | 'signed-out' | 'disabled' | 'offline' | 'unsupported', calls: 0,
+    issued: [] as string[], audiences: [] as string[] };
+  const tickets: MarketplaceTickets = async audience => {
     market.calls += 1;
+    market.audiences.push(audience);
     if (market.mode === 'signed-out') throw Object.assign(new Error('synthetic'), { detail: { code: 'share-sign-in-required' } });
-    if (market.mode === 'disabled') throw Object.assign(new Error('synthetic'), { detail: { code: 'share-sign-in-account-disabled' } });
+    if (market.mode === 'disabled') throw Object.assign(new Error('synthetic'), { detail: { code: 'share-denied' } });
+    if (market.mode === 'unsupported') throw Object.assign(new Error('synthetic'), { detail: { code: 'share-platform-refused' } });
     if (market.mode === 'offline') throw new Error('synthetic Marketplace is unreachable');
-    const bearer = 's' + randomBytes(8).toString('hex') + ':' + randomBytes(24).toString('base64url');
-    bearers.add(bearer);
-    market.issued.push(bearer);
-    return { bearer, actor };
+    const ticket = 'identity-' + randomBytes(8).toString('hex') + ':' + randomBytes(32).toString('base64url');
+    assert.match(ticket, marketplaceTicket);
+    issued.set(ticket, new URL(audience).origin);
+    market.issued.push(ticket);
+    return { ticket, actor };
   };
-  return { server, origin, serviceId, tokens, credentialed, state, market, sessions };
+  return { server, origin, serviceId, tokens, credentialed, state, market, tickets };
 }
 
 function client(t: TestContext, root: string) {
@@ -177,19 +275,22 @@ test('signs in with the Marketplace account, trusting and pinning the certificat
 
   // Without OEP's Marketplace sign-in, or while signed out, OEP asks for that sign-in and sends nothing.
   await assert.rejects(connect(), issue('service-marketplace-sign-in'));
-  openLab.useMarketplace(service.sessions);
+  openLab.useMarketplace(service.tickets);
   service.market.mode = 'signed-out';
   await assert.rejects(connect(), issue('service-marketplace-sign-in'));
   service.market.mode = 'disabled';
   await assert.rejects(connect(), issue('service-marketplace-account'));
   service.market.mode = 'offline';
   await assert.rejects(connect(), issue('service-marketplace-offline'));
-  assert.deepEqual(service.credentialed, [], 'nothing is sent before a Marketplace session exists');
+  service.market.mode = 'unsupported';
+  await assert.rejects(connect(), issue('service-marketplace-unsupported'));
+  assert.deepEqual(service.credentialed, [], 'nothing is sent before a Marketplace ticket exists');
 
   // Each refusal of the exchange is named without echoing the session.
   service.market.mode = 'signed-in';
   for (const [status, expected] of [[401, 'service-marketplace-session'], [403, 'service-marketplace-account'],
-    [404, 'service-marketplace-unconfigured'], [501, 'service-marketplace-unconfigured'], [502, 'service-marketplace-offline']] as const) {
+    [404, 'service-marketplace-unconfigured'], [421, 'service-marketplace-address'], [501, 'service-marketplace-unconfigured'],
+    [502, 'service-marketplace-offline']] as const) {
     service.state.exchangeStatus = status;
     await assert.rejects(connect(), (error: unknown) => issue(expected, ...service.market.issued)(error));
   }
@@ -217,10 +318,13 @@ test('signs in with the Marketplace account, trusting and pinning the certificat
   const persisted = JSON.parse(saved());
   const stored = persisted.connections[service.serviceId];
   assert.equal(new X509Certificate(stored.certificate).fingerprint256, fingerprint, 'the first certificate is pinned');
-  assert(stored.tokenExpires > Date.now() + 11 * 3_600_000);
-  for (const secret of [token, ...service.market.issued]) assert(!saved().includes(secret), 'no token or session is written to openlab.json');
-  assert.deepEqual(service.credentialed.filter(route => route !== marketplaceAuthPath), ['/v1/me'],
-    'the session goes only to the exchange; the KB token is checked once');
+  assert(stored.tokenExpires > Date.now() + 1.9 * 3_600_000);
+  for (const secret of [token, ...service.market.issued]) assert(!saved().includes(secret), 'no token or ticket is written to openlab.json');
+  assert.deepEqual(service.credentialed.filter(route => route !== marketplaceAuthPath), ['/v1/me'], 'the KB token is checked once');
+  // The ticket is requested for exactly the origin OEP connects to, and only the ticket is sent: no session or header.
+  assert(service.market.audiences.every(audience => audience === service.origin));
+  assert(service.state.claimed.every(audience => audience === service.origin));
+  assert(service.state.exchangeHeaders.every(header => header === undefined), 'the exchange carries no Authorization header');
 
   const { connection } = await openLab.handle({ action: 'connection' }, signal()) as Connected;
   assert.equal(connection.trustedNow, undefined);
@@ -237,7 +341,7 @@ test('a changed certificate is refused until the person trusts the new fingerpri
   const secondTls = selfSigned(root, 'second');
   const service = await syntheticService(t, firstTls);
   const { openLab } = client(t, root);
-  openLab.useMarketplace(service.sessions);
+  openLab.useMarketplace(service.tickets);
   const connect = (input: object = {}) => openLab.handle({ action: 'connect', url: service.origin, ...input }, signal());
   const repositories = () => openLab.handle({ action: 'repositories', serviceId: service.serviceId }, signal());
   const firstPrint = new X509Certificate(firstTls.cert).fingerprint256;
@@ -266,13 +370,20 @@ test('a changed certificate is refused until the person trusts the new fingerpri
   await assert.rejects(repositories(), issue('service-pin-changed'));
   await assert.rejects(connect(), (error: unknown) =>
     assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint }) ?? true);
+  // The subscription row's sign-in offers the same trust step for the saved connection.
+  const reconnect = (input: object = {}) => openLab.handle({ action: 'reconnect', serviceId: service.serviceId, ...input }, signal());
+  await assert.rejects(reconnect(), (error: unknown) =>
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint }) ?? true);
+  const again = await reconnect({ fingerprint: firstPrint }) as Connected;
+  assert.equal(again.connection.fingerprint, firstPrint);
+  assert.deepEqual(await repositories(), { repositories: [] });
 });
 
 test('renews the Marketplace token after a 401 and before it expires', async t => {
   const root = mkdtempSync(join(requireTestDataDir(), 'kb-mp-renew-'));
   const service = await syntheticService(t, selfSigned(root, 'leaf'));
   const { openLab, credentials, saved } = client(t, root);
-  openLab.useMarketplace(service.sessions);
+  openLab.useMarketplace(service.tickets);
   const repositories = () => openLab.handle({ action: 'repositories', serviceId: service.serviceId }, signal());
   await openLab.handle({ action: 'connect', url: service.origin }, signal());
   const exchanges = () => service.credentialed.filter(route => route === marketplaceAuthPath).length;
@@ -292,12 +403,41 @@ test('renews the Marketplace token after a 401 and before it expires', async t =
   service.tokens.clear();
   await repositories();
   assert.equal(exchanges(), 3);
-  service.state.lifetimeMs = 12 * 3_600_000;
+  service.state.lifetimeMs = 2 * 3_600_000;
   const refused = service.state.refused;
   await repositories();
   assert.equal(exchanges(), 4, 'renewed early');
   assert.equal(service.state.refused, refused, 'without waiting for a refusal');
-  assert(JSON.parse(saved()).connections[service.serviceId].tokenExpires > Date.now() + 11 * 3_600_000);
+  assert(JSON.parse(saved()).connections[service.serviceId].tokenExpires > Date.now() + 1.9 * 3_600_000);
+  // A 2-hour token is used as it is until about 15 minutes before it expires.
+  for (let round = 0; round < 3; round++) await repositories();
+  assert.equal(exchanges(), 4, 'no renewal while the token has more than 15 minutes left');
+  service.state.lifetimeMs = 16 * 60_000;
+  service.tokens.clear();
+  await repositories();
+  assert.equal(exchanges(), 5);
+  await repositories();
+  assert.equal(exchanges(), 5, '16 minutes left is still outside the renewal margin');
+  service.state.lifetimeMs = 2 * 3_600_000;
+
+  // A long job keeps working while its tokens expire again and again: each refused token is renewed and the work continues.
+  for (let round = 0; round < 5; round++) {
+    service.tokens.clear();
+    assert.deepEqual(await repositories(), { repositories: [] });
+  }
+  assert.equal(exchanges(), 10);
+
+  // One caller that stops waiting does not cancel the renewal the other callers share.
+  service.tokens.clear();
+  service.state.exchangeDelayMs = 400;
+  const impatient = new AbortController();
+  const waiting = openLab.handle({ action: 'repositories', serviceId: service.serviceId }, impatient.signal);
+  const patient = repositories();
+  setTimeout(() => impatient.abort(), 100);
+  await assert.rejects(waiting);
+  assert.deepEqual(await patient, { repositories: [] });
+  service.state.exchangeDelayMs = 0;
+  assert.equal(exchanges(), 11, 'the two callers shared one renewal');
 
   // A still-valid token keeps working while the Marketplace cannot be reached for an early renewal.
   service.state.lifetimeMs = 10 * 60_000;
@@ -336,7 +476,7 @@ test('an operator-token connection keeps working until refused, then moves to Ma
   service.tokens.set(operatorToken, 'legacy-member');
   const { openLab, credentials, saved } = client(t, root);
   credentials.write(serviceKey(legacy), operatorToken);
-  openLab.useMarketplace(service.sessions);
+  openLab.useMarketplace(service.tickets);
   const repositories = () => openLab.handle({ action: 'repositories', serviceId: service.serviceId }, signal());
 
   assert.deepEqual(await repositories(), { repositories: [] }, 'the old token keeps working');
@@ -376,7 +516,7 @@ test('a system-trusted leaf pinned by an earlier connect code stays pinned for M
   service.tokens.set(operatorToken, 'alex-chen');
   const { openLab, credentials, saved } = client(t, root);
   credentials.write(serviceKey(legacy), operatorToken);
-  openLab.useMarketplace(service.sessions);
+  openLab.useMarketplace(service.tickets);
   const repositories = () => openLab.handle({ action: 'repositories', serviceId: service.serviceId }, signal());
   const connect = (input: object = {}) => openLab.handle({ action: 'connect', url: service.origin, ...input }, signal());
   const otherPrint = new X509Certificate(second.cert).fingerprint256;

@@ -3,21 +3,20 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { checkServerIdentity, connect } from 'node:tls';
-import { marketplaceActor, marketplaceSession } from '../../../packages/contracts/src/kb-server.ts';
+import { marketplaceActor, marketplaceTicket, marketplaceTicketRoutes } from '../../../packages/contracts/src/kb-server.ts';
 import type { Config } from './config.ts';
 
-const meRoute = '/v1/member/me';
 const replyLimit = 64 * 1024;
 const timeoutMs = 10_000;
 
-/** Why a Marketplace sign-in was refused. The message never contains the bearer. */
+/** Why a Marketplace sign-in was refused. The message never contains the ticket. */
 export class MarketplaceRefused extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
-export const sessionRefused = () =>
-  new MarketplaceRefused(401, 'The Marketplace sign-in is not valid or has expired. Sign in to the Marketplace again.');
+export const ticketRefused = () =>
+  new MarketplaceRefused(401, 'The Marketplace sign-in ticket is not valid, was already used or has expired. Sign in again.');
 const accountRefused = () =>
   new MarketplaceRefused(403, 'This Marketplace account is disabled or unknown, so it cannot use the knowledge base.');
 const unreachable = () =>
@@ -77,17 +76,25 @@ function pinnedSocket(url: URL, fingerprint: string, signal: AbortSignal) {
 }
 
 /**
- * Checks a Marketplace session bearer with one server-to-server call to `/v1/member/me` and returns the actor. The
- * bearer is used for this call only. It is never stored, logged or included in an error.
+ * Redeems a single-use Marketplace identity ticket for this KB server's own audience and returns the actor. The
+ * audience always comes from the KB server's configuration, never from the client, so a ticket OEP requested for
+ * another address is refused by the Marketplace. The ticket is used for this call only and is never stored, logged or
+ * included in an error.
+ *
+ * Marketplace contract: no authorization header; 200 `{actor, role, groups}`; every refusal is 401
+ * `authentication_failed` except 403 `actor_disabled`. A refused ticket is never retried: the Marketplace locks this
+ * server's address after 50 failed redeems in 15 minutes, so a malformed ticket is refused here without being sent,
+ * and OEP asks for a fresh ticket instead.
  */
-export async function verifyMarketplaceSession(config: Pick<Config, 'marketplaceOrigin' | 'marketplaceFingerprint'>, bearer: string) {
+export async function redeemMarketplaceTicket(config: Pick<Config, 'marketplaceOrigin' | 'marketplaceFingerprint'>, ticket: string,
+  audience: string) {
   if (!config.marketplaceOrigin) throw new MarketplaceRefused(501, 'Marketplace sign-in is not configured on this KB server.');
-  if (!marketplaceSession.test(bearer)) throw sessionRefused();
-  const url = new URL(meRoute, config.marketplaceOrigin);
+  if (!marketplaceTicket.test(ticket)) throw ticketRefused();
+  const url = new URL(marketplaceTicketRoutes.redeem, config.marketplaceOrigin);
   const signal = AbortSignal.timeout(timeoutMs);
-  const body = '{}';
-  const options = { method: 'POST', signal, headers: { Authorization: 'Bearer ' + bearer, Accept: 'application/json',
-    'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Connection: 'close' } };
+  const body = JSON.stringify({ ticket, audience });
+  const options = { method: 'POST', signal, headers: { Accept: 'application/json', 'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(body), Connection: 'close' } };
   let reply: { status: number; body: unknown };
   try {
     const socket = url.protocol === 'https:' && config.marketplaceFingerprint ?
@@ -106,11 +113,10 @@ export async function verifyMarketplaceSession(config: Pick<Config, 'marketplace
     if (error instanceof MarketplaceRefused) throw error;
     throw unreachable();
   }
-  if (reply.status === 401) throw sessionRefused();
+  if (reply.status === 401) throw ticketRefused();
   if (reply.status === 403) throw accountRefused();
   if (reply.status !== 200) throw unreachable();
-  const { actor, session_expires_at: expires } = (reply.body ?? {}) as Record<string, unknown>;
+  const { actor } = (reply.body ?? {}) as Record<string, unknown>;
   if (typeof actor !== 'string' || !marketplaceActor.test(actor)) throw unreachable();
-  if (typeof expires === 'string' && Date.parse(expires) <= Date.now()) throw sessionRefused();
   return actor;
 }
