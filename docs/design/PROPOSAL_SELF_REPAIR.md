@@ -72,6 +72,17 @@ The proposed write actions invoke OEP's own typed Settings services. Extract or 
 
 Record consent, action, outcome, verification, stop and undo as allowlisted codes, with only schema version, timestamp, provider enum and opaque local session correlation as metadata. Each attempted operation emits one outcome, including denied, failed and unknown. Store no settings values, paths, usernames, prompts, raw provider output, endpoints or secrets in the audit. The private rollback store holds the inverse state under ordinary local Settings protection, outside both history and model access. Keep working messages transient and disable repair transcript persistence in the OEP runner. Build the history entry from codes, with localized text for symptom, cause, action and result plus a link back to the report and supported undo. Put repair sessions in the workbench's session history, linked to the originating chat when applicable. Existing run history and Doctor events supply patterns, but the normal helper failure audit includes detail and cannot be reused as the repair audit payload. [`apps/web/src/app.js:808–822`](../../apps/web/src/app.js#L808-L822) · [`apps/adapter/src/runs/doctor.ts:129–133,175–183`](../../apps/adapter/src/runs/doctor.ts#L129-L133) · [Doctor report codes](../../apps/adapter/src/runs/doctor.ts#L175-L183) · [`apps/adapter/src/http/chat.ts:2026–2040`](../../apps/adapter/src/http/chat.ts#L2026-L2040)
 
+**Unresolved-repair report (owner, 2026-12-08).** When the repair ends unresolved or only partly resolved, OEP writes a local report in addition to the code-only audit. The report covers:
+
+- the symptom;
+- the confirmed or suspected cause;
+- each step with its result;
+- the final verification;
+- the version and edition;
+- the relevant OEP log excerpts, in full except that passwords, keys and tokens are masked.
+
+The card offers **匯出給開發者** / **Export for developers**, which writes a ZIP for the person to send themselves. Nothing uploads automatically. A later repair session for the same incident code and component reads earlier reports before it acts. This is the one exception to the code-only rule for model context in §3. See DECISIONS 2026-12-08.
+
 ## 6. Tests and acceptance
 
 Use fake providers, fixture credentials and synthetic installation data. Reuse authenticated help MCP tests, fake helper lifecycle tests, Doctor projection tests and the occupied Gateway port fixture. Add repair contracts for code mappings, scoped grants, action results, durable undo and reports, and browser scenarios for zh-TW/en. [`tests/contract/oep-help.test.ts:240–253`](../../tests/contract/oep-help.test.ts#L240-L253) · [`tests/e2e/external-helpers.test.ts:754–785,1026–1055`](../../tests/e2e/external-helpers.test.ts#L754-L785) · [Helper stop fixture](../../tests/e2e/external-helpers.test.ts#L1026-L1055) · [`tests/contract/doctor.test.ts:10,52,71`](../../tests/contract/doctor.test.ts#L10) · [`tests/contract/gateway-port.test.ts:35–46`](../../tests/contract/gateway-port.test.ts#L35-L46)
