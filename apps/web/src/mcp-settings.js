@@ -485,7 +485,8 @@ export function bindMcpSettings(projects, selectedProject) {
           input.type = 'password';
           input.autocomplete = 'off';
           input.id = `mcp-plugin-credential-${server.id}-${entry.name}`;
-          const label = element('label', message(entry.configured ? 'tools.plugin-credential-saved' : 'tools.plugin-credential', { name: entry.name }));
+          const label = element('label', entry.configured ?
+            message('tools.plugin-credential-saved', { name: entry.name }) : message('tools.plugin-credential', { name: entry.name }));
           label.htmlFor = input.id;
           const save = element('button', message('ui.save'));
           save.type = 'submit';

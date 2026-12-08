@@ -775,7 +775,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       if (wasWizard) { afterCreate(); title.focus(); }
       else document.getElementById('save-assistant').focus();
       await onChange().catch(() => {});
-      setText(status, message(detail.restartRequired ? 'agents.plugin-restart' : 'chat.saved'));
+      setText(status, detail.restartRequired ? message('agents.plugin-restart') : message('chat.saved'));
     } catch (error) {
       setText(status, errorText(error, message('agents.save-error')));
       if (error.detail?.code === 'agent-revision-conflict') {
