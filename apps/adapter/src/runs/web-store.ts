@@ -17,10 +17,10 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
-import { AgentPluginRegistry, migrateAgentPluginBindings, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
+import { AgentPluginRegistry, migrateAgentPluginBindings, migrateAgentPluginInstallKeys, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
 import { AgentPluginBindings } from '../agent-plugins/bindings.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { defaultBusyInputMode, isBusyInputMode, type BusyInputMode } from './turn-routing.ts';
@@ -280,6 +280,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < orchestrationChoicesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/044_orchestration_choices.sql'), 'utf8'));
         if (!telegram && version < agentPluginsVersion) migrateAgentPlugins(db);
         if (!telegram && version < agentPluginBindingsVersion) migrateAgentPluginBindings(db);
+        if (!telegram && version < agentPluginInstallKeysVersion) migrateAgentPluginInstallKeys(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);

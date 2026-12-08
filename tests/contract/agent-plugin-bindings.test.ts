@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { commandHeader } from '../../apps/adapter/src/agent-plugins/bindings.ts';
@@ -38,6 +39,7 @@ function setup(t: { after: (run: () => void) => void }, folder = join(fixtures, 
   const bindings = store.agentPluginBindings(registry, { projects: projects.map(({ id }) => id), reservedSkillNames, fingerprint, credentials,
     ...(environment && { environment }) });
   registry.onChange = (name, consent) => bindings.sync(name, consent);
+  registry.onUninstall = name => bindings.forgetSecrets(name);
   for (const id of ['writer', 'reader']) store.createAgent(store.agentCreation(id, { name: id }, () => {}));
   const preview = registry.previewFolder(folder, 'owner');
   const plugin = registry.install(preview.token, 'owner').name;
@@ -47,7 +49,8 @@ function setup(t: { after: (run: () => void) => void }, folder = join(fixtures, 
     for (const name of new Set([...plugins, plugin])) bindings.sync(name);
   };
   const paths = registry.paths(plugin);
-  const serverId = (name: string, server: string) => pluginServerId(name, server);
+  /** A plugin server's ID: derived from the plugin, the server and this install's random key. */
+  const serverId = (name: string, server: string) => pluginServerId(name, server, registry.installKey(name));
   return { root, store, registry, bindings, secrets, enable, paths, serverId };
 }
 
@@ -304,4 +307,46 @@ test('a command written as ${user_config.x} that a settings save points elsewher
   assert.equal(server().enabled, false);
   assert.equal(server().trust?.changed, true);
   assert.equal(server().trust?.sha256, fingerprint(first).sha256);
+});
+
+test('uninstalling deletes the plugin secrets, also with 保留外掛資料, and a reinstall under the same name inherits none', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const source = pluginSource(root, { name: 'synthetic-secrets', version: '1.0.0',
+    userConfig: { token: { type: 'string', title: 'Token', description: 'Synthetic token', sensitive: true } } },
+  { echo: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs'],
+    env: { TOKEN: 'Bearer ${user_config.token}', API_KEY: '${SYNTHETIC_API_KEY}' } } });
+  const { store, registry, bindings, secrets, enable, serverId } = setup(t, source, root);
+  enable('writer', ['synthetic-secrets']);
+  bindings.saveSettings('synthetic-secrets', { token: 'synthetic-token-value' });
+  const first = serverId('synthetic-secrets', 'echo');
+  // The ${VAR} value is entered in 能力 → MCP under the server's credential name.
+  secrets.set(credentialReference(first, 'API_KEY'), 'synthetic-api-key');
+  assert.equal(secrets.size, 3, 'the setting, the server value made from it and the entered value');
+
+  const result = registry.uninstall('synthetic-secrets', true);
+  assert.equal(result.cleanupPending, false);
+  assert.deepEqual([...secrets.keys()], [], '保留外掛資料 keeps the data folder only');
+
+  // A new install under the same name gets a new install key, so every credential name differs.
+  const again = registry.install(registry.previewFolder(source, 'owner').token, 'owner').name;
+  enable('writer', [again]);
+  assert.notEqual(serverId(again, 'echo'), first);
+  secrets.set(credentialReference(first, 'API_KEY'), 'left behind by an earlier build');
+  assert.deepEqual(bindings.settings(again).filter(({ key }) => key === 'token').map(setting => 'configured' in setting && setting.configured), [false]);
+  const server = store.customMcpServers().find(entry => entry.id === serverId(again, 'echo'))!;
+  assert.ok(server.environment.every(({ reference }) => !secrets.has(reference)), 'nothing is inherited');
+
+  // A plugin installed before install keys existed (this branch before migration 047) keeps its earlier names, and its
+  // uninstall deletes those.
+  {
+    using db = new DatabaseSync(join(root, 'web.sqlite'));
+    db.prepare('UPDATE agent_plugins SET install_key = NULL').run();
+  }
+  bindings.sync(again);
+  const legacy = pluginServerId('synthetic-secrets', 'echo');
+  assert.ok(store.customMcpServers().some(entry => entry.id === legacy));
+  bindings.saveSettings(again, { token: 'synthetic-legacy-token' });
+  assert.equal(secrets.get(credentialReference(legacy, 'TOKEN')), 'Bearer synthetic-legacy-token');
+  registry.uninstall(again, false);
+  assert.ok(![...secrets.keys()].some(name => name.includes(legacy.toUpperCase())));
 });

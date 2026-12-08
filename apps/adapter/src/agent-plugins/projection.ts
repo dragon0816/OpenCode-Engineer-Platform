@@ -176,8 +176,14 @@ export function resolveMcpProgram(command: string, args: readonly string[], root
   return { missing: command };
 }
 
-/** A stable 32-hex custom MCP ID for a plugin server, so updates keep its credentials and per-tool switches. */
-export const pluginServerId = (plugin: string, server: string) => hash(`agent-plugin:${plugin.toLowerCase()}:${server}`, 32);
+/**
+ * A 32-hex custom MCP ID for a plugin server, stable across updates and rollbacks so they keep its credentials and per-tool
+ * switches. The install key (a random part chosen at each install) makes it, and so every credential name derived from
+ * it, differ between installs: a later plugin with the same name never inherits secrets. A plugin installed before the
+ * install key existed has none and keeps its earlier ID.
+ */
+export const pluginServerId = (plugin: string, server: string, installKey?: string | null) =>
+  hash(`agent-plugin:${installKey ? installKey + ':' : ''}${plugin.toLowerCase()}:${server}`, 32);
 
 /** The credential name of a plugin server value (OEP_MCP_<ID>_<NAME>, custom-mcp.ts). */
 export const credentialReference = (id: string, name: string) => `OEP_MCP_${id.toUpperCase()}_${name.toUpperCase().replaceAll('-', '_')}`;

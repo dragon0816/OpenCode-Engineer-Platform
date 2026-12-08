@@ -8,7 +8,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'n
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { pluginServerId } from '../../apps/adapter/src/agent-plugins/projection.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
@@ -20,7 +19,8 @@ import { waitForFixtureBroker, webAPI } from './web-api.ts';
 type Json = Record<string, any>;
 const fixtures = fileURLToPath(new URL('../fixtures/agent-plugins/', import.meta.url));
 const alias = 'synthetic-agent-plugins';
-const echoTool = customMcpName(pluginServerId('synthetic-notes', 'echo')) + '_echo';
+/** The plugin server's ID includes a random part per install, so the tool name is known once the plugin is installed. */
+let echoTool = '';
 const json = async (response: Response, status = 200) => {
   const body = await response.json() as Json;
   assert.equal(response.status, status, JSON.stringify(body));
@@ -115,6 +115,9 @@ test('a plugin enabled on one Gateway agent gives only that agent its Skill, MCP
       const pluginDetail = await json(await api.get('/api/agent-plugins/synthetic-notes'));
       assert.deepEqual(pluginDetail.components.filter(({ kind }: Json) => kind === 'agent').map(({ name }: Json) => name), ['reviewer']);
       assert.deepEqual(pluginDetail.settings, []);
+      const serverId = pluginDetail.components.find(({ kind, name }: Json) => kind === 'mcp' && name === 'echo').derivedId as string;
+      assert.match(serverId, /^[0-9a-f]{32}$/);
+      echoTool = customMcpName(serverId) + '_echo';
 
       // The composer lists the plugin's commands for the enabled agent only.
       const commands = async (id: string) => (await json(await api.get('/api/agent-plugins/-/commands/' + id))).commands.map(({ name }: Json) => name);
@@ -122,7 +125,6 @@ test('a plugin enabled on one Gateway agent gives only that agent its Skill, MCP
       assert.deepEqual(await commands(reader.id), []);
 
       // The plugin server follows the plugin and is reachable once an agent has it.
-      const serverId = pluginServerId('synthetic-notes', 'echo');
       await until(async () => {
         const server = (await json(await api.get('/api/settings/mcp/custom'))).servers.find(({ id }: Json) => id === serverId);
         return server?.enabled && server.status === 'connected' ? true : undefined;

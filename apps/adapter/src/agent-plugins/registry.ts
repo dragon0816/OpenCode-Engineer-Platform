@@ -1,7 +1,7 @@
 // Install records and stored copies of Claude Code-style plugins (外掛), PROPOSAL_APPLICATIONS_AND_PLUGINS B.3 and D.1–D.3.
 // The install preview is the owner's consent (C.7); there is no other gate. Nothing here runs a plugin's parts: what agents
 // get is derived in bindings.ts (phase 3) through onChange, and hooks are never run.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -20,8 +20,14 @@ export function migrateAgentPluginBindings(db: DatabaseSync) {
   db.exec(readFileSync(atRepo('apps/adapter/migrations/046_agent_plugin_bindings.sql'), 'utf8'));
 }
 
+export function migrateAgentPluginInstallKeys(db: DatabaseSync) {
+  // CREATE TABLE IF NOT EXISTS in 045 keeps a table that already has the column (a store rolled back to an older version).
+  if ((db.prepare('PRAGMA table_info(agent_plugins)').all() as { name: string }[]).some(({ name }) => name === 'install_key')) return;
+  db.exec(readFileSync(atRepo('apps/adapter/migrations/047_agent_plugin_install_keys.sql'), 'utf8'));
+}
+
 export function verifyAgentPlugins(db: DatabaseSync) {
-  db.prepare(`SELECT name, version, folder, digest, files, source, details, state, previous, latest, installed_at, updated_at
+  db.prepare(`SELECT name, version, folder, digest, files, source, details, state, previous, latest, installed_at, updated_at, install_key
     FROM agent_plugins LIMIT 0`);
   db.prepare('SELECT plugin, kind, name, status, derived_id, details FROM agent_plugin_components LIMIT 0');
   db.prepare('SELECT name, plugin, skill, description, instructions, files, user_invocable FROM agent_plugin_skills LIMIT 0');
@@ -97,6 +103,11 @@ export class AgentPluginRegistry {
    * executable is trusted (C.3 Trust).
    */
   onChange?: (name: string, consent: boolean) => void;
+  /**
+   * Called by 移除外掛 while the plugin's record still exists. It returns the clean-up that runs after the record is gone:
+   * bindings.ts deletes the plugin's secrets (sensitive settings and server credentials) from the credential store.
+   */
+  onUninstall?: (name: string) => (() => void) | void;
 
   constructor(db: DatabaseSync, dataRoot: string, options: { git?: string } = {}) {
     this.db = db;
@@ -137,6 +148,15 @@ export class AgentPluginRegistry {
   private snapshot(row: Row): Snapshot {
     return { version: row.version, folder: row.folder, digest: row.digest, files: JSON.parse(row.files) as FileEntry[],
       source: JSON.parse(row.source) as PluginSource, details: JSON.parse(row.details) as Details, components: this.componentsOf(row.name) };
+  }
+
+  /**
+   * The random part of this install's credential names (see bindings.ts). Kept across updates and rollbacks, new for every
+   * install, so a later plugin with the same name never inherits secrets. Null for a plugin installed before migration 047.
+   */
+  installKey(name: string) {
+    return (this.db.prepare('SELECT install_key FROM agent_plugins WHERE name = ?').get(name) as { install_key: string | null } | undefined)
+      ?.install_key ?? null;
   }
 
   /** Where the stored copy and the data folder of a plugin are: `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (C.6). */
@@ -395,11 +415,14 @@ export class AgentPluginRegistry {
             const old = current.previous ? (JSON.parse(current.previous) as Snapshot).folder : undefined;
             retired = current.state === 'ready' ? old : current.folder;
           }
-          this.db.prepare(`INSERT INTO agent_plugins VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, NULL, ?, ?)
+          // install_key is chosen once per install and kept by updates (ON CONFLICT leaves it as it is).
+          this.db.prepare(`INSERT INTO agent_plugins (name, version, folder, digest, files, source, details, state, previous, latest,
+            installed_at, updated_at, install_key) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, NULL, ?, ?, ?)
             ON CONFLICT(name) DO UPDATE SET version = excluded.version, folder = excluded.folder, digest = excluded.digest,
             files = excluded.files, source = excluded.source, details = excluded.details, state = 'ready', previous = excluded.previous,
             latest = NULL, updated_at = excluded.updated_at`).run(stored, preview.version, folder, preview.digest, JSON.stringify(preview.entries),
-            JSON.stringify(preview.source), JSON.stringify(this.details(preview)), previous ? JSON.stringify(previous) : null, now, now);
+            JSON.stringify(preview.source), JSON.stringify(this.details(preview)), previous ? JSON.stringify(previous) : null, now, now,
+            randomBytes(16).toString('hex'));
           this.writeComponents(stored, preview.parsed.components);
         });
       } catch (error) {
@@ -481,12 +504,14 @@ export class AgentPluginRegistry {
   }
 
   /**
-   * 移除外掛 (D.2): the per-agent enables, the derived objects and the record go in one transaction, then the stored copies,
-   * then the data folder unless 保留外掛資料 was checked.
+   * 移除外掛 (D.2): the per-agent enables, the derived objects and the record go in one transaction, then the plugin's
+   * secrets, the stored copies, and the data folder unless 保留外掛資料 was checked. 保留外掛資料 keeps only the data folder:
+   * plain settings are removed with the record, and the secrets follow them.
    */
   uninstall(name: string, keepData = false) {
     const row = this.installed(name);
     return this.guardSync(row.name, () => {
+      const forget = this.onUninstall?.(row.name);
       this.commit(() => {
         this.db.prepare("DELETE FROM agent_capabilities WHERE kind = 'plugin' AND capability_id = ? COLLATE NOCASE").run(row.name);
         this.db.prepare('DELETE FROM agent_plugin_components WHERE plugin = ?').run(row.name);
@@ -496,6 +521,8 @@ export class AgentPluginRegistry {
       });
       this.onChange?.(row.name, false);
       let cleanupPending = false;
+      try { forget?.(); }
+      catch { cleanupPending = true; }
       for (const folder of [join(this.root, row.name), ...keepData ? [] : [join(this.dataRoot, row.name)]]) {
         try { removeTree(folder); }
         catch { cleanupPending = true; }

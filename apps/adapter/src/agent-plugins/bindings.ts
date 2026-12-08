@@ -35,7 +35,8 @@ export const commandHeader = (plugin: string, command: string) => `執行外掛�
 const commandPattern = /^\/([A-Za-z0-9][A-Za-z0-9_-]{0,63}):([^\s/]+)(?:\s+([\s\S]*))?$/;
 const timeouts = { startup: 60_000, catalog: 30_000, execution: 60_000 };
 /** Credential name of a sensitive plugin setting itself; the values a server needs are derived from it. */
-const settingReference = (plugin: string, key: string) => credentialReference(pluginServerId(plugin, '\u0000settings'), `UC_${key}`);
+const settingReference = (plugin: string, key: string, installKey: string | null) =>
+  credentialReference(pluginServerId(plugin, '\u0000settings', installKey), `UC_${key}`);
 const userConfigKeys = (value: string) => [...value.matchAll(/\$\{user_config\.([A-Za-z0-9_-]+)\}/g)].map(match => match[1]);
 /** `${NAME}` references that are not plugin variables or settings: values the owner enters as MCP credentials (C.3). */
 const credentialVariables = (value: string) => [...value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map(match => match[1])
@@ -133,12 +134,13 @@ export class AgentPluginBindings {
   /** The settings form: plain values, and for sensitive ones only whether a value is saved. */
   settings(name: string) {
     const stored = this.stored(name);
-    const sensitive = this.declared(name).filter(item => item.sensitive).map(item => settingReference(name, item.key));
+    const installKey = this.registry.installKey(name);
+    const sensitive = this.declared(name).filter(item => item.sensitive).map(item => settingReference(name, item.key, installKey));
     let configured = new Set<string>();
     try { configured = sensitive.length && this.credentials ? new Set(Object.entries(this.credentials.readCredentials(sensitive))
       .filter(([, value]) => Boolean(value)).map(([key]) => key)) : new Set(); }
     catch { /* Shown as not saved; the owner can enter it again. */ }
-    return this.declared(name).map(setting => ({ ...setting, ...(setting.sensitive ? { configured: configured.has(settingReference(name, setting.key)) } :
+    return this.declared(name).map(setting => ({ ...setting, ...(setting.sensitive ? { configured: configured.has(settingReference(name, setting.key, installKey)) } :
       { value: stored.get(setting.key) ?? null }) }));
   }
 
@@ -167,7 +169,8 @@ export class AgentPluginBindings {
       if (!valid) throw new AgentPluginError('invalid', `Invalid value for ${key}`);
     }
     if (Object.keys(secrets).length && !this.credentials) throw new AgentPluginError('invalid', 'The credential store is unavailable');
-    for (const [key, value] of Object.entries(secrets)) this.credentials!.writeCredential(settingReference(plugin.name, key), value);
+    const installKey = this.registry.installKey(plugin.name);
+    for (const [key, value] of Object.entries(secrets)) this.credentials!.writeCredential(settingReference(plugin.name, key, installKey), value);
     const upsert = this.db.prepare(`INSERT INTO agent_plugin_settings VALUES (?, ?, ?)
       ON CONFLICT(plugin, key) DO UPDATE SET value = excluded.value`);
     const remove = this.db.prepare('DELETE FROM agent_plugin_settings WHERE plugin = ? AND key = ?');
@@ -186,20 +189,55 @@ export class AgentPluginBindings {
     const sensitive = this.sensitiveKeys(name);
     const plain = this.plainSettings(name);
     const { root, data } = this.registry.paths(name);
+    const installKey = this.registry.installKey(name);
     for (const component of this.components(name).filter(item => item.kind === 'mcp')) {
       const details = component.details as McpDetails;
-      const id = pluginServerId(name, component.name);
+      const id = pluginServerId(name, component.name, installKey);
       const entries = Object.entries(details.transport === 'stdio' ? details.env ?? {} : details.headers ?? {});
       for (const [key, template] of entries) {
         const keys = userConfigKeys(template).filter(item => sensitive.has(item));
         if (!keys.some(item => changed.includes(item)) || credentialVariables(template).length) continue;
-        const stored = this.credentials.readCredentials(keys.map(item => settingReference(name, item)));
-        if (keys.some(item => !stored[settingReference(name, item)])) continue;
+        const stored = this.credentials.readCredentials(keys.map(item => settingReference(name, item, installKey)));
+        if (keys.some(item => !stored[settingReference(name, item, installKey)])) continue;
         const value = substituteVariables(template, { root, data, settings: { ...plain,
-          ...Object.fromEntries(keys.map(item => [item, stored[settingReference(name, item)]!])) } });
+          ...Object.fromEntries(keys.map(item => [item, stored[settingReference(name, item, installKey)]!])) } });
         this.credentials.writeCredential(credentialReference(id, key), value);
       }
     }
+  }
+
+  /**
+   * Every credential name an install of the plugin owns: its sensitive settings, and each value of its servers (made from a
+   * setting, or entered in 能力 → MCP for a `${VAR}`), whether or not the server is currently derived.
+   */
+  private secretNames(name: string) {
+    const installKey = this.registry.installKey(name);
+    const names = new Set(this.declared(name).filter(({ sensitive }) => sensitive).map(({ key }) => settingReference(name, key, installKey)));
+    for (const component of this.components(name).filter(item => item.kind === 'mcp')) {
+      const details = component.details as McpDetails;
+      const id = pluginServerId(name, component.name, installKey);
+      for (const key of Object.keys(details.transport === 'stdio' ? details.env ?? {} : details.headers ?? {})) names.add(credentialReference(id, key));
+    }
+    for (const server of this.store.customMcpServers().filter(item => item.plugin?.name.toLowerCase() === name.toLowerCase())) {
+      for (const { reference } of server.environment) names.add(reference);
+    }
+    // Only names the credential store accepts (OEP_MCP_<ID>_<NAME>); a header such as `1x` never had a credential.
+    return [...names].filter(reference => /^OEP_MCP_[A-F0-9]{32}_[A-Z_][A-Z0-9_]{0,63}$/.test(reference));
+  }
+
+  /**
+   * 移除外掛: collects the plugin's secrets while its record exists and returns what deletes them once it is gone (D.2).
+   * They go whether or not 保留外掛資料 is checked: that option keeps the data folder only, and the plain settings next to
+   * these secrets are removed with the record. Unlike an ordinary removed MCP server, whose credentials stay for a restored
+   * definition, a plugin's secrets would otherwise outlive the plugin the owner removed.
+   */
+  forgetSecrets(name: string) {
+    const names = this.secretNames(name);
+    return () => {
+      if (!names.length) return;
+      if (!this.credentials) throw new AgentPluginError('invalid', 'The credential store is unavailable');
+      for (const reference of names) this.credentials.writeCredential(reference, null);
+    };
   }
 
   // Projection --------------------------------------------------------------------------------------------------------
@@ -249,9 +287,10 @@ export class AgentPluginBindings {
       throw error;
     }
     const enabledAgents = this.enabledOn(plugin.name).length;
+    const installKey = this.registry.installKey(plugin.name);
     const kept = new Set<string>();
     for (const component of components.filter(item => item.kind === 'mcp')) {
-      const id = pluginServerId(plugin.name, component.name);
+      const id = pluginServerId(plugin.name, component.name, installKey);
       const existing = servers.find(server => server.id === id);
       const definition = ready ? this.serverDefinition(plugin.name, component, id, root, data, settings, existing, consent, enabledAgents > 0) : undefined;
       if (definition) {

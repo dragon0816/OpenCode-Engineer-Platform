@@ -82,7 +82,7 @@ import type { GatewayHomes } from './llm-gateway/detect.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
-import { configuredCustomMcpCredentials, readCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
+import { configuredCustomMcpCredentials, deleteCustomMcpCredentials, readCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
 import { reservedSkillNames } from './runs/capability-library.ts';
 import { LiveCompanyConnectors, loadChipsetMap, type CompanyConnectors } from './runs/company-connectors.ts';
 import { CompanyReleaseFiles } from './runs/company-release-files.ts';
@@ -404,7 +404,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const pluginBindings = store.agentPluginBindings(agentPlugins, { projects: projects.map(({ id }) => id),
     reservedSkillNames, fingerprint: (path) => runtime.mcpFingerprint(path),
     credentials: { readCredentials: mcpCredentials?.readCredentials ?? readCustomMcpCredentials,
-      writeCredential: (name, value) => saveCustomMcpCredential(name, value, mcpCredentials?.writeCredential) } });
+      writeCredential: (name, value) => value === null ? deleteCustomMcpCredentials([name], mcpCredentials?.writeCredential) :
+        saveCustomMcpCredential(name, value, mcpCredentials?.writeCredential) } });
   try { await recoverPythonJobs(pluginRoot); }
   catch (error) { agentPlugins.close(); store.close(); throw error; }
   const dispatcher = new Dispatcher(store.workItems);
@@ -1016,6 +1017,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     });
     return pluginApply;
   }
+  agentPlugins.onUninstall = (name) => pluginBindings.forgetSecrets(name);
   agentPlugins.onChange = (name, consent) => {
     try { pluginBindings.sync(name, consent); }
     catch (error) { console.error(`Plugin ${name} could not be applied: ${(error as Error).message}`); }

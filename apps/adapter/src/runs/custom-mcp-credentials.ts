@@ -55,6 +55,18 @@ export function saveCustomMcpCredential(name: string, value: unknown, write?: Cr
   else run('Save', { name, value });
 }
 
+/**
+ * Removes custom MCP credentials (a plugin's settings and server values when the plugin is uninstalled). With a test or
+ * injected store the store removes them; otherwise the Credential Manager entry OEP/MCP/<name> is deleted.
+ */
+export function deleteCustomMcpCredentials(names: readonly string[], write?: CredentialEnvironment['writeCredential']) {
+  if (names.some((name) => !referenceName.test(name) || name.startsWith('OEP_MCP_OAUTH_'))) throw new WebMessageError('credential-name');
+  for (const name of names) {
+    if (write) write(name, null);
+    else run('WriteTarget', { target: 'OEP/MCP/' + name, value: null });
+  }
+}
+
 export function writeUserCredential(name: string, value: string | null) {
   run('WriteUser', { name, value });
 }

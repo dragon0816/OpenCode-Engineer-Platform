@@ -21,7 +21,7 @@ import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwner
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion, hostGrantsVersion,
   kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectsRootVersion, projectSettingsVersion,
-  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
+  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
@@ -709,6 +709,7 @@ async function reconcileUpgrade() {
             newDb.prepare('SELECT name, plugin, skill, description, instructions, files, user_invocable FROM agent_plugin_skills LIMIT 0');
             newDb.prepare('SELECT plugin, key, value FROM agent_plugin_settings LIMIT 0');
           }
+          if (next.userVersion >= agentPluginInstallKeysVersion) newDb.prepare('SELECT install_key FROM agent_plugins LIMIT 0');
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);

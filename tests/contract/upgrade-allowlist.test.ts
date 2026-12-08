@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { agentPluginBindingsVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { legacyAgentRows, migrateAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { migrateChannelAccounts } from '../../apps/adapter/src/channels/accounts.ts';
 import { migrateDelegations } from '../../apps/adapter/src/runs/delegation-schema.ts';
@@ -95,7 +95,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
 
 test('Web schemas 41, 42 and 43 converge to the current schema and reconcile with their rollback backups', (t) => {
   assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion,
-    agentPluginBindingsVersion, webLedgerVersion], [41, 42, 43, 44, 45, 46, 46]);
+    agentPluginBindingsVersion, agentPluginInstallKeysVersion, webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 47]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
@@ -216,12 +216,39 @@ test('Web schema 45 gains the empty plugin Skill and settings tables at 46 and r
   {
     using db = new DatabaseSync(file);
     for (const table of ['agent_plugin_settings', 'agent_plugin_skills']) db.exec(`DROP TABLE ${table}`);
+    db.exec('ALTER TABLE agent_plugins DROP COLUMN install_key');
     db.exec(`PRAGMA user_version=${agentPluginsVersion}`);
   }
   backup(data, copy);
   const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
-  assert.deepEqual([before.userVersion, after.userVersion], [45, 46]);
+  assert.deepEqual([before.userVersion, after.userVersion], [45, webLedgerVersion]);
   assert.deepEqual([before.counts.agent_plugin_skills, after.counts.agent_plugin_skills, after.counts.agent_plugin_settings], [undefined, 0, 0]);
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
+test('Web schema 46 keeps its installed plugins at 47 with no install key, so their credential names stay as they are', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v47-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  new WebStore(file).close();
+  {
+    using db = new DatabaseSync(file);
+    db.exec('ALTER TABLE agent_plugins DROP COLUMN install_key');
+    db.prepare(`INSERT INTO agent_plugins VALUES ('synthetic-notes', '1.0.0', '1.0.0', ?, '[]', '{"kind":"zip","filename":"synthetic.zip"}', '{}',
+      'ready', NULL, NULL, 1, 1)`).run('0'.repeat(64));
+    db.exec(`PRAGMA user_version=${agentPluginBindingsVersion}`);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [46, webLedgerVersion]);
+  assert.deepEqual([before.counts.agent_plugins, after.counts.agent_plugins], [1, 1]);
+  {
+    using db = new DatabaseSync(file);
+    assert.deepEqual({ ...db.prepare('SELECT name, install_key FROM agent_plugins').get() }, { name: 'synthetic-notes', install_key: null });
+  }
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 
