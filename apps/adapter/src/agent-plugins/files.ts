@@ -34,7 +34,8 @@ export class AgentPluginError extends Error {
 
 export const invalidPlugin = (reason: string) => new AgentPluginError('invalid', reason);
 
-const reservedDevice = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\.|$)/i;
+/** A Windows device name (CON, NUL, COM1, LPT1 …), alone or with an extension: Windows opens the device, not a file. */
+export const reservedDevice = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(?:\.|$)/i;
 
 /** Returns why a relative path in a plugin cannot be stored on Windows or would leave the plugin root, or undefined. */
 export function pathProblem(path: string) {

@@ -2,7 +2,7 @@
 // It reads files already held in memory and never runs anything. Reason texts follow `claude plugin validate` (2.1.337)
 // where Claude Code refuses the same input; the duplicate-name rule is OEP's own, because OEP derives one object per name.
 import { parseDocument } from 'yaml';
-import { invalidPlugin, type PluginFiles } from './files.ts';
+import { invalidPlugin, type PluginFiles, reservedDevice } from './files.ts';
 
 export type ComponentKind = 'skill' | 'command' | 'agent' | 'mcp' | 'hook' | 'lsp' | 'output-style' | 'workflow' | 'monitor' |
   'theme' | 'bin' | 'setting';
@@ -75,7 +75,10 @@ export function nameProblem(name: string) {
     return `name: Plugin name "${name}" cannot be used by OEP. Use kebab-case (lowercase letters, digits, and hyphens only, ` +
       'e.g., "my-plugin"), at most 64 characters.';
   }
+  if (reservedDevice.test(name)) return `name: Plugin name "${name}" cannot be used by OEP: ${deviceReason}`;
 }
+
+const deviceReason = 'it is a Windows device name (CON, PRN, AUX, NUL, COM1–COM9, LPT1–LPT9), so its folder cannot be stored.';
 
 function quote(value: string) {
   return /^[\w@%+=:,./${}-]+$/.test(value) ? value : `"${value.replaceAll('"', '\\"')}"`;
@@ -161,6 +164,8 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
   for (const key of unknownKeys) warnings.push(`${key}: Unknown field '${key}'. Claude Code ignores it at load time.`);
   if (m.version !== undefined && typeof m.version !== 'string') {
     errors.push(`version: Invalid input: expected string, received ${typeName(m.version)}`);
+  } else if (typeof m.version === 'string' && reservedDevice.test(m.version.trim())) {
+    errors.push(`version: Version "${m.version.trim()}" cannot be used by OEP: ${deviceReason}`);
   }
   for (const key of ['displayName', 'description', 'homepage', 'license'] as const) {
     if (m[key] !== undefined && typeof m[key] !== 'string') errors.push(`${key}: Invalid input: expected string, received ${typeName(m[key])}`);

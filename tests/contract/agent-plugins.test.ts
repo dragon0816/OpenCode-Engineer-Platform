@@ -358,3 +358,16 @@ test('a .git folder at the root of a ZIP source is skipped like in a folder sour
   const nested = readPluginZip(zipSync({ 'commands/a.md': encode('A.'), 'skills/s/.git/HEAD': encode('x') }), 'nested.zip');
   assert.deepEqual([...nested.files.keys()].sort(), ['commands/a.md', 'skills/s/.git/HEAD']);
 });
+
+test('Windows device names are refused as plugin names and versions, in any case and with an extension', () => {
+  for (const name of ['con', 'NUL', 'Aux', 'prn', 'com1', 'COM9', 'lpt1', 'Lpt9']) {
+    assert.match(nameProblem(name)!, /is a Windows device name/, name);
+    assert.match(reason(() => parsePlugin(files({ '.claude-plugin/plugin.json': JSON.stringify({ name }) }), 'x')), /^name: .*Windows device name/, name);
+  }
+  for (const version of ['con', 'NUL.1', 'aux.txt', 'Com1.2.3', 'lpt9', 'nul .1']) {
+    assert.match(reason(() => parsePlugin(files({ '.claude-plugin/plugin.json': JSON.stringify({ name: 'devices', version }), 'commands/a.md': 'A.' }), 'x')),
+      /^version: Version ".*" cannot be used by OEP: it is a Windows device name/, version);
+  }
+  for (const name of ['console', 'nullable', 'com10', 'lpt-tools']) assert.equal(nameProblem(name), undefined, name);
+  assert.equal(parsePlugin(files({ '.claude-plugin/plugin.json': '{"name":"devices","version":"1.0.0-con"}', 'commands/a.md': 'A.' }), 'x').version, '1.0.0-con');
+});
