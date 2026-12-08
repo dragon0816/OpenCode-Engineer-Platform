@@ -32,7 +32,7 @@ const defaultComponents = ['skills/', 'commands/', 'agents/', 'hooks/hooks.json'
   'workflows/', 'themes/', 'monitors/monitors.json', 'bin/', 'SKILL.md'];
 /** Programs that download a package on first start (§F 5: allowed; the preview shows the exact command line). */
 const downloaders = new Set(['npx', 'uvx', 'pipx', 'bunx', 'pnpx']);
-const frontmatterPattern = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+export const frontmatterPattern = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 type Record_ = Record<string, unknown>;
@@ -42,6 +42,12 @@ const optionalString = (value: unknown) => typeof value === 'string' && value.tr
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const parentOf = (path: string) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 const join = (folder: string, name: string) => folder ? `${folder}/${name}` : name;
+
+/** The frontmatter `hooks` of a Skill, command or agent, also when it comes in through a YAML merge key (`<<`). */
+export function frontmatterHooks(fields: Record<string, unknown>) {
+  if (fields.hooks !== undefined) return fields.hooks;
+  return [fields['<<']].flat().find((value): value is Record_ => isRecord(value) && value.hooks !== undefined)?.hooks;
+}
 
 /** Why Claude Code (or OEP's folder layout) refuses this plugin name, or undefined. */
 export function nameProblem(name: string) {
@@ -81,12 +87,18 @@ const userConfigRefs = (values: readonly string[]) =>
 export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlugin {
   const errors: string[] = [];
   const warnings: string[] = [];
-  const has = (path: string) => files.has(path);
-  const isFolder = (path: string) => path === '' ? files.size > 0 : [...files.keys()].some(name => name.startsWith(path + '/'));
-  const under = (folder: string) => [...files.keys()].filter(name => folder === '' || name.startsWith(folder + '/')).sort();
+  // Component paths match without regard to letter case: OEP stores plugins on NTFS, where Claude Code reading
+  // hooks/hooks.json also opens Hooks/HOOKS.JSON. A case variant is therefore the component itself, listed and stripped
+  // like it; the readers already refuse two paths that differ only in case, so each lower-case path names one file.
+  const lowerPaths = new Map([...files.keys()].map(path => [path.toLowerCase(), path]));
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const has = (path: string) => lowerPaths.has(path.toLowerCase());
+  const isFolder = (path: string) => path === '' ? files.size > 0 : [...lowerPaths.keys()].some(name => name.startsWith(path.toLowerCase() + '/'));
+  const under = (folder: string) => [...lowerPaths].filter(([name]) => folder === '' || name.startsWith(folder.toLowerCase() + '/'))
+    .map(([, path]) => path).sort();
 
   function text(path: string) {
-    try { return decoder.decode(files.get(path)!).replace(/^﻿/, ''); }
+    try { return decoder.decode(files.get(lowerPaths.get(path.toLowerCase()) ?? path)!).replace(/^﻿/, ''); }
     catch {
       errors.push(`${path}: File is not UTF-8 text`);
       return undefined;
@@ -200,21 +212,22 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
   }
 
   // 2. Skills: the default folder plus the manifest's paths; a root SKILL.md alone is one skill.
-  const skillHooks: { skill: string; hooks: unknown }[] = [];
+  const componentHooks: { kind: 'skill' | 'command' | 'agent'; name: string; hooks: unknown }[] = [];
   function addSkill(folder: string) {
     const path = join(folder, 'SKILL.md');
     const skillName = folder ? baseName(folder) : name;
     const { fields, body } = frontmatter(path, 'skill');
     const description = [optionalString(fields.description), optionalString(fields.when_to_use)].filter(Boolean).join(' ');
-    if (fields.hooks !== undefined) skillHooks.push({ skill: skillName, hooks: fields.hooks });
+    const hooks = frontmatterHooks(fields);
+    if (hooks !== undefined) componentHooks.push({ kind: 'skill', name: skillName, hooks });
     add('skill', skillName, 'available', {
       path: folder || '.', ...(description && { description }),
       ...(fields['user-invocable'] === false && { userInvocable: false }),
       ...(fields['disable-model-invocation'] === true && { modelInvocation: false }),
       ...(optionalString(fields['argument-hint']) && { argumentHint: optionalString(fields['argument-hint']) }),
       ...(/^!`|^```!/m.test(body) && { preprocessing: true }),
-      ...(fields.hooks !== undefined && { hooks: true }),
-      resources: under(folder).filter(file => file !== path).length,
+      ...(hooks !== undefined && { hooks: true }),
+      resources: under(folder).filter(file => !same(file, path)).length,
     }, path);
   }
   function scanSkills(folder: string) {
@@ -226,7 +239,7 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
   if (m.skills !== undefined) {
     for (const path of specPaths('skills', m.skills)) {
       if (has(path)) {
-        if (baseName(path) === 'SKILL.md') addSkill(parentOf(path));
+        if (same(baseName(path), 'SKILL.md')) addSkill(parentOf(path));
         else errors.push(`skills: A skill path must be a folder or a SKILL.md file: ./${path}`);
       } else scanSkills(path);
     }
@@ -235,10 +248,12 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
 
   // 3. Commands: the manifest's paths replace the default folder. Subfolders become ":" segments.
   const markdownUnder = (folder: string, recursive: boolean) => under(folder)
-    .filter(file => /\.md$/i.test(file) && (recursive || parentOf(file) === folder));
+    .filter(file => /\.md$/i.test(file) && (recursive || same(parentOf(file), folder)));
   function addCommand(path: string, commandName: string) {
     const { fields } = frontmatter(path, 'command');
-    add('command', commandName, 'available', { path,
+    const hooks = frontmatterHooks(fields);
+    if (hooks !== undefined) componentHooks.push({ kind: 'command', name: commandName, hooks });
+    add('command', commandName, 'available', { path, ...(hooks !== undefined && { hooks: true }),
       ...(optionalString(fields.description) && { description: optionalString(fields.description) }),
       ...(optionalString(fields['argument-hint']) && { argumentHint: optionalString(fields['argument-hint']) }) }, path);
   }
@@ -258,7 +273,9 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
       const listed = (value: unknown) => typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) :
         Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined;
       const ignored = ['permissionMode', 'hooks', 'mcpServers', 'initialPrompt'].filter(key => fields[key] !== undefined);
-      add('agent', agentName, 'available', { path: file,
+      const hooks = frontmatterHooks(fields);
+      if (hooks !== undefined) componentHooks.push({ kind: 'agent', name: agentName, hooks });
+      add('agent', agentName, 'available', { path: file, ...(hooks !== undefined && { hooks: true }),
         ...(optionalString(fields.description) && { description: optionalString(fields.description) }),
         ...(listed(fields.tools) && { tools: listed(fields.tools) }),
         ...(listed(fields.disallowedTools) && { disallowedTools: listed(fields.disallowedTools) }),
@@ -310,10 +327,13 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
   }
 
   // 6. Hooks: listed with their events and matchers, never run (D.4).
-  function addHooks(source: string, raw: unknown, skill?: string) {
+  function addHooks(source: string, raw: unknown, owner?: { kind: 'skill' | 'command' | 'agent'; name: string }) {
     const events = isRecord(raw) && isRecord(raw.hooks) ? raw.hooks : raw;
+    // A Skill's hooks keep their plain "(skill)" label; command and agent hooks name their kind.
+    const label = owner && (owner.kind === 'skill' ? owner.name : `${owner.kind} ${owner.name}`);
+    const ownerDetail = owner && { [owner.kind]: owner.name };
     if (!isRecord(events)) {
-      add('hook', skill ? `(${skill})` : source, 'unsupported', { source, ...(skill && { skill }), unreadable: true }, source, false);
+      add('hook', label ? `(${label})` : source, 'unsupported', { source, ...ownerDetail, unreadable: true }, source, false);
       return;
     }
     for (const [event, entries] of Object.entries(events)) {
@@ -321,8 +341,8 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
         const matcher = isRecord(entry) && typeof entry.matcher === 'string' && entry.matcher ? entry.matcher : '';
         const types = isRecord(entry) && Array.isArray(entry.hooks) ?
           [...new Set(entry.hooks.map(hook => isRecord(hook) && typeof hook.type === 'string' ? hook.type : 'command'))] : [];
-        add('hook', `${event} · ${matcher || '*'}${skill ? ` (${skill})` : ''}`, 'unsupported',
-          { event, ...(matcher && { matcher }), types, source, ...(skill && { skill }) }, source, false);
+        add('hook', `${event} · ${matcher || '*'}${label ? ` (${label})` : ''}`, 'unsupported',
+          { event, ...(matcher && { matcher }), types, source, ...ownerDetail }, source, false);
       }
     }
   }
@@ -332,7 +352,7 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
     else if (isRecord(value)) addHooks(manifestPath, value);
     else errors.push('hooks: Invalid input');
   }
-  for (const { skill, hooks } of skillHooks) addHooks(`skill ${skill}`, hooks, skill);
+  for (const { kind, name: owner, hooks } of componentHooks) addHooks(`${kind} ${owner}`, hooks, { kind, name: owner });
 
   // 7. Parts OEP lists as not supported in v1.
   const keyed = (kind: ComponentKind, source: string, raw: unknown) => {
@@ -346,7 +366,7 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
   const folderFiles = (kind: ComponentKind, key: unknown, folder: string, pattern: RegExp, recursive: boolean) => {
     const paths = key !== undefined ? specPaths(kind, key) : isFolder(folder) ? [folder] : [];
     for (const path of paths) {
-      for (const file of has(path) ? [path] : under(path).filter(file => pattern.test(file) && (recursive || parentOf(file) === path))) {
+      for (const file of has(path) ? [path] : under(path).filter(file => pattern.test(file) && (recursive || same(parentOf(file), path)))) {
         add(kind, file.slice(path === file ? parentOf(file).length : path.length).replace(/^\//, ''), 'unsupported', { path: file }, file, false);
       }
     }
@@ -356,7 +376,7 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
   folderFiles('theme', experimental.themes, 'themes', /./, true);
   if (has('monitors/monitors.json')) add('monitor', 'monitors/monitors.json', 'unsupported', { path: 'monitors/monitors.json' }, 'monitors', false);
   if (experimental.monitors !== undefined) add('monitor', 'plugin.json', 'unsupported', { source: manifestPath }, manifestPath, false);
-  for (const file of under('bin')) if (file.startsWith('bin/')) add('bin', file.slice(4), 'unsupported', { path: file }, file, false);
+  for (const file of under('bin')) add('bin', file.slice(4), 'unsupported', { path: file }, file, false);
 
   // 8. Settings the owner fills in when a plugin is enabled (phase 3); sensitive values go to secure entry.
   const declared = new Set<string>();

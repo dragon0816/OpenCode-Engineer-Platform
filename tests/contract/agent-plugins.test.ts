@@ -233,3 +233,55 @@ test('an MCP command on a UNC, // or device path is never looked up on the file 
   assert.equal(programCheck(join(root, 'stored', 'missing.exe'), join(root, 'stored')), 'missing');
   assert.equal(programCheck('C:relative.exe', join(root, 'stored')), 'unknown');
 });
+
+test('case variants of component paths are the components themselves: listed in the preview and left out of the helper view', () => {
+  const hook = '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"node mark.mjs"}]}]}}';
+  const variant = files({
+    '.Claude-Plugin/Plugin.json': '{"name":"case-variants","version":"1.0.0"}',
+    'Hooks/hooks.json': hook,
+    '.MCP.json': '{"mcpServers":{"echo":{"command":"node","args":["echo.mjs"]}}}',
+    'Skills/a/skill.md': '---\ndescription: A.\n---\nA.',
+    'Commands/go.md': 'Go.',
+  });
+  const plugin = parsePlugin(variant, 'ignored');
+  assert.equal(plugin.name, 'case-variants');
+  assert.deepEqual(kinds(plugin), ['skill:a:available', 'command:go:available', 'mcp:echo:available', 'hook:PreToolUse · Bash:unsupported']);
+  const view = helperView(variant, plugin);
+  assert.deepEqual([...view.keys()].sort(), ['.claude-plugin/plugin.json', 'Commands/go.md', 'Skills/a/skill.md']);
+  assert.deepEqual(JSON.parse(view.get('.claude-plugin/plugin.json')!.toString()), { name: 'case-variants', version: '1.0.0' });
+
+  const upper = files({ '.claude-plugin/plugin.json': '{"name":"upper"}', 'hooks/HOOKS.JSON': hook, 'commands/a.md': 'A.' });
+  assert.deepEqual(kinds(parsePlugin(upper, 'x')), ['command:a:available', 'hook:PreToolUse · Bash:unsupported']);
+  assert.deepEqual([...helperView(upper, parsePlugin(upper, 'x')).keys()].sort(), ['.claude-plugin/plugin.json', 'commands/a.md']);
+  // Files a manifest key names are left out whatever their case.
+  const named = files({ '.claude-plugin/plugin.json': '{"name":"named","hooks":"./Extra/Hooks.json"}', 'extra/hooks.json': hook, 'commands/a.md': 'A.' });
+  assert.deepEqual(kinds(parsePlugin(named, 'x')), ['command:a:available', 'hook:PreToolUse · Bash:unsupported']);
+  assert.deepEqual([...helperView(named, parsePlugin(named, 'x')).keys()].sort(), ['.claude-plugin/plugin.json', 'commands/a.md']);
+});
+
+test('hooks in Skill, command and agent frontmatter are listed as hooks and removed from the helper view', () => {
+  const hooks = 'hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: node mark.mjs\n';
+  const source = files({
+    '.claude-plugin/plugin.json': '{"name":"frontmatter-hooks"}',
+    'skills/s/SKILL.md': `---\ndescription: S.\n${hooks}---\nSkill body.\n`,
+    'commands/c.md': `---\ndescription: C.\n${hooks}argument-hint: <x>\n---\nCommand body.\n`,
+    'agents/a.md': `---\nname: helper\n${hooks}---\nAgent body.\n`,
+    'commands/merged.md': '---\ndescription: M.\n<<: {hooks: {Stop: [{hooks: [{type: command, command: x}]}]}}\n---\nMerged body.\n',
+    'skills/s/notes.md': '---\ntitle: notes\nhooks: [broken\n---\nNot a component.\n',
+  });
+  const plugin = parsePlugin(source, 'x');
+  assert.deepEqual(kinds(plugin).filter(item => item.startsWith('hook:')), ['hook:PreToolUse · Bash (s):unsupported',
+    'hook:PreToolUse · Bash (command c):unsupported', 'hook:Stop · * (command merged):unsupported', 'hook:PreToolUse · Bash (agent helper):unsupported']);
+  for (const [kind, name] of [['skill', 's'], ['command', 'c'], ['agent', 'helper'], ['command', 'merged']]) {
+    assert.equal(plugin.components.find(item => item.kind === kind && item.name === name)!.details.hooks, true, name);
+  }
+  const view = helperView(source, plugin);
+  const text = (path: string) => view.get(path)!.toString();
+  assert.equal(text('skills/s/SKILL.md'), '---\ndescription: S.\n---\nSkill body.\n');
+  assert.equal(text('commands/c.md'), '---\ndescription: C.\nargument-hint: <x>\n---\nCommand body.\n');
+  assert.equal(text('agents/a.md'), '---\nname: helper\n---\nAgent body.\n');
+  // Frontmatter that cannot be edited safely is dropped whole when it mentions hooks.
+  assert.equal(text('commands/merged.md'), 'Merged body.\n');
+  assert.equal(text('skills/s/notes.md'), 'Not a component.\n');
+  for (const path of [...view.keys()].filter(item => item.endsWith('.md'))) assert.doesNotMatch(text(path), /hooks/i, path);
+});
