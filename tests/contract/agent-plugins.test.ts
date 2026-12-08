@@ -204,13 +204,13 @@ test('an install stores a read-only copy, its digests and one component row each
 test('an MCP command on a UNC, // or device path is never looked up on the file system and is marked unknown', (t) => {
   const root = scratch(t);
   const source = join(root, 'unc-plugin');
-  const commands = { share: '\\oep-unc-test.invalid\share\tool.exe', slashes: '//oep-unc-test.invalid/share/tool.exe',
-    device: '\\?\UNC\oep-unc-test.invalid\share\tool.exe', pipe: '\\.\pipe\oep-unc-test', outside: '../../outside/tool.exe' };
+  const commands = { share: '\\\\oep-unc-test.invalid\\share\\tool.exe', slashes: '//oep-unc-test.invalid/share/tool.exe',
+    device: '\\\\?\\UNC\\oep-unc-test.invalid\\share\\tool.exe', pipe: '\\\\.\\pipe\\oep-unc-test', outside: '../../outside/tool.exe' };
   mkdirSync(join(source, '.claude-plugin'), { recursive: true });
   writeFileSync(join(source, '.claude-plugin', 'plugin.json'), '{"name":"unc-plugin","version":"1.0.0"}');
   writeFileSync(join(source, '.mcp.json'), JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(commands)
     .map(([name, command]) => [name, { command }])) }));
-  const remote = (value: unknown) => typeof value === 'string' && /^[\/]{2}|oep-unc-test|outside/.test(value);
+  const remote = (value: unknown) => typeof value === 'string' && /^[\\/]{2}|oep-unc-test|outside/.test(value);
   const touched: string[] = [];
   for (const method of ['existsSync', 'statSync', 'lstatSync', 'openSync', 'readdirSync', 'realpathSync', 'accessSync'] as const) {
     const original = fs[method] as (...args: unknown[]) => unknown;
