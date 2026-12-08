@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -66,6 +66,47 @@ test('KB branch validation excludes unsafe Git refs and option forms', () => {
 
 test('KB receive inspection fails closed when its overall deadline is exhausted', () => {
   assert.throws(() => scanPush('', Date.now() - 1), /inspection exceeded 45 seconds/);
+});
+
+test('KB receive inspection holds attachment branches to the attachment limits', () => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-attachments-'));
+  const repository = join(root, 'kb.git');
+  const run = (args: string[], input: string | Buffer = '') => execFileSync('git', args, { input, cwd: repository, windowsHide: true }).toString().trim();
+  const previous = process.env.GIT_DIR;
+  try {
+    execFileSync('git', ['init', '--bare', '--template=', '--initial-branch=main', repository], { windowsHide: true });
+    process.env.GIT_DIR = repository;
+    // Writes a bundle commit in the receiving repository, as receive-pack would before the hook runs.
+    const bundle = (files: [string, Buffer][]) => {
+      const nested: string[] = [];
+      const rows: string[] = [];
+      for (const [path, data] of files) {
+        const oid = run(['hash-object', '-w', '--stdin'], data);
+        if (path.startsWith('files/')) nested.push(`100644 blob ${oid}\t${path.slice(6)}`);
+        else rows.push(`100644 blob ${oid}\t${path}`);
+      }
+      if (nested.length) rows.push(`040000 tree ${run(['mktree'], nested.join('\n') + '\n')}\tfiles`);
+      const tree = run(['mktree'], rows.join('\n') + '\n');
+      return run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'Synthetic']);
+    };
+    const page = (size: number, index = 0) => {
+      const bytes = Buffer.concat([Buffer.from(`<p>Synthetic ${index}</p>`), Buffer.alloc(size, 'a')]);
+      return ['files/' + createHash('sha256').update(bytes).digest('hex') + '.html', bytes] as [string, Buffer];
+    };
+    const manifest: [string, Buffer] = ['manifest.json', Buffer.from('{}\n')];
+    const push = (commit: string, branch = 'oep-attachments/main') => scanPush(`${emptyOid} ${commit} refs/heads/${branch}\n`);
+    const limit = /attachment limits/;
+    push(bundle([manifest, page(1024)]));
+    assert.throws(() => push(bundle([manifest, page(2 * 1024 * 1024)])), limit);
+    assert.throws(() => push(bundle([manifest, ...Array.from({ length: 9 }, (_, index) => page(2 * 1024 * 1024 - 64, index))])), limit);
+    assert.throws(() => push(bundle([manifest, ['files/notes.txt', Buffer.from('synthetic')]])), limit);
+    // Other branches keep the ordinary inspection limits.
+    push(bundle([manifest, page(2 * 1024 * 1024)]), 'main');
+  } finally {
+    if (previous === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('KB ACL preflight refuses before creating a root and applies after releasing the server lock and guard',

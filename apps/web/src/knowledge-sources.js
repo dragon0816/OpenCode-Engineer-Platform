@@ -72,6 +72,7 @@ const issues = {
   'live-fetch-timeout': message('kbSources.live-fetch-timeout'),
   'live-unpublished': message('kbSources.live-unpublished'),
   'live-attachments-invalid': message('kbSources.live-attachments-invalid'),
+  'live-attachments-unavailable': message('kbSources.live-attachments-unavailable'),
 };
 
 export function sourceResult(result) {

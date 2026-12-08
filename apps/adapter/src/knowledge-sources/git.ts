@@ -351,7 +351,8 @@ export class SourceGit {
       '+' + branchRef(attachmentBranch(branch)) + ':' + fetchedAttachments], { ...this.transport(remote, credential), timeoutMs });
     const commit = await this.ref(fetchedAttachments);
     if (commit !== head) throw new SourceError('changed');
-    return readTree(this.git, this.gitDir, commit, this.signal, false, { accept: attachmentTreeRules.accept });
+    // The listing is checked against the published limits before any blob is read.
+    return readTree(this.git, this.gitDir, commit, this.signal, false, attachmentTreeRules);
   }
 
   private async remoteHead(remote: string, branch: string, credential?: GitCredential) {

@@ -127,6 +127,7 @@ export default {
   'kbSources.live-diverged': "分支歷史已變更。請向發布者確認新的歷史，再從目前分支頂端重新訂閱。替換版本通過驗證前，仍可使用上次驗證的版本。",
   'kbSources.live-unpublished': "正在等待此分支的第一個發布版本。",
   'kbSources.live-attachments-invalid': "最新版本已更新，但它附帶的頁面無法通過檢查。在發布者修正之前，不會顯示附帶的頁面。",
+  'kbSources.live-attachments-unavailable': "最新版本已更新。附帶的頁面暫時無法下載，OEP 稍後會自動再試。",
   'attachments.cardTitle': "附加頁面",
   'attachments.dashboardTitle': "儀表板附加頁面",
   'attachments.none': "沒有附加頁面。附加 HTML 檔後會顯示在這裡供閱讀；問答不會引用附加頁面。",

@@ -127,6 +127,7 @@ export default {
   'kbSources.live-diverged': "The branch history changed. Verify the new history with the publisher, then resubscribe from the current branch head. The last verified edition stays available until the replacement is verified.",
   'kbSources.live-unpublished': "Waiting for the first published edition on this branch.",
   'kbSources.live-attachments-invalid': "The latest edition is up to date, but its attached pages could not be checked. The previous attached pages stay hidden until the publisher fixes them.",
+  'kbSources.live-attachments-unavailable': "The latest edition is up to date. Its attached pages could not be downloaded yet; OEP tries again shortly.",
   'attachments.cardTitle': "Attached page",
   'attachments.dashboardTitle': "Dashboard attached page",
   'attachments.none': "No attached page. Attach an HTML file to show it here for reading. Questions and answers never use attached pages.",

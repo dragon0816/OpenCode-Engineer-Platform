@@ -27,10 +27,14 @@ export type MarketplaceTickets = (audience: string) => Promise<{ ticket: string;
 type Connection = ServiceInfo & { origin: string; username: string; certificate?: string; pin?: LeafPin;
   auth?: 'marketplace'; actor?: string; tokenExpires?: number };
 type Discovered = { info: ServiceInfo; cert: string | undefined; pin?: LeafPin };
-// `attachments` remembers the companion commit and edition whose attachments were last stored, so an unchanged pair is not
-// fetched again.
+// `attachments` remembers the companion commit and edition whose attachments were last checked, so an unchanged pair is not
+// fetched again; `invalid` keeps the note for a bundle that failed verification until the publisher replaces it.
 type Subscription = ManagedSource & { id: string; kbId: string; branch: string; cursor?: string; stopped?: boolean; authRequired?: boolean;
-  diverged?: boolean; restart?: boolean; restartHead?: string; restore?: boolean; attachments?: { commit: string; revision: string } };
+  diverged?: boolean; restart?: boolean; restartHead?: string; restore?: boolean;
+  attachments?: { commit: string; revision: string; invalid?: boolean } };
+// Notes about attached pages. The edition itself was verified and imported, so the subscription stays healthy.
+const attachmentNotes = new Set(['live-attachments-invalid', 'live-attachments-unavailable']);
+const attachmentRetryLimit = 5 * 60_000;
 type HandleResult = { connection?: ReturnType<typeof details>; repositories?: Repository[]; branches?: Branch[]; branch?: Branch;
   subscription?: string };
 export type LiveReceipt = { sourceId: string; kbId: string; commit: string; importedAt: string; revision: string };
@@ -620,6 +624,8 @@ export class OpenLab {
     let fatal: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let branchQueries: Map<string, ReturnType<OpenLabClient['liveBranches']>> | undefined;
+    // Attached pages that could not be downloaded are tried again later without delaying edition updates.
+    const attachmentRetry = new Map<string, number>();
 
     const schedule = () => {
       clearTimeout(timer);
@@ -660,15 +666,21 @@ export class OpenLab {
               branches = access.client.liveBranches(item.repositoryId);
               queries.set(item.repositoryId, branches);
             }
-            // A broken attachment bundle is reported, but the edition itself was verified and imported.
+            // A broken or unavailable attachment bundle is only a note: the edition itself was verified and imported.
             const issue = await this.refresh(item, access, branches, refreshSignal);
             refreshSignal.throwIfAborted();
             retry.delete(id);
             const current = this.#state.subscriptions[id];
             if (checked !== current.cursor || current.diverged || current.restartHead || current.restore) {
-              this.saveSubscription({ ...current, cursor: checked, ...((!issue || issue === 'live-attachments-invalid') && { diverged: undefined, restartHead: undefined, restore: undefined }) });
+              this.saveSubscription({ ...current, cursor: checked, ...((!issue || attachmentNotes.has(issue)) && { diverged: undefined, restartHead: undefined, restore: undefined }) });
             }
             this.#status.set(id, { state: 'live', issue });
+            if (issue === 'live-attachments-unavailable') {
+              const wait = Math.min((attachmentRetry.get(id) ?? 2_500) * 2, attachmentRetryLimit);
+              attachmentRetry.set(id, wait);
+              const when = Date.now() + wait + jitter(wait);
+              due.set(id, Math.min(due.get(id) ?? when, when));
+            } else attachmentRetry.delete(id);
           } catch (error) {
             if (refreshSignal.aborted) continue;
             const { issue } = this.#failure(error);
@@ -775,19 +787,30 @@ export class OpenLab {
   private async syncAttachments(item: Subscription, repo: Repository, credential: GitCredential, companion: Branch | undefined,
     edition: { vault: string; revision: string }, signal: AbortSignal) {
     const store = this.attachments;
-    if (!store || !companion || item.attachments?.commit === companion.oid && item.attachments.revision === edition.revision) return;
+    if (!store || !companion) return;
+    if (item.attachments?.commit === companion.oid && item.attachments.revision === edition.revision) {
+      return item.attachments.invalid ? 'live-attachments-invalid' : undefined;
+    }
     const payloadSha256 = this.#store.snapshot(edition.vault)?.portableImport?.editionHash;
     if (!payloadSha256) return;
-    const git = this.#checkout(item.id, repo, signal);
+    const remember = (invalid?: boolean) => this.saveSubscription({ ...this.#state.subscriptions[item.id],
+      attachments: { commit: companion.oid, revision: edition.revision, ...(invalid && { invalid }) } });
     let items;
     try {
+      const git = this.#checkout(item.id, repo, signal);
+      // The tree listing is checked against the published limits before any blob is read.
       const files = await git.fetchCompanion(repo.remote, item.branch, companion.oid, credential, liveFetchTimeout());
       items = readAttachmentBundle(files, { repositoryId: item.kbId, revision: edition.revision, payloadSha256 });
     } catch (error) {
-      if (signal.aborted || !(error instanceof AttachmentError) && !(error instanceof GitEditionError)) throw error;
-      return 'live-attachments-invalid';
+      if (signal.aborted) throw error;
+      if (error instanceof AttachmentError || error instanceof GitEditionError) {
+        remember(true);
+        return 'live-attachments-invalid';
+      }
+      // A timeout, a branch that moved, a network or sign-in failure: the edition is current, the pages are tried again.
+      return 'live-attachments-unavailable';
     }
     if (items) store.replace(edition.vault, edition.revision, items);
-    this.saveSubscription({ ...this.#state.subscriptions[item.id], attachments: { commit: companion.oid, revision: edition.revision } });
+    remember();
   }
 }

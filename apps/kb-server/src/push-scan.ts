@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { decodeText } from '../../../scripts/phase0/secret-scan.mjs';
 import { sensitiveKnowledgeKey, sensitiveKnowledgeText } from '../../../packages/knowledge/src/portable.ts';
+import { attachmentBranchPrefix, attachmentTreeRules } from '../../../packages/knowledge/src/bi/attachments.ts';
 import { emptyOid, objectLimit, oidPattern } from './config.ts';
 
 export function branchName(value: unknown): value is string {
@@ -39,6 +40,8 @@ export const scanBudgetMs = 45_000;
 export const scanTimedOut = 'OEP rejected this push because inspection exceeded 45 seconds. Split the push into smaller updates and retry.';
 const refuseSecret = () => new PushRefused('OEP rejected this push because a credential pattern was detected. Remove it from the outgoing history and retry.');
 const refuseLimit = () => new PushRefused('OEP rejected this push because its new Git objects exceed the inspection limits.');
+const refuseAttachments = () => new PushRefused('OEP rejected this push because an attachment branch exceeds the attachment limits ' +
+  '(2 MiB per page, 16 MiB per edition) or holds files other than the attachment bundle.');
 
 function remaining(deadline: number) {
   const timeout = deadline - Date.now();
@@ -88,6 +91,27 @@ function scanBatch(deadline: number, ids: string[], length: number) {
   }
 }
 
+/**
+ * A companion attachment branch (`oep-attachments/<branch>`, DECISIONS 2026-12-08) may hold only `manifest.json` and
+ * `files/<sha256>.html`, within the limits OEP publishes: 2 MiB per page, 16 MiB per edition, plus the manifest.
+ * Subscribers apply the same limits before reading the bundle; this keeps an oversized branch off the server.
+ */
+function checkAttachmentTree(deadline: number, commit: string) {
+  const listing = git(deadline, ['ls-tree', '-r', '-l', '-z', '--full-tree', commit], '').toString('utf8');
+  let total = 0;
+  let count = 0;
+  for (const item of listing.split('\0')) {
+    if (!item) continue;
+    const match = /^(\d{6}) (\w+) ([a-f0-9]{40}) +(\d+|-)\t(.+)$/s.exec(item);
+    if (!match || match[1] !== '100644' || match[2] !== 'blob' || !attachmentTreeRules.accept(match[5])) throw refuseAttachments();
+    const size = Number(match[4]);
+    total += size;
+    if (++count > attachmentTreeRules.entryLimit || size > attachmentTreeRules.fileLimit(match[5]) || total > attachmentTreeRules.totalLimit) {
+      throw refuseAttachments();
+    }
+  }
+}
+
 export function scanPush(input: string, deadline = Date.now() + scanBudgetMs) {
   remaining(deadline);
   const refs = input.trimEnd().split('\n');
@@ -101,6 +125,7 @@ export function scanPush(input: string, deadline = Date.now() + scanBudgetMs) {
     }
     if (sensitive(ref)) throw refuseSecret();
     if (newOid !== emptyOid) tips.add(newOid);
+    if (newOid !== emptyOid && ref.slice(11).startsWith(attachmentBranchPrefix)) checkAttachmentTree(deadline, newOid);
   }
   if (!tips.size) return;
   const objects = git(deadline, ['rev-list', '--objects', '--no-object-names', '--stdin', '--not', '--all'],

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { AttachmentError, attachmentBranch, attachmentFileLimit, attachmentTreeRules, projectAttachments, readAttachmentBundle }
@@ -9,9 +9,12 @@ import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { readPortable, writePortable } from '../../packages/knowledge/src/portable.ts';
 import { AttachmentStore } from '../../apps/adapter/src/knowledge-attachments/store.ts';
 import { fetchImage, ImageRefused, imageURL, localizeImages } from '../../apps/adapter/src/knowledge-attachments/images.ts';
-import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { GitError, GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { GitEditionError } from '../../packages/knowledge/src/git/edition.ts';
+import { SourceError } from '../../apps/adapter/src/knowledge-sources/folder.ts';
+import { OpenLab, type CredentialStore } from '../../apps/adapter/src/knowledge-sources/openlab.ts';
 import { readTree } from '../../apps/adapter/src/knowledge-git/tree.ts';
-import { gitBranch, gitBranchName } from '../../apps/adapter/src/knowledge-sources/git.ts';
+import { gitBranch, gitBranchName, SourceGit } from '../../apps/adapter/src/knowledge-sources/git.ts';
 import { findAttachmentProblem } from '../../apps/adapter/src/knowledge-attachments/scan.ts';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
@@ -354,4 +357,88 @@ test('a push checks the attachments it would send first, and never sends them fo
   assert.equal(after['refs/heads/main'], other);
   assert.equal(after['refs/heads/oep-attachments/main'], before['refs/heads/oep-attachments/main']);
   assert.equal((await bundle()).revision, 'edition-1');
+});
+
+test('a subscriber reads companion bundles within the published limits and stays live when attached pages fail', async context => {
+  const { root, closing } = scratch(context);
+  const git = new GitRunner(join(root, 'git'));
+  const remote = join(root, 'remote.git');
+  await git.run(['init', '--bare', '--template=', '--initial-branch=main', remote]);
+  // Writes a companion branch straight into the remote, as a server that skipped its checks would hold it.
+  const publishBundle = async (files: ReadonlyMap<string, Buffer>) => {
+    const object = async (args: string[], input: string | Buffer) => (await git.run(args, { gitDir: remote, input })).toString().trim();
+    const nested: string[] = [];
+    const rows: string[] = [];
+    for (const [path, data] of files) {
+      const oid = await object(['hash-object', '-w', '--stdin'], data);
+      if (path.startsWith('files/')) nested.push(`100644 blob ${oid}\t${path.slice(6)}`);
+      else rows.push(`100644 blob ${oid}\t${path}`);
+    }
+    if (nested.length) rows.push(`040000 tree ${await object(['mktree'], nested.join('\n') + '\n')}\tfiles`);
+    const tree = await object(['mktree'], rows.join('\n') + '\n');
+    const commit = await object(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'Synthetic'], '');
+    await git.run(['update-ref', 'refs/heads/' + attachmentBranch('main'), commit], { gitDir: remote });
+    return commit;
+  };
+  const reads: string[] = [];
+  const run = git.run.bind(git);
+  context.mock.method(git, 'run', (args: string[], options?: Parameters<GitRunner['run']>[1]) => {
+    reads.push(args.find(arg => arg === 'cat-file') ?? '');
+    return run(args, options);
+  });
+  const checkout = new SourceGit(git, join(root, 'checkout'), () => false);
+  const fetch = (commit: string) => checkout.fetchCompanion(remote, 'main', commit, undefined);
+
+  const valid = projectAttachments(binding, [{ target: 'dashboard:', name: 'overview.html', bytes: page('Synthetic overview') }]);
+  assert.equal(readAttachmentBundle(await fetch(await publishBundle(valid)), binding)?.[0].name, 'overview.html');
+  // One page over 2 MiB, or pages over 16 MiB in total, are refused from the tree listing before any blob is read.
+  const oversized = (size: number, index = 0) => {
+    const bytes = Buffer.concat([Buffer.from(`<p>${index}</p>`), Buffer.alloc(size, 'a')]);
+    return ['files/' + sha256(bytes) + '.html', bytes] as const;
+  };
+  for (const files of [new Map([oversized(attachmentFileLimit), ['manifest.json', Buffer.from('{}\n')]]),
+    new Map([...Array.from({ length: 9 }, (_, index) => oversized(attachmentFileLimit - 64, index)), ['manifest.json', Buffer.from('{}\n')]])]) {
+    const commit = await publishBundle(files);
+    reads.length = 0;
+    await assert.rejects(fetch(commit), (error: unknown) => error instanceof GitEditionError && /tree size/.test(error.message));
+    assert.equal(reads.includes('cat-file'), false, 'no blob was read');
+  }
+  // A page changed after its manifest was written fails verification.
+  const tampered = new Map(valid);
+  const pagePath = [...valid.keys()].find(path => path.startsWith('files/'))!;
+  tampered.set(pagePath, page('Changed synthetic overview'));
+  assert.throws(() => readAttachmentBundle(tampered, binding), issue('attachment-bundle-invalid'));
+  const stored = await publishBundle(tampered);
+  await assert.rejects(async () => readAttachmentBundle(await fetch(stored), binding), issue('attachment-bundle-invalid'));
+
+  // The subscription: the edition is verified and imported, so attached-page failures are notes, never an error state.
+  const stateRoot = join(root, 'openlab');
+  mkdirSync(stateRoot, { recursive: true });
+  const item = { id: 'subscription-1', kbId: binding.repositoryId, branch: 'main', serviceId: 'service-1', repositoryId: 'repository-1',
+    repositoryKind: 'bi' };
+  writeFileSync(join(stateRoot, 'openlab.json'), JSON.stringify({ connections: {}, subscriptions: { [item.id]: item } }));
+  const attachments = new AttachmentStore(join(root, 'subscriber-attachments.sqlite'));
+  closing(() => attachments.close());
+  let next: () => Promise<ReadonlyMap<string, Buffer>> = async () => valid;
+  let fetches = 0;
+  const knowledge = { snapshot: () => ({ portableImport: { editionHash: binding.payloadSha256 } }) } as unknown as KnowledgeStore;
+  const live = new OpenLab(stateRoot, knowledge, {} as CredentialStore, () => ({
+    fetchCompanion: async () => { fetches++; return next(); } }) as unknown as SourceGit, sourceFailure);
+  live.attachments = attachments;
+  // The subscription as stored, so each call sees what the previous one remembered.
+  const saved = () => JSON.parse(readFileSync(join(stateRoot, 'openlab.json'), 'utf8')).subscriptions[item.id];
+  const sync = (oid: string) => (live as unknown as { syncAttachments(...args: unknown[]): Promise<string | undefined> }).syncAttachments(
+    saved(), { remote }, {}, { name: attachmentBranch('main'), oid }, { vault: 'synthetic-vault', revision: binding.revision }, AbortSignal.timeout(10_000));
+  for (const failure of [new GitError('timeout'), new SourceError('changed'), new Error('synthetic network failure')]) {
+    next = async () => { throw failure; };
+    assert.equal(await sync('1'.repeat(40)), 'live-attachments-unavailable', String(failure));
+  }
+  next = async () => tampered;
+  assert.equal(await sync('2'.repeat(40)), 'live-attachments-invalid');
+  const counted = fetches;
+  assert.equal(await sync('2'.repeat(40)), 'live-attachments-invalid', 'the note stays for the same broken commit');
+  assert.equal(fetches, counted, 'a broken commit is not downloaded again');
+  next = async () => valid;
+  assert.equal(await sync('3'.repeat(40)), undefined);
+  assert.deepEqual(attachments.list('synthetic-vault', binding.revision).map(({ name }) => name), ['overview.html']);
 });
