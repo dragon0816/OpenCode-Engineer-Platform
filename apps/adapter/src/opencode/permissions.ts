@@ -30,15 +30,20 @@ export const builderToolNames = ['oep_capability_catalog', 'oep_capability_forma
   'oep_build_trial', 'oep_build_submit', 'oep_build_status', 'oep_build_from_template', 'oep_build_patch', 'oep_build_plan',
   'oep_build_assemble'] as const;
 export const pythonTool = 'oep_python';
+// Runs a plugin's agent template as a run-scoped sub-agent (PROPOSAL_APPLICATIONS_AND_PLUGINS C.5, phase 3b). Only paired
+// web turns of a Gateway agent with an enabled plugin agent get it; a sub-agent never does (no nesting).
+export const runPluginAgentTool = 'oep_run_plugin_agent';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
   workflowTool, workflowPreviewTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
-  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool, projectDocumentsTool];
+  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool, projectDocumentsTool, runPluginAgentTool];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean; help?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean;
-  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean };
+  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean;
+  /** Paired web turn whose agent has plugin agents enabled. */ pluginAgents?: boolean;
+  /** A run-scoped sub-agent turn: delegation origin of the parent's own agent, Main included. */ subagent?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -58,7 +63,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
     allow(statusTool);
   }
   if (scope.origin !== 'web' && scope.origin !== 'channel' &&
-      !(scope.origin === 'delegation' && scope.agentID !== 'main')) return rules;
+      !(scope.origin === 'delegation' && (scope.agentID !== 'main' || scope.subagent))) return rules;
   if (scope.status && !scope.help) allow(statusTool);
   if (scope.files || scope.readOnlyFiles) allow(readFileTool);
   if (scope.files) allow(writeFileTool);
@@ -85,6 +90,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
   // Secret entry shows a masked dialog in the paired browser that sent the turn, so only paired web turns get it.
   if (scope.secretEntry && scope.origin === 'web') allow(secretRequestTool);
+  if (scope.pluginAgents && scope.origin === 'web' && !scope.subagent) allow(runPluginAgentTool);
   if (scope.delegation && (scope.origin === 'web' && (scope.agentID === 'main' || scope.projectDelegation) ||
       scope.origin === 'channel' && scope.agentID === 'main')) {
     allow(listSpecialistsTool);

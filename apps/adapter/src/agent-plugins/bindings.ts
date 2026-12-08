@@ -12,11 +12,12 @@ import { blockedEnvironment, type CustomMcp, type CustomStdioMcp, environmentNam
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { type McpFingerprint, type McpTrust, monitorMcpTrust } from '../runs/mcp-trust.ts';
 import { claudeExpands, type HelperPlugin, type HelperPluginServer, unsafeMcpArgument } from './claude-helper.ts';
-import { AgentPluginError, digestFiles, readPluginFolder } from './files.ts';
+import { AgentPluginError, digestFiles, readPluginFolder, sha256 } from './files.ts';
 import { type McpDetails, parsePlugin, type PluginComponent } from './format.ts';
 import { commandInside, credentialReference, expandCommand, pluginServerId, pluginSkillText, projectedSkillName,
   resolveMcpProgram, splitFrontmatter, substituteVariables } from './projection.ts';
 import type { AgentPluginRegistry } from './registry.ts';
+import { ignoredTemplateKeys, type PluginAgentTemplate, templateTextLimit } from './subagent-template.ts';
 
 type StoredServer = CustomMcp & { createdAt?: number; updatedAt?: number };
 /** Which plugin version a `/plugin:command` was expanded from (see `expandTurn`). */
@@ -556,6 +557,65 @@ export class AgentPluginBindings {
       }
     }
     return {};
+  }
+
+  // Plugin agents on Gateway agents (phase 3b) ------------------------------------------------------------------------
+
+  /** The agent templates of the plugins enabled on an agent, as oep_run_plugin_agent lists them (C.5). */
+  pluginAgents(agent: string) {
+    return this.enabledFor(agent).flatMap(plugin => this.components(plugin).filter(item => item.kind === 'agent').map(item => ({
+      id: `${plugin}:${item.name}`, plugin, agent: item.name, description: String(item.details.description ?? '').slice(0, 300) })));
+  }
+
+  /**
+   * The template `plugin:agent` for a sub-agent of this agent, read from the plugin's stored copy. Undefined when the agent
+   * does not have that plugin enabled (agent B never sees agent A's plugin agents), the plugin is not ready, or the file no
+   * longer matches what was installed: then the plugin turns integrity-failed, as everywhere else.
+   */
+  pluginAgentTemplate(agent: string, id: string): PluginAgentTemplate | undefined {
+    const match = /^([^:]+):(.+)$/.exec(id.trim());
+    if (!match) return;
+    const plugin = this.enabledFor(agent).find(name => name.toLowerCase() === match[1].toLowerCase());
+    const digest = plugin && this.digest(plugin);
+    if (!plugin || !digest) return;
+    const components = this.components(plugin);
+    const component = components.find(item => item.kind === 'agent' && item.name === match[2]);
+    if (!component) return;
+    const path = String(component.details.path);
+    const files = JSON.parse((this.db.prepare('SELECT files FROM agent_plugins WHERE name = ?').get(plugin) as { files: string }).files) as
+      [string, string, number][];
+    const recorded = files.find(([file]) => file === path);
+    const { root, data } = this.registry.paths(plugin);
+    let source: Buffer | undefined;
+    try { source = readFileSync(join(root, ...path.split('/'))); }
+    catch { /* Reported as a changed copy below. */ }
+    if (!recorded || !source || sha256(source) !== recorded[1]) {
+      this.registry.verify(plugin);
+      return;
+    }
+    let text: string;
+    try { text = decoder.decode(source); }
+    catch { return; }
+    const { header, body } = splitFrontmatter(text);
+    const details = component.details as { description?: string; tools?: string[]; disallowedTools?: string[]; skills?: string[];
+      maxTurns?: number };
+    const installKey = this.registry.installKey(plugin);
+    const servers = Object.fromEntries(components.filter(item => item.kind === 'mcp')
+      .map(item => [item.name, pluginServerId(plugin, item.name, installKey)]));
+    const pluginSkills = Object.fromEntries((this.db.prepare('SELECT skill, name FROM agent_plugin_skills WHERE plugin = ?').all(plugin) as
+      { skill: string; name: string }[]).map(({ skill, name }) => [skill, name]));
+    return { id: `${plugin}:${component.name}`, plugin, agent: component.name, digest, description: String(details.description ?? ''),
+      body: substituteVariables(body, { root, data, settings: this.plainSettings(plugin) }).slice(0, templateTextLimit),
+      ...(details.tools && { tools: details.tools }), ...(details.disallowedTools && { disallowedTools: details.disallowedTools }),
+      ...(details.skills && { skills: details.skills }),
+      ...(typeof details.maxTurns === 'number' && details.maxTurns > 0 && { maxTurns: Math.floor(details.maxTurns) }),
+      servers, pluginSkills, ignored: ignoredTemplateKeys(header) };
+  }
+
+  /** Whether a running sub-agent's template is still what it started from: enabled on the agent, ready and unchanged. */
+  pluginAgentCurrent(agent: string, template: Pick<PluginAgentTemplate, 'plugin' | 'agent' | 'digest'>) {
+    return this.enabledFor(agent).includes(template.plugin) && this.digest(template.plugin) === template.digest &&
+      this.components(template.plugin).some(item => item.kind === 'agent' && item.name === template.agent);
   }
 
   // Claude Code helper (phase 4) ---------------------------------------------------------------------------------------
