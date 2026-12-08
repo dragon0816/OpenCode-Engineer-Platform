@@ -502,13 +502,16 @@ test('a Claude Code helper gets only the agent’s plugins, each server with its
   const state = () => Object.fromEntries(bindings.helperPlugins('writer')[0].servers.map(server => [server.name, server.state]));
   const echo = plugin.servers.find(({ name }) => name === 'echo')!;
   assert.equal(echo.state, 'ready');
-  // The stored copy's absolute script and the plugin variables, as a Gateway agent's server gets them (phase 3).
-  assert.deepEqual(echo.entry, { type: 'stdio', command: program, args: [paths.root + '/servers/echo.mjs'],
-    env: { CLAUDE_PLUGIN_ROOT: paths.root, CLAUDE_PLUGIN_DATA: paths.data, REGION: 'north' } });
+  // The stored copy's absolute script and the plugin variables, as a Gateway agent's server gets them (phase 3). OEP's
+  // launcher starts it in the stored copy and checks the program's hash recorded at consent once more.
+  assert.deepEqual(echo.entry, { type: 'stdio', command: program, args: [paths.root + '/servers/echo.mjs'], cwd: paths.root,
+    env: { CLAUDE_PLUGIN_ROOT: paths.root, CLAUDE_PLUGIN_DATA: paths.data, REGION: 'north' }, sha256: fingerprint(program).sha256 });
   assert.deepEqual(echo.secrets, [{ name: 'TOKEN', reference: credentialReference(serverId('synthetic-helper', 'echo'), 'TOKEN') }]);
   assert.ok(!JSON.stringify(plugin.servers).includes('synthetic-token-value'), 'a secret is a credential name here, never its value');
-  assert.deepEqual(plugin.servers.find(({ name }) => name === 'remote')!.entry,
-    { type: 'http', url: 'https://mcp.example.invalid/mcp', headers: { 'X-Region': 'north' } });
+  const remote = plugin.servers.find(({ name }) => name === 'remote')!.entry;
+  assert.deepEqual(remote && { ...remote, timeouts: undefined }, { type: 'remote', url: 'https://mcp.example.invalid/mcp',
+    headers: { 'X-Region': 'north' }, localService: false, timeouts: undefined });
+  assert.ok(remote?.type === 'remote' && remote.timeouts.execution > 0, 'the launcher keeps the stored limits');
   // A relative script would run from the helper's own work folder: Claude Code ignores a plugin server's cwd.
   assert.deepEqual(state(), { echo: 'ready', relative: 'refused', remote: 'ready' });
 

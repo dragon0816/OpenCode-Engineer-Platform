@@ -326,7 +326,8 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     '--restricted', ...[...extra.add, ...views].flatMap(folder => ['--add-dir', folder]), '--permission-mode', 'dontAsk', '--tools', tools,
     '--allowedTools', allowed, ...extra.read, ...views.map(folder => `Read(${claudePathRule(folder)}/**)`),
     '--disallowedTools', ...(help || plugins ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...extra.deny,
-    // The view's .mcp.json holds the servers' secrets: Claude Code reads it, the model never does.
+    // The view's .mcp.json holds only launcher lines (the secrets are in files outside every readable folder); it stays
+    // unreadable anyway, as the model has no use for it.
     ...views.flatMap(folder => [`Edit(${claudePathRule(folder)}/**)`, `Read(${claudePathRule(folder)}/.mcp.json)`]),
     ...plugins?.deny ?? [], ...(help ?? []), ...(plugins?.settings && !help ? ['--settings', plugins.settings] : []),
     ...(turns === undefined ? [] : ['--max-turns', String(turns)])];

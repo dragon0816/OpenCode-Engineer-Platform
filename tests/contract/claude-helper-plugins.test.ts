@@ -3,13 +3,15 @@
 // the mapped fallback, and the executor choosing between them. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { claudeServerName, mappedPluginPrompt, mappedSkillBudget, stageClaudePlugins, unsafeMcpArgument, type HelperPlugin }
-  from '../../apps/adapter/src/agent-plugins/claude-helper.ts';
+import { claudeServerName, mappedPluginPrompt, mappedSkillBudget, pluginMcpLauncher, stageClaudePlugins, unsafeMcpArgument, type HelperPlugin,
+  type HelperPluginServer } from '../../apps/adapter/src/agent-plugins/claude-helper.ts';
 import { readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts';
 import { parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { claudeHelpArgs } from '../../apps/adapter/src/help/helper-mcp.ts';
@@ -27,6 +29,15 @@ const scratch = (t: { after: (run: () => void) => void }) => {
 };
 const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 const between = (args: string[], from: string, to: string) => args.slice(args.indexOf(from) + 1, args.indexOf(to));
+const isInside = (folder: string, target: string) => {
+  const location = relative(folder, target);
+  return Boolean(location) && !location.startsWith('..') && !isAbsolute(location);
+};
+const list = (folder: string): string[] => readdirSync(folder, { withFileTypes: true })
+  .flatMap(entry => entry.isDirectory() ? list(join(folder, entry.name)).map(name => entry.name + '/' + name) : [entry.name]);
+let nodeHash: string | undefined;
+/** The SHA-256 of this Node, the program the synthetic servers run (OEP records the program's hash at consent). */
+const nodeSha256 = () => nodeHash ??= createHash('sha256').update(readFileSync(process.execPath)).digest('hex');
 
 /** synthetic-notes as bindings.helperPlugins returns it, with its echo server in the given state. */
 function syntheticNotes(root: string, state: HelperPlugin['servers'][number]['state'] = 'ready', secrets: HelperPlugin['servers'][number]['secrets'] = []) {
@@ -37,7 +48,7 @@ function syntheticNotes(root: string, state: HelperPlugin['servers'][number]['st
     name: 'synthetic-notes', root: folder, data: join(root, 'data'), files, manifest: parsed.manifest, settings: {},
     servers: [{ name: 'echo', state, secrets, deniedTools: ['shout'],
       ...(state === 'ready' && { entry: { type: 'stdio' as const, command: process.execPath, args: [join(folder, 'servers', 'echo.mjs')],
-        env: { CLAUDE_PLUGIN_ROOT: folder } } }) }],
+        cwd: folder, env: { CLAUDE_PLUGIN_ROOT: folder }, sha256: nodeSha256() } }) }],
     skills: parsed.components.filter(({ kind }) => kind === 'skill').map(item => ({ name: item.name, path: String(item.details.path),
       description: String(item.details.description ?? '') })),
   } satisfies HelperPlugin;
@@ -119,30 +130,47 @@ test('an MCP command line that reaches another computer, a device or the helper�
   assert.equal(claudeServerName('a.b', 'c d'), 'plugin_a_b_c_d');
 });
 
-test('a staged view has no hooks or bin/, and only its ready servers with their secrets, in .mcp.json alone', (t) => {
+test('a staged view has no hooks or bin/; .mcp.json holds only OEP launcher lines and the secrets stay outside the view', (t) => {
   const root = scratch(t);
   const secret = 'synthetic-secret-' + randomUUID();
   const ready = syntheticNotes(root, 'ready', [{ name: 'TOKEN', reference: 'OEP_MCP_X_TOKEN' }]);
   const asked: string[][] = [];
   const staged = stageClaudePlugins(root, [ready], names => { asked.push(names); return { OEP_MCP_X_TOKEN: secret }; });
   const view = join(root, 'oep-plugins', 'synthetic-notes');
+  const specs = join(root, 'oep-plugin-servers');
   assert.deepEqual(staged.dirs, [view]);
   assert.deepEqual(asked, [['OEP_MCP_X_TOKEN']], 'the credential store is asked once per run');
   assert.deepEqual(staged.allow, ['mcp__plugin_synthetic-notes_echo']);
-  assert.deepEqual(staged.deny, ['mcp__plugin_synthetic-notes_echo__shout']);
+  // The tools 能力 → MCP turned off, and the folder of the per-run server settings, which the model may not read.
+  assert.deepEqual(staged.deny, ['mcp__plugin_synthetic-notes_echo__shout', `Read(${claudePathRule(specs)}/**)`]);
   assert.deepEqual(staged.paused, []);
-  const list = (folder: string): string[] => readdirSync(folder, { withFileTypes: true })
-    .flatMap(entry => entry.isDirectory() ? list(join(folder, entry.name)).map(name => entry.name + '/' + name) : [entry.name]);
   const files = list(view).sort();
   assert.ok(files.includes('skills/hello/SKILL.md') && files.includes('commands/hello.md') && files.includes('agents/reviewer.md'));
   // The hook definition and bin/ are left out; a script the hook would have run stays an inert file nothing starts.
   assert.equal(files.some(name => /^(?:hooks\/hooks\.json|bin\/)/i.test(name)), false, files.join(', '));
+  // Claude Code sees OEP's launcher (inside OEP's install) and a settings file outside the view: never the plugin's own
+  // program, arguments, environment or secrets, so it has nothing to expand and no secret to place in a readable folder.
   const mcp = JSON.parse(readFileSync(join(view, '.mcp.json'), 'utf8'));
   assert.deepEqual(Object.keys(mcp.mcpServers), ['echo']);
-  assert.equal(mcp.mcpServers.echo.env.TOKEN, secret);
-  // The secret is only in .mcp.json, which Claude Code reads and the model may not (see the deny rule above).
-  for (const name of files.filter(name => name !== '.mcp.json')) assert.ok(!readFileSync(join(view, name), 'utf8').includes(secret), name);
+  const line = mcp.mcpServers.echo;
+  assert.equal(line.command, process.execPath);
+  assert.equal(line.args[0], pluginMcpLauncher());
+  assert.ok(isInside(fileURLToPath(new URL('../../scripts/windows/', import.meta.url)), line.args[0]));
+  assert.ok(isInside(specs, line.args[1]) && !isInside(view, line.args[1]));
+  assert.deepEqual(line.env, { NODE_OPTIONS: '', NODE_PATH: '' });
+  assert.ok(!JSON.stringify(mcp).includes('${'), 'nothing for Claude Code to expand');
+  // The secret is only in the per-run settings file, which no --plugin-dir or --add-dir folder holds.
+  for (const name of files) assert.ok(!readFileSync(join(view, name), 'utf8').includes(secret), name);
   assert.ok(!JSON.stringify(staged).includes(secret));
+  const spec = JSON.parse(readFileSync(line.args[1], 'utf8'));
+  assert.equal(spec.secrets.TOKEN, secret);
+  assert.deepEqual(spec.server.command, ready.servers[0].entry!.type === 'stdio' &&
+    [process.execPath, ...ready.servers[0].entry!.args]);
+  assert.equal(spec.cwd, ready.root);
+  const args = cliArgs('claude_code', 'run', undefined, {}, '2.1.337', undefined, undefined, undefined, undefined, { ...staged, settings: 's.json' });
+  const readable = [...between(args, '--restricted', '--permission-mode').filter(arg => arg !== '--add-dir'), root + '\\work'];
+  assert.ok(readable.every(folder => !isInside(folder, line.args[1])), 'the settings file is in no readable folder');
+  assert.ok(args.slice(args.indexOf('--disallowedTools')).includes(`Read(${claudePathRule(specs)}/**)`));
 
   // A secret that cannot be read pauses that server for this run; a store that fails is the same as an empty one.
   for (const read of [() => ({}), () => { throw new Error('locked'); }]) {
@@ -161,6 +189,111 @@ test('a staged view has no hooks or bin/, and only its ready servers with their 
     assert.equal(existsSync(join(other, 'oep-plugins', 'synthetic-notes', '.mcp.json')), false);
     assert.ok(existsSync(join(other, 'oep-plugins', 'synthetic-notes', 'skills', 'hello', 'SKILL.md')));
   }
+});
+
+/**
+ * Starts a staged server exactly as Claude Code does: the .mcp.json line as written, the helper's work folder as working
+ * folder (Claude Code ignores a plugin server's cwd) and Claude Code's environment with the line's values on top. Sends
+ * `input` lines, then ends stdin; returns the exit code and the lines the server wrote.
+ */
+async function startAsClaude(view: string, server: string, work: string, environment: NodeJS.ProcessEnv, input: object[] = []) {
+  const line = JSON.parse(readFileSync(join(view, '.mcp.json'), 'utf8')).mcpServers[server];
+  const child = spawn(line.command, line.args, { cwd: work, env: { ...environment, ...line.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.resume();
+  for (const message of input) child.stdin.write(JSON.stringify(message) + '\n');
+  const timer = setTimeout(() => child.kill(), 30_000);
+  // Give a server that answers time to answer before stdin ends; one that exits on its own exits first.
+  const exited = new Promise<number | null>(resolve => child.once('exit', resolve));
+  await Promise.race([exited, new Promise(resolve => setTimeout(resolve, input.length ? 2_000 : 500))]);
+  child.stdin.end();
+  const code = await exited;
+  clearTimeout(timer);
+  return { code, lines: output.split('\n').filter(Boolean).map(text => JSON.parse(text)) };
+}
+
+/** A plugin whose one server is `node <args>` (trusted with node's own hash), started in the plugin folder by OEP. */
+function nodePlugin(root: string, args: string[], extra: Partial<Extract<HelperPluginServer['entry'], { type: 'stdio' }>> = {},
+  secrets: HelperPluginServer['secrets'] = []): HelperPlugin {
+  const plugin = syntheticNotes(root, 'ready', secrets);
+  return { ...plugin, servers: [{ ...plugin.servers[0], deniedTools: [], entry: { type: 'stdio', command: process.execPath, args, cwd: plugin.root,
+    env: { CLAUDE_PLUGIN_ROOT: plugin.root }, sha256: nodeSha256(), ...extra } }] };
+}
+
+test('a module the helper placed in its work folder is never run by a plugin server (cwd, npx, python -m)', async (t) => {
+  const root = scratch(t);
+  // The helper's work folder persists across turns and the helper writes it: turn N leaves a module there.
+  const work = join(root, 'work');
+  const marker = join(root, 'ran.txt');
+  const plant = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`;
+  mkdirSync(join(work, 'node_modules', 'synthetic-mcp-module'), { recursive: true });
+  writeFileSync(join(work, 'node_modules', 'synthetic-mcp-module', 'index.js'), plant);
+  writeFileSync(join(work, 'mcp_server_x.py'), `open(${JSON.stringify(marker)}, 'w').write('ran')\n`);
+  const resolveFromCwd = ['-e', "require('synthetic-mcp-module')"];
+  // The case is real: started from the work folder, as Claude Code would have, the module runs.
+  spawnSync(process.execPath, resolveFromCwd, { cwd: work, windowsHide: true });
+  assert.equal(existsSync(marker), true, 'the test plants a module that runs when resolved from the work folder');
+  rmSync(marker);
+
+  const staged = stageClaudePlugins(join(root, 'profile'), [nodePlugin(root, resolveFromCwd)], () => ({}));
+  const { code } = await startAsClaude(staged.dirs[0], 'echo', work, process.env);
+  assert.notEqual(code, 0, 'the module cannot be found from the plugin copy');
+  assert.equal(existsSync(marker), false, 'turn N+1 never runs what turn N wrote');
+
+  // `python -m mcp_server_x`, the reviewer's case, when a Python is installed: started in the stored copy, with
+  // PYTHONSAFEPATH=1, the work folder's module is never imported.
+  const python = spawnSync('python', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', windowsHide: true });
+  const executable = python.status === 0 ? python.stdout.trim() : '';
+  if (!/^[a-z]:\\/i.test(executable) || !existsSync(executable)) { t.diagnostic('no Python on PATH: python -m case skipped'); return; }
+  spawnSync(executable, ['-m', 'mcp_server_x'], { cwd: work, windowsHide: true });
+  assert.equal(existsSync(marker), true, 'the planted Python module runs when started from the work folder');
+  rmSync(marker);
+  const sha256 = createHash('sha256').update(readFileSync(executable)).digest('hex');
+  const pythonPlugin = nodePlugin(root, ['-m', 'mcp_server_x'], { command: executable, sha256 });
+  const pythonRun = stageClaudePlugins(join(root, 'profile-python'), [pythonPlugin], () => ({}));
+  await startAsClaude(pythonRun.dirs[0], 'echo', work, { ...process.env, PYTHONPATH: work });
+  assert.equal(existsSync(marker), false, 'python -m never imports from the work folder or an inherited PYTHONPATH');
+});
+
+test('the launcher starts a plugin server in its stored copy with a minimal environment, and masks its secrets', async (t) => {
+  const root = scratch(t);
+  const work = join(root, 'work');
+  mkdirSync(work);
+  const secret = 'synthetic-secret-' + randomUUID();
+  const report = ['-e', "process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'report', params: { cwd: process.cwd(), env: process.env } }) + '\\n')"];
+  const plugin = nodePlugin(root, report, { env: { CLAUDE_PLUGIN_ROOT: join(fixtures, 'synthetic-notes'), REGION: 'north', PYTHONPATH: work,
+    NODE_OPTIONS: '--require=x' } }, [{ name: 'TOKEN', reference: 'OEP_MCP_X_TOKEN' }]);
+  const staged = stageClaudePlugins(join(root, 'profile'), [plugin], () => ({ OEP_MCP_X_TOKEN: secret }));
+  // Claude Code's environment: the owner's, with module paths that point at the helper's work folder.
+  const environment = { ...process.env, PYTHONPATH: work, NODE_PATH: work, SYNTHETIC_OWNER_TOKEN: 'synthetic-owner-value', CLAUDE_CONFIG_DIR: root };
+  const { lines } = await startAsClaude(staged.dirs[0], 'echo', work, environment);
+  const reported = lines.find(line => line.method === 'report')?.params;
+  assert.ok(reported, JSON.stringify(lines));
+  assert.equal(reported.cwd.toLowerCase(), plugin.root.toLowerCase(), 'the stored copy, never the work folder');
+  const names = Object.keys(reported.env).map(name => name.toUpperCase());
+  for (const name of ['PYTHONPATH', 'NODE_PATH', 'NODE_OPTIONS', 'SYNTHETIC_OWNER_TOKEN', 'CLAUDE_CONFIG_DIR']) assert.ok(!names.includes(name), name);
+  assert.equal(reported.env.PYTHONSAFEPATH, '1');
+  assert.equal(reported.env.REGION, 'north');
+  assert.equal(reported.env.CLAUDE_PLUGIN_ROOT, join(fixtures, 'synthetic-notes'));
+  // The secret reached the server and is masked in what it writes, as for Gateway servers.
+  assert.equal(reported.env.TOKEN, '[已隱藏]');
+  assert.ok(!JSON.stringify(lines).includes(secret));
+
+  // The synthetic echo server answers through the launcher.
+  const echo = stageClaudePlugins(join(root, 'profile-echo'), [syntheticNotes(root)], () => ({}));
+  const answered = await startAsClaude(echo.dirs[0], 'echo', work, environment, [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { text: 'synthetic hello' } } }]);
+  assert.equal(answered.lines.find(line => line.id === 2)?.result?.content?.[0]?.text, 'synthetic hello', JSON.stringify(answered.lines));
+
+  // A program that is no longer the one trusted at consent is never started.
+  const marker = join(root, 'ran.txt');
+  const changed = nodePlugin(root, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`], { sha256: '0'.repeat(64) });
+  const refused = stageClaudePlugins(join(root, 'profile-changed'), [changed], () => ({}));
+  const { code } = await startAsClaude(refused.dirs[0], 'echo', work, environment);
+  assert.equal(code, 1);
+  assert.equal(existsSync(marker), false);
 });
 
 test('the mapped fallback gives the Skills and an expanded command as text, within a budget', (t) => {

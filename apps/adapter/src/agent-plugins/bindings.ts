@@ -587,7 +587,6 @@ export class AgentPluginBindings {
       const components = this.components(name);
       const installKey = this.registry.installKey(name);
       const servers = components.filter(item => item.kind === 'mcp').map((component): HelperPluginServer => {
-        const details = component.details as McpDetails;
         const server = stored.find(item => item.id === pluginServerId(name, component.name, installKey));
         const base = { name: component.name, secrets: [] as { name: string; reference: string }[], deniedTools: server?.deniedTools ?? [] };
         if (!server) return { ...base, state: 'unavailable' };
@@ -602,12 +601,15 @@ export class AgentPluginBindings {
           if (!server.enabled) return { ...base, state: 'unavailable' };
           const [command, ...args] = server.command;
           if (args.some(unsafeMcpArgument)) return { ...base, state: 'refused' };
+          // OEP's launcher starts it in the plugin's stored copy (never the helper's work folder) and checks the hash again.
           return { ...base, state: 'ready', secrets: server.environment,
-            entry: { type: 'stdio', command, args, env: { ...server.plainEnvironment } } };
+            entry: { type: 'stdio', command, args, cwd: root, env: { ...server.plainEnvironment }, sha256: server.trust.sha256 } };
         }
         if (!server.enabled) return { ...base, state: 'unavailable' };
+        // Reached by OEP's launcher over HTTPS as for a Gateway agent, so the address and headers never pass through Claude Code.
         return { ...base, state: 'ready', secrets: server.environment,
-          entry: { type: details.transport === 'sse' ? 'sse' : 'http', url: server.url, headers: { ...server.plainHeaders } } };
+          entry: { type: 'remote', url: server.url, headers: { ...server.plainHeaders }, localService: server.localService,
+            timeouts: server.timeouts } };
       });
       const skills = components.filter(item => item.kind === 'skill').map(item => ({ name: item.name, path: String(item.details.path ?? '.'),
         description: String(item.details.description ?? '') }));

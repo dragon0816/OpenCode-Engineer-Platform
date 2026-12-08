@@ -4,15 +4,30 @@
 // and only the MCP servers whose program is the one trusted at consent (owner decision 2026-12-08: Claude Code starts the
 // plugin's MCP servers itself in v1; OEP's MCP broker, folder grants and audit do not see those calls). A Claude Code older
 // than claudePluginMinimum gets the mapped path instead: the Skills and an expanded command as text in the prompt.
+//
+// Claude Code never sees a plugin server's own command line, address, environment or secrets: each server in the view's
+// .mcp.json is OEP's launcher (scripts/windows/plugin-mcp-launcher.mjs, inside OEP's install) with the path of a per-run
+// settings file kept outside every folder the model may read. Claude Code ignores `cwd` in a plugin's .mcp.json (it would
+// run the server in the helper's writable work folder) and expands `${VAR}` there from its own environment; the launcher
+// starts the program in the plugin's stored copy with a minimal environment instead (review follow-up, DECISIONS).
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep, isAbsolute } from 'node:path';
-import type { ClaudePlugins } from '../runs/external-cli.ts';
+import { atRepo } from '../../../launcher/src/paths.ts';
+import { nodeChildEnvironment } from '../node-child.ts';
+import { claudePathRule, type ClaudePlugins } from '../runs/external-cli.ts';
 import type { PluginFiles } from './files.ts';
 import { helperView } from './helper-view.ts';
 import { splitFrontmatter, substituteVariables } from './projection.ts';
 
-export type HelperMcpEntry = { type: 'stdio'; command: string; args: string[]; env: Record<string, string> } |
-  { type: 'http' | 'sse'; url: string; headers: Record<string, string> };
+/**
+ * A plugin server as OEP's launcher starts it. stdio: the program trusted at consent (`sha256` is its recorded hash), its
+ * arguments, the plugin's stored copy as working folder and its literal environment. remote: the address, its literal
+ * headers and the limits the launcher's HTTPS client keeps, as for a Gateway agent (custom-mcp-remote.mjs).
+ */
+export type HelperMcpEntry = { type: 'stdio'; command: string; args: string[]; cwd: string; env: Record<string, string>; sha256: string } |
+  { type: 'remote'; url: string; headers: Record<string, string>; localService: boolean;
+    timeouts: { startup: number; catalog: number; execution: number } };
 /**
  * One MCP server of an enabled plugin, as the helper may start it.
  * - ready: the stored definition is on, its program is the one recorded at consent and its command line is safe.
@@ -44,12 +59,16 @@ export function unsafeMcpArgument(argument: string) {
 
 const userConfigPattern = /\$\{user_config\.([A-Za-z0-9_-]+)\}/g;
 
+/** How Claude Code starts OEP's launcher for one server: the line written to the view's .mcp.json. */
+export type McpLauncher = (spec: Record<string, unknown>) => { type: 'stdio'; command: string; args: string[]; env: Record<string, string> };
+
 /**
  * The view of one plugin for this run: helperView, the plain `${user_config.KEY}` values in its Markdown (a sensitive value
- * is never put in text the model reads), and a `.mcp.json` with the ready servers, their secrets filled in from `secrets`
- * (credential name → value). A server whose secret could not be read stays out.
+ * is never put in text the model reads), and a `.mcp.json` whose ready servers are launcher lines from `launch`. Each spec
+ * handed to `launch` holds the server and its secrets filled in from `secrets` (credential name → value); it never goes
+ * into the view. A server whose secret could not be read stays out.
  */
-export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<string, string | undefined>>) {
+export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<string, string | undefined>>, launch: McpLauncher) {
   const files = helperView(plugin.files, { name: plugin.name, manifest: plugin.manifest });
   for (const [path, data] of files) {
     if (!/\.md$/i.test(path)) continue;
@@ -57,7 +76,7 @@ export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<
     const substituted = text.replace(userConfigPattern, (match, key: string) => plugin.settings[key] ?? match);
     if (substituted !== text) files.set(path, Buffer.from(substituted));
   }
-  const servers: Record<string, HelperMcpEntry> = {};
+  const servers: Record<string, ReturnType<McpLauncher>> = {};
   const included: HelperPluginServer[] = [];
   const paused: PausedServer[] = [];
   for (const server of plugin.servers) {
@@ -71,8 +90,12 @@ export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<
       continue;
     }
     const filled = Object.fromEntries(values) as Record<string, string>;
-    servers[server.name] = server.entry.type === 'stdio' ? { ...server.entry, env: { ...server.entry.env, ...filled } } :
-      { ...server.entry, headers: { ...server.entry.headers, ...filled } };
+    const entry = server.entry;
+    servers[server.name] = launch(entry.type === 'stdio'
+      ? { server: { transport: 'stdio', command: [entry.command, ...entry.args] }, cwd: entry.cwd, sha256: entry.sha256, env: entry.env,
+        secrets: filled }
+      : { server: { transport: 'remote', url: entry.url, plainHeaders: entry.headers, localService: entry.localService,
+        timeouts: entry.timeouts }, secrets: filled });
     included.push(server);
   }
   if (included.length) files.set('.mcp.json', Buffer.from(JSON.stringify({ mcpServers: servers }, null, 2) + '\n'));
@@ -84,14 +107,19 @@ const inside = (folder: string, target: string) => {
   return Boolean(location) && location !== '..' && !location.startsWith('..' + sep) && !isAbsolute(location);
 };
 
+/** OEP's plugin MCP launcher, part of OEP's install (never a folder the helper or a plugin can write). */
+export const pluginMcpLauncher = () => atRepo('scripts', 'windows', 'plugin-mcp-launcher.mjs');
+
 /**
  * Writes the views of a run's plugins under `<profile>/oep-plugins/<plugin>/` and returns what the CLI arguments need: one
  * --plugin-dir per plugin (also added as a readable, never editable folder, so the model can read a Skill's resources), the
  * allow rule of each server started, and the deny rules of the tools 能力 → MCP turned off. `readSecrets` is asked once for
- * every credential the ready servers use; a store that cannot be read leaves those servers out.
+ * every credential the ready servers use; a store that cannot be read leaves those servers out. Each server's settings and
+ * secrets go to `<profile>/oep-plugin-servers/<random>.json`, which only the launcher reads: it is outside every view and
+ * --add-dir folder, and its folder is also denied to Read by name.
  */
 export function stageClaudePlugins(profile: string, plugins: readonly HelperPlugin[],
-  readSecrets: (names: string[]) => Record<string, string | undefined>): ClaudePlugins & { paused: PausedServer[] } {
+  readSecrets: (names: string[]) => Record<string, string | undefined>, launcher = pluginMcpLauncher()): ClaudePlugins & { paused: PausedServer[] } {
   const references = [...new Set(plugins.flatMap(plugin => plugin.servers.filter(server => server.state === 'ready')
     .flatMap(server => server.secrets.map(({ reference }) => reference))))];
   let secrets: Record<string, string | undefined> = {};
@@ -100,18 +128,26 @@ export function stageClaudePlugins(profile: string, plugins: readonly HelperPlug
     catch { /* The servers that need them stay out of this run. */ }
   }
   const folder = join(profile, 'oep-plugins');
+  const specs = join(profile, 'oep-plugin-servers');
+  // Claude Code runs this line as written; the launcher's own environment carries nothing a plugin chose.
+  const launch: McpLauncher = spec => {
+    mkdirSync(specs, { recursive: true, mode: 0o700 });
+    const file = join(specs, randomBytes(16).toString('hex') + '.json');
+    writeFileSync(file, JSON.stringify(spec), { flag: 'wx', mode: 0o600 });
+    return { type: 'stdio', command: process.execPath, args: [launcher, file], env: { ...nodeChildEnvironment(), NODE_OPTIONS: '', NODE_PATH: '' } };
+  };
   const dirs: string[] = [];
   const allow: string[] = [];
   const deny: string[] = [];
   const paused: PausedServer[] = [];
   for (const plugin of plugins) {
-    const view = claudePluginView(plugin, secrets);
+    const view = claudePluginView(plugin, secrets, launch);
     const target = join(folder, plugin.name);
     for (const [path, data] of view.files) {
       const file = resolve(target, ...path.split('/'));
       if (!inside(target, file)) throw new Error('A plugin path left its view');
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, data, { flag: 'wx', mode: path === '.mcp.json' ? 0o600 : 0o644 });
+      writeFileSync(file, data, { flag: 'wx', mode: 0o644 });
     }
     dirs.push(target);
     for (const server of view.included) {
@@ -121,6 +157,7 @@ export function stageClaudePlugins(profile: string, plugins: readonly HelperPlug
     }
     paused.push(...view.paused);
   }
+  if (allow.length) deny.push(`Read(${claudePathRule(specs)}/**)`);
   return { dirs, allow, deny, paused };
 }
 
