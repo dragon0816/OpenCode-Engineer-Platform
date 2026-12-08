@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID, X509Certificate } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
@@ -529,3 +530,139 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
     });
   }
 });
+
+async function selectFile(browser: Browser, selector: string, path: string) {
+  const { root } = await browser.command<{ root: { nodeId: number } }>('DOM.getDocument');
+  const { nodeId } = await browser.command<{ nodeId: number }>('DOM.querySelector', { nodeId: root.nodeId, selector });
+  await browser.command('DOM.setFileInputFiles', { nodeId, files: [path] });
+}
+
+async function closePreview(browser: Browser) {
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.ready('document.querySelector("#chat-files").hidden');
+}
+
+test('Chromium downloads the conversion Skill template, imports a changed copy, converts with it and shows a script error line',
+  { timeout: 300_000 }, async context => {
+    const root = dataDirectory();
+    const local = join(root, 'folder');
+    mkdirSync(local);
+    const writer = await launch(join(root, 'writer'), local);
+    context.after(() => writer.close());
+    const api = await webAPI(writer.app.pairURL());
+    const bytes = readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp'));
+    const inspected = await api.bytes('/api/plugins/preview', 'oep.kb-sources.oepplugin', Uint8Array.from(bytes));
+    assert.equal(inspected.status, 200, await inspected.clone().text());
+    const installed = await api.post('/api/plugins/install', { token: (await inspected.json()).token, consent: true });
+    assert.equal(installed.status, 200, await installed.clone().text());
+
+    const browser = await chromium(join(root, 'chromium'));
+    context.after(() => browser.close());
+    await browser.command('Page.navigate', { url: writer.app.pairURL() });
+    await openKnowledge(browser);
+    await selectLocale(browser, 'zh-TW');
+    await click(browser, '#knowledge-tab-build');
+    await click(browser, entry);
+    await press(browser, '#bi-builder-step-sources');
+    await fill(browser, authorPicker + ' [name=kind]', 'local');
+    await press(browser, authorPicker + ' button:first-child');
+    await fill(browser, '#bi-builder-title', 'Synthetic conversion knowledge');
+    await press(browser, '#bi-builder-create-workspace');
+    await browser.ready('document.querySelector("#bi-builder-source-status")?.textContent.includes("Synthetic conversion knowledge")', 60_000);
+    await press(browser, '#bi-builder-sources-done');
+    await click(browser, '#bi-builder-step-convert');
+    await click(browser, '#bi-builder-convert-settings');
+    await browser.ready('document.querySelector("#chat-files #bi-builder-convert-configuration")?.checkVisibility()');
+
+    // 「下載範本 ZIP」 serves the template from the installed Application. Capture the file the button hands to the browser.
+    await browser.evaluate(`(() => {
+      window.__downloads = [];
+      const blobs = new Map();
+      const create = URL.createObjectURL;
+      URL.createObjectURL = blob => {
+        const href = create(blob);
+        blobs.set(href, blob);
+        return href;
+      };
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (!this.download || !blobs.has(this.href)) return click.call(this);
+        const name = this.download;
+        void blobs.get(this.href).arrayBuffer()
+          .then(data => window.__downloads.push({ name, base64: btoa(String.fromCharCode(...new Uint8Array(data))) }));
+      };
+    })()`);
+    await press(browser, '#bi-builder-download-converter-template');
+    await browser.ready('window.__downloads.length === 1').catch(async error => {
+      throw new Error('Template download status: ' + await browser.evaluate<string>('document.querySelector("#bi-builder-converter-status").textContent'), { cause: error });
+    });
+    const download = await browser.evaluate<{ name: string; base64: string }>('window.__downloads[0]');
+    assert.equal(download.name, 'convert-template.zip');
+    const template = unzipSync(Buffer.from(download.base64, 'base64'));
+    assert.deepEqual(Object.keys(template).sort(), ['convert-template/SKILL.md', 'convert-template/convert.py']);
+    const script = strFromU8(template['convert-template/convert.py']);
+    assert.match(script, /def convert\(kind, data, projection\)/);
+    assert.match(await browser.evaluate<string>('document.querySelector("#bi-builder-converter-status").textContent'), /convert-template\.zip/);
+
+    // Change the copy: a new name and one more rule, the way an owner starts from the template.
+    const changed = join(root, 'synthetic-convert.zip');
+    writeFileSync(changed, zipSync({
+      'synthetic-convert/SKILL.md': strToU8(strFromU8(template['convert-template/SKILL.md']).replace('name: my-document-convert', 'name: synthetic-convert')),
+      'synthetic-convert/convert.py': strToU8(script.replace('    return re.sub(r"\\n{3,}", "\\n\\n", text)',
+        '    text = text.replace("mm", "millimetres")\n    return re.sub(r"\\n{3,}", "\\n\\n", text)')),
+    }));
+    assert.notEqual(readFileSync(changed).length, 0);
+    await selectFile(browser, '#bi-builder-convert-skill-zip', changed);
+    await browser.ready('document.querySelector("#bi-builder-convert-default-skill")?.selectedOptions[0]?.textContent === "synthetic-convert"');
+    // The import selects the Skill only; the hint says that saving the defaults applies it.
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-converter-status").textContent'),
+      '已匯入 synthetic-convert。按「儲存轉換預設值」套用到此知識庫，或在本次轉換的「轉換技能」選擇。');
+    await press(browser, '#bi-builder-save-conversion-defaults');
+    await browser.ready('document.querySelector("#bi-builder-converter-status").textContent === "已完成。"');
+    await closePreview(browser);
+
+    const multi = await (async () => {
+      const page = await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${verifyPackage(bytes).digest}`);
+      const grant = (await page.json()).token;
+      return async (method: string, params = {}) => (await api.post('/api/plugins/oep.kb-sources/runtime', { method, params }, undefined,
+        { 'x-oep-plugin': grant })).json();
+    })();
+    async function convert(name: string, text: string) {
+      const path = join(root, name);
+      writeFileSync(path, text);
+      const before = new Set((await multi('bi.catalog')).runs.map(({ id }: { id: string }) => id));
+      await selectFile(browser, '#bi-builder-file', path);
+      await press(browser, '#bi-builder-run');
+      return until(async () => {
+        const { runs } = await multi('bi.catalog');
+        const run = runs.find(({ id }: { id: string }) => !before.has(id));
+        return run && !['queued', 'converting', 'extracting'].includes(run.state) ? run : undefined;
+      }, 120_000) as Promise<{ id: string; state: string; issue?: string; conversionIssues?: { code: string; detail: string }[] }>;
+    }
+    const converted = await convert('synthetic-gauge.txt', 'SPEC: Operating range\nThe synthetic gauge reads 7 mm.\n');
+    assert.ok(!converted.issue, JSON.stringify(converted));
+    const { markdown } = await multi('bi.compareconversion', { id: converted.id });
+    assert.match(markdown, /^## Operating range$/m);
+    assert.match(markdown, /The synthetic gauge reads 7 millimetres\./);
+
+    // A failing script reports its error type and the line in the owner's file, not a bare "invalid".
+    const broken = join(root, 'broken-convert.zip');
+    writeFileSync(broken, zipSync({
+      'SKILL.md': strToU8('---\nname: synthetic-broken\ndescription: Fails on purpose.\n---\nFails on purpose.\n'),
+      'convert.py': strToU8('def convert(kind, data, projection):\n    total = len(projection["sections"])\n    return total / 0\n'),
+    }));
+    await click(browser, '#bi-builder-convert-settings');
+    await selectFile(browser, '#bi-builder-convert-skill-zip', broken);
+    await browser.ready('document.querySelector("#bi-builder-convert-default-skill")?.selectedOptions[0]?.textContent === "synthetic-broken"');
+    await press(browser, '#bi-builder-save-conversion-defaults');
+    await browser.ready('document.querySelector("#bi-builder-converter-status").textContent === "已完成。"');
+    await closePreview(browser);
+    const failed = await convert('synthetic-broken.txt', 'The synthetic gauge reads 9 mm.\n');
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.issue, 'script-failed');
+    assert.deepEqual(failed.conversionIssues, [{ code: 'script-failed', detail: 'ZeroDivisionError: division by zero (convert.py line 3)' }]);
+    await browser.ready('document.querySelector("#bi-builder-report [data-conversion-check=script-failed]")?.checkVisibility()', 30_000);
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-report [data-conversion-check=script-failed]").textContent'),
+      '轉換指令碼執行失敗：ZeroDivisionError: division by zero (convert.py line 3)');
+  });

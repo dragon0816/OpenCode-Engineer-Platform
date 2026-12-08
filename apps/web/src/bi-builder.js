@@ -760,10 +760,23 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const overrideForConversion = conversionControls('source');
   const conversionOverride = element('details', undefined, 'conversion-override');
   conversionOverride.append(element('summary', message('biConvert.sourceChoices')), overrideForConversion.group);
+  const converterStatus = element('p', undefined, 'converter-status');
+  converterStatus.setAttribute('role', 'status');
   const saveConversionChoice = button(message('biConvert.saveDefaults'), 'save-conversion-defaults', () => perform(async () => {
     await api.call('bi.configureconversion', { schema: schema.value, domain: packDomain, choice: defaultsForConversion.read() });
     await loadConversionOptions();
-  }));
+  }, { status: converterStatus }));
+  // The template is served from the installed Application, so it matches the worker that runs it.
+  const converterTemplate = button(message('biConvert.downloadTemplate'), 'download-converter-template', () => perform(async () => {
+    const { name, base64 } = await api.call('bi.convertertemplate');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([Uint8Array.fromBase64(base64)], { type: 'application/zip' }));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    setText(converterStatus, message('biConvert.templateDownloaded', { name }));
+  }, { status: converterStatus }));
+  converterTemplate.hidden = true;
   const zip = element('input', undefined, 'convert-skill-zip');
   zip.type = 'file';
   zip.accept = '.zip,application/zip';
@@ -775,7 +788,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const importFolder = button(message('biConvert.importFolder'), 'import-converter-folder', () => importConverter());
   const converterSettings = element('div');
   converterSettings.append(defaultsForConversion.group, saveConversionChoice,
-    field(message('biConvert.importZip'), zip), importFolder);
+    field(message('biConvert.importZip'), zip), importFolder, converterTemplate, converterStatus);
   const projectOpen = button(message('biConvert.openProject'), 'open-domain-project', () => perform(async () => {
     const { project } = await api.call('bi.projectsettings', { schema: schema.value, domain: packDomain, action: 'open', locale: getLocale() });
     await openProject?.(project);
@@ -837,8 +850,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       if (!imported.cancelled) {
         await loadConversionOptions();
         defaultsForConversion.selectSkill(imported.id);
+        // The import only selects the Skill here; saving the defaults is what applies it.
+        setText(converterStatus, message('biConvert.importedHint', { name: imported.name }));
       }
-    });
+    }, { status: converterStatus });
   }
   const convertSettings = stageSettings('convert', message('biBuilder.convertSettings'), [
     field(message('biBuilder.reader'), reader), field(message('biBuilder.removeClutter'), removeClutter),
@@ -2784,8 +2799,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   await perform(async () => {
-    const { choices, runs, aliases, modelNotes, candidateRepair, bundles } = await api.call('bi.catalog');
+    const { choices, runs, aliases, modelNotes, candidateRepair, bundles, convertTemplate } = await api.call('bi.catalog');
     conversionAvailable = bundles;
+    converterTemplate.hidden = !convertTemplate;
     repairAvailable = candidateRepair;
     for (const input of [model, testModel]) input.replaceChildren(optionText(message('biBuilder.defaultModel'), ''),
       ...aliases.map(alias => gatewayModelOption(alias, modelNotes)));

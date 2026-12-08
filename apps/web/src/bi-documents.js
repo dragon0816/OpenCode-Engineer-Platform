@@ -43,6 +43,8 @@ export const biDocumentIssues = {
   'conflicting-value': message('biDocument.issue.conflicting-value'),
   'duplicate': message('biDocument.issue.duplicate'),
   'isolation-unavailable': message('applications.isolation-unavailable'),
+  'script-failed': message('biDocument.issue.script-failed'),
+  'script-output': message('biDocument.issue.script-output'),
 };
 const issues = biDocumentIssues;
 

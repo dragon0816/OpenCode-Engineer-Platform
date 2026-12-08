@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'no
 import type { ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import { gte } from 'semver';
+import { zipSync } from 'fflate';
 import { redactFields, redactJson } from '../../../../scripts/phase0/probe-redaction.ts';
 import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts';
@@ -102,6 +103,13 @@ function safeSettings(value: unknown, redact?: (value: string) => string, depth 
   if (Array.isArray(value)) return value.every(item => safeSettings(item, redact, depth + 1));
   return !value || typeof value !== 'object' || Object.entries(value).every(([key, item]) =>
     !sensitiveKnowledgeKey.test(key) && !/^token$/i.test(key) && safeSettings(key, redact, depth + 1) && safeSettings(item, redact, depth + 1));
+}
+
+const convertTemplatePrefix = 'payload/convert-template/';
+/** The conversion Skill template a Knowledge-Base Application 1.1.0 or later ships next to its worker. */
+function convertTemplate(plugin: VerifiedPlugin) {
+  return new Map(plugin.manifest.files.filter(({ path }) => ('payload/' + path).startsWith(convertTemplatePrefix))
+    .map(({ path }) => [('payload/' + path).slice(convertTemplatePrefix.length), plugin.payload.get('payload/' + path)!]));
 }
 
 export class PluginRuntime {
@@ -477,7 +485,16 @@ export class PluginRuntime {
       }
       case 'bi.catalog': {
         const aliases = [...this.knowledge!.benchmarks.keys()];
-        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), candidateRepair, bundles };
+        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), candidateRepair, bundles,
+          convertTemplate: bundles && convertTemplate(grant.plugin).size > 0 };
+      }
+      case 'bi.convertertemplate': {
+        // The template comes from the verified package, so it always matches the worker that runs it.
+        const files = convertTemplate(grant.plugin);
+        requirePlugin(bundles && files.size, 'runtime-forbidden');
+        const archive = zipSync(Object.fromEntries([...files].map(([path, data]) => ['convert-template/' + path, data])),
+          { mtime: new Date('2026-01-01T00:00:00Z') });
+        return { name: 'convert-template.zip', base64: Buffer.from(archive).toString('base64') };
       }
       case 'bi.convertoptions':
       case 'bi.configureconversion':

@@ -44,7 +44,7 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { bundleFromProjection, builtinConvertSkill, conversionAssetPath, conversionBlocked, conversionNeedsAck,
   convertAgentOutput, convertGatewaySections, convertPolicy, ConvertFiles,
   GatewayConversionRequestLimitError, importConvertSkill, referencedConversionAssets, relativeAsset, validateConversion,
-  type ConvertAgent, type ConvertAgentOutput, type ConvertChoice, type ConvertIssue, type ConvertPolicy, type SkillPackage } from './convert-bundle.ts';
+  scriptOutputProblem, type ConvertAgent, type ConvertAgentOutput, type ConvertChoice, type ConvertIssue, type ConvertPolicy, type SkillPackage } from './convert-bundle.ts';
 import { DelegationError } from '../runs/delegation-ledger.ts';
 import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
 import { syncWorkspaceCopy } from '../runs/workspace-write.ts';
@@ -2340,6 +2340,10 @@ export class DocumentExtraction {
           error instanceof GatewayConversionRequestLimitError ? 'gateway-request-limit' :
             error instanceof Error && error.message === 'isolation-unavailable' ? 'isolation-unavailable' : 'invalid';
       if (error instanceof DelegationError) status.helperIssue = error.code;
+      // An owner conversion script's error type and line are shown as a conversion check.
+      if (error instanceof DocumentWorkerError && error.detail !== undefined && !this.stop.signal.aborted && !options?.signal.aborted) {
+        status.conversionIssues = [{ code: error.issue as 'script-failed' | 'script-output', detail: error.detail }];
+      }
       if (status.issue === 'link' && error instanceof ApprovedLinkError) {
         status.linkIssue = error.issue;
         status.linkTimedOut = error.timedOut || undefined;
@@ -2542,9 +2546,13 @@ export class DocumentExtraction {
     };
     const sections = () => projection.segments.map(({ locator, text }) => ({ locator, text }));
     if (!limited && skill.files.size) {
-      apply(await worker<ConvertAgentOutput>(['convert-custom', kind], bytes, signal, undefined, {
+      const output = await worker<ConvertAgentOutput>(['convert-custom', kind], bytes, signal, undefined, {
         files: skill.files, projection: json({ sections: sections(), assets: original.manifest.assets }),
-      }));
+      });
+      // Name what is wrong with the owner's result instead of failing with a bare "invalid".
+      const problem = scriptOutputProblem(output, projection.segments);
+      if (problem) throw new DocumentWorkerError('script-output', problem);
+      apply(output);
     }
     const selectedAgent = policy.agent && policy.agent !== 'local';
     let skippedImages = 0;

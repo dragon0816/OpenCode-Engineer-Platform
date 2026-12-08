@@ -21,6 +21,8 @@ For a Git knowledge base with an SSH remote, OEP uses keys loaded in `ssh-agent`
 
 For a knowledge folder shared across computers, OEP gives a write lock from another computer 24 hours before it can be recovered automatically. To clear an abandoned lock sooner, make sure no computer is saving to that folder and wait for OneDrive to finish syncing. Delete the `.oep-write` directory in the knowledge folder, allow the deletion to sync, then retry the save.
 
+To convert documents with your own script in the Knowledge Base Application, open the conversion settings and choose **Download template ZIP**. Rename the Skill in `SKILL.md`, change `convert(kind, data, projection)` in `convert.py`, then choose **Import conversion Skill ZIP**. The script runs in the Application's sandbox with no network access. Importing selects the Skill; choose **Save conversion defaults** to apply it to the knowledge base, or select it for one conversion. If the script fails, the conversion checks show the error type, its message and the line in your files. An imported Skill belongs to the knowledge base it was imported into; share it as a ZIP.
+
 In the Knowledge Base Application, choose **Sources** next to the knowledge base to create or connect one. The other bars collapse, the source block opens right under the knowledge-base row and the source type is selected first. **Back to build steps** brings the bars back.
 
 In the Knowledge Base Application, choose **OEP Knowledge Service**, enter the server address from the service operator and choose **Connect with my Marketplace account**. If OEP is not signed in to the Marketplace, it opens the Marketplace sign-in and continues afterwards. There is no token or code to enter. Use the address exactly as the operator gives it: OEP signs in for that address only, and the server refuses another name for itself. OEP renews its access every two hours or so by itself, so long jobs keep running. On the first connection OEP trusts the server's certificate and shows its SHA-256 fingerprint; compare it with the one from the operator. If the certificate changes later, OEP stops and shows the new fingerprint, and you choose **Trust the new certificate** only after the operator confirms it. OEP displays the service ID and keeps its short-lived access token in Windows Credential Manager. Choose **Initialize repository** to start a BI knowledge base or **Clone repository** to select an existing BI knowledge base and branch.
@@ -30,6 +32,8 @@ The repository and branch list also lets you create a branch from an existing on
 ## zh-TW
 
 使用 {{path:1}} 將來源整理成 BI 卡片或 Wiki 文章草稿。輸入或選擇知識庫代號，視需要載入既有知識庫，並選檔或貼上文字。將來源載入草稿。可在附加資料開啟唯讀來源，選取引用文字。
+
+要在知識庫應用程式用自己的指令碼轉換文件，請開啟轉換設定並按 **下載範本 ZIP**。在 `SKILL.md` 改名，修改 `convert.py` 的 `convert(kind, data, projection)`，再按 **匯入轉換技能 ZIP**。指令碼在應用程式的沙箱中執行，無法連網。匯入只會選取該技能；按 **儲存轉換預設值** 才會套用到此知識庫，也可只在單次轉換選擇。指令碼失敗時，轉換檢查會顯示錯誤類型、訊息及您檔案中的行號。匯入的技能只屬於匯入時的知識庫，可用 ZIP 分享。
 
 在知識庫應用程式按知識庫旁的 **來源** 可建立或連接知識庫。其他列會收合，知識庫來源區塊直接顯示在知識庫列下方，並先停在來源類型。按 **返回建置步驟** 可恢復其他列。
 

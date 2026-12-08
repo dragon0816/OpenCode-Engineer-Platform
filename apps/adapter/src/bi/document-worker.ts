@@ -6,6 +6,7 @@ import type { DocumentOcr, OcrProvenance } from './document-ocr.ts';
 import type { OcrLine } from './windows-ocr.ts';
 import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/schema-template.ts';
 import type { ConvertManifest } from './convert-bundle.ts';
+import { blockedExternalText } from '../runs/external-sources.ts';
 
 export type Segment = { locator: string; text: string; title?: string; anchor?: string; empty?: boolean; unit?: 'blank' | 'unsupported';
   ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number; visuals?: string[] };
@@ -60,16 +61,29 @@ export function convertAssetReceiver() {
 export type Chunk = { id: string; text: string }[];
 export type Plan = { prompt: string; chunks: Chunk[] };
 export type SchemaStructure = { id: string; version: string; fields: string[]; domains?: unknown; template?: BiSchemaTemplate };
-export type WorkerIssue = 'ocr' | 'pdf-unavailable' | 'pdf-encrypted' | 'limit' | 'encoding' | 'empty' | 'invalid';
+export type WorkerIssue = 'ocr' | 'pdf-unavailable' | 'pdf-encrypted' | 'limit' | 'encoding' | 'empty' | 'invalid' |
+  'script-failed' | 'script-output';
 const workerIssues = new Set(['ocr', 'pdf-unavailable', 'pdf-encrypted', 'limit', 'encoding', 'empty', 'invalid']);
+/** An owner conversion script's failure. Knowledge-Base Application 1.1.0 and later send it with a short detail. */
+export const scriptIssues = new Set(['script-failed', 'script-output']);
+export const scriptDetailLimit = 300;
 export class DocumentWorkerError extends Error {
   readonly issue: WorkerIssue;
-  constructor(issue: WorkerIssue) { super(issue); this.issue = issue; }
+  readonly detail?: string;
+  constructor(issue: WorkerIssue, detail?: string) { super(issue); this.issue = issue; this.detail = detail; }
+}
+
+/** Keeps an owner script's error readable while removing control characters, path prefixes and secret-like text. */
+export function scriptDetail(value: unknown) {
+  if (typeof value !== 'string') return '';
+  const text = value.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/(?:[A-Za-z]:)?(?:[\\/][^\\/\s'"<>|]+)+[\\/]/g, '').trim();
+  return blockedExternalText.test(text) ? '' : text.slice(0, scriptDetailLimit);
 }
 
 export function documentResult<T>(value: unknown): T {
-  const payload = value as { result?: T; error?: WorkerIssue } | null;
+  const payload = value as { result?: T; error?: WorkerIssue; detail?: unknown } | null;
   if (payload?.result !== undefined) return payload.result;
+  if (payload?.error && scriptIssues.has(payload.error)) throw new DocumentWorkerError(payload.error, scriptDetail(payload.detail));
   throw new DocumentWorkerError(payload?.error && workerIssues.has(payload.error) ? payload.error : 'invalid');
 }
 

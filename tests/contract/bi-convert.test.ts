@@ -5,12 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { convertGatewaySections, convertPolicy, gatewayConversionRequestLimit, importConvertSkill,
+import { convertGatewaySections, convertPolicy, gatewayConversionRequestLimit, importConvertSkill, scriptOutputProblem,
   validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
 import { conversionEditSections, conversionEditorMarkdown, editedSegments, stripConversionMarkers } from '../../apps/adapter/src/bi/conversion-markdown.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { convertAssetReceiver, convertImageLimit, documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
+import { convertAssetReceiver, convertImageLimit, documentResult, documentWorker, DocumentWorkerError, scriptDetail } from '../../apps/adapter/src/bi/document-worker.ts';
 import { withConversionWarnings } from '../../apps/adapter/src/telegram/progress.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
@@ -48,6 +48,37 @@ test('BI imports identical Skill files from a folder and ZIP and rejects travers
   assert.ok(importConvertSkill(root).files.has('settings.yaml'));
   writeFileSync(join(root, 'unexpected.exe'), 'synthetic fixture');
   assert.throws(() => importConvertSkill(root));
+});
+
+test('the Knowledge-Base template and built-in Skill share the convert(kind, data, projection) entry point', () => {
+  const template = importConvertSkill(resolve('plugins/kb-sources/payload/convert-template'));
+  assert.equal(template.name, 'my-document-convert');
+  assert.deepEqual([...template.files.keys()].sort(), ['SKILL.md', 'convert.py']);
+  for (const path of ['plugins/kb-sources/payload/convert-template/convert.py', 'plugins/kb-sources/payload/convert-skill/convert.py']) {
+    assert.match(readFileSync(resolve(path), 'utf8'), /^def convert\(kind, data, projection\):$/m, path);
+  }
+});
+
+test('an owner script error keeps its type and line, and a wrong result names the failing key', () => {
+  const segments = [{ locator: 'page:1', text: 'One' }, { locator: 'page:2', text: 'Two' }];
+  assert.equal(scriptOutputProblem({ sections: [{ locator: 'page:1', text: 'One' }] }, segments), undefined);
+  assert.equal(scriptOutputProblem([], segments), 'result');
+  assert.equal(scriptOutputProblem({ section: [] }, segments), 'sections');
+  assert.equal(scriptOutputProblem({ sections: [{ locator: 'page:9', text: '' }] }, segments), 'sections[0].locator: unknown locator');
+  assert.equal(scriptOutputProblem({ sections: [{ locator: 'page:1', text: '' }, { locator: 'page:1', text: '' }] }, segments),
+    'sections[1].locator: repeated locator');
+  assert.equal(scriptOutputProblem({ sections: [{ locator: 'page:2', text: 3 }] }, segments), 'sections[0].text');
+  assert.equal(scriptOutputProblem({ sections: [], images: [{ asset: 'video:1' }] }, segments), 'images');
+  assert.equal(scriptDetail('OSError: cannot open C:\\Users\\synthetic\\owner-convert\\table.json (convert.py line 4)'),
+    'OSError: cannot open table.json (convert.py line 4)');
+  assert.equal(scriptDetail('ValueError: sk-proj-' + 'a'.repeat(30)), '');
+  assert.equal(scriptDetail('x'.repeat(400)).length, 300);
+  assert.throws(() => documentResult({ error: 'script-failed', detail: 'ZeroDivisionError: division by zero (convert.py line 3)' }),
+    (error: unknown) => error instanceof DocumentWorkerError && error.issue === 'script-failed' &&
+      error.detail === 'ZeroDivisionError: division by zero (convert.py line 3)');
+  // An older worker's bare failure stays generic.
+  assert.throws(() => documentResult({ error: 'invalid' }), (error: unknown) => error instanceof DocumentWorkerError && error.issue === 'invalid' &&
+    error.detail === undefined);
 });
 
 test('BI conversion checks coverage, table dimensions, hyperlinks, media and embedded video references', () => {

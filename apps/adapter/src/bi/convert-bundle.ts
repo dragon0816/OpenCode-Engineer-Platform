@@ -16,7 +16,8 @@ export const convertRevisionFormat = 'oep.bi.convert/v1';
 export type ConvertChoice = { skill?: string; agent?: string };
 export type ConvertPolicy = { skill: string; agent: string };
 export type ConvertIssue = { code: 'coverage' | 'table' | 'link' | 'asset' | 'limit' | 'video' | 'agent-skipped' |
-  'unsupported' | 'office-projection' | 'markup' | 'unsafe-markup' | 'visual-reference' | 'images-skipped' | 'projection-unavailable';
+  'unsupported' | 'office-projection' | 'markup' | 'unsafe-markup' | 'visual-reference' | 'images-skipped' | 'projection-unavailable' |
+  'script-failed' | 'script-output';
   detail: string; severity?: 'warning' | 'notice' };
 export const conversionBlocked = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ code, severity }) => code !== 'agent-skipped' && !severity));
 export const conversionNeedsAck = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ severity }) => severity === 'warning'));
@@ -385,6 +386,26 @@ export function convertAgentOutput(value: unknown, segments: readonly AgentSecti
     throw new Error('Invalid conversion assets');
   }
   return { sections, images };
+}
+
+/** Names the first part of an owner script's result that the conversion cannot use, or undefined when it can. */
+export function scriptOutputProblem(value: unknown, segments: readonly AgentSection[]): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'result';
+  const { sections } = value as { sections?: unknown };
+  if (!Array.isArray(sections)) return 'sections';
+  if (sections.length > segments.length) return 'sections: more sections than the source has';
+  const locators = new Set(segments.map(({ locator }) => locator));
+  const seen = new Set<unknown>();
+  for (const [index, section] of sections.entries()) {
+    const { locator, text } = (section ?? {}) as { locator?: unknown; text?: unknown };
+    if (!locators.has(locator as string)) return `sections[${index}].locator: unknown locator`;
+    if (seen.has(locator)) return `sections[${index}].locator: repeated locator`;
+    seen.add(locator);
+    if (typeof text !== 'string' || !text.isWellFormed()) return `sections[${index}].text`;
+    if (text.length > conversionMarkdownLimit) return `sections[${index}].text: too long`;
+  }
+  try { convertAgentOutput(value, segments); } catch { return 'images'; }
+  return undefined;
 }
 
 export const markdownForAssetPaths = (markdown: string, assets: ConvertAsset[]) =>

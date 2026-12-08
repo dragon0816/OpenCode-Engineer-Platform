@@ -20,6 +20,8 @@ const checkLabels = {
   'office-projection': () => message('biConvert.issue.officeProjection'),
   markup: detail => message('biConvert.issue.markup', { detail }),
   'unsafe-markup': detail => message('biConvert.issue.unsafeMarkup', { detail }),
+  'script-failed': detail => message('biConvert.issue.scriptFailed', { detail }),
+  'script-output': detail => message('biConvert.issue.scriptOutput', { detail }),
 };
 
 export function canAcknowledgeConversion(run) {
