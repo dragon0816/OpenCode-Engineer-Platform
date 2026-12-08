@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -93,6 +93,10 @@ test('installed BI Knowledge and Knowledge-Base survive the upgrade to Applicati
       await openPages(json, '/api/plugins', list);
     } finally { await app.close(); }
   }
+  // The installer backs up the data folder before an upgrade, and a rollback restores that backup before the older
+  // release starts: this build adds tables (web schema 45), which the older release refuses to open.
+  const backup = root + '-before-upgrade';
+  cpSync(root, backup, { recursive: true });
 
   // 2. This build opens them as Applications, on both routes, with the same digests and no reinstall.
   {
@@ -106,7 +110,10 @@ test('installed BI Knowledge and Knowledge-Base survive the upgrade to Applicati
     } finally { await app.close(); }
   }
 
-  // 3. Rolling back to the older release still finds both packages intact.
+  // 3. Rolling back (restoring the backup) to the older release still finds both packages intact.
+  for (const name of readdirSync(root)) rmSync(join(root, name), { recursive: true, force: true });
+  cpSync(backup, root, { recursive: true });
+  rmSync(backup, { recursive: true, force: true });
   {
     const { app, json } = await open(older.startAdapter, '1.0.54');
     try {

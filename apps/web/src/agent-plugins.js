@@ -1,0 +1,372 @@
+// 能力 → 外掛: Claude Code-style plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS D.3). Install from a folder, a ZIP or Git,
+// review the preview (the install consent), and update, roll back or remove. Per-agent enabling comes in phase 3.
+import { errorText, request } from './api.js';
+import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityText as element } from './capability-cards.js';
+import { getLocale, message, setText, t } from './i18n.js';
+
+const find = (id) => document.getElementById(id);
+const api = '/api/agent-plugins';
+const statusLabels = {
+  available: message('agentPlugins.status-available'),
+  'claude-code-only': message('agentPlugins.status-claude-code-only'),
+  unsupported: message('agentPlugins.status-unsupported'),
+  'missing-program': message('agentPlugins.status-missing-program'),
+};
+const statusTones = { available: 'active', 'claude-code-only': 'neutral', unsupported: 'neutral', 'missing-program': 'error' };
+const kindHeadings = [
+  ['skill', message('agentPlugins.kind-skill')],
+  ['command', message('agentPlugins.kind-command')],
+  ['agent', message('agentPlugins.kind-agent')],
+  ['mcp', message('agentPlugins.kind-mcp')],
+  ['setting', message('agentPlugins.kind-setting')],
+  ['lsp', message('agentPlugins.kind-lsp')],
+  ['output-style', message('agentPlugins.kind-output-style')],
+  ['workflow', message('agentPlugins.kind-workflow')],
+  ['monitor', message('agentPlugins.kind-monitor')],
+  ['theme', message('agentPlugins.kind-theme')],
+  ['bin', message('agentPlugins.kind-bin')],
+];
+
+const kindLabel = (kind) => kind === 'hook' ? t('agentPlugins.hooks-heading') : resolveHeading(kind);
+function resolveHeading(kind) {
+  const heading = kindHeadings.find(([item]) => item === kind)?.[1];
+  return typeof heading === 'function' ? heading() : heading ?? kind;
+}
+
+function button(text, run, className) {
+  const node = action(text, run);
+  if (className) node.className = className;
+  return node;
+}
+
+function code(text) {
+  const node = element('code', text);
+  node.dataset.uiContent = '';
+  return node;
+}
+
+function sourceText(source) {
+  if (source.kind === 'folder') return message('agentPlugins.source-folder', { path: source.path });
+  if (source.kind === 'zip') return message('agentPlugins.source-zip', { file: source.filename });
+  return message('agentPlugins.source-git', { url: source.url, ref: source.ref ?? 'HEAD', commit: source.commit.slice(0, 12) });
+}
+
+function countText(counts) {
+  return message('agentPlugins.counts', { skills: counts.skill, commands: counts.command, agents: counts.agent, mcp: counts.mcp });
+}
+
+function componentItem(plugin, component) {
+  const item = element('li', undefined, 'agent-plugin-component');
+  const label = component.kind === 'command' || component.kind === 'skill' ? `/${plugin}:${component.name}` :
+    component.kind === 'agent' ? `${plugin}:${component.name}` : component.name;
+  const title = element('strong', label);
+  title.dataset.uiContent = '';
+  item.append(title, ' ', capabilityBadge(statusLabels[component.status], statusTones[component.status]));
+  const details = component.details;
+  if (details.description) {
+    const text = element('p', details.description);
+    text.dataset.uiContent = '';
+    item.append(text);
+  }
+  if (component.kind === 'mcp') {
+    if (details.transport === 'stdio') {
+      item.append(element('p', message('agentPlugins.mcp-command')), code(details.commandLine));
+      if (details.resolvedCommandLine && details.resolvedCommandLine !== details.commandLine) {
+        item.append(element('p', message('agentPlugins.mcp-resolved')), code(details.resolvedCommandLine));
+      }
+      if (details.downloads) item.append(element('p', message('agentPlugins.mcp-downloads')));
+      if (details.program === 'unknown') item.append(element('p', message('agentPlugins.mcp-program-unknown')));
+      const env = Object.entries(details.env ?? {});
+      if (env.length) {
+        item.append(element('p', message('agentPlugins.mcp-env')),
+          ...env.map(([name, value]) => {
+            const line = element('div');
+            line.append(code(`${name}=${value ?? message('agentPlugins.mcp-env-hidden')}`));
+            return line;
+          }));
+      }
+    } else {
+      item.append(element('p', message('agentPlugins.mcp-url')), code(details.url));
+      const headers = Object.keys(details.headers ?? {});
+      if (headers.length) item.append(element('p', message('agentPlugins.mcp-headers', { names: headers.join(', ') })));
+    }
+    if (details.userConfig?.length) item.append(element('p', message('agentPlugins.mcp-settings', { names: details.userConfig.join(', ') })));
+  }
+  if (component.kind === 'setting' && details.sensitive) item.append(element('p', message('agentPlugins.setting-sensitive')));
+  if (details.preprocessing) item.append(element('p', message('agentPlugins.skill-preprocessing')));
+  if (details.ignored?.length) item.append(element('p', message('agentPlugins.agent-ignored', { fields: details.ignored.join(', ') })));
+  return item;
+}
+
+/** One section per component kind, and hooks in their own 「Hook（尚未支援）」 section (D.4). */
+export function componentSections(plugin, components) {
+  const sections = [];
+  for (const [kind, heading] of kindHeadings) {
+    const items = components.filter(item => item.kind === kind);
+    if (!items.length) continue;
+    const list = element('ul', undefined, 'agent-plugin-components');
+    list.append(...items.map(item => componentItem(plugin, item)));
+    const section = element('section');
+    section.dataset.agentPluginKind = kind;
+    section.append(element('h3', heading), list);
+    sections.push(section);
+  }
+  const hooks = components.filter(item => item.kind === 'hook');
+  if (hooks.length) {
+    const section = element('section', undefined, 'agent-plugin-hooks');
+    section.dataset.agentPluginKind = 'hook';
+    const list = element('ul');
+    list.append(...hooks.map(({ name }) => {
+      const item = element('li', name);
+      item.dataset.uiContent = '';
+      return item;
+    }));
+    section.append(element('h3', message('agentPlugins.hooks-heading')), element('p', message('agentPlugins.hooks-note')), list);
+    sections.push(section);
+  }
+  return sections;
+}
+
+export function bindAgentPlugins(view) {
+  const dialog = find('agent-plugin-dialog');
+  const list = find('agent-plugins-list');
+  const status = find('agent-plugins-status');
+  const file = find('agent-plugin-file');
+  const filter = bindCapabilitySearch(find('agent-plugin-search'), list);
+  let plugins = [];
+  let busy = false;
+  let zipTarget;
+
+  function render() {
+    list.replaceChildren(...plugins.map(plugin => {
+      const failed = plugin.state === 'integrity-failed';
+      const badge = failed ? capabilityBadge(message('agentPlugins.state-integrity-failed'), 'error') :
+        plugin.updateAvailable ? capabilityBadge(message('agentPlugins.update-available'), 'pending') :
+          capabilityBadge(message('agentPlugins.state-ready'), 'active');
+      const card = capabilityCard({ title: plugin.displayName ?? plugin.name, identity: `${plugin.name}@${plugin.version}`,
+        description: plugin.description, badge, state: plugin.state });
+      card.dataset.agentPlugin = plugin.name;
+      card.append(element('p', countText(plugin.counts)), element('p', sourceText(plugin.source)),
+        element('p', message('agentPlugins.enabled-on', { count: plugin.enabledOn.length })));
+      if (plugin.counts.hook) card.append(element('p', message('agentPlugins.hooks-count', { count: plugin.counts.hook })));
+      const actions = element('div', undefined, 'plugin-actions');
+      if (failed) actions.append(button(message('agentPlugins.trust-current'), () => void lifecycle(plugin, 'trust-current'), 'button-primary'));
+      actions.append(button(message('agentPlugins.details'), () => void details(plugin)));
+      if (plugin.source.kind === 'zip') actions.append(button(message('agentPlugins.update'), () => chooseZip(plugin.name)));
+      else actions.append(button(message('agentPlugins.update'), () => void lifecycle(plugin, 'update')));
+      if (plugin.source.kind === 'folder') actions.append(button(message('agentPlugins.reload-folder'), () => void lifecycle(plugin, 'reload-folder')));
+      if (plugin.source.kind !== 'zip') actions.append(button(message('agentPlugins.check-update'), () => void lifecycle(plugin, 'update-check')));
+      if (plugin.previousVersion) actions.append(button(message('agentPlugins.rollback'), () => confirmRollback(plugin)));
+      actions.append(button(message('agentPlugins.uninstall'), () => confirmUninstall(plugin)));
+      card.append(actions);
+      return card;
+    }));
+    if (!plugins.length) list.append(element('li', message('agentPlugins.empty')));
+    filter();
+  }
+
+  async function refresh() {
+    try {
+      ({ plugins } = await request(api));
+      render();
+    } catch (error) { setText(status, errorText(error)); }
+  }
+
+  function openDialog(title, content, actions) {
+    const opener = document.activeElement;
+    const heading = element('h2', title);
+    heading.id = 'agent-plugin-dialog-title';
+    const alert = element('p', undefined, 'plugin-dialog-error');
+    alert.setAttribute('role', 'alert');
+    const controls = element('div', undefined, 'settings-actions');
+    const cancel = button(message('ui.cancel'), () => dialog.close());
+    cancel.autofocus = true;
+    controls.append(cancel);
+    for (const { text, run, className } of actions) {
+      const confirm = button(text, async () => {
+        for (const control of controls.querySelectorAll('button')) control.disabled = true;
+        alert.replaceChildren();
+        busy = true;
+        try {
+          await run();
+          dialog.close();
+        } catch (error) { setText(alert, errorText(error)); }
+        finally {
+          busy = false;
+          for (const control of controls.querySelectorAll('button')) control.disabled = false;
+        }
+      }, className);
+      controls.append(confirm);
+    }
+    dialog.replaceChildren(heading, ...content, alert, controls);
+    dialog.addEventListener('close', () => { if (opener?.isConnected) opener.focus(); }, { once: true });
+    dialog.showModal();
+  }
+
+  function applied(result, text) {
+    plugins = result.plugins;
+    render();
+    setText(status, text);
+  }
+
+  function review(preview) {
+    const content = [];
+    const name = element('p');
+    const title = element('strong', preview.displayName ?? preview.name);
+    title.dataset.uiContent = '';
+    name.append(title, ' ', code(preview.name));
+    content.push(name, element('p', preview.current ? message('agentPlugins.version-change', { current: preview.current.version, version: preview.version }) :
+      message('agentPlugins.version', { version: preview.version })));
+    if (preview.author) content.push(element('p', message('agentPlugins.author', { author: preview.author })));
+    if (preview.description) {
+      const text = element('p', preview.description);
+      text.dataset.uiContent = '';
+      content.push(text);
+    }
+    content.push(element('p', sourceText(preview.source)), element('p', message('agentPlugins.digest', { digest: preview.digest })),
+      element('p', message('agentPlugins.files', { count: preview.fileCount })));
+    if (preview.trustCurrent) content.push(element('p', message('agentPlugins.trust-help')));
+    else if (preview.unchanged) content.push(element('p', message('agentPlugins.unchanged')));
+    if (preview.changes) {
+      const changes = element('ul', undefined, 'agent-plugin-changes');
+      for (const { kind, name: item } of preview.changes.added) changes.append(element('li', message('agentPlugins.change-added', { kind: kindLabel(kind), name: item })));
+      for (const { kind, name: item } of preview.changes.removed) changes.append(element('li', message('agentPlugins.change-removed', { kind: kindLabel(kind), name: item })));
+      for (const item of preview.changes.changedMcp) changes.append(element('li', message('agentPlugins.change-mcp', { name: item })));
+      for (const item of preview.changes.newHooks) changes.append(element('li', message('agentPlugins.change-hook', { name: item })));
+      if (changes.childElementCount) content.push(element('h3', message('agentPlugins.changes')), changes);
+    }
+    if (preview.fileChanges) {
+      const files = element('ul', undefined, 'agent-plugin-changes');
+      const lines = [...preview.fileChanges.changed.map(path => message('agentPlugins.file-changed', { path })),
+        ...preview.fileChanges.added.map(path => message('agentPlugins.file-added', { path })),
+        ...preview.fileChanges.removed.map(path => message('agentPlugins.file-removed', { path }))];
+      for (const line of lines) {
+        const item = element('li', line);
+        item.dataset.uiContent = '';
+        files.append(item);
+      }
+      if (files.childElementCount) content.push(element('h3', message('agentPlugins.file-changes')), files);
+    }
+    content.push(...componentSections(preview.name, preview.components));
+    if (preview.warnings.length) {
+      const warnings = element('details', undefined, 'capability-item-details');
+      const items = element('ul');
+      items.append(...preview.warnings.map(text => {
+        const item = element('li', text);
+        item.dataset.uiContent = '';
+        return item;
+      }));
+      warnings.append(element('summary', message('agentPlugins.warnings', { count: preview.warnings.length })), items);
+      content.push(warnings);
+    }
+    content.push(element('p', message('agentPlugins.consent')));
+    const verb = preview.trustCurrent ? message('agentPlugins.trust-current') : preview.current ? message('agentPlugins.update') :
+      message('agentPlugins.install-action');
+    openDialog(preview.current ? message('agentPlugins.review-update') : message('agentPlugins.review-install'), content, [{
+      text: verb, className: 'button-primary',
+      run: async () => applied(await request(api + '/install', { data: { token: preview.token } }), message('agentPlugins.saved')),
+    }]);
+  }
+
+  async function previewWith(run) {
+    if (busy || dialog.open) return;
+    busy = true;
+    setText(status, message('agentPlugins.reading'));
+    try {
+      const preview = await run();
+      status.replaceChildren();
+      if (!preview.cancelled) review(preview);
+    } catch (error) { setText(status, errorText(error)); }
+    finally { busy = false; }
+  }
+
+  async function details(plugin) {
+    try {
+      const detail = await request(`${api}/${encodeURIComponent(plugin.name)}`);
+      const content = [element('p', message('agentPlugins.version', { version: detail.version })), element('p', sourceText(detail.source)),
+        element('p', message('agentPlugins.digest', { digest: detail.digest })), element('p', countText(detail.counts))];
+      if (detail.state === 'integrity-failed') content.push(element('p', message('agentPlugins.integrity-help')));
+      content.push(...componentSections(detail.name, detail.components));
+      const location = element('p', message('agentPlugins.location', { path: detail.paths.root }));
+      location.dataset.uiContent = '';
+      content.push(location);
+      openDialog(detail.displayName ?? detail.name, content, []);
+      if (detail.state !== plugin.state) void refresh();
+    } catch (error) { setText(status, errorText(error)); }
+  }
+
+  async function lifecycle(plugin, operation) {
+    if (operation === 'update-check') {
+      try {
+        const result = await request(`${api}/${encodeURIComponent(plugin.name)}/update-check`, { data: {} });
+        applied(result, result.plugin.updateAvailable ? message('agentPlugins.update-found') :
+          result.plugin.latest?.error ? message('agentPlugins.update-check-failed') : message('agentPlugins.up-to-date'));
+      } catch (error) { setText(status, errorText(error)); }
+      return;
+    }
+    await previewWith(() => request(`${api}/${encodeURIComponent(plugin.name)}/${operation}`, { data: {} }));
+  }
+
+  function confirmRollback(plugin) {
+    openDialog(message('agentPlugins.rollback'), [element('p', message('agentPlugins.rollback-help', { version: plugin.previousVersion }))], [{
+      text: message('agentPlugins.rollback'), className: 'button-primary',
+      run: async () => applied(await request(`${api}/${encodeURIComponent(plugin.name)}/rollback`, { data: {} }), message('agentPlugins.saved')),
+    }]);
+  }
+
+  function confirmUninstall(plugin) {
+    const keep = element('input');
+    keep.type = 'checkbox';
+    keep.id = 'agent-plugin-keep-data';
+    const label = element('label');
+    label.append(keep, ' ', element('span', message('agentPlugins.keep-data')));
+    openDialog(message('agentPlugins.uninstall'), [element('p', message('agentPlugins.uninstall-help', { name: plugin.name })), label], [{
+      text: message('agentPlugins.uninstall'), className: 'button-danger',
+      run: async () => {
+        const result = await request(`${api}/${encodeURIComponent(plugin.name)}/uninstall`, { data: { keepData: keep.checked } });
+        applied(result, result.cleanupPending ? message('agentPlugins.cleanup-pending') : message('agentPlugins.removed'));
+      },
+    }]);
+  }
+
+  function chooseZip(target) {
+    zipTarget = target;
+    file.value = '';
+    file.click();
+  }
+
+  function previewZip(input, target) {
+    return previewWith(() => request(target ? `${api}/${encodeURIComponent(target)}/update` : api + '/preview',
+      { bytes: input, pluginFile: input.name }));
+  }
+
+  find('agent-plugin-choose-zip').addEventListener('click', () => chooseZip());
+  file.addEventListener('change', () => {
+    if (file.files[0]) void previewZip(file.files[0], zipTarget);
+  });
+  find('agent-plugin-pick-folder').addEventListener('click', () => void previewWith(() =>
+    request(api + '/preview', { data: { source: { kind: 'folder', pick: true, locale: getLocale() } } })));
+  find('agent-plugin-folder-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void previewWith(() => request(api + '/preview', { data: { source: { kind: 'folder', path: find('agent-plugin-folder').value.trim() } } }));
+  });
+  find('agent-plugin-git-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const ref = find('agent-plugin-git-ref').value.trim();
+    void previewWith(() => request(api + '/preview', { data: { source: { kind: 'git', url: find('agent-plugin-git-url').value.trim(),
+      ...(ref && { ref }) } } }));
+  });
+  // A dropped ZIP on this tab is a plugin; other drops keep going to the Applications handler.
+  const panel = find('capability-agent-plugin-panel');
+  panel.addEventListener('drop', (event) => {
+    const files = event.dataTransfer?.files;
+    if (files?.length !== 1 || !/\.(?:zip|plugin)$/i.test(files[0].name)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    delete view.dataset.pluginDrop;
+    void previewZip(files[0]);
+  });
+  dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
+  view.addEventListener('capability-tab', (event) => { if (event.detail === 'agent-plugins') void refresh(); });
+  return { refresh };
+}

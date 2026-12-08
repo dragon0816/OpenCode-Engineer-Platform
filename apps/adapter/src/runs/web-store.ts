@@ -17,9 +17,10 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
+import { AgentPluginRegistry, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { defaultBusyInputMode, isBusyInputMode, type BusyInputMode } from './turn-routing.ts';
 import { RoutedMessages } from './routed-messages.ts';
@@ -274,6 +275,7 @@ export class WebStore extends Ledger {
         if (version < antigravityCliVersion) migrateAntigravityCli(db);
         if (!telegram && version < modelPickerVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/043_model_picker.sql'), 'utf8'));
         if (!telegram && version < orchestrationChoicesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/044_orchestration_choices.sql'), 'utf8'));
+        if (!telegram && version < agentPluginsVersion) migrateAgentPlugins(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -317,6 +319,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT agent_id, selection FROM web_assistant_helper_models LIMIT 0');
           db.prepare('SELECT provider, model FROM web_model_favorites LIMIT 0');
           db.prepare('SELECT agent_id, enabled FROM agent_orchestration_choices LIMIT 0');
+          verifyAgentPlugins(db);
         }
       },
     });
@@ -337,6 +340,11 @@ export class WebStore extends Ledger {
 
   pluginRegistry(dataRoot: string, oepVersion: string) {
     return new PluginRegistry(this.db, dataRoot, oepVersion);
+  }
+
+  /** Claude Code-style plugins (外掛), not the Applications of pluginRegistry. */
+  agentPluginRegistry(dataRoot: string, options?: { git?: string }) {
+    return new AgentPluginRegistry(this.db, dataRoot, options);
   }
 
   pluginIntakes() { return new IntakeStore(this.db); }

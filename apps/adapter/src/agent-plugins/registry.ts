@@ -1,0 +1,556 @@
+// Install records and stored copies of Claude Code-style plugins (外掛), PROPOSAL_APPLICATIONS_AND_PLUGINS B.3 and D.1–D.3.
+// The install preview is the owner's consent (C.7); there is no other gate. Nothing here enables a plugin on an agent or runs
+// any of its parts: per-agent enabling and runtime wiring come in phase 3, and hooks are never run.
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { atRepo } from '../../../launcher/src/paths.ts';
+import { AgentPluginError, digestFiles, type FileEntry, markReadOnly, type PluginFiles, readPluginFolder, readPluginZip, removeTree,
+  setDigest, sha256, writeReadOnlyCopy } from './files.ts';
+import { type McpDetails, type ParsedPlugin, type PluginComponent, parsePlugin } from './format.ts';
+import { sensitiveVariable } from '../runs/sensitive-names.ts';
+import { type GitSource, PluginGit } from './git.ts';
+
+export function migrateAgentPlugins(db: DatabaseSync) {
+  db.exec(readFileSync(atRepo('apps/adapter/migrations/045_agent_plugins.sql'), 'utf8'));
+}
+
+export function verifyAgentPlugins(db: DatabaseSync) {
+  db.prepare(`SELECT name, version, folder, digest, files, source, details, state, previous, latest, installed_at, updated_at
+    FROM agent_plugins LIMIT 0`);
+  db.prepare('SELECT plugin, kind, name, status, derived_id, details FROM agent_plugin_components LIMIT 0');
+}
+
+export type PluginSource = { kind: 'folder'; path: string } | { kind: 'zip'; filename: string } |
+  { kind: 'git'; url: string; ref?: string; commit: string };
+type VersionFrom = 'manifest' | 'local' | 'commit';
+type Details = { versionFrom: VersionFrom; metadata: ParsedPlugin['metadata']; warnings: string[]; unknownKeys: string[];
+  fileCount: number; totalBytes: number };
+type Snapshot = { version: string; folder: string; digest: string; files: FileEntry[]; source: PluginSource; details: Details;
+  components: PluginComponent[] };
+type Latest = { checkedAt: number; available: boolean; commit?: string; digest?: string; error?: string };
+type Row = { name: string; version: string; folder: string; digest: string; files: string; source: string; details: string;
+  state: 'ready' | 'integrity-failed'; previous: string | null; latest: string | null; installed_at: number; updated_at: number };
+type Preview = { owner: string; expires: number; parsed: ParsedPlugin; files: PluginFiles; entries: FileEntry[]; digest: string;
+  source: PluginSource; version: string; versionFrom: VersionFrom; currentDigest: string | null; trustCurrent: boolean };
+type ComponentRow = { kind: PluginComponent['kind']; name: string; status: PluginComponent['status']; derived_id: string | null; details: string };
+
+const previewLifetime = 10 * 60_000;
+const dayMs = 24 * 60 * 60_000;
+const safeFolder = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const countedKinds = ['skill', 'command', 'agent', 'mcp', 'hook'] as const;
+
+function sourceKey(source: PluginSource) {
+  return source.kind === 'folder' ? `folder:${source.path}` : source.kind === 'zip' ? `zip:${source.filename}` :
+    `git:${source.url}#${source.ref ?? ''}@${source.commit}`;
+}
+
+/**
+ * Whether an MCP server's program can be found (找不到程式). The preview runs before the owner consents, so a command the
+ * plugin chose must never make OEP reach another computer: on Windows a file-system call on `\\host\share\x.exe` or
+ * `//host/share/x.exe` opens SMB to that host and sends the owner's NTLM credentials. Only two lookups touch the file system:
+ * a path inside the plugin's stored copy, and a bare program name searched on PATH (folders the owner chose). A UNC or `//`
+ * path, a device path (`\\?\`, `\\.\`), a drive-relative or stream name, and any other path outside the plugin root are
+ * marked unknown instead: the component stays listed with its exact command line, because refusing it would add an install
+ * gate, and the runtime (phase 3, after consent) starts it as written.
+ */
+export function programCheck(command: string, root: string): 'found' | 'missing' | 'unknown' {
+  if (command.includes('${')) return 'found';
+  if (/^[\\/]{2}/.test(command)) return 'unknown';
+  if (isAbsolute(command) || /[\\/]/.test(command)) {
+    const target = resolve(root, command);
+    const location = relative(root, target);
+    if (!location || location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) return 'unknown';
+    return existsSync(target) ? 'found' : 'missing';
+  }
+  if (/[:*?"<>|\u0000-\u001f]/.test(command)) return 'unknown';
+  const extensions = process.platform === 'win32' ? ['', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')] : [''];
+  for (const folder of (process.env.PATH ?? process.env.Path ?? '').split(delimiter)) {
+    if (!folder || !isAbsolute(folder)) continue;
+    for (const extension of extensions) {
+      try { if (statSync(join(folder, command + extension)).isFile()) return 'found'; }
+      catch { /* Try the next location. */ }
+    }
+  }
+  return 'missing';
+}
+
+export class AgentPluginRegistry {
+  private readonly db: DatabaseSync;
+  private readonly root: string;
+  private readonly dataRoot: string;
+  private readonly staging: string;
+  private readonly git: PluginGit;
+  private readonly previews = new Map<string, Preview>();
+  private readonly busy = new Set<string>();
+  private timers: NodeJS.Timeout[] = [];
+  /** Called after a plugin's installed parts changed, for phase 3 to refresh what agents get. */
+  onChange?: (name: string) => void;
+
+  constructor(db: DatabaseSync, dataRoot: string, options: { git?: string } = {}) {
+    this.db = db;
+    this.root = join(dataRoot, 'agent-plugins');
+    this.dataRoot = join(dataRoot, 'agent-plugins-data');
+    this.staging = join(this.root, '.staging');
+    this.git = new PluginGit(join(this.root, '.cache'), options.git);
+  }
+
+  private commit<T>(work: () => T) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private row(name: string) {
+    return this.db.prepare('SELECT * FROM agent_plugins WHERE name = ?').get(name) as Row | undefined;
+  }
+
+  private installed(name: string) {
+    const row = typeof name === 'string' && name.length <= 64 ? this.row(name) : undefined;
+    if (!row) throw new AgentPluginError('not-found');
+    return row;
+  }
+
+  private componentsOf(name: string) {
+    return (this.db.prepare('SELECT kind, name, status, derived_id, details FROM agent_plugin_components WHERE plugin = ? ORDER BY rowid')
+      .all(name) as ComponentRow[]).map(({ kind, name: component, status, details }): PluginComponent =>
+      ({ kind, name: component, status, details: JSON.parse(details) as Record<string, unknown> }));
+  }
+
+  private snapshot(row: Row): Snapshot {
+    return { version: row.version, folder: row.folder, digest: row.digest, files: JSON.parse(row.files) as FileEntry[],
+      source: JSON.parse(row.source) as PluginSource, details: JSON.parse(row.details) as Details, components: this.componentsOf(row.name) };
+  }
+
+  /** Where the stored copy and the data folder of a plugin are: `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (C.6). */
+  paths(name: string, folder?: string) {
+    const row = folder ? undefined : this.installed(name);
+    return { root: join(this.root, row?.name ?? name, folder ?? row!.folder), data: join(this.dataRoot, row?.name ?? name) };
+  }
+
+  /** Resolves the MCP command line with the plugin variables and checks the program can be found (找不到程式). */
+  private resolveComponents(components: PluginComponent[], root: string, data: string) {
+    const substitute = (value: string) => value.replaceAll('${CLAUDE_PLUGIN_ROOT}', root).replaceAll('${CLAUDE_PLUGIN_DATA}', data);
+    return components.map(component => {
+      if (component.kind !== 'mcp') return component;
+      const details = component.details as McpDetails;
+      if (details.transport !== 'stdio' || !details.command) {
+        return { ...component, details: { ...details, resolvedUrl: substitute(details.url ?? '') } };
+      }
+      const command = substitute(details.command);
+      const args = (details.args ?? []).map(substitute);
+      const resolvedCommandLine = [command, ...args].map(part => /^[\w@%+=:,./\\-]+$/.test(part) ? part : `"${part}"`).join(' ');
+      const program = programCheck(command, root);
+      // Values change what runs (NODE_OPTIONS, NPM_CONFIG_REGISTRY), so they are shown. A value under a secret-looking
+      // name is hidden (null) unless it is a ${user_config.*} setting placeholder, which is shown as written.
+      const env = Object.fromEntries(Object.entries(details.env ?? {}).map(([key, value]) =>
+        [key, sensitiveVariable.test(key) && !/\$\{user_config\.[A-Za-z0-9_-]+\}/.test(value) ? null : value]));
+      return { ...component, status: program === 'missing' ? 'missing-program' as const : component.status,
+        details: { ...details, env, resolvedCommandLine, ...(program === 'unknown' && { program }) } };
+    });
+  }
+
+  private publicSource(source: PluginSource) {
+    return source.kind === 'git' ? { kind: 'git', url: source.url, ...(source.ref && { ref: source.ref }), commit: source.commit } : source;
+  }
+
+  private describe(row: Row) {
+    const snapshot = this.snapshot(row);
+    const latest = row.latest ? JSON.parse(row.latest) as Latest : undefined;
+    const previous = row.previous ? JSON.parse(row.previous) as Snapshot : undefined;
+    const counts = Object.fromEntries(countedKinds.map(kind => [kind, snapshot.components.filter(item => item.kind === kind).length]));
+    return {
+      name: row.name, version: row.version, versionFrom: snapshot.details.versionFrom, digest: row.digest, state: row.state,
+      displayName: snapshot.details.metadata.displayName, description: snapshot.details.metadata.description,
+      author: snapshot.details.metadata.author, source: this.publicSource(snapshot.source), counts,
+      previousVersion: previous?.version ?? null, updateAvailable: latest?.available === true,
+      latest: latest ? { checkedAt: latest.checkedAt, available: latest.available, ...(latest.commit && { commit: latest.commit }),
+        ...(latest.error && { error: latest.error }) } : null,
+      // Per-agent enabling is phase 3 (C.2).
+      enabledOn: [] as string[],
+      installedAt: row.installed_at, updatedAt: row.updated_at,
+    };
+  }
+
+  list() {
+    return (this.db.prepare('SELECT * FROM agent_plugins ORDER BY name COLLATE NOCASE').all() as Row[]).map(row => this.describe(row));
+  }
+
+  detail(name: string) {
+    const row = this.installed(name);
+    this.verify(row.name);
+    const current = this.installed(name);
+    const snapshot = this.snapshot(current);
+    const { root, data } = this.paths(current.name);
+    return { ...this.describe(current), metadata: snapshot.details.metadata, warnings: snapshot.details.warnings,
+      unknownKeys: snapshot.details.unknownKeys, fileCount: snapshot.details.fileCount, totalBytes: snapshot.details.totalBytes,
+      components: this.resolveComponents(snapshot.components, root, data), paths: { root, data } };
+  }
+
+  // Previews ------------------------------------------------------------------------------------------------------------
+
+  private createPreview(owner: string, files: PluginFiles, fallbackName: string, source: PluginSource | ((digest: string) => PluginSource),
+    options: { expectName?: string; trustCurrent?: boolean } = {}) {
+    const parsed = parsePlugin(files, fallbackName);
+    const current = this.row(parsed.name);
+    if (options.expectName && (!current || current.name.toLowerCase() !== options.expectName.toLowerCase())) {
+      throw new AgentPluginError('wrong-plugin', `Expected plugin "${options.expectName}", found "${parsed.name}"`);
+    }
+    const { entries, digest } = digestFiles(files);
+    const resolved = typeof source === 'function' ? source(digest) : source;
+    const versionFrom: VersionFrom = parsed.version ? 'manifest' : resolved.kind === 'git' ? 'commit' : 'local';
+    const version = parsed.version ?? (resolved.kind === 'git' ? resolved.commit.slice(0, 12) : `0.0.0-local+${digest.slice(0, 8)}`);
+    const now = Date.now();
+    for (const [token, preview] of this.previews) if (preview.expires <= now) this.previews.delete(token);
+    while (this.previews.size >= 4) this.previews.delete(this.previews.keys().next().value!);
+    const token = randomUUID();
+    this.previews.set(token, { owner, expires: now + previewLifetime, parsed, files, entries, digest, source: resolved, version, versionFrom,
+      currentDigest: current?.digest ?? null, trustCurrent: options.trustCurrent === true });
+    const name = current?.name ?? parsed.name;
+    const folder = options.trustCurrent && current ? current.folder : this.folderFor(current, version, digest);
+    const { root, data } = this.paths(name, folder);
+    const components = this.resolveComponents(parsed.components, root, data);
+    const before = current ? this.snapshot(current) : undefined;
+    const key = (item: PluginComponent) => `${item.kind}\u0000${item.name.toLowerCase()}`;
+    const old = new Map((before?.components ?? []).map(item => [key(item), item]));
+    const fresh = new Map(parsed.components.map(item => [key(item), item]));
+    const brief = ({ kind, name: item }: PluginComponent) => ({ kind, name: item });
+    const mcpLine = (item?: PluginComponent) => item && JSON.stringify([(item.details as McpDetails).commandLine, (item.details as McpDetails).url,
+      (item.details as McpDetails).env, (item.details as McpDetails).headers]);
+    // 信任目前版本 lists every file that differs from the recorded per-file SHA-256, so the owner sees changes that no
+    // component summary shows (a changed script an MCP server runs, a Skill's resource file).
+    let fileChanges: { changed: string[]; added: string[]; removed: string[] } | undefined;
+    if (options.trustCurrent && current) {
+      const recorded = new Map((JSON.parse(current.files) as FileEntry[]).map(([path, hash]) => [path, hash]));
+      const present = new Set(entries.map(([path]) => path));
+      fileChanges = {
+        changed: entries.filter(([path, hash]) => recorded.has(path) && recorded.get(path) !== hash).map(([path]) => path),
+        added: entries.filter(([path]) => !recorded.has(path)).map(([path]) => path),
+        removed: [...recorded.keys()].filter(path => !present.has(path)).sort(),
+      };
+    }
+    return {
+      token, name, version, versionFrom, digest, ...parsed.metadata, source: this.publicSource(resolved),
+      fileCount: entries.length, totalBytes: entries.reduce((total, [, , bytes]) => total + bytes, 0),
+      components, warnings: parsed.warnings, unknownKeys: parsed.unknownKeys,
+      current: current ? { version: current.version, digest: current.digest, state: current.state } : null,
+      unchanged: current?.digest === digest && current.state === 'ready', trustCurrent: options.trustCurrent === true,
+      changes: before ? {
+        added: parsed.components.filter(item => !old.has(key(item))).map(brief),
+        removed: before.components.filter(item => !fresh.has(key(item))).map(brief),
+        changedMcp: parsed.components.filter(item => item.kind === 'mcp' && old.has(key(item)) && mcpLine(old.get(key(item))) !== mcpLine(item))
+          .map(({ name: item }) => item),
+        newHooks: parsed.components.filter(item => item.kind === 'hook' && !old.has(key(item))).map(({ name: item }) => item),
+      } : null,
+      ...(fileChanges && { fileChanges }),
+      paths: { root, data },
+    };
+  }
+
+  previewFolder(path: string, owner: string, expectName?: string) {
+    const files = readPluginFolder(path);
+    const folderName = resolve(path).split(sep).filter(Boolean).at(-1) ?? '';
+    return this.createPreview(owner, files, folderName, { kind: 'folder', path: resolve(path) }, { expectName });
+  }
+
+  previewZip(bytes: Uint8Array, filename: string, owner: string, expectName?: string) {
+    const { files, name } = readPluginZip(bytes, filename);
+    return this.createPreview(owner, files, name, { kind: 'zip', filename }, { expectName });
+  }
+
+  async previewGit(source: GitSource, owner: string, expectName?: string, signal?: AbortSignal) {
+    const target = join(this.staging, 'git-' + randomUUID());
+    mkdirSync(this.staging, { recursive: true });
+    try {
+      const commit = await this.git.fetch(source, target, signal);
+      const files = readPluginFolder(target);
+      const repository = source.url.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1)!.replace(/\.git$/i, '');
+      return this.createPreview(owner, files, repository, { kind: 'git', ...source, commit }, { expectName });
+    } finally { removeTree(target); }
+  }
+
+  /** 更新 / 從資料夾重新載入: reads the stored source again. A ZIP source needs the owner to choose the file again. */
+  async previewUpdate(name: string, owner: string, signal?: AbortSignal) {
+    const row = this.installed(name);
+    const source = JSON.parse(row.source) as PluginSource;
+    if (source.kind === 'zip') throw new AgentPluginError('zip-required');
+    return this.guard(row.name, async () => source.kind === 'folder' ? this.previewFolder(source.path, owner, row.name) :
+      await this.previewGit({ url: source.url, ...(source.ref && { ref: source.ref }) }, owner, row.name, signal));
+  }
+
+  /** 信任目前版本: a changed stored copy is shown as a preview of what is on disk now; installing it accepts the change. */
+  trustCurrent(name: string, owner: string) {
+    const row = this.installed(name);
+    if (row.state !== 'integrity-failed') throw new AgentPluginError('unchanged');
+    const { root } = this.paths(row.name);
+    let files;
+    try { files = readPluginFolder(root, { skipGit: false }); }
+    catch { throw new AgentPluginError('integrity-failed', 'The stored copy cannot be read. Install the plugin again.'); }
+    return this.createPreview(owner, files, row.name, JSON.parse(row.source) as PluginSource, { expectName: row.name, trustCurrent: true });
+  }
+
+  // Install, update, rollback, uninstall -----------------------------------------------------------------------------------
+
+  private async guard<T>(name: string, work: () => Promise<T> | T) {
+    const key = name.toLowerCase();
+    if (this.busy.has(key)) throw new AgentPluginError('busy');
+    this.busy.add(key);
+    try { return await work(); }
+    finally { this.busy.delete(key); }
+  }
+
+  private folderFor(current: Row | undefined, version: string, digest: string) {
+    const base = safeFolder.test(version) && !version.endsWith('.') ? version : 'v-' + sha256(version).slice(0, 12);
+    const used = new Set<string>();
+    if (current) {
+      used.add(current.folder.toLowerCase());
+      if (current.previous) used.add((JSON.parse(current.previous) as Snapshot).folder.toLowerCase());
+    }
+    for (const candidate of [base, `${base}-${digest.slice(0, 8)}`]) if (!used.has(candidate.toLowerCase())) return candidate;
+    return `${base}-${randomUUID().slice(0, 8)}`;
+  }
+
+  private details(preview: Preview): Details {
+    return { versionFrom: preview.versionFrom, metadata: preview.parsed.metadata, warnings: preview.parsed.warnings,
+      unknownKeys: preview.parsed.unknownKeys, fileCount: preview.entries.length,
+      totalBytes: preview.entries.reduce((total, [, , bytes]) => total + bytes, 0) };
+  }
+
+  private writeComponents(name: string, components: PluginComponent[]) {
+    this.db.prepare('DELETE FROM agent_plugin_components WHERE plugin = ?').run(name);
+    const insert = this.db.prepare('INSERT INTO agent_plugin_components VALUES (?, ?, ?, ?, NULL, ?)');
+    for (const { kind, name: component, status, details } of components) insert.run(name, kind, component, status, JSON.stringify(details));
+  }
+
+  /** 安裝 / 更新: stores the previewed files as the current version. The previous version stays for 回退. */
+  install(token: string, owner: string) {
+    const preview = typeof token === 'string' ? this.previews.get(token) : undefined;
+    if (!preview || preview.owner !== owner || preview.expires <= Date.now()) throw new AgentPluginError('preview-expired');
+    const name = preview.parsed.name;
+    const key = name.toLowerCase();
+    if (this.busy.has(key)) throw new AgentPluginError('busy');
+    this.busy.add(key);
+    try {
+      this.previews.delete(token);
+      const current = this.row(name);
+      if ((current?.digest ?? null) !== preview.currentDigest) throw new AgentPluginError('preview-expired');
+      if (preview.trustCurrent) return this.acceptCurrent(current!, preview);
+      const now = Date.now();
+      if (current && current.digest === preview.digest && current.state === 'ready') {
+        // Same files: keep the copy and record where they came from now (a newer commit, another folder or file).
+        this.db.prepare('UPDATE agent_plugins SET source = ?, latest = NULL, updated_at = ? WHERE name = ?')
+          .run(JSON.stringify(preview.source), now, current.name);
+        return { name: current.name, changed: false };
+      }
+      const stored = current?.name ?? name;
+      const folder = this.folderFor(current, preview.version, preview.digest);
+      const target = join(this.root, stored, folder);
+      const scratch = join(this.staging, randomUUID());
+      mkdirSync(this.staging, { recursive: true });
+      try {
+        writeReadOnlyCopy(preview.files, scratch);
+        if (digestFiles(readPluginFolder(scratch, { skipGit: false })).digest !== preview.digest) {
+          throw new AgentPluginError('integrity-failed', 'The stored copy does not match the preview');
+        }
+        mkdirSync(join(this.root, stored), { recursive: true });
+        renameSync(scratch, target);
+      } catch (error) {
+        removeTree(scratch);
+        throw error;
+      }
+      let retired: string | undefined;
+      try {
+        this.commit(() => {
+          const previous = current && current.state === 'ready' ? this.snapshot(current) : current?.previous ?
+            JSON.parse(current.previous) as Snapshot : null;
+          // A copy that failed its integrity check is not kept for 回退.
+          if (current) {
+            const old = current.previous ? (JSON.parse(current.previous) as Snapshot).folder : undefined;
+            retired = current.state === 'ready' ? old : current.folder;
+          }
+          this.db.prepare(`INSERT INTO agent_plugins VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, NULL, ?, ?)
+            ON CONFLICT(name) DO UPDATE SET version = excluded.version, folder = excluded.folder, digest = excluded.digest,
+            files = excluded.files, source = excluded.source, details = excluded.details, state = 'ready', previous = excluded.previous,
+            latest = NULL, updated_at = excluded.updated_at`).run(stored, preview.version, folder, preview.digest, JSON.stringify(preview.entries),
+            JSON.stringify(preview.source), JSON.stringify(this.details(preview)), previous ? JSON.stringify(previous) : null, now, now);
+          this.writeComponents(stored, preview.parsed.components);
+        });
+      } catch (error) {
+        removeTree(target);
+        throw error;
+      }
+      mkdirSync(join(this.dataRoot, stored), { recursive: true });
+      if (retired && retired.toLowerCase() !== folder.toLowerCase()) {
+        try { removeTree(join(this.root, stored, retired)); }
+        catch { /* recover() removes copies that no record names. */ }
+      }
+      this.onChange?.(stored);
+      return { name: stored, changed: true };
+    } finally { this.busy.delete(key); }
+  }
+
+  private acceptCurrent(row: Row, preview: Preview) {
+    const { root } = this.paths(row.name);
+    if (digestFiles(readPluginFolder(root, { skipGit: false })).digest !== preview.digest) throw new AgentPluginError('preview-expired');
+    markReadOnly(root);
+    this.commit(() => {
+      this.db.prepare(`UPDATE agent_plugins SET version = ?, digest = ?, files = ?, details = ?, state = 'ready', updated_at = ?
+        WHERE name = ?`).run(preview.version, preview.digest, JSON.stringify(preview.entries), JSON.stringify(this.details(preview)),
+        Date.now(), row.name);
+      this.writeComponents(row.name, preview.parsed.components);
+    });
+    this.onChange?.(row.name);
+    return { name: row.name, changed: true };
+  }
+
+  /** Checks the stored copy against its recorded digests. A changed copy disables the plugin until 信任目前版本. */
+  verify(name: string) {
+    const row = this.installed(name);
+    if (row.state === 'integrity-failed') return false;
+    let digest: string | undefined;
+    try { digest = digestFiles(readPluginFolder(this.paths(row.name).root, { skipGit: false })).digest; }
+    catch { /* A missing or unreadable copy fails the check. */ }
+    if (digest === row.digest) return true;
+    this.db.prepare("UPDATE agent_plugins SET state = 'integrity-failed', updated_at = ? WHERE name = ? AND digest = ?")
+      .run(Date.now(), row.name, row.digest);
+    this.onChange?.(row.name);
+    return false;
+  }
+
+  /** 回退: the previous version becomes current, and the version it replaces stays as the previous one. */
+  rollback(name: string) {
+    const row = this.installed(name);
+    if (!row.previous) throw new AgentPluginError('rollback-unavailable');
+    const previous = JSON.parse(row.previous) as Snapshot;
+    let digest: string | undefined;
+    try { digest = digestFiles(readPluginFolder(join(this.root, row.name, previous.folder), { skipGit: false })).digest; }
+    catch { /* Reported below. */ }
+    if (digest !== previous.digest || setDigest(previous.files) !== previous.digest) {
+      throw new AgentPluginError('rollback-unavailable', 'The previous version\'s stored copy is missing or changed');
+    }
+    return this.guardSync(row.name, () => {
+      const retired = row.state === 'ready' ? this.snapshot(row) : null;
+      this.commit(() => {
+        this.db.prepare(`UPDATE agent_plugins SET version = ?, folder = ?, digest = ?, files = ?, source = ?, details = ?, state = 'ready',
+          previous = ?, latest = NULL, updated_at = ? WHERE name = ?`).run(previous.version, previous.folder, previous.digest,
+          JSON.stringify(previous.files), JSON.stringify(previous.source), JSON.stringify(previous.details),
+          retired ? JSON.stringify(retired) : null, Date.now(), row.name);
+        this.writeComponents(row.name, previous.components);
+      });
+      if (!retired) {
+        try { removeTree(join(this.root, row.name, row.folder)); }
+        catch { /* recover() removes copies that no record names. */ }
+      }
+      this.onChange?.(row.name);
+    });
+  }
+
+  private guardSync<T>(name: string, work: () => T) {
+    const key = name.toLowerCase();
+    if (this.busy.has(key)) throw new AgentPluginError('busy');
+    this.busy.add(key);
+    try { return work(); }
+    finally { this.busy.delete(key); }
+  }
+
+  /**
+   * 移除外掛 (D.2): the per-agent enables, the derived objects and the record go in one transaction, then the stored copies,
+   * then the data folder unless 保留外掛資料 was checked.
+   */
+  uninstall(name: string, keepData = false) {
+    const row = this.installed(name);
+    return this.guardSync(row.name, () => {
+      this.commit(() => {
+        this.db.prepare("DELETE FROM agent_capabilities WHERE kind = 'plugin' AND capability_id = ? COLLATE NOCASE").run(row.name);
+        this.db.prepare('DELETE FROM agent_plugin_components WHERE plugin = ?').run(row.name);
+        this.db.prepare('DELETE FROM agent_plugins WHERE name = ?').run(row.name);
+      });
+      this.onChange?.(row.name);
+      let cleanupPending = false;
+      for (const folder of [join(this.root, row.name), ...keepData ? [] : [join(this.dataRoot, row.name)]]) {
+        try { removeTree(folder); }
+        catch { cleanupPending = true; }
+      }
+      return { cleanupPending, keptData: keepData && existsSync(join(this.dataRoot, row.name)) };
+    });
+  }
+
+  // Update checks ----------------------------------------------------------------------------------------------------------
+
+  /** 檢查更新: compares the source with the installed copy. Nothing is installed (no automatic updates, §F 7). */
+  async checkUpdate(name: string, signal?: AbortSignal) {
+    const row = this.installed(name);
+    const source = JSON.parse(row.source) as PluginSource;
+    let latest: Latest;
+    if (source.kind === 'zip') return this.describe(row);
+    try {
+      if (source.kind === 'git') {
+        const commit = await this.git.remoteCommit({ url: source.url, ...(source.ref && { ref: source.ref }) }, signal);
+        latest = { checkedAt: Date.now(), available: commit !== source.commit, commit };
+      } else {
+        const { digest } = digestFiles(readPluginFolder(source.path));
+        latest = { checkedAt: Date.now(), available: digest !== row.digest, digest };
+      }
+    } catch (error) {
+      if (!(error instanceof AgentPluginError)) throw error;
+      latest = { checkedAt: Date.now(), available: false, error: error.code };
+    }
+    this.db.prepare('UPDATE agent_plugins SET latest = ? WHERE name = ? AND digest = ?').run(JSON.stringify(latest), row.name, row.digest);
+    return this.describe(this.installed(row.name));
+  }
+
+  /** The daily check for Git sources (marketplace sources join in phase 6). */
+  async checkAllUpdates(signal?: AbortSignal) {
+    for (const row of this.db.prepare("SELECT name FROM agent_plugins WHERE json_extract(source, '$.kind') = 'git'").all() as { name: string }[]) {
+      if (signal?.aborted) return;
+      try { await this.checkUpdate(row.name, signal); }
+      catch { /* One unreachable source does not stop the others. */ }
+    }
+  }
+
+  startDailyChecks(every = dayMs, first = 5 * 60_000) {
+    const run = () => void this.checkAllUpdates().catch(() => {});
+    const start = setTimeout(() => {
+      run();
+      const repeat = setInterval(run, every);
+      repeat.unref();
+      this.timers.push(repeat);
+    }, first);
+    start.unref();
+    this.timers.push(start);
+  }
+
+  close() {
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers = [];
+  }
+
+  // Recovery ---------------------------------------------------------------------------------------------------------------
+
+  /** At startup: removes interrupted staging and copies no record names, then checks each stored copy. */
+  recover() {
+    removeTree(this.staging);
+    if (existsSync(this.root)) {
+      const rows = this.db.prepare('SELECT name, folder, previous FROM agent_plugins').all() as Pick<Row, 'name' | 'folder' | 'previous'>[];
+      const kept = new Map(rows.map(row => [row.name.toLowerCase(), new Set([row.folder.toLowerCase(),
+        ...row.previous ? [(JSON.parse(row.previous) as Snapshot).folder.toLowerCase()] : []])]));
+      for (const entry of readdirSync(this.root, { withFileTypes: true })) {
+        if (entry.name.startsWith('.')) continue;
+        const folder = join(this.root, entry.name);
+        const folders = kept.get(entry.name.toLowerCase());
+        try {
+          if (!folders || !entry.isDirectory() || lstatSync(folder).isSymbolicLink()) { removeTree(folder); continue; }
+          for (const version of readdirSync(folder)) if (!folders.has(version.toLowerCase())) removeTree(join(folder, version));
+        } catch { /* Retried at the next startup. */ }
+      }
+    }
+    for (const { name } of this.db.prepare('SELECT name FROM agent_plugins').all() as { name: string }[]) this.verify(name);
+  }
+}

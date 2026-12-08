@@ -23,6 +23,7 @@
     "test:e2e:kb-sources": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/kb-sources.test.ts",
     "test:bi-parity": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-name-pattern=\"runs BI stage|schedules BI Telegram\" tests/e2e/bi-plugin.test.ts",
     "test:plugins": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/contract/plugins.test.ts tests/contract/plugin-events.test.ts tests/e2e/plugins.test.ts tests/e2e/applications.test.ts tests/e2e/application-upgrade.test.ts tests/e2e/plugin-runtime.test.ts tests/e2e/plugin-knowledge.test.ts",
+    "test:e2e:agent-plugins": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/contract/agent-plugins.test.ts tests/e2e/agent-plugins.test.ts",
     "test:e2e:delegation": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/delegation.test.ts",
     "test:e2e:help": "node --import ./tests/require-test-data.mjs --test tests/e2e/oep-help-browser.test.ts",
     "test:e2e:project-orchestration": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/project-orchestration.test.ts",

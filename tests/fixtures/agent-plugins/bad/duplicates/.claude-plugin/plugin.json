@@ -1,0 +1,7 @@
+{
+  "name": "bad-duplicates",
+  "version": "1.0.0",
+  "mcpServers": {
+    "echo": { "command": "node", "args": ["./inline.mjs"] }
+  }
+}

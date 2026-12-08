@@ -1223,6 +1223,12 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
   border: 1px solid var(--control-border); border-radius: var(--radius-control); overflow-wrap: anywhere;
 }
 .settings-dialog::backdrop { background: var(--backdrop); }
+.agent-plugin-dialog { inline-size: min(44rem, calc(100vw - 2rem)); }
+.agent-plugin-dialog code { display: block; margin-block: var(--space-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-plugin-components { list-style: none; padding: 0; }
+.agent-plugin-component + .agent-plugin-component { margin-block-start: var(--space-3); }
+.agent-plugin-component p { margin-block: var(--space-1) 0; }
+.agent-plugin-hooks p { color: var(--muted); }
 #gateway-setup[open] { position: fixed; inset: var(--space-4) var(--space-4) auto auto; margin: 0; z-index: 20; }
 .model-gateway { margin-block: var(--space-3); }
 .model-gateway h3 { margin-block: 0 var(--space-2); }

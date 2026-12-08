@@ -5,6 +5,7 @@ import { helperEnvironment, type HelperStatus } from './external-cli.ts';
 import { environmentValue, isFile, ownerHome, prependPath, runHelperProcess, userNodeFolders, windowsPowerShell } from './external-direct.ts';
 import type { Provider } from './external-ledger.ts';
 import { blockedExternalText } from './external-sources.ts';
+import { sensitiveVariable } from './sensitive-names.ts';
 
 // The official Windows installation commands: https://cursor.com/docs/cli/installation and
 // https://code.claude.com/docs/en/setup (native installer, per user, no administrator rights).
@@ -47,7 +48,6 @@ function findUserNpm(owner: NodeJS.ProcessEnv) {
   return { issue: folders.length ? 'npm-missing' as const : 'node-missing' as const, file: undefined, folder: undefined };
 }
 
-const sensitiveVariable = /(?:key|token|secret|pass(?:word|phrase|wd)?|credential|authorization|cookie)(?:_|$)/i;
 const sensitiveOutput = /(?:\b(?:authorization|set-cookie|cookie)\s*:|\bbearer\s+\S|(?:api[-_ ]?key|(?:auth[-_]?)?token|secret|pass(?:word|phrase|wd)?)\s*[:=]\s*\S|\b(?:npm_[a-z\d]{20,}|AIza[a-z\d_-]{30,})\b|https?:\/\/[^/\s@]+@)/i;
 const strip = (text: string) => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[^\P{Cc}\r\n\t]/gu, '');
 

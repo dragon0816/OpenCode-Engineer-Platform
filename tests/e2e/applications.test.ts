@@ -66,10 +66,13 @@ test('Applications answer at /api/applications and the older /api/plugins with b
     assert.equal((await json(await api.get(prefix + '/example.missing/pages/example.missing.page/' + 'a'.repeat(64)), 404))
       .errorDetail.code, 'plugin-not-installed');
   }
-  // Only these two prefixes are Application routes.
-  for (const path of ['/api/applicationsx', '/api/pluginsx', '/api/agent-plugins']) {
+  // Only these two prefixes are Application routes. /api/agent-plugins belongs to the Claude Code-format plugins and
+  // never lists Applications.
+  for (const path of ['/api/applicationsx', '/api/pluginsx']) {
     assert.equal((await api.get(path)).status, 404, path);
   }
+  const agentPlugins = await api.get('/api/agent-plugins');
+  assert.ok(!JSON.stringify(await agentPlugins.json()).includes(sampleID), 'Applications are not agent plugins');
   await json(await api.post(`/api/applications/${sampleID}/rollback`, {}));
   assert.equal((await list())[0].version, '1.0.0');
 });
