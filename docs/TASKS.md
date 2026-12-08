@@ -2119,3 +2119,4 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] 3. Helper extraction (12 chunks per run, same verbatim validation, provider shown; confidential allowed).
 - [ ] 2b. Author conversion Skills by chat in the domain project.
 - [ ] 4. HTML attachments on cards and Dashboard (display only, images localized, published within 2/16 MiB, manual upload and from HTML source).
+- [ ] Add the second half of the Applications transitional notice, which points to the new 能力 → 外掛 tab, now that phase 2 has merged.
