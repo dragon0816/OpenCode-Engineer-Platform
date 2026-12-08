@@ -78,6 +78,11 @@ export function sourceResult(result) {
   const file = result?.file ?? '';
   if (result?.issue === 'conflict-copy') throw new LocalizedError(message('kbSources.conflict-copy', { file }));
   if (result?.issue === 'git-secret') throw new LocalizedError(message('kbSources.git-secret', { file }));
+  if (result?.issue === 'attachment-secret' && result.attachment) {
+    const { name, line, column, excerpt } = result.attachment;
+    throw new LocalizedError(line ? message('kbSources.attachment-secret', { name, line, column, excerpt }) :
+      message('kbSources.attachment-secret-name', { name, excerpt }));
+  }
   if (result?.issue) {
     throw new LocalizedError(issueMessage(result.issue));
   }

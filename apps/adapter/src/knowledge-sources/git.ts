@@ -10,6 +10,7 @@ import { decodeFolder, readFolder, SourceError, writeEdition } from './folder.ts
 import { AttachmentError, attachmentBranch, attachmentTreeRules, isAttachmentBranch, readAnyAttachmentBundle, type AttachmentBinding,
   type AttachmentItem } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import { GitEditionError } from '../../../../packages/knowledge/src/git/edition.ts';
+import { findAttachmentProblem, type AttachmentFinding } from '../knowledge-attachments/scan.ts';
 
 export type EditionFolder = ReturnType<typeof decodeFolder>;
 /** The attachments already on the remote: `binding` is absent when the remote bundle cannot be verified. */
@@ -21,6 +22,15 @@ export type RemoteAttachments = { binding?: AttachmentBinding; items: Attachment
  */
 export type CompanionPlan = { files?: ReadonlyMap<string, Buffer>; send: readonly AttachmentItem[]; settle(): void };
 export type CompanionBundle = (edition: EditionFolder, remote: RemoteAttachments | undefined) => CompanionPlan | undefined;
+
+/** An attachment that would be pushed matches the credential check. It names the attachment and a masked excerpt. */
+export class AttachmentSecretError extends SourceError {
+  readonly attachment: { name: string; target: string } & AttachmentFinding;
+  constructor(attachment: AttachmentSecretError['attachment']) {
+    super('attachment-secret');
+    this.attachment = attachment;
+  }
+}
 
 export function sourceRemote(input: unknown) {
   return typeof input === 'string' && isAbsolute(input.trim()) ? remoteLocation(input) : projectRepoUrl(input);
@@ -277,12 +287,10 @@ export class SourceGit {
 
   /** Refuses the push when a page that would be sent matches the same credential check as the edition's files. */
   private checkAttachments(items: readonly AttachmentItem[], credential?: GitCredential) {
-    for (const { name, bytes } of items) {
-      const text = decodeText(bytes);
-      if (this.secret(text) || sensitiveKnowledgeText(text) ||
-          detect(text, credential && credential.token.length >= 4 ? [credential.token] : [], { network: false }).length) {
-        throw new SourceError('git-secret', name);
-      }
+    const known = credential && credential.token.length >= 4 ? [credential.token] : [];
+    for (const { target, name, bytes } of items) {
+      const finding = findAttachmentProblem(name, decodeText(bytes), this.secret, known);
+      if (finding) throw new AttachmentSecretError({ name, target, ...finding });
     }
   }
 

@@ -12,7 +12,7 @@ import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import { projectCredential } from '../runs/project-repository.ts';
 import { WorkspacePathError } from '../runs/workspace.ts';
 import { observedFolder, readFolder, readPackage, SourceError, stageFolder } from './folder.ts';
-import { gitBranch, SourceDivergence, SourceGit, sourceRemote, type CompanionBundle, type EditionFolder } from './git.ts';
+import { AttachmentSecretError, gitBranch, SourceDivergence, SourceGit, sourceRemote, type CompanionBundle, type EditionFolder } from './git.ts';
 import { projectAttachments, type AttachmentBinding } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { OpenLab, type CredentialStore, type ManagedSource } from './openlab.ts';
@@ -51,6 +51,7 @@ export function sourceFailure(error: unknown) {
   if (error instanceof CertificateOffer) return { issue: error.issue, fingerprint: error.fingerprint,
     ...(error.issuer !== undefined && { issuer: error.issuer }) };
   if (error instanceof SourceDivergence) return { issue: error.issue, comparison: error.comparison };
+  if (error instanceof AttachmentSecretError) return { issue: error.issue, attachment: error.attachment };
   if (error instanceof SourceError) return { issue: error.issue, ...(error.file && { file: error.file }) };
   if (error instanceof PortableError) return { issue: error.code };
   if (error instanceof GitError) return { issue: error.reason === 'git-missing' ? error.reason : 'git-' + error.reason };

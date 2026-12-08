@@ -11,6 +11,10 @@ const issues = {
 };
 export const attachmentIssue = (issue) => issues[issue] ?? message('attachments.invalid');
 
+/** The refusal of a page whose text looks like a password or credential: its name, where to edit, and a masked excerpt. */
+export const attachmentSecretText = ({ name, line, column, excerpt }) => line ?
+  message('attachments.secret', { name, line, column, excerpt }) : message('attachments.secret-name', { name, excerpt });
+
 function element(tag, content, className) {
   const node = document.createElement(tag);
   if (content !== undefined) setText(node, content);
@@ -67,7 +71,8 @@ export function attachmentSection({ api, signal, schema, target, info, canEdit, 
         const result = await api.call('bi.attach', { schema, target, ...params }, signal);
         if (signal.aborted) return;
         if (result.issue) {
-          setText(status, attachmentIssue(result.issue));
+          setText(status, result.issue === 'attachment-secret' && result.attachment ? attachmentSecretText(result.attachment) :
+            attachmentIssue(result.issue));
           return;
         }
         setText(status, '');

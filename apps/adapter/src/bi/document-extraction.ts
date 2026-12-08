@@ -54,6 +54,7 @@ import { HttpError } from '../http/errors.ts';
 import { AttachmentError, attachmentName, attachmentTarget, attachmentText } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { localizeImages, type ImageTransport } from '../knowledge-attachments/images.ts';
+import { AttachmentSecretFound, findAttachmentProblem } from '../knowledge-attachments/scan.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image' | OfficeFormat;
@@ -228,6 +229,8 @@ export class DocumentExtraction {
   /** HTML attachments on cards and the Dashboard (Knowledge-Base Application builder only). */
   attachments?: AttachmentStore;
   attachmentImages?: ImageTransport;
+  /** The runtime's own secrets, which the push check also refuses. */
+  attachmentSecret?: (text: string) => boolean;
 
   constructor(path: string, knowledge: Knowledge, origins: () => ReadonlySet<string>,
     fetchPage = readApprovedPage, model?: () => string | undefined, pluginRoot?: string, sourcePlugin?: string) {
@@ -1476,8 +1479,16 @@ export class DocumentExtraction {
       text = attachmentText(input.bytes);
       label = attachmentName(input.name);
     }
+    // The same credential check a push applies, run now so the author can fix the page while attaching it. The stored page
+    // is checked again, since image placeholders take their text from the image addresses.
+    const check = (html: string) => {
+      const finding = findAttachmentProblem(label, html, this.attachmentSecret);
+      if (finding) throw new AttachmentSecretFound({ name: label, ...finding });
+    };
+    check(text);
     const localized = await localizeImages(text, signal, this.attachmentImages, stored, base);
     signal.throwIfAborted();
+    check(localized.html);
     const { localized: done, failed, kept } = localized;
     return this.attachments!.put(scope.target.vault, 'working', name, label, Buffer.from(localized.html), { localized: done, failed, kept });
   }

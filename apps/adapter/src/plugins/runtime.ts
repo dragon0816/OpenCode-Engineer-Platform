@@ -25,6 +25,7 @@ import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace
 import { kbSourcesPlugin, sourceFailure, type KnowledgeSources } from '../knowledge-sources/service.ts';
 import { AttachmentError } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import { ImageRefused } from '../knowledge-attachments/images.ts';
+import { AttachmentSecretFound } from '../knowledge-attachments/scan.ts';
 import { digestPattern, sha256, strictJSON, type IntakeRule, type VerifiedPlugin } from './package.ts';
 import type { IntakeInput } from './intake-store.ts';
 import type { IntakeDispatcher } from './intake.ts';
@@ -648,6 +649,7 @@ export class PluginRuntime {
           return await extraction.attach(params.schema, params.target, { name: upload.name, bytes: upload.bytes }, requestSignal);
         } catch (error) {
           if (error instanceof AttachmentError) return { issue: error.issue };
+          if (error instanceof AttachmentSecretFound) return { issue: 'attachment-secret', attachment: error.attachment };
           if (error instanceof ImageRefused) return { issue: 'attachment-invalid' };
           throw error;
         }

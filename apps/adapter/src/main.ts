@@ -603,6 +603,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   if (sourceExtraction) {
     sourceExtraction.attachments = attachmentStore;
     sourceExtraction.attachmentImages = pluginOptions?.attachmentImages;
+    sourceExtraction.attachmentSecret = (value) => runtime.redact(value) !== value;
   }
   const libraryEdition = (vault: string) => {
     const revision = runtime.knowledge?.reviewStore.snapshot(vault)?.publication.revision;

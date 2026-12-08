@@ -568,6 +568,14 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await click(browser, `${cardSection} [data-attachment-action=sources]`);
       const noSources = locale === 'en' ? 'No imported HTML source has a saved copy yet.' : '目前沒有已儲存副本的 HTML 來源。';
       await browser.ready(`document.querySelector('${cardSection} [role=status]')?.textContent === ${JSON.stringify(noSources)}`);
+      // Ordinary text that the credential rules match is refused while attaching, with where to edit it, not at push time.
+      await uploadFile(browser, `${cardSection} input[type=file]`, resolve('tests/fixtures/knowledge/attachment-false-positive.html'));
+      const refusal = locale === 'en' ?
+        '“attachment-false-positive.html” was not attached. The text at line 3, column 5 looks like a password or credential: <h1>Basic co•••••••• of the syntheti….' :
+        '未附加「attachment-false-positive.html」。第 3 行第 5 欄的文字看起來像密碼或憑證：<h1>Basic co•••••••• of the syntheti…。';
+      await browser.ready(`document.querySelector('${cardSection} [role=status]')?.textContent.startsWith(${JSON.stringify(refusal)})`, 30_000)
+        .catch(async error => { throw new Error('Refusal: ' + await browser.evaluate(`document.querySelector('${cardSection} [role=status]')?.textContent`), { cause: error }); });
+      assert.equal(await browser.evaluate(`Boolean(document.querySelector('${cardSection} iframe'))`), false);
       await uploadFile(browser, `${cardSection} input[type=file]`, cardPage);
       await browser.ready(loaded(cardSection), 60_000);
       await click(browser, `${cardSection} [data-attachment-action=remove]`);

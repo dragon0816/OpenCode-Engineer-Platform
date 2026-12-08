@@ -12,6 +12,7 @@ import { fetchImage, ImageRefused, imageURL, localizeImages } from '../../apps/a
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { readTree } from '../../apps/adapter/src/knowledge-git/tree.ts';
 import { gitBranch, gitBranchName } from '../../apps/adapter/src/knowledge-sources/git.ts';
+import { findAttachmentProblem } from '../../apps/adapter/src/knowledge-attachments/scan.ts';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
 import { attachmentImageServer, attachmentPng } from '../fixtures/knowledge/attachment-images.ts';
@@ -157,6 +158,18 @@ test('attaching downloads external images over HTTPS only and keeps refused ones
   assert.equal(mixed.kept, 1);
   assert.equal(mixed.localized, 1);
   assert.doesNotMatch(mixed.html, /srcset|onerror|example\.test|placeholder\.gif/);
+});
+
+test('the credential check names where an attached page matches, with the match masked', () => {
+  // Ordinary technical text that the credential rules match: "Basic <word>" and "password: <value>".
+  const html = readFileSync(new URL('../fixtures/knowledge/attachment-false-positive.html', import.meta.url), 'utf8');
+  assert.deepEqual(findAttachmentProblem('analyzer-setup.html', html), { line: 3, column: 5, excerpt: '<h1>Basic co•••••••• of the syntheti…' });
+  const later = html.replace('Basic configuration', 'Configuration');
+  assert.deepEqual(findAttachmentProblem('analyzer-setup.html', later), { line: 5, column: 12, excerpt: '<p>Default password: in••••••••' });
+  assert.equal(findAttachmentProblem('analyzer-setup.html', later.replace('password: instrument', 'login uses the label on the unit')), undefined);
+  // The runtime's own secrets count too, and a file name is reported as line 0.
+  assert.equal(findAttachmentProblem('setup.html', '<p>synthetic-runtime-value</p>', text => text.includes('synthetic-runtime-value'))?.line, 1);
+  assert.deepEqual(findAttachmentProblem('password=setup.html', '<p>Fine</p>'), { line: 0, column: 0, excerpt: 'password=se••••••••' });
 });
 
 test('the attachment store follows draft, review and publication, and stays within the limits', context => {
@@ -318,7 +331,9 @@ test('a push checks the attachments it would send first, and never sends them fo
   attachments.put(vault, 'edition-1', 'dashboard:', 'setup.html', flagged, noImages);
   await save('edition-1', 1);
   const refused = await sources.author(vault, 'push', {}).then(() => undefined, (error: unknown) => sourceFailure(error));
-  assert.deepEqual(refused, { issue: 'git-secret', file: 'setup.html' });
+  // The error names the attachment and shows where the match is, masked, so the author can edit the HTML.
+  assert.deepEqual(refused, { issue: 'attachment-secret', attachment: { name: 'setup.html', target: 'dashboard:', line: 3, column: 12,
+    excerpt: '<p>Default password: in••••••••' } });
   assert.deepEqual(await refs(), {}, 'neither the edition nor the page was sent');
   assert.equal(attachments.remove(vault, 'edition-1', 'dashboard:'), true);
   await sources.author(vault, 'push', {});
