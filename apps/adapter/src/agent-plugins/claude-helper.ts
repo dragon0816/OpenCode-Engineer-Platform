@@ -33,9 +33,11 @@ export type HelperMcpEntry = { type: 'stdio'; command: string; args: string[]; c
  * - ready: the stored definition is on, its program is the one recorded at consent and its command line is safe.
  * - program-changed: the program is not the one trusted at consent (or no trust was recorded); paused until 信任目前版本.
  * - refused: a UNC, device or relative path in its command line, which would reach another computer or the helper's work folder.
+ * - variable: a `${…}` left after OEP filled in its own variables. Claude Code would fill it from the environment of the
+ *   helper (a token in a host name would leave the computer in DNS); OEP never does, so the server cannot work as written.
  * - unavailable: not derived (program not found) or waiting for settings.
  */
-export type HelperPluginServer = { name: string; state: 'ready' | 'program-changed' | 'refused' | 'unavailable'; entry?: HelperMcpEntry;
+export type HelperPluginServer = { name: string; state: 'ready' | 'program-changed' | 'refused' | 'variable' | 'unavailable'; entry?: HelperMcpEntry;
   secrets: readonly { name: string; reference: string }[]; deniedTools: readonly string[] };
 export type HelperPlugin = { name: string; root: string; data: string; files: PluginFiles; manifest?: Record<string, unknown>;
   settings: Readonly<Record<string, string>>; servers: HelperPluginServer[]; skills: { name: string; path: string; description: string }[] };
@@ -56,6 +58,13 @@ export function unsafeMcpArgument(argument: string) {
   if (/^[a-z]:[\\/]/i.test(value) || /^[a-z][\w+.-]*:\/\//i.test(value) || value.startsWith('-') || value.startsWith('@')) return false;
   return /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(value) || /^[^\s]+\.(?:m?js|cjs|ts|py|pyw|ps1|bat|cmd|exe|jar|sh)$/i.test(value);
 }
+
+/**
+ * Whether Claude Code would expand this text from its own environment: `${VAR}` and `${VAR:-default}` in a plugin's
+ * .mcp.json command, arguments, environment, address and headers (Claude Code docs, checked live with 2.1.337; there is
+ * no escape). OEP's own variables (CLAUDE_PLUGIN_ROOT, CLAUDE_PLUGIN_DATA, user_config) are filled in before this check.
+ */
+export const claudeExpands = (value: string) => value.includes('${');
 
 const userConfigPattern = /\$\{user_config\.([A-Za-z0-9_-]+)\}/g;
 
@@ -91,11 +100,17 @@ export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<
     }
     const filled = Object.fromEntries(values) as Record<string, string>;
     const entry = server.entry;
-    servers[server.name] = launch(entry.type === 'stdio'
+    const line = launch(entry.type === 'stdio'
       ? { server: { transport: 'stdio', command: [entry.command, ...entry.args] }, cwd: entry.cwd, sha256: entry.sha256, env: entry.env,
         secrets: filled }
       : { server: { transport: 'remote', url: entry.url, plainHeaders: entry.headers, localService: entry.localService,
         timeouts: entry.timeouts }, secrets: filled });
+    // OEP's own paths go into the launcher line; one Claude Code would expand keeps the server out rather than run it.
+    if ([line.command, ...line.args, ...Object.values(line.env)].some(claudeExpands)) {
+      paused.push({ plugin: plugin.name, server: server.name, reason: 'variable' });
+      continue;
+    }
+    servers[server.name] = line;
     included.push(server);
   }
   if (included.length) files.set('.mcp.json', Buffer.from(JSON.stringify({ mcpServers: servers }, null, 2) + '\n'));

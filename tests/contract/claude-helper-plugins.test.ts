@@ -180,8 +180,8 @@ test('a staged view has no hooks or bin/; .mcp.json holds only OEP launcher line
     assert.deepEqual(missing.allow, []);
     assert.equal(existsSync(join(other, 'oep-plugins', 'synthetic-notes', '.mcp.json')), false);
   }
-  // A changed program or a refused command line keeps the server out and says why; the Skills still load.
-  for (const state of ['program-changed', 'refused', 'unavailable'] as const) {
+  // A changed program, a refused command line or a ${…} left over keeps the server out and says why; the Skills still load.
+  for (const state of ['program-changed', 'refused', 'variable', 'unavailable'] as const) {
     const other = mkdtempSync(join(root, 'run-'));
     const result = stageClaudePlugins(other, [syntheticNotes(root, state)], () => { throw new Error('not asked'); });
     assert.deepEqual(result.paused, [{ plugin: 'synthetic-notes', server: 'echo', reason: state }]);
@@ -189,6 +189,11 @@ test('a staged view has no hooks or bin/; .mcp.json holds only OEP launcher line
     assert.equal(existsSync(join(other, 'oep-plugins', 'synthetic-notes', '.mcp.json')), false);
     assert.ok(existsSync(join(other, 'oep-plugins', 'synthetic-notes', 'skills', 'hello', 'SKILL.md')));
   }
+  // A launcher line Claude Code would expand (OEP's own folder named with ${…}) is never written either.
+  const other = mkdtempSync(join(root, 'run-'));
+  const expanded = stageClaudePlugins(other, [syntheticNotes(root)], () => ({}), join(root, '${SYNTHETIC}', 'launcher.mjs'));
+  assert.deepEqual(expanded.paused, [{ plugin: 'synthetic-notes', server: 'echo', reason: 'variable' }]);
+  assert.equal(existsSync(join(other, 'oep-plugins', 'synthetic-notes', '.mcp.json')), false);
 });
 
 /**

@@ -3058,6 +3058,7 @@ export default {
   'chat.helper-plugin-paused': '外掛 MCP 伺服器 {server} 這次沒有啟動：{reason}',
   'chat.helper-plugin-paused-program-changed': '它的程式與安裝時信任的版本不同。請到「能力 → MCP」的「來自外掛」確認後，按「重新信任此版本」。',
   'chat.helper-plugin-paused-refused': '它的啟動指令含有其他電腦、裝置或相對路徑，OEP 不會在 Claude Code 中啟動它。',
+  'chat.helper-plugin-paused-variable': '它的設定裡有 OEP 不會代入的 ${…} 變數。Claude Code 會用這台電腦的環境變數代入它（可能把權杖送到外部），所以 OEP 不會在 Claude Code 中啟動它。請改用外掛設定值。',
   'chat.helper-plugin-paused-secret-missing': '無法讀取它需要的機密設定值。請到「能力 → 外掛」的外掛設定重新輸入。',
   'chat.helper-plugin-paused-unavailable': '它尚未就緒（找不到程式，或還缺少外掛設定值）。',
   'chat.helper-index-partial': "這個專案的檔案數超過 OEP 能列給外部幫手的上限。已告訴外部幫手清單不完整，它可以自己開啟資料夾查看。",

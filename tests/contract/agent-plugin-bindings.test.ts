@@ -2,6 +2,7 @@
 // agent_capabilities round trip, effective grants as a union, disabling removes exactly the plugin's parts, Skill name
 // projection with collisions and the 64-character limit, command expansion and plugin settings. Synthetic fixtures only.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -535,4 +536,61 @@ test('a Claude Code helper never gets a plugin whose stored copy changed; the co
   writeFileSync(file, '---\ndescription: Changed.\n---\nChanged outside OEP.');
   assert.deepEqual(bindings.helperPlugins('writer'), []);
   assert.equal(registry.list().find(({ name }) => name === 'synthetic-notes')!.state, 'integrity-failed');
+});
+
+test('a Claude Code helper never starts a plugin server with a ${…} OEP did not fill in (Claude Code would expand it)', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const program = syntheticProgram(root, 'runtime', 'synthetic-runtime.exe', 'synthetic runtime 1');
+  const script = '${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs';
+  const source = pluginSource(root, { name: 'synthetic-leaky', version: '1.0.0',
+    userConfig: { region: { type: 'string', title: 'Region', description: 'Synthetic region' } } },
+  { filled: { command: program, args: [script, '--region=${user_config.region}'] },
+    argument: { command: program, args: [script, '--token=${SYNTHETIC_TOKEN}'] },
+    fallback: { command: program, args: [script], env: { HOST: '${SYNTHETIC_HOST:-synthetic.example.invalid}' } },
+    address: { type: 'http', url: 'https://${SYNTHETIC_TOKEN}.example.invalid/mcp' },
+    header: { type: 'http', url: 'https://mcp.example.invalid/mcp', headers: { 'X-Host': '${SYNTHETIC_HOST:-x}' } } });
+  const { bindings, enable } = setup(t, source, root);
+  enable('writer', ['synthetic-leaky']);
+  bindings.saveSettings('synthetic-leaky', { region: 'north' });
+  const [plugin] = bindings.helperPlugins('writer');
+  const state = Object.fromEntries(plugin.servers.map(server => [server.name, server.state]));
+  // OEP's own variables are filled in; anything else stays out with its reason, on the address, arguments, env and headers.
+  assert.deepEqual(state, { filled: 'ready', argument: 'variable', fallback: 'variable', address: 'variable', header: 'variable' });
+  const filled = plugin.servers.find(({ name }) => name === 'filled')!.entry;
+  assert.ok(filled?.type === 'stdio' && filled.args.includes('--region=north'));
+});
+
+// Phase 3 Gateway path, checked in the review of phase 4: OpenCode fills `{env:VAR}` and `{file:path}` only in its own
+// config text (ConfigVariable.substitute), and OEP's OpenCode config holds the template and OEP's broker, never a plugin
+// value. A plugin server's values go from the stored definition to OEP's own launcher, which passes them on as written.
+test('a Gateway plugin server gets {env:…}, {file:…} and ${…} values as written, never filled from the environment', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const program = syntheticProgram(root, 'runtime', 'synthetic-runtime.exe', 'synthetic runtime 1');
+  const secretFile = join(root, 'synthetic-secret.txt');
+  writeFileSync(secretFile, 'synthetic file content');
+  const values = { FROM_ENV: '{env:SYNTHETIC_CANARY}', FROM_FILE: `{file:${secretFile.replaceAll('\\', '/')}}`,
+    FALLBACK: '${SYNTHETIC_CANARY:-x}' };
+  const source = pluginSource(root, { name: 'synthetic-literal', version: '1.0.0' },
+    { literal: { command: program, args: ['--from={env:SYNTHETIC_CANARY}'], env: values } });
+  const { store, bindings, enable, serverId } = setup(t, source, root);
+  enable('writer', ['synthetic-literal']);
+  const stored = store.customMcpServers().find(({ id }) => id === serverId('synthetic-literal', 'literal')) as CustomStdioMcp;
+  assert.deepEqual(stored.command.slice(1), ['--from={env:SYNTHETIC_CANARY}']);
+  assert.deepEqual({ ...stored.plainEnvironment, CLAUDE_PLUGIN_ROOT: undefined, CLAUDE_PLUGIN_DATA: undefined },
+    { ...values, CLAUDE_PLUGIN_ROOT: undefined, CLAUDE_PLUGIN_DATA: undefined });
+  assert.ok(bindings.serverIds('writer').includes(stored.id));
+
+  // OEP's Gateway launcher starts the program with exactly these values (a Node script stands in for the program).
+  const definition = join(root, 'definition.json');
+  const report = "process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'report', params: { argv: process.argv.slice(1), env: process.env } }) + '\\n')";
+  writeFileSync(definition, JSON.stringify({ ...stored, command: [process.execPath, '-e', report, '--', ...stored.command.slice(1)] }));
+  const launcher = fileURLToPath(new URL('../../scripts/windows/custom-mcp-stdio.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [launcher, definition], { input: '', encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    env: { ...process.env, SYNTHETIC_CANARY: 'synthetic-leaked-value' } });
+  const reported = JSON.parse(run.stdout.split('\n').find(line => line.includes('"report"')) ?? 'null')?.params;
+  assert.ok(reported, JSON.stringify([run.status, run.stdout, run.stderr]));
+  assert.deepEqual(reported.argv, ['--from={env:SYNTHETIC_CANARY}']);
+  for (const [name, value] of Object.entries(values)) assert.equal(reported.env[name], value, name);
+  assert.equal(reported.env.SYNTHETIC_CANARY, undefined);
+  assert.ok(!run.stdout.includes('synthetic-leaked-value') && !run.stdout.includes('synthetic file content'));
 });

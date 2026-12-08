@@ -3058,6 +3058,7 @@ export default {
   'chat.helper-plugin-paused': 'Plugin MCP server {server} did not start for this turn: {reason}',
   'chat.helper-plugin-paused-program-changed': 'its program differs from the version trusted at install. Check it under Capabilities → MCP, “From plugin”, then choose “Trust this version again”.',
   'chat.helper-plugin-paused-refused': 'its command line has a path on another computer, a device or a relative path, which OEP does not start in Claude Code.',
+  'chat.helper-plugin-paused-variable': 'its settings contain a ${…} variable OEP does not fill in. Claude Code would fill it from this computer’s environment variables (which could send a token out), so OEP does not start it in Claude Code. Use a plugin setting instead.',
   'chat.helper-plugin-paused-secret-missing': 'a secret setting it needs could not be read. Enter it again in the plugin settings under Capabilities → Plugins.',
   'chat.helper-plugin-paused-unavailable': 'it is not ready (its program was not found, or a plugin setting is missing).',
   'chat.helper-index-partial': "The project has more files than OEP lists for a helper. The helper was told the list is incomplete and can open the folders itself.",

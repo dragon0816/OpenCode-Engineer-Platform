@@ -4652,6 +4652,7 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
 const pausedReasons = {
   'program-changed': () => message('chat.helper-plugin-paused-program-changed'),
   refused: () => message('chat.helper-plugin-paused-refused'),
+  variable: () => message('chat.helper-plugin-paused-variable'),
   'secret-missing': () => message('chat.helper-plugin-paused-secret-missing'),
   unavailable: () => message('chat.helper-plugin-paused-unavailable'),
 };

@@ -11,7 +11,7 @@ import { blockedEnvironment, type CustomMcp, type CustomStdioMcp, environmentNam
   validateCustomStdioMcp } from '../runs/custom-mcp.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { type McpFingerprint, type McpTrust, monitorMcpTrust } from '../runs/mcp-trust.ts';
-import { type HelperPlugin, type HelperPluginServer, unsafeMcpArgument } from './claude-helper.ts';
+import { claudeExpands, type HelperPlugin, type HelperPluginServer, unsafeMcpArgument } from './claude-helper.ts';
 import { AgentPluginError, digestFiles, readPluginFolder } from './files.ts';
 import { type McpDetails, parsePlugin, type PluginComponent } from './format.ts';
 import { commandInside, credentialReference, expandCommand, pluginServerId, pluginSkillText, projectedSkillName,
@@ -601,11 +601,14 @@ export class AgentPluginBindings {
           if (!server.enabled) return { ...base, state: 'unavailable' };
           const [command, ...args] = server.command;
           if (args.some(unsafeMcpArgument)) return { ...base, state: 'refused' };
+          // A `${…}` OEP did not fill in would be the helper's environment under Claude Code's rules; OEP never fills it.
+          if ([command, ...args, ...Object.values(server.plainEnvironment ?? {})].some(claudeExpands)) return { ...base, state: 'variable' };
           // OEP's launcher starts it in the plugin's stored copy (never the helper's work folder) and checks the hash again.
           return { ...base, state: 'ready', secrets: server.environment,
             entry: { type: 'stdio', command, args, cwd: root, env: { ...server.plainEnvironment }, sha256: server.trust.sha256 } };
         }
         if (!server.enabled) return { ...base, state: 'unavailable' };
+        if ([server.url, ...Object.values(server.plainHeaders ?? {})].some(claudeExpands)) return { ...base, state: 'variable' };
         // Reached by OEP's launcher over HTTPS as for a Gateway agent, so the address and headers never pass through Claude Code.
         return { ...base, state: 'ready', secrets: server.environment,
           entry: { type: 'remote', url: server.url, headers: { ...server.plainHeaders }, localService: server.localService,
