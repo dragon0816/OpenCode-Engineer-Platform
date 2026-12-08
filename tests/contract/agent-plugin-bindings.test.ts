@@ -350,3 +350,29 @@ test('uninstalling deletes the plugin secrets, also with 保留外掛資料, and
   registry.uninstall(again, false);
   assert.ok(![...secrets.keys()].some(name => name.includes(legacy.toUpperCase())));
 });
+
+test('a server waits for its sensitive settings like its plain ones, and its derived values follow every setting they use', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const source = pluginSource(root, { name: 'synthetic-pending', version: '1.0.0', userConfig: {
+    region: { type: 'string', title: 'Region', description: 'Synthetic region', default: 'north' },
+    token: { type: 'string', title: 'Token', description: 'Synthetic token', sensitive: true } } },
+  { echo: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs'], env: { TOKEN: 'Bearer ${user_config.token} ${user_config.region}' } },
+    remote: { type: 'http', url: 'https://mcp.example.invalid/mcp', headers: { Authorization: 'Bearer ${user_config.token}' } } });
+  const { store, bindings, secrets, enable, serverId } = setup(t, source, root);
+  enable('writer', ['synthetic-pending']);
+  const [echo, remote] = ['echo', 'remote'].map(name => serverId('synthetic-pending', name));
+  const server = (id: string) => store.customMcpServers().find(entry => entry.id === id)!;
+  // The token is missing: both servers stay pending although an agent has the plugin.
+  assert.equal(server(echo).enabled, false);
+  assert.equal(server(remote).enabled, false);
+
+  bindings.saveSettings('synthetic-pending', { token: 'synthetic-token-value' });
+  assert.equal(server(echo).enabled, true);
+  assert.equal(server(remote).enabled, true);
+  assert.equal(secrets.get(credentialReference(echo, 'TOKEN')), 'Bearer synthetic-token-value north');
+  assert.equal(secrets.get(credentialReference(remote, 'Authorization')), 'Bearer synthetic-token-value');
+
+  // A plain setting the value also uses rewrites it.
+  bindings.saveSettings('synthetic-pending', { region: 'south' });
+  assert.equal(secrets.get(credentialReference(echo, 'TOKEN')), 'Bearer synthetic-token-value south');
+});

@@ -146,7 +146,8 @@ export class AgentPluginBindings {
 
   /**
    * Saves plugin settings. Plain values go to agent_plugin_settings; a sensitive value goes to the Windows credential
-   * store through the MCP credential path (the existing secure entry), together with every server value made from it.
+   * store through the MCP credential path (the existing secure entry). Every server value made from a sensitive setting
+   * is written again when any setting it uses changed.
    */
   saveSettings(name: string, values: Record<string, unknown>) {
     const plugin = this.ready(name);
@@ -179,28 +180,51 @@ export class AgentPluginBindings {
       if (value === null || value === '') remove.run(plugin.name, key);
       else upsert.run(plugin.name, key, JSON.stringify(value));
     }
+    // The server values first, so a server the save completes starts with them.
+    this.writeDerivedCredentials(plugin.name, Object.keys(values));
     this.sync(plugin.name);
-    this.writeDerivedCredentials(plugin.name, Object.keys(secrets));
   }
 
-  /** Writes each server credential whose template uses a changed sensitive setting (`Bearer ${user_config.token}`). */
-  private writeDerivedCredentials(name: string, changed: readonly string[]) {
-    if (!changed.length || !this.credentials) return;
+  /** The sensitive settings of a plugin that have a saved value. A store that cannot be read counts as none saved. */
+  private savedSecrets(name: string) {
+    const keys = [...this.sensitiveKeys(name)];
+    if (!keys.length || !this.credentials) return new Map<string, string>();
+    const installKey = this.registry.installKey(name);
+    let stored: Record<string, string | undefined> = {};
+    try { stored = this.credentials.readCredentials(keys.map(key => settingReference(name, key, installKey))); }
+    catch { /* Servers that need them stay pending until the store answers. */ }
+    return new Map(keys.flatMap(key => {
+      const value = stored[settingReference(name, key, installKey)];
+      return value ? [[key, value] as const] : [];
+    }));
+  }
+
+  /**
+   * Writes each server value made from a sensitive setting (`Bearer ${user_config.token} ${user_config.region}`) as that
+   * server's credential, when any setting the value uses changed, plain or sensitive, or for every such value after an
+   * install, update or rollback ('all'), whose templates may differ. A value that still misses a setting is left until it is
+   * complete: its server stays pending meanwhile.
+   */
+  private writeDerivedCredentials(name: string, changed: readonly string[] | 'all') {
+    if (changed !== 'all' && !changed.length || !this.credentials) return;
     const sensitive = this.sensitiveKeys(name);
+    if (!sensitive.size) return;
     const plain = this.plainSettings(name);
     const { root, data } = this.registry.paths(name);
     const installKey = this.registry.installKey(name);
+    let saved: Map<string, string> | undefined;
     for (const component of this.components(name).filter(item => item.kind === 'mcp')) {
       const details = component.details as McpDetails;
       const id = pluginServerId(name, component.name, installKey);
       const entries = Object.entries(details.transport === 'stdio' ? details.env ?? {} : details.headers ?? {});
       for (const [key, template] of entries) {
-        const keys = userConfigKeys(template).filter(item => sensitive.has(item));
-        if (!keys.some(item => changed.includes(item)) || credentialVariables(template).length) continue;
-        const stored = this.credentials.readCredentials(keys.map(item => settingReference(name, item, installKey)));
-        if (keys.some(item => !stored[settingReference(name, item, installKey)])) continue;
+        const used = userConfigKeys(template);
+        if (!used.some(item => sensitive.has(item)) || credentialVariables(template).length) continue;
+        if (changed !== 'all' && !used.some(item => changed.includes(item))) continue;
+        saved ??= this.savedSecrets(name);
+        if (used.some(item => sensitive.has(item) ? !saved!.has(item) : plain[item] === undefined)) continue;
         const value = substituteVariables(template, { root, data, settings: { ...plain,
-          ...Object.fromEntries(keys.map(item => [item, stored[settingReference(name, item, installKey)]!])) } });
+          ...Object.fromEntries(used.filter(item => sensitive.has(item)).map(item => [item, saved!.get(item)!])) } });
         this.credentials.writeCredential(credentialReference(id, key), value);
       }
     }
@@ -288,11 +312,21 @@ export class AgentPluginBindings {
     }
     const enabledAgents = this.enabledOn(plugin.name).length;
     const installKey = this.registry.installKey(plugin.name);
+    if (consent && ready) {
+      // The new version's templates may use the saved settings differently.
+      try { this.writeDerivedCredentials(plugin.name, 'all'); }
+      catch (error) { console.error(`Plugin ${plugin.name} settings could not be applied: ${(error as Error).message}`); }
+    }
+    // A server that uses a sensitive setting stays pending until that setting has a value, like a missing plain one.
+    const sensitive = this.sensitiveKeys(plugin.name);
+    const saved = ready && components.some(item => item.kind === 'mcp' && ((item.details as McpDetails).userConfig ?? [])
+      .some(key => sensitive.has(key))) ? new Set(this.savedSecrets(plugin.name).keys()) : new Set<string>();
     const kept = new Set<string>();
     for (const component of components.filter(item => item.kind === 'mcp')) {
       const id = pluginServerId(plugin.name, component.name, installKey);
       const existing = servers.find(server => server.id === id);
-      const definition = ready ? this.serverDefinition(plugin.name, component, id, root, data, settings, existing, consent, enabledAgents > 0) : undefined;
+      const definition = ready ? this.serverDefinition(plugin.name, component, id, root, data, settings, saved, existing, consent,
+        enabledAgents > 0) : undefined;
       if (definition) {
         kept.add(id);
         const { createdAt: _created, updatedAt: _updated, ...current } = existing ?? {} as StoredServer;
@@ -337,13 +371,13 @@ export class AgentPluginBindings {
   }
 
   private serverDefinition(plugin: string, component: { name: string; status: string; details: Record<string, unknown> }, id: string,
-    root: string, data: string, settings: Record<string, string>, existing: StoredServer | undefined, consent: boolean,
-    used: boolean): CustomMcp | undefined {
+    root: string, data: string, settings: Record<string, string>, savedSecrets: ReadonlySet<string>, existing: StoredServer | undefined,
+    consent: boolean, used: boolean): CustomMcp | undefined {
     const details = component.details as McpDetails;
     const sensitive = this.sensitiveKeys(plugin);
     const variables = { root, data, settings };
     const secret = (value: string) => userConfigKeys(value).some(key => sensitive.has(key)) || credentialVariables(value).length > 0;
-    const unresolved = (value: string) => userConfigKeys(value).some(key => !sensitive.has(key) && settings[key] === undefined);
+    const unresolved = (value: string) => userConfigKeys(value).some(key => sensitive.has(key) ? !savedSecrets.has(key) : settings[key] === undefined);
     const common = { name: `${plugin}:${component.name}`.slice(0, 80), timeouts, dataScope: '', appliesToProjects: [...this.projects],
       deniedTools: existing?.deniedTools ?? [] };
     let waiting = false;
@@ -358,11 +392,9 @@ export class AgentPluginBindings {
         const environment: string[] = [];
         for (const [key, value] of Object.entries(details.env ?? {})) {
           if (!environmentName.test(key) || blockedEnvironment.test(key.toUpperCase())) continue;
+          waiting ||= unresolved(value);
           if (secret(value)) environment.push(key);
-          else {
-            waiting ||= unresolved(value);
-            plainEnvironment[key] = substituteVariables(value, variables);
-          }
+          else plainEnvironment[key] = substituteVariables(value, variables);
         }
         const validated = validateCustomStdioMcp(id, { ...common, enabled: false, transport: 'stdio', command: [program.executable, ...program.args],
           cwd: root, environment }, this.projects as never);
@@ -377,11 +409,9 @@ export class AgentPluginBindings {
       const plainHeaders: Record<string, string> = {};
       for (const [key, value] of Object.entries(details.headers ?? {})) {
         const literal = substituteVariables(value, variables);
+        waiting ||= unresolved(value);
         if (secret(value) || secretMcpHeader(key, literal)) headers.push(key);
-        else {
-          waiting ||= unresolved(value);
-          plainHeaders[key] = literal;
-        }
+        else plainHeaders[key] = literal;
       }
       const validated = validateCustomRemoteMcp(id, { ...common, enabled: false, transport: 'remote', url, headers, localService: false,
         plainHeaders }, this.projects as never);
