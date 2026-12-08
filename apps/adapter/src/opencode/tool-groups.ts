@@ -27,7 +27,7 @@ export const toolGroups = [
   { name: 'delegation-results', skills: [], tools: [delegationResultTool], triggers: /delegat|交辦|委派/i },
   // Main's install and project proposals have no Skill: they are offered when the owner's message is about them.
   { name: 'install', skills: [], tools: [...proposalTools.map(({ name }) => name), proposalStatusTool],
-    triggers: /install|marketplace|plugin|\bmcp\b|connector|knowledge|project|import|package|\.zip\b|\.oepplugin\b|skill|workflow|安裝|裝|外掛|插件|市集|知識庫|專案|匯入|套件|連接器|技能|工作流程/i },
+    triggers: /install|marketplace|plugin|\bmcp\b|connector|knowledge|project|import|package|\.zip\b|\.oep(?:app|plugin)\b|skill|workflow|安裝|裝|外掛|應用程式|插件|市集|知識庫|專案|匯入|套件|連接器|技能|工作流程/i },
   { name: 'help', skills: [], tools: helpTools.map(({ name }) => name),
     triggers: helpTriggers },
 ] as const;

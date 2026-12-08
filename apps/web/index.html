@@ -799,7 +799,7 @@
                   <button id="attach-git" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-git"></button>
                 </div>
               </div>
-              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.docx,.pptx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepplugin,.oepkb" multiple hidden>
+              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.docx,.pptx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepapp,.oepplugin,.oepkb" multiple hidden>
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
@@ -942,7 +942,7 @@
         <section id="capability-plugin-panel" role="tabpanel" aria-labelledby="capability-plugins">
           <div class="capability-toolbar capability-library-tools">
             <input id="plugin-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-plugins">
-            <input id="plugin-file" type="file" accept=".oepplugin" hidden>
+            <input id="plugin-file" type="file" accept=".oepapp,.oepplugin" hidden>
             <button id="install-plugin" class="button-primary" type="button" data-i18n="plugins.install-file"></button>
           </div>
           <p class="muted" data-i18n="capabilities.plugin-drop"></p>
@@ -1291,7 +1291,7 @@
                 <div class="capability-toolbar">
                   <button id="share-refresh-submissions" type="button" data-i18n="share.refresh-submissions"></button>
                   <button id="share-choose-plugin" type="button" data-i18n="share.choose-plugin-file" hidden></button>
-                  <input id="share-plugin-file" type="file" accept=".oepplugin" hidden>
+                  <input id="share-plugin-file" type="file" accept=".oepapp,.oepplugin" hidden>
                 </div>
                 <p id="share-publish-availability" class="share-muted" data-i18n="share.publish-availability" hidden></p>
                 <ul id="share-submission-list" class="feature-list"></ul>

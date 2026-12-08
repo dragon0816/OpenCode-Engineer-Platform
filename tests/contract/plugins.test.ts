@@ -59,6 +59,41 @@ test('unsigned packages validate manifest, payload bytes and strict ZIP paths', 
   assert.deepEqual(extended.manifest, plugin.manifest);
 });
 
+test('Application packages use oep.app/v1 or the older oep.plugin/v1 family, never a mix', () => {
+  for (const options of [{}, { runtime: true }, { intake: 'valid' as const }]) {
+    const legacy = verifyPackage(samplePlugin(options));
+    const current = verifyPackage(samplePlugin({ ...options, format: 'oep.app/v1' }));
+    assert.equal(legacy.manifest.format, 'oep.plugin/v1');
+    assert.equal(current.manifest.format, 'oep.app/v1');
+    const { format: _legacy, ...legacyRules } = legacy.manifest;
+    const { format: _current, ...currentRules } = current.manifest;
+    const intake = (rules: typeof legacyRules) => ({ ...rules, files: [], components: { ...rules.components,
+      intake: rules.components.intake.map(({ format: _format, ...rule }) => rule) } });
+    assert.deepEqual(intake(currentRules), intake(legacyRules));
+    assert.deepEqual(current.views, legacy.views);
+    assert.ok(current.manifest.components.intake.every(rule => rule.format === 'oep.app.intake/v1'));
+  }
+  const entries = unzipSync(samplePlugin({ runtime: true, format: 'oep.app/v1' }));
+  const manifest = JSON.parse(Buffer.from(entries['manifest.json']).toString());
+  for (const [name, from, to] of [['payload/page.json', 'oep.app.page/v1', 'oep.plugin.page/v1'],
+    ['payload/panel.json', 'oep.app.page/v1', 'oep.plugin.page/v1']]) {
+    const bytes = Buffer.from(Buffer.from(entries[name]).toString().replace(from, to));
+    const files = manifest.files.map((file: { path: string }) => 'payload/' + file.path === name ?
+      { ...file, size: bytes.length, sha256: sha256(bytes) } : file);
+    assert.throws(() => verifyPackage(pack({ ...entries, [name]: bytes,
+      'manifest.json': Buffer.from(JSON.stringify({ ...manifest, files })) })), /invalid-package/, name);
+  }
+  const mixedIntake = unzipSync(samplePlugin({ intake: 'valid', format: 'oep.app/v1' }));
+  const intakeManifest = JSON.parse(Buffer.from(mixedIntake['manifest.json']).toString());
+  intakeManifest.components.intake[0].format = 'oep.plugin.intake/v1';
+  assert.throws(() => verifyPackage(pack({ ...mixedIntake, 'manifest.json': Buffer.from(JSON.stringify(intakeManifest)) })),
+    /invalid-package/);
+  for (const format of ['oep.app/v2', 'oep.application/v1', 'oep.plugin.page/v1']) {
+    assert.throws(() => verifyPackage(pack({ ...entries, 'manifest.json': Buffer.from(JSON.stringify({ ...manifest, format })) })),
+      /invalid-package/, format);
+  }
+});
+
 test('developer packaging produces an unsigned archive that the host accepts', () => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'plugin-pack-'));
   const file = join(root, 'sample.oepplugin');

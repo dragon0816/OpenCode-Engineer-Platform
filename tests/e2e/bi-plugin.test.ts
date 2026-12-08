@@ -42,7 +42,7 @@ import { until } from '../../scripts/phase0/probe-http.ts';
 
 const plugin = 'oep.bi-knowledge';
 const entry = '[data-plugin-page="oep.bi-knowledge.build"]';
-const archive = resolve(process.env.OEP_BI_TEST_PACKAGE ?? 'dist/plugins/BI-Knowledge.oepplugin');
+const archive = resolve(process.env.OEP_BI_TEST_PACKAGE ?? 'dist/plugins/BI-Knowledge.oepapp');
 assert.ok(existsSync(archive), 'Build the BI plugin before this test');
 const endpoint = '/api/knowledge/reviews';
 const domainScope = '.bi-command-bar #bi-builder-domain-scope';

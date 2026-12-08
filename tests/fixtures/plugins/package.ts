@@ -11,7 +11,7 @@ export const samplePage = 'oep.synthetic.page';
 export function samplePlugin(options: { version?: string; range?: string; body?: string; dataRead?: boolean;
   runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted'; events?: unknown;
   permissions?: { operations?: string[]; knowledgeBases?: string[]; credentialNames?: string[]; outboundHosts?: string[] };
-  workerSource?: Buffer; settings?: true } = {}) {
+  workerSource?: Buffer; settings?: true; format?: 'oep.app/v1' | 'oep.plugin/v1' } = {}) {
   const root = join(sampleDirectory, 'payload');
   const entries: Record<string, Buffer> = {};
   for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -74,6 +74,14 @@ export function samplePlugin(options: { version?: string; range?: string; body?:
     Object.assign(manifest, JSON.parse(JSON.stringify(manifest).replaceAll(sampleID, options.namespace)));
     for (const name of Object.keys(entries).filter((name) => name.endsWith('.json'))) {
       entries[name] = Buffer.from(entries[name].toString().replaceAll(sampleID, options.namespace));
+    }
+  }
+  if (options.format === 'oep.app/v1') {
+    // The same package in the Application family: manifest, pages, panels and intake rules all move together.
+    manifest.format = options.format;
+    for (const rule of manifest.components.intake ?? []) rule.format = 'oep.app.intake/v1';
+    for (const name of ['payload/page.json', 'payload/panel.json']) {
+      entries[name] = Buffer.from(entries[name].toString().replace('"oep.plugin.page/v1"', '"oep.app.page/v1"'));
     }
   }
   manifest.files = Object.entries(entries).map(([path, bytes]) => ({ path: path.slice(8), size: bytes.length, sha256: sha256(bytes) }));

@@ -15,7 +15,7 @@ import { formatMcpConfig, serverSnippet, splitMcpImport } from '../../../web/src
 
 const formats = {
   skill: { extension: /\.zip$/i, limit: skillZipLimit, route: '/api/capabilities/skills/zip' },
-  plugin: { extension: /\.oepplugin$/i, limit: archiveLimit, route: '/api/plugins/install' },
+  plugin: { extension: /\.oep(?:app|plugin)$/i, limit: archiveLimit, route: '/api/plugins/install' },
   workflow: { extension: /\.(?:json|ya?ml)$/i, limit: 1024 * 1024, route: '/api/capabilities/workflows/import' },
   knowledge: { extension: /\.oepkb$/i, limit: portableLimit, route: '/api/capabilities/knowledge/portable' },
   mcp: { extension: /\.json$/i, limit: descriptorLimit, route: '/api/settings/mcp/custom' },

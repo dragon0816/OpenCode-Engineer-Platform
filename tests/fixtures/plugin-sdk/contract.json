@@ -1,12 +1,13 @@
 {
-  "format": "oep.plugin/v1",
-  "sdkVersion": "0.2.0",
-  "contractVersion": "1.1.0",
-  "hostCompatibility": ">=1.0.37 <2.0.0",
-  "sdkSource": "OEP-plugin repository commit 4aef94c2da6fbb77c3db10d458f9cf89000a69c1",
+  "format": "oep.app/v1",
+  "formats": ["oep.app/v1", "oep.plugin/v1"],
+  "sdkVersion": "0.3.0",
+  "contractVersion": "1.2.0",
+  "hostCompatibility": ">=1.0.55 <2.0.0",
+  "sdkSource": "Host-side contract 1.2.0 for the Applications rename; the OEP-plugin repository adopts these templates in phase 1c (contract 1.1.0 was commit 4aef94c2da6fbb77c3db10d458f9cf89000a69c1)",
   "templates": {
-    "hello": { "id": "example.hello", "version": "1.0.0", "sha256": "2e2e2167ea63d6bdc17c1474d784e037e28da22d530bb3bf792807e4f2c2f297" },
-    "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "8dcecdf670a60e890ef69fdf4d69c8c7d678be365ee8e2cdb1931808d6c30b9a" }
+    "hello": { "id": "example.hello", "version": "1.0.0", "sha256": "8c04e00310c4715a433d2f2d063b3adf02e94f3fa1e1d29c46fb5430850a0787" },
+    "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "4e722f5c539f7a422b5995d80411aeff9d9663bbfe9a93fe8e16dcc7d21eaa23" }
   },
   "limits": { "archiveBytes": 16777216, "payloadFileBytes": 8388608, "manifestBytes": 131072 },
   "rpcMethods": [
@@ -25,6 +26,6 @@
       "apps/adapter/src/plugins/knowledge.ts",
       "apps/adapter/src/plugins/network.ts"
     ],
-    "sha256": "5322a125aa1780c7aae9e7c074ebf8ac1a8e97d1aeb370e262d8f2ba496ed08a"
+    "sha256": "7b3735f782d32eec6369dd0ac8f308b2729a9f7a16ae1c0b62038e0aab40c60f"
   }
 }

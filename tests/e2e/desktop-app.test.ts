@@ -450,8 +450,8 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
     // owner's installed version (1.6.3), then 「從檔案更新」 to the current BI archive (npm run build:plugin:bi).
     const synthetic = join(root, 'synthetic.oepplugin');
     writeFileSync(synthetic, samplePlugin({ range: '>=1.0.0', body: 'Synthetic desktop plugin' }));
-    const releaseBi = join(releaseRoot, 'plugins', 'BI-Knowledge.oepplugin');
-    const builtBi = resolve(process.env.OEP_BI_TEST_PACKAGE ?? 'dist/plugins/BI-Knowledge.oepplugin');
+    const releaseBi = join(releaseRoot, 'plugins', 'BI-Knowledge.oepapp');
+    const builtBi = resolve(process.env.OEP_BI_TEST_PACKAGE ?? 'dist/plugins/BI-Knowledge.oepapp');
     // The release carries the same archive that build:plugin:bi produces from this source.
     if (existsSync(builtBi)) assert.ok(readFileSync(builtBi).equals(readFileSync(releaseBi)), 'Rebuild the BI plugin from this source');
     const biVersion = JSON.parse(readFileSync('plugins/bi-knowledge/manifest.json', 'utf8')).version as string;

@@ -757,7 +757,7 @@ export class Builder {
       action = 'builder-plugin';
       prepared = this.deps.proposals.stage(action, proposal, { digest, guard, settle,
         plan: { route: '/api/plugins/install', label: packed.manifest.id, prefill: { plugin: packed.manifest.id, proof },
-          artifact: { name: packed.manifest.id + '.oepplugin', bytes: Buffer.from(packed.bytes), digest: packed.digest } } });
+          artifact: { name: packed.manifest.id + '.oepapp', bytes: Buffer.from(packed.bytes), digest: packed.digest } } });
     }
     if (!('requestId' in prepared)) throw new BuildError(prepared.code);
     this.deps.store.update(record.id, context.owner, current => ({ ...current, state: 'submitted',

@@ -101,11 +101,18 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 type EventHandler = { kind: 'owner' } | { kind: 'worker'; worker: string } | { kind: 'assistant'; assistantId: string } |
   { kind: 'skill'; assistantId: string; skill: string } | { kind: 'workflow'; assistantId: string; workflow: string };
 
+// Application manifests use oep.app/v1. oep.plugin/v1 is the name from before the rename and has the same rules.
+// A package's page and intake files use the family of its manifest.
+export const manifestFormats = ['oep.app/v1', 'oep.plugin/v1'] as const;
+export type ManifestFormat = typeof manifestFormats[number];
+const formatFamily = (format: ManifestFormat) => format.slice(0, -'/v1'.length);
+
 export function parseManifest(raw: Buffer) {
   requirePlugin(raw.length <= manifestLimit);
   const manifest = object(strictJSON(raw), ['format', 'id', 'version', 'publisher', 'oepCompatibility',
     'permissions', 'components', 'files'], ['name', 'category', 'events']);
-  requirePlugin(manifest.format === 'oep.plugin/v1');
+  const format = choice(manifest.format, manifestFormats);
+  const family = formatFamily(format);
   const id = string(manifest.id);
   requirePlugin(pluginID.test(id));
   const label = manifest.name === undefined ? undefined : object(manifest.name, locales);
@@ -250,7 +257,7 @@ export function parseManifest(raw: Buffer) {
     }),
     intake: array(definitions.intake === undefined ? [] : definitions.intake, value => {
       const rule = object(value, ['format', 'id', 'description', 'sources', 'match', 'handler'], ['settings', 'priority', 'default']);
-      requirePlugin(rule.format === 'oep.plugin.intake/v1');
+      requirePlugin(rule.format === family + '.intake/v1');
       const selectors = array(rule.sources, (value): IntakeSelector => {
         const selector = object(value, ['type'], ['assistant', 'account', 'page']);
         const type = choice(selector.type, intakeSources);
@@ -313,7 +320,7 @@ export function parseManifest(raw: Buffer) {
     components.intake.every(rule => rule.sources.every(selector => selector.type !== 'web' ||
       components.pages.some(page => page.id === selector.page))) &&
     [...components.reviewTypes, ...components.collections].every(({ schema }) => components.dataSchemas.some(({ id }) => id === schema)));
-  return { id, version: version(manifest.version), name, category, publisher, oepCompatibility, permissions, components, files, events };
+  return { format, id, version: version(manifest.version), name, category, publisher, oepCompatibility, permissions, components, files, events };
 }
 
 export type PluginManifest = ReturnType<typeof parseManifest>;
@@ -332,7 +339,7 @@ function readViews(manifest: PluginManifest, payload: ReadonlyMap<string, Buffer
   };
   for (const component of [...manifest.components.pages, ...manifest.components.panels]) {
     const page = object(json(component.entry), ['format', 'paragraphs'], ['actions', 'settings']);
-    requirePlugin(page.format === 'oep.plugin.page/v1');
+    requirePlugin(page.format === formatFamily(manifest.format) + '.page/v1');
     const settings = page.settings;
     requirePlugin(settings === undefined || settings === true && manifest.components.pages.some(({ id }) => id === component.id) &&
       manifest.permissions.operations.includes('data.read') && manifest.permissions.operations.includes('data.write'));

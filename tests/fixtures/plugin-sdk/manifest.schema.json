@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/oep-plugin-sdk/manifest.schema.json",
-  "title": "OEP plugin manifest (oep.plugin/v1)",
-  "description": "Structure of manifest.json for an OEP plugin. Kept equal to the OEP host parser (apps/adapter/src/plugins/package.ts). The source manifest omits files; the packer generates it. Rules that JSON Schema cannot express are listed in x-oep-rules and enforced by `oep-plugin validate`.",
-  "x-oep-contract-version": "1.1.0",
-  "x-oep-host-compatibility": ">=1.0.37 <2.0.0",
+  "title": "OEP Application manifest (oep.app/v1)",
+  "description": "Structure of manifest.json for an OEP Application. oep.plugin/v1 is the name from before the rename; it has the same rules and targets older OEP. Kept equal to the OEP host parser (apps/adapter/src/plugins/package.ts). The source manifest omits files; the packer generates it. Rules that JSON Schema cannot express are listed in x-oep-rules and enforced by `oep-app validate`.",
+  "x-oep-contract-version": "1.2.0",
+  "x-oep-host-compatibility": ">=1.0.55 <2.0.0",
   "x-oep-rules": [
     "All JSON keys are unique at every level, and the file is UTF-8 without a byte order mark.",
     "Versions are valid SemVer 2.0 (no leading zeros). oepCompatibility is a valid SemVer range.",
-    "Component IDs, custom event types and permissions.workers entries start with the plugin id followed by a dot. knowledge.edition.activated is a host-only event type.",
+    "Component IDs, custom event types and permissions.workers entries start with the Application id followed by a dot. knowledge.edition.activated is a host-only event type.",
     "Entry paths name files that exist under payload/ (they are listed in the generated files list). File paths are unique ignoring case.",
     "permissions.workers lists every declared python worker exactly once; worker.run is requested exactly when that list is not empty.",
     "data.read and data.write need dataScope \"plugin-workspace\".",
@@ -20,7 +20,7 @@
     "credentials.use requires permissions.credentialNames and vice versa. credentialNames and outboundHosts both require worker.run.",
     "Intake rules need sourceBroker \"approved-sources\", worker.run, each source type in permissions.intakeSources, a handler worker in permissions.workers, and a declared page for web sources. schemes and hosts need the url kind; extensions and mimeTypes need the file kind.",
     "The intake assistant \"bi\" and the pipeline \"bi\" are reserved for oep.bi-knowledge.",
-    "Page and panel entries are oep.plugin.page/v1 JSON. Both locale catalogs contain exactly the view's title key, paragraph keys and action label keys. Only pages have actions; each action names a listed worker and optionally a declared panel and review type. Only pages may declare settings: true, which requires data.read and data.write.",
+    "Page and panel entries are oep.app.page/v1 JSON for an oep.app/v1 manifest and oep.plugin.page/v1 JSON for an oep.plugin/v1 manifest. Intake rules use oep.app.intake/v1 or oep.plugin.intake/v1 in the same way; a package never mixes the two families. Both locale catalogs contain exactly the view's title key, paragraph keys and action label keys. Only pages have actions; each action names a listed worker and optionally a declared panel and review type. Only pages may declare settings: true, which requires data.read and data.write.",
     "Skill, workflow and data schema entries are JSON objects.",
     "Packages with Python workers ship no native, compiled or archive files (.pyd .dll .exe .com .sys .ocx .so .dylib .whl .pyc .pth .zip, or PE images)."
   ],
@@ -28,7 +28,7 @@
   "additionalProperties": false,
   "required": ["format", "id", "version", "publisher", "oepCompatibility", "permissions", "components"],
   "properties": {
-    "format": { "const": "oep.plugin/v1" },
+    "format": { "enum": ["oep.app/v1", "oep.plugin/v1"] },
     "id": {
       "type": "string",
       "maxLength": 160,
@@ -226,7 +226,7 @@
       "minLength": 1,
       "maxLength": 160,
       "pattern": "^[a-z][a-z\\d]*(?:[.-][a-z\\d]+)*$",
-      "description": "Starts with the plugin id and a dot."
+      "description": "Starts with the Application id and a dot."
     },
     "messageKey": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z][a-z\\d]*(?:[.-][a-z\\d]+)*$" },
     "payloadPath": {
@@ -314,7 +314,7 @@
       "additionalProperties": false,
       "required": ["format", "id", "description", "sources", "match", "handler"],
       "properties": {
-        "format": { "const": "oep.plugin.intake/v1" },
+        "format": { "enum": ["oep.app.intake/v1", "oep.plugin.intake/v1"] },
         "id": { "$ref": "#/$defs/componentId" },
         "description": { "$ref": "#/$defs/localized" },
         "sources": {

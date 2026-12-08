@@ -847,7 +847,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     event.preventDefault();
     delete capabilityView.dataset.pluginDrop;
     tabs.plugins();
-    if (files.length === 1 && /\.oepplugin$/i.test(files[0].name)) void previewFile(files[0]);
+    if (files.length === 1 && /\.oep(?:app|plugin)$/i.test(files[0].name)) void previewFile(files[0]);
     else setText(status, message('capabilities.plugin-file-required'));
   });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });

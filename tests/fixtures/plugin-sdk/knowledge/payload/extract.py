@@ -44,7 +44,7 @@ def fit(cards):
 
 
 def run(request):
-    from oep_plugin import call, post_event, progress, read_source
+    from oep_app import call, post_event, progress, read_source
 
     draft = request.get("draft") if isinstance(request, dict) else None
     if not draft:

@@ -5,10 +5,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { packPlugin } from './package.mjs';
 
-export const biArtifact = 'plugins/BI-Knowledge.oepplugin';
+// Release file names use the Application extension. The manifests keep oep.plugin/v1 for one release (DECISIONS 2026-12-08).
+export const biArtifact = 'plugins/BI-Knowledge.oepapp';
 const pluginSource = fileURLToPath(new URL('../../plugins/bi-knowledge/', import.meta.url));
 export const packBiPlugin = () => packPlugin(pluginSource);
-export const kbSourcesArtifact = 'plugins/Knowledge-Base.oepplugin';
+export const kbSourcesArtifact = 'plugins/Knowledge-Base.oepapp';
 export const packKbSourcesPlugin = () => packPlugin(fileURLToPath(new URL('../../plugins/kb-sources/', import.meta.url)));
 
 export function writeBiPlugin(output, bytes, artifact = biArtifact) {

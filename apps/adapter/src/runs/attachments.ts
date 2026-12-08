@@ -34,7 +34,7 @@ const officeTypes = new Map<string, { format: OfficeFormat; description: string 
   [slidesType, { format: 'pptx', description: 'PowerPoint slide text' }],
 ]);
 export const proposalPackageType = 'application/x-oep-install-package';
-const proposalExtensions = new Set(['.zip', '.oepplugin', '.oepkb']);
+const proposalExtensions = new Set(['.zip', '.oepapp', '.oepplugin', '.oepkb']);
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
 const jpeg = Buffer.from('ffd8ff', 'hex');
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);

@@ -1322,7 +1322,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return send(response, 200, review);
       }
       const artifact = proposals.artifact(id, csrf, input.continuation);
-      if (!/\.oepplugin$/i.test(artifact.name)) throw new ProposalFault('unsupported_source');
+      if (!/\.oep(?:app|plugin)$/i.test(artifact.name)) throw new ProposalFault('unsupported_source');
       const preview = plugins.preview(artifact.bytes, csrf);
       proposals.bindInstall(id, csrf, input.continuation, { route: '/api/plugins/install', label: artifact.name, prefill: {},
         check: candidate => candidate.token === preview.token });

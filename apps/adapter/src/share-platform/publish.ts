@@ -85,7 +85,7 @@ export class SharePublishing {
     return this.staged;
   }
 
-  // A packed .oepplugin chosen in the publish form. It stays in memory only until submitted or expired.
+  // A packed Application (.oepapp or .oepplugin) chosen in the publish form. It stays in memory only until submitted or expired.
   stagePlugin(bytes: Buffer) {
     this.account();
     if (!this.supported('plugin')) throw new HttpError(422, 'share-item-unsupported');
