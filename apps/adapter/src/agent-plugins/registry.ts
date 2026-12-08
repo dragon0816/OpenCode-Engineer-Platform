@@ -1,6 +1,6 @@
 // Install records and stored copies of Claude Code-style plugins (外掛), PROPOSAL_APPLICATIONS_AND_PLUGINS B.3 and D.1–D.3.
-// The install preview is the owner's consent (C.7); there is no other gate. Nothing here enables a plugin on an agent or runs
-// any of its parts: per-agent enabling and runtime wiring come in phase 3, and hooks are never run.
+// The install preview is the owner's consent (C.7); there is no other gate. Nothing here runs a plugin's parts: what agents
+// get is derived in bindings.ts (phase 3) through onChange, and hooks are never run.
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -16,10 +16,16 @@ export function migrateAgentPlugins(db: DatabaseSync) {
   db.exec(readFileSync(atRepo('apps/adapter/migrations/045_agent_plugins.sql'), 'utf8'));
 }
 
+export function migrateAgentPluginBindings(db: DatabaseSync) {
+  db.exec(readFileSync(atRepo('apps/adapter/migrations/046_agent_plugin_bindings.sql'), 'utf8'));
+}
+
 export function verifyAgentPlugins(db: DatabaseSync) {
   db.prepare(`SELECT name, version, folder, digest, files, source, details, state, previous, latest, installed_at, updated_at
     FROM agent_plugins LIMIT 0`);
   db.prepare('SELECT plugin, kind, name, status, derived_id, details FROM agent_plugin_components LIMIT 0');
+  db.prepare('SELECT name, plugin, skill, description, instructions, files, user_invocable FROM agent_plugin_skills LIMIT 0');
+  db.prepare('SELECT plugin, key, value FROM agent_plugin_settings LIMIT 0');
 }
 
 export type PluginSource = { kind: 'folder'; path: string } | { kind: 'zip'; filename: string } |
@@ -85,8 +91,12 @@ export class AgentPluginRegistry {
   private readonly previews = new Map<string, Preview>();
   private readonly busy = new Set<string>();
   private timers: NodeJS.Timeout[] = [];
-  /** Called after a plugin's installed parts changed, for phase 3 to refresh what agents get. */
-  onChange?: (name: string) => void;
+  /**
+   * Called after a plugin's installed parts changed, so bindings.ts refreshes what agents get. `consent` is true when the
+   * change was the owner's confirmation of a preview (install, update, 信任目前版本) or a 回退: then a plugin server's
+   * executable is trusted (C.3 Trust).
+   */
+  onChange?: (name: string, consent: boolean) => void;
 
   constructor(db: DatabaseSync, dataRoot: string, options: { git?: string } = {}) {
     this.db = db;
@@ -173,10 +183,15 @@ export class AgentPluginRegistry {
       previousVersion: previous?.version ?? null, updateAvailable: latest?.available === true,
       latest: latest ? { checkedAt: latest.checkedAt, available: latest.available, ...(latest.commit && { commit: latest.commit }),
         ...(latest.error && { error: latest.error }) } : null,
-      // Per-agent enabling is phase 3 (C.2).
-      enabledOn: [] as string[],
+      enabledOn: this.enabledOn(row.name),
       installedAt: row.installed_at, updatedAt: row.updated_at,
     };
+  }
+
+  private enabledOn(name: string) {
+    return (this.db.prepare(`SELECT c.agent_id AS id FROM agent_capabilities c JOIN agents a ON a.id = c.agent_id
+      WHERE c.kind = 'plugin' AND c.capability_id = ? COLLATE NOCASE AND c.enabled = 1 AND a.state = 'active' ORDER BY c.agent_id`)
+      .all(name) as { id: string }[]).map(({ id }) => id);
   }
 
   list() {
@@ -189,9 +204,14 @@ export class AgentPluginRegistry {
     const current = this.installed(name);
     const snapshot = this.snapshot(current);
     const { root, data } = this.paths(current.name);
+    // derivedId names the OEP object a component became for Gateway agents (the projected Skill name, the command,
+    // the custom MCP server ID); null when it is not available, for example a server whose program was not found.
+    const derived = new Map((this.db.prepare('SELECT kind, name, derived_id FROM agent_plugin_components WHERE plugin = ?').all(current.name) as
+      Pick<ComponentRow, 'kind' | 'name' | 'derived_id'>[]).map(row => [`${row.kind}\u0000${row.name}`, row.derived_id]));
     return { ...this.describe(current), metadata: snapshot.details.metadata, warnings: snapshot.details.warnings,
       unknownKeys: snapshot.details.unknownKeys, fileCount: snapshot.details.fileCount, totalBytes: snapshot.details.totalBytes,
-      components: this.resolveComponents(snapshot.components, root, data), paths: { root, data } };
+      components: this.resolveComponents(snapshot.components, root, data).map(component =>
+        ({ ...component, derivedId: derived.get(`${component.kind}\u0000${component.name}`) ?? null })), paths: { root, data } };
   }
 
   // Previews ------------------------------------------------------------------------------------------------------------
@@ -391,7 +411,7 @@ export class AgentPluginRegistry {
         try { removeTree(join(this.root, stored, retired)); }
         catch { /* recover() removes copies that no record names. */ }
       }
-      this.onChange?.(stored);
+      this.onChange?.(stored, true);
       return { name: stored, changed: true };
     } finally { this.busy.delete(key); }
   }
@@ -406,7 +426,7 @@ export class AgentPluginRegistry {
         Date.now(), row.name);
       this.writeComponents(row.name, preview.parsed.components);
     });
-    this.onChange?.(row.name);
+    this.onChange?.(row.name, true);
     return { name: row.name, changed: true };
   }
 
@@ -420,7 +440,7 @@ export class AgentPluginRegistry {
     if (digest === row.digest) return true;
     this.db.prepare("UPDATE agent_plugins SET state = 'integrity-failed', updated_at = ? WHERE name = ? AND digest = ?")
       .run(Date.now(), row.name, row.digest);
-    this.onChange?.(row.name);
+    this.onChange?.(row.name, false);
     return false;
   }
 
@@ -448,7 +468,7 @@ export class AgentPluginRegistry {
         try { removeTree(join(this.root, row.name, row.folder)); }
         catch { /* recover() removes copies that no record names. */ }
       }
-      this.onChange?.(row.name);
+      this.onChange?.(row.name, true);
     });
   }
 
@@ -470,9 +490,11 @@ export class AgentPluginRegistry {
       this.commit(() => {
         this.db.prepare("DELETE FROM agent_capabilities WHERE kind = 'plugin' AND capability_id = ? COLLATE NOCASE").run(row.name);
         this.db.prepare('DELETE FROM agent_plugin_components WHERE plugin = ?').run(row.name);
+        this.db.prepare('DELETE FROM agent_plugin_skills WHERE plugin = ?').run(row.name);
+        this.db.prepare('DELETE FROM agent_plugin_settings WHERE plugin = ?').run(row.name);
         this.db.prepare('DELETE FROM agent_plugins WHERE name = ?').run(row.name);
       });
-      this.onChange?.(row.name);
+      this.onChange?.(row.name, false);
       let cleanupPending = false;
       for (const folder of [join(this.root, row.name), ...keepData ? [] : [join(this.dataRoot, row.name)]]) {
         try { removeTree(folder); }

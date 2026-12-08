@@ -38,7 +38,8 @@ export function sameMcpFingerprint(left: McpFingerprint, right: McpFingerprint) 
 
 export function sameStdioCommand(left: CustomStdioMcp, right: CustomStdioMcp) {
   return left.cwd === right.cwd && JSON.stringify(left.command) === JSON.stringify(right.command) &&
-    JSON.stringify(left.environment) === JSON.stringify(right.environment);
+    JSON.stringify(left.environment) === JSON.stringify(right.environment) &&
+    JSON.stringify(left.plainEnvironment ?? {}) === JSON.stringify(right.plainEnvironment ?? {});
 }
 
 export function monitorMcpTrust(read: ReadMcpFingerprint = readMcpFingerprint) {

@@ -274,9 +274,13 @@ const visibleWorkflow = `NOT EXISTS (SELECT 1 FROM share_installations WHERE kin
   GROUP BY local_id HAVING MAX(active)=0) AND NOT EXISTS (SELECT 1 FROM workflow_revisions WHERE workflow_id=w.id AND discarded=1)`;
 const digestText = (text: string) => createHash('sha256').update(text).digest('hex');
 
+/** Names plugin Skills never take: every bundled default Skill, also one the owner removed (a later seed may add it). */
+export const reservedSkillNames = () => defaultSkills().map(({ name }) => name);
+
 export class CapabilityLibrary {
   private readonly db: DatabaseSync;
   private readonly transaction: <T>(operation: () => T) => T;
+  private hasPluginSkills?: boolean;
 
   constructor(db: DatabaseSync, transaction: <T>(operation: () => T) => T) {
     this.db = db;
@@ -285,6 +289,10 @@ export class CapabilityLibrary {
 
   private saveSkill(files: Files, source: string, bundled: boolean) {
     const skill = parseSkill(files);
+    // A plugin Skill already uses this name (its projection avoided every installed name when it was made).
+    if (this.pluginSkills() && this.db.prepare('SELECT 1 FROM agent_plugin_skills WHERE name=?').get(skill.name)) {
+      return { name: skill.name, inserted: false };
+    }
     const contents = JSON.stringify([...files].map(([name, bytes]) => [name, Buffer.from(bytes).toString('base64')]));
     const result = this.db.prepare('INSERT OR IGNORE INTO installed_skills VALUES (?,?,?,?,?,?)')
       .run(skill.name, skill.description, source, Number(bundled), skill.instructions, contents);
@@ -370,7 +378,7 @@ export class CapabilityLibrary {
     };
     return { skills: skills.map(({ keptDefault, ...skill }) => ({ ...skill, ...placement(skill), keptDefault: Boolean(keptDefault),
       enabledFor: grants.filter(({ name }) => name === skill.name).map(({ id }) => id) })),
-    drafts, assistants };
+    drafts, assistants, pluginSkills: this.pluginSkillList() };
   }
 
   skillDetail(name: string) {
@@ -559,18 +567,59 @@ export class CapabilityLibrary {
     });
   }
 
-  grants(assistant: string) {
+  /** The Skills the agent chose itself in its settings (what agent settings show and save). */
+  explicitGrants(assistant: string) {
     return this.db.prepare(`SELECT s.name,s.instructions FROM installed_skills s JOIN agent_capabilities a ON a.capability_id=s.name
       WHERE a.kind='skill' AND a.agent_id=? AND a.enabled=1 ORDER BY s.name`).all(assistant) as Pick<Skill, 'name' | 'instructions'>[];
   }
 
+  /** Whether this store has the plugin (外掛) tables; the Telegram ledger does not. */
+  private pluginSkills() {
+    return this.hasPluginSkills ??= Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_plugin_skills'").get());
+  }
+
+  /**
+   * The Skills a turn gets: the agent's own grants plus the Skills of its enabled, ready plugins (PROPOSAL_APPLICATIONS_AND_
+   * PLUGINS C.2). Computed here, never copied into agent_capabilities, so turning a plugin off removes exactly its Skills.
+   */
+  grants(assistant: string) {
+    const own = this.explicitGrants(assistant);
+    if (!this.pluginSkills()) return own;
+    const plugin = this.db.prepare(`SELECT s.name,s.instructions FROM agent_plugin_skills s
+      JOIN agent_plugins p ON p.name=s.plugin AND p.state='ready'
+      JOIN agent_capabilities a ON a.capability_id=s.plugin COLLATE NOCASE AND a.kind='plugin' AND a.agent_id=? AND a.enabled=1
+      WHERE NOT EXISTS (SELECT 1 FROM installed_skills i WHERE i.name=s.name)`).all(assistant) as Pick<Skill, 'name' | 'instructions'>[];
+    return [...own, ...plugin].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  }
+
+  /** Every Skill name OEP can project: installed Skills and plugin Skills. */
+  catalogNames() {
+    const plugin = this.pluginSkills() ? ' UNION SELECT name FROM agent_plugin_skills' : '';
+    return this.db.prepare(`SELECT name FROM installed_skills${plugin}`).all().map(({ name }) => String(name));
+  }
+
+  /** Installed Skills an owner can enable under 能力 → Skills; plugin Skills come only with their plugin. */
   skillNames() {
     return this.db.prepare('SELECT name FROM installed_skills ORDER BY name').all().map(({ name }) => String(name));
   }
 
+  /** Plugin Skills for the Skill library: read-only rows 「來自外掛 <name>」, enabled where their plugin is. */
+  pluginSkillList() {
+    if (!this.pluginSkills()) return [];
+    const rows = this.db.prepare(`SELECT s.name,s.plugin,s.skill,s.description,p.state FROM agent_plugin_skills s
+      JOIN agent_plugins p ON p.name=s.plugin ORDER BY s.name`).all() as { name: string; plugin: string; skill: string; description: string; state: string }[];
+    const enabled = this.db.prepare(`SELECT c.capability_id AS plugin, c.agent_id AS id FROM agent_capabilities c JOIN agents a ON a.id=c.agent_id
+      WHERE c.kind='plugin' AND c.enabled=1 AND a.state='active'`).all() as { plugin: string; id: string }[];
+    return rows.map(row => ({ ...row, enabledFor: enabled.filter(({ plugin }) => plugin.toLowerCase() === row.plugin.toLowerCase()).map(({ id }) => id) }));
+  }
+
   readResource(assistant: string, skill: string, resource: string) {
     if (!readableResource(resource)) return;
-    const row = this.db.prepare(`SELECT s.files FROM installed_skills s JOIN agent_capabilities a ON a.capability_id=s.name
+    const pluginRow = this.pluginSkills() && !this.db.prepare('SELECT 1 FROM installed_skills WHERE name=?').get(skill) ?
+      this.db.prepare(`SELECT s.files FROM agent_plugin_skills s JOIN agent_plugins p ON p.name=s.plugin AND p.state='ready'
+        JOIN agent_capabilities a ON a.capability_id=s.plugin COLLATE NOCASE AND a.kind='plugin' AND a.agent_id=? AND a.enabled=1
+        WHERE s.name=?`).get(assistant, skill) : undefined;
+    const row = pluginRow ?? this.db.prepare(`SELECT s.files FROM installed_skills s JOIN agent_capabilities a ON a.capability_id=s.name
       WHERE a.kind='skill' AND a.agent_id=? AND a.enabled=1 AND s.name=?`).get(assistant, skill);
     if (!row) return;
     const contents = JSON.parse(String(row.files)) as [string, string][];

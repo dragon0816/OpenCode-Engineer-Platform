@@ -1,0 +1,439 @@
+// Plugins (外掛) on Gateway agents, phase 3 of PROPOSAL_APPLICATIONS_AND_PLUGINS (C.2, C.3, C.6). A plugin is enabled per
+// agent as a whole (agent_capabilities kind 'plugin', §F 9). What an agent gets is computed per turn from its own grants
+// plus its enabled plugins, so turning a plugin off, updating or removing it changes all of its parts at once and never
+// rewrites the agent's own Skill and MCP choices. No permission, approval or classification gate is added (C.7).
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { secretMcpHeader } from '../../../../packages/mcp/header-policy.js';
+import { payloadPath } from '../plugins/zip.ts';
+import { blockedEnvironment, type CustomMcp, type CustomStdioMcp, environmentName, validateCustomRemoteMcp,
+  validateCustomStdioMcp } from '../runs/custom-mcp.ts';
+import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
+import type { McpFingerprint } from '../runs/mcp-trust.ts';
+import { AgentPluginError } from './files.ts';
+import type { McpDetails, PluginComponent } from './format.ts';
+import { commandInside, credentialReference, expandCommand, pluginServerId, pluginSkillText, projectedSkillName,
+  resolveMcpProgram, splitFrontmatter, substituteVariables } from './projection.ts';
+import type { AgentPluginRegistry } from './registry.ts';
+
+type StoredServer = CustomMcp & { createdAt?: number; updatedAt?: number };
+export type PluginBindingStore = {
+  customMcpServers(): StoredServer[];
+  saveCustomMcp(definition: CustomMcp): unknown;
+  removeCustomMcp(id: string): boolean;
+};
+type Setting = { key: string; type: string; title?: string; description?: string; required: boolean; sensitive: boolean; default?: unknown };
+type SkillRow = { name: string; plugin: string; skill: string; description: string; instructions: string; files: string; user_invocable: number };
+
+const resourceLimit = 64 * 1024;
+const readableResource = (name: string) => payloadPath(name) && !/(?:^|\/)SKILL\.md$/i.test(name) &&
+  /\.(?:md|txt|json|csv|tsv|ya?ml|toml)$/i.test(name);
+const decoder = new TextDecoder('utf-8', { fatal: true });
+/** The header OEP puts above an expanded plugin command (C.3). */
+export const commandHeader = (plugin: string, command: string) => `執行外掛指令 /${plugin}:${command}`;
+const commandPattern = /^\/([A-Za-z0-9][A-Za-z0-9_-]{0,63}):([^\s/]+)(?:\s+([\s\S]*))?$/;
+const timeouts = { startup: 60_000, catalog: 30_000, execution: 60_000 };
+/** Credential name of a sensitive plugin setting itself; the values a server needs are derived from it. */
+const settingReference = (plugin: string, key: string) => credentialReference(pluginServerId(plugin, '\u0000settings'), `UC_${key}`);
+const userConfigKeys = (value: string) => [...value.matchAll(/\$\{user_config\.([A-Za-z0-9_-]+)\}/g)].map(match => match[1]);
+/** `${NAME}` references that are not plugin variables or settings: values the owner enters as MCP credentials (C.3). */
+const credentialVariables = (value: string) => [...value.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map(match => match[1])
+  .filter(name => !/^CLAUDE_(?:PLUGIN_ROOT|PLUGIN_DATA|SKILL_DIR|PROJECT_DIR)$/.test(name));
+
+export class AgentPluginBindings {
+  private readonly db: DatabaseSync;
+  private readonly registry: AgentPluginRegistry;
+  private readonly store: PluginBindingStore;
+  private readonly projects: readonly string[];
+  private readonly reserved: () => Iterable<string>;
+  fingerprint?: (path: string) => McpFingerprint;
+  credentials?: CredentialEnvironment;
+
+  constructor(db: DatabaseSync, registry: AgentPluginRegistry, store: PluginBindingStore, options: { projects: readonly string[];
+    reservedSkillNames: () => Iterable<string>; fingerprint?: (path: string) => McpFingerprint; credentials?: CredentialEnvironment }) {
+    this.db = db;
+    this.registry = registry;
+    this.store = store;
+    this.projects = options.projects;
+    this.reserved = options.reservedSkillNames;
+    this.fingerprint = options.fingerprint;
+    this.credentials = options.credentials;
+  }
+
+  private ready(name: string) {
+    return this.db.prepare("SELECT name, state FROM agent_plugins WHERE name = ?").get(name) as { name: string; state: string } | undefined;
+  }
+
+  private components(name: string) {
+    return (this.db.prepare('SELECT kind, name, status, details FROM agent_plugin_components WHERE plugin = ? ORDER BY rowid').all(name) as
+      { kind: PluginComponent['kind']; name: string; status: PluginComponent['status']; details: string }[])
+      .map(row => ({ ...row, details: JSON.parse(row.details) as Record<string, unknown> }));
+  }
+
+  /** Active agents the plugin is enabled on. */
+  enabledOn(name: string) {
+    return (this.db.prepare(`SELECT c.agent_id AS id FROM agent_capabilities c JOIN agents a ON a.id = c.agent_id
+      WHERE c.kind = 'plugin' AND c.capability_id = ? COLLATE NOCASE AND c.enabled = 1 AND a.state = 'active' ORDER BY c.agent_id`)
+      .all(name) as { id: string }[]).map(({ id }) => id);
+  }
+
+  /** The plugins enabled on an agent that are ready (an integrity failure gives the agent nothing). */
+  enabledFor(agent: string) {
+    return (this.db.prepare(`SELECT p.name FROM agent_capabilities c JOIN agent_plugins p ON p.name = c.capability_id COLLATE NOCASE
+      WHERE c.kind = 'plugin' AND c.agent_id = ? AND c.enabled = 1 AND p.state = 'ready' ORDER BY p.name`).all(agent) as { name: string }[])
+      .map(({ name }) => name);
+  }
+
+  /** Turns plugins on for agents, as the install dialog's 「同時啟用於」 does. Unknown or archived agents are refused. */
+  enable(name: string, agents: readonly string[]) {
+    if (!agents.length) return;
+    const plugin = this.ready(name);
+    if (!plugin) throw new AgentPluginError('not-found');
+    const active = new Set((this.db.prepare("SELECT id FROM agents WHERE state = 'active'").all() as { id: string }[]).map(({ id }) => id));
+    if (agents.some(agent => !active.has(agent))) throw new AgentPluginError('invalid', 'Choose active agents');
+    const insert = this.db.prepare("INSERT OR REPLACE INTO agent_capabilities VALUES (?, 'plugin', ?, 1)");
+    for (const agent of agents) insert.run(agent, plugin.name);
+  }
+
+  // Settings (userConfig) ---------------------------------------------------------------------------------------------
+
+  private declared(name: string): Setting[] {
+    return this.components(name).filter(item => item.kind === 'setting').map(item => ({ key: item.name, ...item.details }) as Setting);
+  }
+
+  private stored(name: string) {
+    return new Map((this.db.prepare('SELECT key, value FROM agent_plugin_settings WHERE plugin = ?').all(name) as { key: string; value: string }[])
+      .map(({ key, value }) => [key, JSON.parse(value) as unknown]));
+  }
+
+  /** Plain (non-sensitive) setting values with their defaults, as text for substitution. */
+  private plainSettings(name: string) {
+    const stored = this.stored(name);
+    const values: Record<string, string> = {};
+    for (const setting of this.declared(name)) {
+      if (setting.sensitive) continue;
+      const value = stored.has(setting.key) ? stored.get(setting.key) : setting.default;
+      if (value !== undefined && value !== null && value !== '') values[setting.key] = String(value);
+    }
+    return values;
+  }
+
+  private sensitiveKeys(name: string) {
+    return new Set(this.declared(name).filter(({ sensitive }) => sensitive).map(({ key }) => key));
+  }
+
+  /** The settings form: plain values, and for sensitive ones only whether a value is saved. */
+  settings(name: string) {
+    const stored = this.stored(name);
+    const sensitive = this.declared(name).filter(item => item.sensitive).map(item => settingReference(name, item.key));
+    let configured = new Set<string>();
+    try { configured = sensitive.length && this.credentials ? new Set(Object.entries(this.credentials.readCredentials(sensitive))
+      .filter(([, value]) => Boolean(value)).map(([key]) => key)) : new Set(); }
+    catch { /* Shown as not saved; the owner can enter it again. */ }
+    return this.declared(name).map(setting => ({ ...setting, ...(setting.sensitive ? { configured: configured.has(settingReference(name, setting.key)) } :
+      { value: stored.get(setting.key) ?? null }) }));
+  }
+
+  /**
+   * Saves plugin settings. Plain values go to agent_plugin_settings; a sensitive value goes to the Windows credential
+   * store through the MCP credential path (the existing secure entry), together with every server value made from it.
+   */
+  saveSettings(name: string, values: Record<string, unknown>) {
+    const plugin = this.ready(name);
+    if (!plugin) throw new AgentPluginError('not-found');
+    const declared = new Map(this.declared(plugin.name).map(setting => [setting.key, setting]));
+    const secrets: Record<string, string> = {};
+    for (const [key, value] of Object.entries(values)) {
+      const setting = declared.get(key);
+      if (!setting) throw new AgentPluginError('invalid', `Unknown setting ${key}`);
+      if (setting.sensitive) {
+        if (typeof value !== 'string' || !value.trim() || value.length > 2048 || /[\u0000-\u001f\u007f]/.test(value)) {
+          throw new AgentPluginError('invalid', `Enter a value for ${key}`);
+        }
+        secrets[key] = value;
+        continue;
+      }
+      if (value === null || value === '') continue;
+      const valid = setting.type === 'boolean' ? typeof value === 'boolean' : setting.type === 'number' ? typeof value === 'number' && Number.isFinite(value) :
+        typeof value === 'string' && value.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(value);
+      if (!valid) throw new AgentPluginError('invalid', `Invalid value for ${key}`);
+    }
+    if (Object.keys(secrets).length && !this.credentials) throw new AgentPluginError('invalid', 'The credential store is unavailable');
+    for (const [key, value] of Object.entries(secrets)) this.credentials!.writeCredential(settingReference(plugin.name, key), value);
+    const upsert = this.db.prepare(`INSERT INTO agent_plugin_settings VALUES (?, ?, ?)
+      ON CONFLICT(plugin, key) DO UPDATE SET value = excluded.value`);
+    const remove = this.db.prepare('DELETE FROM agent_plugin_settings WHERE plugin = ? AND key = ?');
+    for (const [key, value] of Object.entries(values)) {
+      if (declared.get(key)!.sensitive) continue;
+      if (value === null || value === '') remove.run(plugin.name, key);
+      else upsert.run(plugin.name, key, JSON.stringify(value));
+    }
+    this.sync(plugin.name);
+    this.writeDerivedCredentials(plugin.name, Object.keys(secrets));
+  }
+
+  /** Writes each server credential whose template uses a changed sensitive setting (`Bearer ${user_config.token}`). */
+  private writeDerivedCredentials(name: string, changed: readonly string[]) {
+    if (!changed.length || !this.credentials) return;
+    const sensitive = this.sensitiveKeys(name);
+    const plain = this.plainSettings(name);
+    const { root, data } = this.registry.paths(name);
+    for (const component of this.components(name).filter(item => item.kind === 'mcp')) {
+      const details = component.details as McpDetails;
+      const id = pluginServerId(name, component.name);
+      const entries = Object.entries(details.transport === 'stdio' ? details.env ?? {} : details.headers ?? {});
+      for (const [key, template] of entries) {
+        const keys = userConfigKeys(template).filter(item => sensitive.has(item));
+        if (!keys.some(item => changed.includes(item)) || credentialVariables(template).length) continue;
+        const stored = this.credentials.readCredentials(keys.map(item => settingReference(name, item)));
+        if (keys.some(item => !stored[settingReference(name, item)])) continue;
+        const value = substituteVariables(template, { root, data, settings: { ...plain,
+          ...Object.fromEntries(keys.map(item => [item, stored[settingReference(name, item)]!])) } });
+        this.credentials.writeCredential(credentialReference(id, key), value);
+      }
+    }
+  }
+
+  // Projection --------------------------------------------------------------------------------------------------------
+
+  /**
+   * Rebuilds what a plugin derives (B.3 step 5): its Skills in the Skill library, the names of its commands and its
+   * plugin-owned custom MCP servers. `consent` is true after an install, update, rollback or 信任目前版本: those are the
+   * owner's confirmation, so a server's executable is trusted then (C.3 Trust). Otherwise an existing trust is kept, and a
+   * trust that the executable check marked changed stays paused.
+   */
+  sync(name: string, consent = false) {
+    const plugin = this.ready(name);
+    const servers = this.store.customMcpServers().filter(server => server.plugin?.name.toLowerCase() === name.toLowerCase());
+    if (!plugin) {
+      for (const server of servers) this.store.removeCustomMcp(server.id);
+      this.db.prepare('DELETE FROM agent_plugin_skills WHERE plugin = ?').run(name);
+      this.db.prepare('DELETE FROM agent_plugin_settings WHERE plugin = ?').run(name);
+      return;
+    }
+    const ready = plugin.state === 'ready';
+    const components = this.components(plugin.name);
+    const { root, data } = this.registry.paths(plugin.name);
+    const settings = this.plainSettings(plugin.name);
+    const derive = this.db.prepare('UPDATE agent_plugin_components SET derived_id = ? WHERE plugin = ? AND kind = ? AND name = ?');
+    this.db.exec('SAVEPOINT agent_plugin_skills');
+    try {
+      this.db.prepare('DELETE FROM agent_plugin_skills WHERE plugin = ?').run(plugin.name);
+      const taken = new Set<string>([...this.reserved(),
+        ...(this.db.prepare('SELECT name FROM installed_skills').all() as { name: string }[]).map(row => row.name),
+        ...(this.db.prepare('SELECT name FROM agent_plugin_skills').all() as { name: string }[]).map(row => row.name)]);
+      const insert = this.db.prepare('INSERT INTO agent_plugin_skills VALUES (?, ?, ?, ?, ?, ?, ?)');
+      for (const component of components.filter(item => item.kind === 'skill')) {
+        const skill = ready ? this.readSkill(plugin.name, component, root, data, settings, taken) : undefined;
+        if (skill) {
+          taken.add(skill.name);
+          insert.run(skill.name, plugin.name, component.name, skill.description, skill.instructions, skill.files, skill.userInvocable ? 1 : 0);
+        }
+        derive.run(skill?.name ?? null, plugin.name, 'skill', component.name);
+      }
+      for (const component of components.filter(item => item.kind === 'command')) {
+        derive.run(ready ? `${plugin.name}:${component.name}` : null, plugin.name, 'command', component.name);
+      }
+      this.db.exec('RELEASE agent_plugin_skills');
+    } catch (error) {
+      this.db.exec('ROLLBACK TO agent_plugin_skills');
+      this.db.exec('RELEASE agent_plugin_skills');
+      throw error;
+    }
+    const enabledAgents = this.enabledOn(plugin.name).length;
+    const kept = new Set<string>();
+    for (const component of components.filter(item => item.kind === 'mcp')) {
+      const id = pluginServerId(plugin.name, component.name);
+      const existing = servers.find(server => server.id === id);
+      const definition = ready ? this.serverDefinition(plugin.name, component, id, root, data, settings, existing, consent, enabledAgents > 0) : undefined;
+      if (definition) {
+        kept.add(id);
+        const { createdAt: _created, updatedAt: _updated, ...current } = existing ?? {} as StoredServer;
+        if (!existing || JSON.stringify(current) !== JSON.stringify(definition)) this.store.saveCustomMcp(definition);
+      }
+      derive.run(definition ? id : null, plugin.name, 'mcp', component.name);
+    }
+    for (const server of servers) if (!kept.has(server.id)) this.store.removeCustomMcp(server.id);
+  }
+
+  /** Every installed plugin, at startup: derived objects follow the stored copies without new trust. */
+  syncAll() {
+    for (const { name } of this.db.prepare('SELECT name FROM agent_plugins').all() as { name: string }[]) {
+      try { this.sync(name); }
+      catch (error) { console.error(`Plugin ${name} could not be applied: ${(error as Error).message}`); }
+    }
+  }
+
+  private readSkill(plugin: string, component: { name: string; details: Record<string, unknown> }, root: string, data: string,
+    settings: Record<string, string>, taken: ReadonlySet<string>) {
+    const folder = String(component.details.path ?? '.');
+    const skillDir = folder === '.' ? root : join(root, ...folder.split('/'));
+    let source: string;
+    try { source = decoder.decode(readFileSync(join(skillDir, 'SKILL.md'))); }
+    catch { return; }
+    const resources: [string, string][] = [];
+    const prefix = folder === '.' ? '' : folder + '/';
+    const files = (this.db.prepare('SELECT files FROM agent_plugins WHERE name = ?').get(plugin) as { files: string }).files;
+    for (const [path, , bytes] of JSON.parse(files) as [string, string, number][]) {
+      if (!path.startsWith(prefix) || resources.length >= 20) continue;
+      const relative = path.slice(prefix.length);
+      if (!readableResource(relative) || bytes > resourceLimit || folder === '.' && /^(?:skills|commands|agents|hooks|\.claude-plugin)\//i.test(relative)) continue;
+      try { resources.push([relative, readFileSync(join(root, ...path.split('/'))).toString('base64')]); }
+      catch { /* An unreadable resource is left out; the integrity check reports the copy. */ }
+    }
+    resources.sort(([a], [b]) => a.localeCompare(b));
+    const name = projectedSkillName(plugin, component.name, taken);
+    const { body } = splitFrontmatter(source);
+    const text = pluginSkillText({ name, plugin, skill: component.name, description: String(component.details.description ?? ''),
+      body: substituteVariables(body, { root, data, skillDir, settings }), resources: resources.map(([path]) => path) });
+    return { name, ...text, files: JSON.stringify(resources), userInvocable: component.details.userInvocable !== false };
+  }
+
+  private serverDefinition(plugin: string, component: { name: string; status: string; details: Record<string, unknown> }, id: string,
+    root: string, data: string, settings: Record<string, string>, existing: StoredServer | undefined, consent: boolean,
+    used: boolean): CustomMcp | undefined {
+    const details = component.details as McpDetails;
+    const sensitive = this.sensitiveKeys(plugin);
+    const variables = { root, data, settings };
+    const secret = (value: string) => userConfigKeys(value).some(key => sensitive.has(key)) || credentialVariables(value).length > 0;
+    const unresolved = (value: string) => userConfigKeys(value).some(key => !sensitive.has(key) && settings[key] === undefined);
+    const common = { name: `${plugin}:${component.name}`.slice(0, 80), timeouts, dataScope: '', appliesToProjects: [...this.projects],
+      deniedTools: existing?.deniedTools ?? [] };
+    let waiting = false;
+    try {
+      if (details.transport === 'stdio') {
+        const command = substituteVariables(details.command ?? '', variables);
+        const args = (details.args ?? []).map(arg => substituteVariables(arg, variables));
+        waiting ||= [details.command ?? '', ...details.args ?? []].some(unresolved);
+        const program = resolveMcpProgram(command, args, root);
+        if ('missing' in program) return;
+        const plainEnvironment: Record<string, string> = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data };
+        const environment: string[] = [];
+        for (const [key, value] of Object.entries(details.env ?? {})) {
+          if (!environmentName.test(key) || blockedEnvironment.test(key.toUpperCase())) continue;
+          if (secret(value)) environment.push(key);
+          else {
+            waiting ||= unresolved(value);
+            plainEnvironment[key] = substituteVariables(value, variables);
+          }
+        }
+        const validated = validateCustomStdioMcp(id, { ...common, enabled: false, transport: 'stdio', command: [program.executable, ...program.args],
+          cwd: root, environment }, this.projects as never);
+        const reuse = existing?.transport === 'stdio' && existing.trust && existing.command[0].toLowerCase() === program.executable.toLowerCase() &&
+          !(existing.trust.changed && consent);
+        let trust = reuse ? (existing as CustomStdioMcp).trust : undefined;
+        if (!trust) {
+          try { trust = this.fingerprint?.(program.executable); }
+          catch { /* An unreadable executable stays paused, as for any local server. */ }
+        }
+        const enabled = used && !waiting && Boolean(trust) && !trust?.changed;
+        return { ...validated, enabled, plainEnvironment, plugin: { name: plugin, server: component.name }, ...(trust && { trust }) } as CustomStdioMcp;
+      }
+      const url = substituteVariables(details.url ?? '', variables);
+      waiting ||= unresolved(details.url ?? '');
+      const headers: string[] = [];
+      const plainHeaders: Record<string, string> = {};
+      for (const [key, value] of Object.entries(details.headers ?? {})) {
+        const literal = substituteVariables(value, variables);
+        if (secret(value) || secretMcpHeader(key, literal)) headers.push(key);
+        else {
+          waiting ||= unresolved(value);
+          plainHeaders[key] = literal;
+        }
+      }
+      const validated = validateCustomRemoteMcp(id, { ...common, enabled: false, transport: 'remote', url, headers, localService: false,
+        plainHeaders }, this.projects as never);
+      return { ...validated, enabled: used && !waiting, plugin: { name: plugin, server: component.name } };
+    } catch { return; }
+  }
+
+  // Per-agent views ---------------------------------------------------------------------------------------------------
+
+  /** Plugin-owned MCP server IDs an agent gets through its enabled plugins (C.2: effective MCP = own grants ∪ these). */
+  serverIds(agent: string) {
+    const plugins = new Set(this.enabledFor(agent).map(name => name.toLowerCase()));
+    return this.store.customMcpServers().filter(server => server.plugin && plugins.has(server.plugin.name.toLowerCase())).map(({ id }) => id);
+  }
+
+  /**
+   * What `/plugin:name` runs: the command file, or else a user-invocable Skill of that name. A plugin may ship both under
+   * one name (synthetic-notes has a hello command and a hello Skill); the command file is the one written to be typed.
+   */
+  private invocable(plugin: string) {
+    const entries = new Map<string, ReturnType<AgentPluginBindings['components']>[number]>();
+    for (const component of this.components(plugin)) {
+      if (component.kind === 'command') entries.set(component.name, component);
+      else if (component.kind === 'skill' && component.details.userInvocable !== false && entries.get(component.name)?.kind !== 'command') {
+        entries.set(component.name, component);
+      }
+    }
+    return entries;
+  }
+
+  /** `/plugin:command` entries for the composer and channels: commands and user-invocable Skills of enabled plugins. */
+  commands(agent: string) {
+    const result: { name: string; plugin: string; command: string; kind: 'command' | 'skill'; description?: string; argumentHint?: string }[] = [];
+    for (const plugin of this.enabledFor(agent)) {
+      for (const component of this.invocable(plugin).values()) {
+        const { description, argumentHint } = component.details as { description?: string; argumentHint?: string };
+        result.push({ name: `/${plugin}:${component.name}`, plugin, command: component.name, kind: component.kind as 'command' | 'skill',
+          ...(description && { description: description.slice(0, 300) }), ...(argumentHint && { argumentHint: argumentHint.slice(0, 120) }) });
+      }
+    }
+    return result.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /**
+   * Expands `/plugin:command args` for an agent that has the plugin enabled (C.3): OEP substitutes the arguments and the
+   * plugin variables into the command body and sends it as the user's message under 「執行外掛指令 /plugin:command」.
+   * Text that is not such a command, or names a plugin the agent does not have, is returned unchanged (undefined).
+   */
+  expand(agent: string, text: string) {
+    const match = commandPattern.exec(text.trim());
+    if (!match) return;
+    const [, pluginName, commandName, args = ''] = match;
+    const plugin = this.enabledFor(agent).find(name => name.toLowerCase() === pluginName.toLowerCase());
+    if (!plugin) return;
+    const component = this.invocable(plugin).get(commandName);
+    if (!component) return;
+    const { root, data } = this.registry.paths(plugin);
+    const settings = this.plainSettings(plugin);
+    const path = component.kind === 'command' ? String(component.details.path) :
+      `${String(component.details.path) === '.' ? '' : String(component.details.path) + '/'}SKILL.md`;
+    let source: string;
+    try { source = decoder.decode(readFileSync(join(root, ...path.split('/')))); }
+    catch { return; }
+    const skillDir = component.kind === 'skill' ? join(root, ...String(component.details.path).split('/').filter(part => part !== '.')) : undefined;
+    const body = expandCommand(source, args.trim(), { root, data, settings, ...(skillDir && { skillDir }) });
+    const projected = component.kind === 'skill' ? (this.db.prepare('SELECT name FROM agent_plugin_skills WHERE plugin = ? AND skill = ?')
+      .get(plugin, component.name) as { name: string } | undefined)?.name : undefined;
+    const lead = projected ? `Follow the Skill ${projected}.` : '';
+    return [commandHeader(plugin, commandName), lead, body].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * The variables an oep_terminal folder command gets when its program or first argument lies inside an enabled plugin's
+   * copy (C.6): CLAUDE_PLUGIN_ROOT, CLAUDE_PLUGIN_DATA and CLAUDE_PROJECT_DIR. Other commands get nothing extra.
+   */
+  terminalEnvironment(agent: string, program: string, args: readonly string[], projectDir?: string) {
+    for (const plugin of this.enabledFor(agent)) {
+      const { root, data } = this.registry.paths(plugin);
+      if (commandInside(root, program, args)) {
+        return { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data, ...(projectDir && { CLAUDE_PROJECT_DIR: projectDir }) };
+      }
+    }
+    return {};
+  }
+
+  /** What a plugin adds for an agent, for the agent-settings checklist (D.3). */
+  summary(name: string) {
+    const components = this.components(name);
+    const count = (kind: string) => components.filter(item => item.kind === kind).length;
+    return { skills: count('skill'), mcp: count('mcp'), commands: count('command'), agents: count('agent') };
+  }
+
+  pluginSkill(name: string) {
+    return this.db.prepare('SELECT * FROM agent_plugin_skills WHERE name = ?').get(name) as SkillRow | undefined;
+  }
+}

@@ -8,6 +8,14 @@ const server = JSON.parse(readFileSync(definition, 'utf8'));
 const { command, environment } = server;
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
   /^(?:SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATH|TEMP|TMP|HOME|USERPROFILE|APPDATA|LOCALAPPDATA)$/i.test(name)));
+// A plugin server (外掛) starts with its literal environment: CLAUDE_PLUGIN_ROOT, CLAUDE_PLUGIN_DATA and its own values.
+// The adapter left out names that change how programs load (PATH, NODE_*, PYTHON*, …); they are checked again here.
+for (const [name, value] of Object.entries(server.transport === 'stdio' ? server.plainEnvironment ?? {} : {})) {
+  if (/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) && typeof value === 'string' && !value.includes('\u0000') &&
+      !/^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|PSMODULEPATH|PYTHON.*|NODE_.*|BUN_.*|DENO_.*|LD_.*|DYLD_.*|OPENCODE_.*|OEP_.*)$/i.test(name)) {
+    env[name] = value;
+  }
+}
 const headers = {};
 const values = [];
 for (const { name, reference } of environment) {

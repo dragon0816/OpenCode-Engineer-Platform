@@ -9,8 +9,8 @@ import type { McpTrust } from './mcp-trust.ts';
 
 const localPath = /^[a-z]:[\\/]/i;
 const unsafePath = /[\u0000-\u001f<>"|?*&^%!]/;
-const environmentName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const blockedEnvironment = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|PSMODULEPATH|PYTHON.*|NODE_.*|BUN_.*|DENO_.*|LD_.*|DYLD_.*|OPENCODE_.*|OEP_.*)$/i;
+export const environmentName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+export const blockedEnvironment = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|PSMODULEPATH|PYTHON.*|NODE_.*|BUN_.*|DENO_.*|LD_.*|DYLD_.*|OPENCODE_.*|OEP_.*)$/i;
 
 export const customMcpTool = /^[a-z0-9_]{1,120}$/;
 export const oauthMcpTool = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}$/;
@@ -18,8 +18,15 @@ export const customMcpName = (id: string) => `oep_custom_${id}`;
 const localTimeoutMax = 120_000;
 const remoteExecutionMax = 600_000;
 
-export type CustomStdioMcp = ReturnType<typeof validateCustomStdioMcp> & { trust?: McpTrust };
-export type CustomRemoteMcp = ReturnType<typeof validateCustomRemoteMcp>;
+/**
+ * A server a plugin (外掛) brought (PROPOSAL_APPLICATIONS_AND_PLUGINS C.3). Its definition is derived from the installed
+ * plugin: 能力 → MCP shows it read-only except for per-tool switches, credentials and trust, and agents get it through
+ * the plugin, not through their own MCP grants.
+ */
+export type PluginOwner = { plugin?: { name: string; server: string } };
+/** Literal environment values a plugin server starts with (CLAUDE_PLUGIN_ROOT, CLAUDE_PLUGIN_DATA and its own `env`). */
+export type CustomStdioMcp = ReturnType<typeof validateCustomStdioMcp> & { trust?: McpTrust; plainEnvironment?: Record<string, string> } & PluginOwner;
+export type CustomRemoteMcp = ReturnType<typeof validateCustomRemoteMcp> & PluginOwner;
 export type CustomMcp = CustomStdioMcp | CustomRemoteMcp;
 
 export const assistantMcpPaused = (server: CustomMcp) => server.transport === 'stdio'

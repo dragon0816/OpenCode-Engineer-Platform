@@ -17,10 +17,11 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
-import { AgentPluginRegistry, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
+import { AgentPluginRegistry, migrateAgentPluginBindings, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
+import { AgentPluginBindings } from '../agent-plugins/bindings.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
 import { defaultBusyInputMode, isBusyInputMode, type BusyInputMode } from './turn-routing.ts';
 import { RoutedMessages } from './routed-messages.ts';
@@ -62,6 +63,8 @@ export type AgentSettings = {
   helperModel?: ModelSelection;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
+  /** Plugins (外掛) enabled on the agent as a whole (agent_capabilities kind 'plugin', PROPOSAL_APPLICATIONS_AND_PLUGINS C.2). */
+  plugins?: string[];
   /**
    * Whether a project assistant orchestrates others. Folder-bound assistants do unless the owner turned it off (owner
    * decision 2026-12-07); Main orchestrates by its delegation setting.
@@ -276,6 +279,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < modelPickerVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/043_model_picker.sql'), 'utf8'));
         if (!telegram && version < orchestrationChoicesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/044_orchestration_choices.sql'), 'utf8'));
         if (!telegram && version < agentPluginsVersion) migrateAgentPlugins(db);
+        if (!telegram && version < agentPluginBindingsVersion) migrateAgentPluginBindings(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -345,6 +349,13 @@ export class WebStore extends Ledger {
   /** Claude Code-style plugins (外掛), not the Applications of pluginRegistry. */
   agentPluginRegistry(dataRoot: string, options?: { git?: string }) {
     return new AgentPluginRegistry(this.db, dataRoot, options);
+  }
+
+  /** What enabled plugins give each agent (phase 3); kept here so turns can expand plugin commands and terminal variables. */
+  pluginBindings?: AgentPluginBindings;
+  agentPluginBindings(registry: AgentPluginRegistry, options: ConstructorParameters<typeof AgentPluginBindings>[3]) {
+    this.pluginBindings = new AgentPluginBindings(this.db, registry, this, options);
+    return this.pluginBindings;
   }
 
   pluginIntakes() { return new IntakeStore(this.db); }
@@ -653,7 +664,9 @@ export class WebStore extends Ledger {
       delegationEnabled: this.db.prepare('SELECT enabled FROM agent_delegation_settings WHERE agent_id=?').get(id)?.enabled !== 0,
       // On unless the owner saved "off" (owner decision 2026-12-07). The 039 table is not read: see migration 044.
       orchestrationEnabled: this.db.prepare('SELECT enabled FROM agent_orchestration_choices WHERE agent_id=?').get(id)?.enabled !== 0,
-      skills: this.capabilityLibrary().grants(id).map(({ name }) => name),
+      skills: this.capabilityLibrary().explicitGrants(id).map(({ name }) => name),
+      plugins: this.db.prepare("SELECT capability_id AS id FROM agent_capabilities WHERE agent_id=? AND kind='plugin' AND enabled=1 ORDER BY id")
+        .all(id).map(({ id }) => String(id)),
       workflows: this.workflowStore().grants(id),
       knowledgeReads: this.db.prepare('SELECT vault_id AS id FROM agent_knowledge_reads WHERE agent_id=? ORDER BY id')
         .all(id).map(({ id }) => String(id)),
@@ -677,7 +690,7 @@ export class WebStore extends Ledger {
       ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.delegationEnabled));
     if (settings.orchestrationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_orchestration_choices VALUES (?,?)
       ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.orchestrationEnabled));
-    for (const [kind, grants] of [['skill', settings.skills], ['workflow', settings.workflows]] as const) {
+    for (const [kind, grants] of [['skill', settings.skills], ['workflow', settings.workflows], ['plugin', settings.plugins]] as const) {
       if (!grants) continue;
       this.db.prepare('DELETE FROM agent_capabilities WHERE agent_id=? AND kind=?').run(id, kind);
       const insert = this.db.prepare('INSERT INTO agent_capabilities VALUES (?,?,?,1)');
@@ -835,11 +848,13 @@ export class WebStore extends Ledger {
       const { changes } = this.db.prepare(`
         INSERT INTO mcp_servers (id, definition, created_at, updated_at)
         SELECT ?, ?, ?, ?
-        WHERE EXISTS (SELECT 1 FROM mcp_servers WHERE id = ?) OR (SELECT count(*) FROM mcp_servers) < 20
+        WHERE EXISTS (SELECT 1 FROM mcp_servers WHERE id = ?) OR json_extract(?, '$.plugin') IS NOT NULL OR
+          (SELECT count(*) FROM mcp_servers WHERE json_extract(definition, '$.plugin') IS NULL) < 20
         ON CONFLICT(id) DO UPDATE SET definition = excluded.definition, updated_at = excluded.updated_at
-      `).run(id, JSON.stringify(definition), createdAt, now, id);
+      `).run(id, JSON.stringify(definition), createdAt, now, id, JSON.stringify(definition));
       if (!changes) throw new Error('最多可設定 20 個自訂 MCP 伺服器。');
-      if (!this.telegram) {
+      // A plugin server reaches agents only through their enabled plugin, never as a legacy or own grant.
+      if (!this.telegram && !definition.plugin) {
         const explicit = this.hasExplicitMainMcpGrants();
         if (definition.transport === 'stdio' && !explicit) {
           this.db.prepare("DELETE FROM agent_capabilities WHERE agent_id='main' AND kind='mcp' AND capability_id=?").run(id);
@@ -1000,7 +1015,14 @@ export class WebStore extends Ledger {
       JOIN agent_capabilities a ON a.capability_id=g.server_id
       WHERE g.workspace_id=? AND a.agent_id=? AND a.kind='mcp' AND a.enabled=1`).all(workspaceID, agentID);
     const ids = new Set(grants.map(({ id }) => id));
-    return this.customMcpServers().filter(({ enabled, id }) => enabled && ids.has(id));
+    // A plugin's servers come with the plugin (PROPOSAL_APPLICATIONS_AND_PLUGINS C.2): effective MCP = own grants ∪ the
+    // servers of the agent's enabled, ready plugins. A plugin server is never reached through an own grant.
+    const plugins = new Set(this.telegram ? [] : (this.db.prepare(`SELECT p.name FROM agent_capabilities c
+      JOIN agent_plugins p ON p.name=c.capability_id COLLATE NOCASE
+      WHERE c.kind='plugin' AND c.agent_id=? AND c.enabled=1 AND p.state='ready'`).all(agentID) as { name: string }[])
+      .map(({ name }) => name.toLowerCase()));
+    return this.customMcpServers().filter(({ enabled, id, plugin }) => enabled &&
+      (plugin ? plugins.has(plugin.name.toLowerCase()) : ids.has(id)));
   }
 
   executionKnowledgeReads(agentID: string, workspaceID: string) {

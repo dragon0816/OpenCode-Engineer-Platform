@@ -1,0 +1,225 @@
+// Contract tests for plugins (外掛) on Gateway agents, phase 3 of PROPOSAL_APPLICATIONS_AND_PLUGINS (E.2): the
+// agent_capabilities round trip, effective grants as a union, disabling removes exactly the plugin's parts, Skill name
+// projection with collisions and the 64-character limit, command expansion and plugin settings. Synthetic fixtures only.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { commandHeader } from '../../apps/adapter/src/agent-plugins/bindings.ts';
+import { credentialReference, expandCommand, pluginServerId, projectedSkillName, skillNameLimit,
+  substituteVariables } from '../../apps/adapter/src/agent-plugins/projection.ts';
+import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
+import type { CustomStdioMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
+import { projects, WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+
+const fixtures = fileURLToPath(new URL('../fixtures/agent-plugins/', import.meta.url));
+const fingerprint = (path: string) => ({ sha256: createHash('sha256').update(readFileSync(path)).digest('hex'), signer: null, thumbprint: null,
+  signatureStatus: 'NotSigned' });
+
+/** A Web store with synthetic-notes installed, agents `writer` and `reader`, and an in-memory credential store. */
+function setup(t: { after: (run: () => void) => void }, folder = join(fixtures, 'synthetic-notes'),
+  root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-')), before?: (store: WebStore) => void) {
+  const store = new WebStore(join(root, 'web.sqlite'));
+  before?.(store);
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const registry = store.agentPluginRegistry(root);
+  const secrets = new Map<string, string>();
+  const credentials = {
+    readCredentials: (names: string[]) => Object.fromEntries(names.map(name => [name, secrets.get(name)])),
+    writeCredential: (name: string, value: string | null) => { if (value === null) secrets.delete(name); else secrets.set(name, value); },
+  };
+  const bindings = store.agentPluginBindings(registry, { projects: projects.map(({ id }) => id), reservedSkillNames, fingerprint, credentials });
+  registry.onChange = (name, consent) => bindings.sync(name, consent);
+  for (const id of ['writer', 'reader']) store.createAgent(store.agentCreation(id, { name: id }, () => {}));
+  const preview = registry.previewFolder(folder, 'owner');
+  const plugin = registry.install(preview.token, 'owner').name;
+  const enable = (agent: string, plugins: string[]) => {
+    const { revision } = store.agents().find(({ id }) => id === agent)!;
+    store.updateAgent(agent, revision, { plugins }, 'available');
+    for (const name of new Set([...plugins, plugin])) bindings.sync(name);
+  };
+  const paths = registry.paths(plugin);
+  return { root, store, registry, bindings, secrets, enable, paths };
+}
+
+test('Skill names are <plugin>-<skill>, cut to 64 characters with a hash, and never collide', () => {
+  assert.equal(projectedSkillName('synthetic-notes', 'hello', new Set()), 'synthetic-notes-hello');
+  assert.equal(projectedSkillName('Synthetic_Notes', 'Hello World', new Set()), 'synthetic-notes-hello-world');
+  const taken = new Set(['synthetic-notes-hello']);
+  const second = projectedSkillName('synthetic-notes', 'hello', taken);
+  assert.match(second, /^synthetic-notes-hello-[0-9a-f]{6}$/);
+  taken.add(second);
+  const third = projectedSkillName('synthetic-notes', 'hello', taken);
+  assert.match(third, /^synthetic-notes-hello-[0-9a-f]{6}-2$/);
+  const long = projectedSkillName('p'.repeat(60), 'first-skill', new Set());
+  const other = projectedSkillName('p'.repeat(60), 'second-skill', new Set());
+  for (const name of [long, other]) {
+    assert.ok(name.length <= skillNameLimit, name);
+    assert.match(name, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+  }
+  assert.notEqual(long, other);
+  assert.equal(projectedSkillName('p'.repeat(60), 'first-skill', new Set()), long, 'the same plugin and Skill keep their name');
+});
+
+test('commands expand $ARGUMENTS, $N and the plugin variables, and append unused arguments', () => {
+  const variables = { root: 'C:\\plugins\\synthetic', data: 'C:\\data\\synthetic', settings: { region: 'north' } };
+  assert.equal(expandCommand('---\ndescription: x\n---\nSay hello to $ARGUMENTS.', 'Ada Lovelace', variables), 'Say hello to Ada Lovelace.');
+  assert.equal(expandCommand('First $0, second $ARGUMENTS[1].', 'one "two words"', variables), 'First one, second two words.');
+  assert.equal(expandCommand('Run ${CLAUDE_PLUGIN_ROOT}/x in ${user_config.region}.', 'extra', variables),
+    'Run C:\\plugins\\synthetic/x in north.\n\nARGUMENTS: extra');
+  assert.equal(substituteVariables('${user_config.secret}', variables), '${user_config.secret}', 'an unknown or sensitive setting stays as written');
+});
+
+test('agent_capabilities kind plugin round-trips through the agent settings', (t) => {
+  const { store, enable } = setup(t);
+  assert.deepEqual(store.agentBindings('writer').plugins, []);
+  enable('writer', ['synthetic-notes']);
+  assert.deepEqual(store.agentBindings('writer').plugins, ['synthetic-notes']);
+  assert.deepEqual(store.agentBindings('reader').plugins, []);
+  enable('writer', []);
+  assert.deepEqual(store.agentBindings('writer').plugins, []);
+});
+
+test('effective Skills and MCP servers are the agent grants plus its enabled plugins, and disabling removes exactly those', (t) => {
+  const { store, bindings, enable, paths } = setup(t);
+  const library = store.capabilityLibrary();
+  const ownSkill = library.explicitGrants('writer').map(({ name }) => name);
+  const ownServer: CustomStdioMcp = { id: 'a'.repeat(32), name: 'Own synthetic', enabled: true, transport: 'stdio',
+    command: [process.execPath], cwd: '', environment: [], timeouts: { startup: 60_000, catalog: 30_000, execution: 60_000 },
+    dataScope: '', appliesToProjects: ['default'], deniedTools: [], trust: fingerprint(process.execPath) };
+  store.saveCustomMcp(ownServer);
+  const [workspace, readerWorkspace] = ['writer', 'reader'].map(agent => store.agentWorkspaces(agent)[0].id);
+  store.setCustomMcpWorkspaceGrant(store.customMcpServers().find(({ id }) => id === ownServer.id)!, workspace, true);
+  const before = { skills: library.grants('writer').map(({ name }) => name), mcp: store.executionMcpGrants('writer', workspace).map(({ id }) => id) };
+  const echo = pluginServerId('synthetic-notes', 'echo');
+  // Installed but not enabled anywhere: the server exists, turned off, and no agent gets anything.
+  const stored = store.customMcpServers().find(({ id }) => id === echo)!;
+  assert.equal(stored.enabled, false);
+  assert.deepEqual(stored.plugin, { name: 'synthetic-notes', server: 'echo' });
+  assert.ok(!before.mcp.includes(echo));
+
+  enable('writer', ['synthetic-notes']);
+  const skills = library.grants('writer').map(({ name }) => name);
+  assert.deepEqual(skills, [...new Set([...before.skills, 'synthetic-notes-hello', 'synthetic-notes-summarize'])].sort());
+  assert.deepEqual(library.explicitGrants('writer').map(({ name }) => name), ownSkill, 'the agent’s own Skill choices are not rewritten');
+  const mcp = store.executionMcpGrants('writer', workspace).map(({ id }) => id);
+  assert.deepEqual(mcp.sort(), [...before.mcp, echo].sort());
+  const server = store.customMcpServers().find(({ id }) => id === echo) as CustomStdioMcp;
+  assert.equal(server.enabled, true);
+  assert.equal(server.command[0].toLowerCase(), process.execPath.toLowerCase());
+  assert.equal(server.plainEnvironment?.CLAUDE_PLUGIN_ROOT, paths.root);
+  // The other agent gets nothing from the plugin.
+  assert.ok(!library.grants('reader').some(({ name }) => name.startsWith('synthetic-notes-')));
+  assert.ok(!store.executionMcpGrants('reader', readerWorkspace).some(({ id }) => id === echo));
+  assert.deepEqual(bindings.commands('writer').map(({ name }) => name),
+    ['/synthetic-notes:hello', '/synthetic-notes:summarize']);
+  assert.deepEqual(bindings.commands('reader'), []);
+
+  enable('writer', []);
+  assert.deepEqual(library.grants('writer').map(({ name }) => name), before.skills);
+  assert.deepEqual(store.executionMcpGrants('writer', workspace).map(({ id }) => id), before.mcp);
+  assert.equal(store.customMcpServers().find(({ id }) => id === echo)!.enabled, false, 'no agent uses it: the server is off');
+  assert.ok(store.customMcpServers().some(({ id }) => id === ownServer.id), 'the agent’s own server is untouched');
+  assert.deepEqual(bindings.commands('writer'), []);
+});
+
+test('a plugin Skill name never takes an installed or built-in Skill name, and its resources are readable only where enabled', (t) => {
+  const { store, bindings, enable } = setup(t);
+  const library = store.capabilityLibrary();
+  assert.ok(reservedSkillNames().length > 0);
+  enable('writer', ['synthetic-notes']);
+  const hello = bindings.pluginSkill('synthetic-notes-hello')!;
+  assert.equal(hello.skill, 'hello');
+  assert.match(hello.instructions, /^---\nname: synthetic-notes-hello\n/);
+  assert.match(hello.instructions, /Read .+reference\.md and reply with its greeting line\./);
+  assert.ok(!hello.instructions.includes('${CLAUDE_PLUGIN_ROOT}'));
+  assert.equal(library.readResource('writer', 'synthetic-notes-hello', 'reference.md')?.toString().trim(),
+    'Greeting: Hello from the synthetic notes plugin.');
+  assert.equal(library.readResource('reader', 'synthetic-notes-hello', 'reference.md'), undefined);
+  // An owner Skill with a plugin Skill's name is refused, so the names stay one-to-one.
+  const files = new Map([['SKILL.md', Buffer.from('---\nname: synthetic-notes-hello\ndescription: Synthetic owner Skill.\n---\nBody.\n')]]);
+  assert.throws(() => library.install(files, 'local'), /skill-already-installed|已安裝|installed/);
+});
+
+test('a Skill already installed under <plugin>-<skill> keeps its name; the plugin Skill gets the hashed name', (t) => {
+  const owner = new Map([['SKILL.md', Buffer.from('---\nname: synthetic-notes-hello\ndescription: Synthetic owner Skill.\n---\nBody.\n')]]);
+  const { store, bindings, enable } = setup(t, undefined, undefined, before => {
+    before.capabilityLibrary().install(owner, 'local');
+  });
+  enable('writer', ['synthetic-notes']);
+  const names = store.capabilityLibrary().grants('writer').map(({ name }) => name).filter(name => name.startsWith('synthetic-notes-'));
+  assert.equal(names.length, 2);
+  const hashed = names.find(name => name !== 'synthetic-notes-summarize')!;
+  assert.match(hashed, /^synthetic-notes-hello-[0-9a-f]{6}$/);
+  assert.equal(bindings.pluginSkill(hashed)?.skill, 'hello');
+  assert.match(bindings.expand('writer', '/synthetic-notes:summarize x')!, /Follow the Skill synthetic-notes-summarize\./);
+});
+
+test('command expansion works only for an agent with the plugin and keeps other text unchanged', (t) => {
+  const { bindings, enable } = setup(t);
+  enable('writer', ['synthetic-notes']);
+  const expanded = bindings.expand('writer', '/synthetic-notes:hello Ada')!;
+  assert.equal(expanded, `${commandHeader('synthetic-notes', 'hello')}\n\nSay hello to Ada using the hello Skill.`);
+  const skill = bindings.expand('writer', '/synthetic-notes:summarize A synthetic note.')!;
+  assert.match(skill, /^執行外掛指令 \/synthetic-notes:summarize\n\nFollow the Skill synthetic-notes-summarize\.\n\n/);
+  assert.match(skill, /ARGUMENTS: A synthetic note\.$/);
+  assert.equal(bindings.expand('reader', '/synthetic-notes:hello Ada'), undefined);
+  assert.equal(bindings.expand('writer', '/synthetic-notes:missing'), undefined);
+  assert.equal(bindings.expand('writer', 'Say /synthetic-notes:hello'), undefined);
+});
+
+test('terminal commands inside an enabled plugin get the plugin variables; others get nothing', (t) => {
+  const { bindings, enable, paths: { root, data } } = setup(t);
+  enable('writer', ['synthetic-notes']);
+  assert.deepEqual(bindings.terminalEnvironment('writer', 'node', [join(root, 'bin', 'synthetic-notes-tool')], 'C:\\project'),
+    { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data, CLAUDE_PROJECT_DIR: 'C:\\project' });
+  assert.deepEqual(bindings.terminalEnvironment('writer', 'node', ['script.mjs']), {});
+  assert.deepEqual(bindings.terminalEnvironment('reader', 'node', [join(root, 'bin', 'synthetic-notes-tool')]), {});
+});
+
+test('plugin settings: plain values substitute, sensitive values go to the credential store and become server credentials', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const source = join(root, 'source');
+  cpSync(join(fixtures, 'synthetic-notes'), source, { recursive: true });
+  writeFileSync(join(source, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'synthetic-settings', version: '1.0.0',
+    userConfig: { region: { type: 'string', title: 'Region', description: 'Synthetic region' },
+      token: { type: 'string', title: 'Token', description: 'Synthetic token', sensitive: true } } }));
+  writeFileSync(join(source, '.mcp.json'), JSON.stringify({ echo: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs'],
+    env: { REGION: '${user_config.region}', TOKEN: 'Bearer ${user_config.token}' } } }));
+  const { store, bindings, secrets, enable } = setup(t, source, root);
+  enable('writer', ['synthetic-settings']);
+  const id = pluginServerId('synthetic-settings', 'echo');
+  const server = () => store.customMcpServers().find(entry => entry.id === id) as CustomStdioMcp;
+  // Waiting for the region setting: the server stays off although an agent has the plugin.
+  assert.equal(server().enabled, false);
+  assert.deepEqual(server().environment, [{ name: 'TOKEN', reference: credentialReference(id, 'TOKEN') }]);
+  assert.deepEqual(bindings.settings('synthetic-settings').map(({ key, sensitive, ...rest }) =>
+    [key, sensitive, 'configured' in rest ? rest.configured : rest.value]), [['region', false, null], ['token', true, false]]);
+
+  bindings.saveSettings('synthetic-settings', { region: 'north', token: 'synthetic-token-value' });
+  assert.equal(server().plainEnvironment?.REGION, 'north');
+  assert.equal(server().enabled, true);
+  assert.equal(secrets.get(credentialReference(id, 'TOKEN')), 'Bearer synthetic-token-value');
+  assert.ok(!JSON.stringify(store.customMcpServers()).includes('synthetic-token-value'), 'the secret is never stored in the database');
+  const settings = bindings.settings('synthetic-settings');
+  assert.deepEqual(settings.map(({ key, sensitive, ...rest }) => [key, sensitive, 'configured' in rest ? rest.configured : rest.value]),
+    [['region', false, 'north'], ['token', true, true]]);
+  assert.throws(() => bindings.saveSettings('synthetic-settings', { unknown: 'x' }), /Unknown setting unknown|invalid/);
+});
+
+test('uninstalling a plugin removes its Skills, settings, MCP servers and command names, and leaves the agent checkbox inert', (t) => {
+  const { store, registry, bindings, enable } = setup(t);
+  enable('writer', ['synthetic-notes']);
+  const echo = pluginServerId('synthetic-notes', 'echo');
+  registry.uninstall('synthetic-notes', false);
+  assert.ok(!store.customMcpServers().some(({ id }) => id === echo));
+  assert.equal(bindings.pluginSkill('synthetic-notes-hello'), undefined);
+  assert.ok(!store.capabilityLibrary().grants('writer').some(({ name }) => name.startsWith('synthetic-notes-')));
+  assert.deepEqual(bindings.commands('writer'), []);
+});

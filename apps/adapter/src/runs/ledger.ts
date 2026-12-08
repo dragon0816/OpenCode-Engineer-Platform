@@ -50,7 +50,8 @@ export const antigravityCliVersion = 42;
 export const modelPickerVersion = 43;
 export const orchestrationChoicesVersion = 44;
 export const agentPluginsVersion = 45;
-export const webLedgerVersion = agentPluginsVersion;
+export const agentPluginBindingsVersion = 46;
+export const webLedgerVersion = agentPluginBindingsVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {
