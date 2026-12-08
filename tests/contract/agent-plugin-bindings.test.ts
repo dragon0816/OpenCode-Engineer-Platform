@@ -3,9 +3,9 @@
 // projection with collisions and the 64-character limit, command expansion and plugin settings. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { commandHeader } from '../../apps/adapter/src/agent-plugins/bindings.ts';
@@ -21,7 +21,8 @@ const fingerprint = (path: string) => ({ sha256: createHash('sha256').update(rea
 
 /** A Web store with synthetic-notes installed, agents `writer` and `reader`, and an in-memory credential store. */
 function setup(t: { after: (run: () => void) => void }, folder = join(fixtures, 'synthetic-notes'),
-  root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-')), before?: (store: WebStore) => void) {
+  root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-')), before?: (store: WebStore) => void,
+  environment?: () => NodeJS.ProcessEnv) {
   const store = new WebStore(join(root, 'web.sqlite'));
   before?.(store);
   t.after(() => {
@@ -34,7 +35,8 @@ function setup(t: { after: (run: () => void) => void }, folder = join(fixtures, 
     readCredentials: (names: string[]) => Object.fromEntries(names.map(name => [name, secrets.get(name)])),
     writeCredential: (name: string, value: string | null) => { if (value === null) secrets.delete(name); else secrets.set(name, value); },
   };
-  const bindings = store.agentPluginBindings(registry, { projects: projects.map(({ id }) => id), reservedSkillNames, fingerprint, credentials });
+  const bindings = store.agentPluginBindings(registry, { projects: projects.map(({ id }) => id), reservedSkillNames, fingerprint, credentials,
+    ...(environment && { environment }) });
   registry.onChange = (name, consent) => bindings.sync(name, consent);
   for (const id of ['writer', 'reader']) store.createAgent(store.agentCreation(id, { name: id }, () => {}));
   const preview = registry.previewFolder(folder, 'owner');
@@ -45,7 +47,8 @@ function setup(t: { after: (run: () => void) => void }, folder = join(fixtures, 
     for (const name of new Set([...plugins, plugin])) bindings.sync(name);
   };
   const paths = registry.paths(plugin);
-  return { root, store, registry, bindings, secrets, enable, paths };
+  const serverId = (name: string, server: string) => pluginServerId(name, server);
+  return { root, store, registry, bindings, secrets, enable, paths, serverId };
 }
 
 test('Skill names are <plugin>-<skill>, cut to 64 characters with a hash, and never collide', () => {
@@ -87,7 +90,7 @@ test('agent_capabilities kind plugin round-trips through the agent settings', (t
 });
 
 test('effective Skills and MCP servers are the agent grants plus its enabled plugins, and disabling removes exactly those', (t) => {
-  const { store, bindings, enable, paths } = setup(t);
+  const { store, bindings, enable, paths, serverId } = setup(t);
   const library = store.capabilityLibrary();
   const ownSkill = library.explicitGrants('writer').map(({ name }) => name);
   const ownServer: CustomStdioMcp = { id: 'a'.repeat(32), name: 'Own synthetic', enabled: true, transport: 'stdio',
@@ -97,7 +100,7 @@ test('effective Skills and MCP servers are the agent grants plus its enabled plu
   const [workspace, readerWorkspace] = ['writer', 'reader'].map(agent => store.agentWorkspaces(agent)[0].id);
   store.setCustomMcpWorkspaceGrant(store.customMcpServers().find(({ id }) => id === ownServer.id)!, workspace, true);
   const before = { skills: library.grants('writer').map(({ name }) => name), mcp: store.executionMcpGrants('writer', workspace).map(({ id }) => id) };
-  const echo = pluginServerId('synthetic-notes', 'echo');
+  const echo = serverId('synthetic-notes', 'echo');
   // Installed but not enabled anywhere: the server exists, turned off, and no agent gets anything.
   const stored = store.customMcpServers().find(({ id }) => id === echo)!;
   assert.equal(stored.enabled, false);
@@ -192,9 +195,9 @@ test('plugin settings: plain values substitute, sensitive values go to the crede
       token: { type: 'string', title: 'Token', description: 'Synthetic token', sensitive: true } } }));
   writeFileSync(join(source, '.mcp.json'), JSON.stringify({ echo: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs'],
     env: { REGION: '${user_config.region}', TOKEN: 'Bearer ${user_config.token}' } } }));
-  const { store, bindings, secrets, enable } = setup(t, source, root);
+  const { store, bindings, secrets, enable, serverId } = setup(t, source, root);
   enable('writer', ['synthetic-settings']);
-  const id = pluginServerId('synthetic-settings', 'echo');
+  const id = serverId('synthetic-settings', 'echo');
   const server = () => store.customMcpServers().find(entry => entry.id === id) as CustomStdioMcp;
   // Waiting for the region setting: the server stays off although an agent has the plugin.
   assert.equal(server().enabled, false);
@@ -214,12 +217,91 @@ test('plugin settings: plain values substitute, sensitive values go to the crede
 });
 
 test('uninstalling a plugin removes its Skills, settings, MCP servers and command names, and leaves the agent checkbox inert', (t) => {
-  const { store, registry, bindings, enable } = setup(t);
+  const { store, registry, bindings, enable, serverId } = setup(t);
   enable('writer', ['synthetic-notes']);
-  const echo = pluginServerId('synthetic-notes', 'echo');
+  const echo = serverId('synthetic-notes', 'echo');
   registry.uninstall('synthetic-notes', false);
   assert.ok(!store.customMcpServers().some(({ id }) => id === echo));
   assert.equal(bindings.pluginSkill('synthetic-notes-hello'), undefined);
   assert.ok(!store.capabilityLibrary().grants('writer').some(({ name }) => name.startsWith('synthetic-notes-')));
   assert.deepEqual(bindings.commands('writer'), []);
+});
+
+/** A synthetic plugin made from synthetic-notes with its own manifest and MCP servers. */
+function pluginSource(root: string, manifest: Record<string, unknown>, servers: Record<string, unknown>) {
+  const source = join(root, 'source');
+  cpSync(join(fixtures, 'synthetic-notes'), source, { recursive: true });
+  writeFileSync(join(source, '.claude-plugin', 'plugin.json'), JSON.stringify(manifest));
+  writeFileSync(join(source, '.mcp.json'), JSON.stringify(servers));
+  return source;
+}
+
+/** A synthetic program file. It is only resolved and fingerprinted, never run. */
+function syntheticProgram(root: string, folder: string, name: string, content: string) {
+  mkdirSync(join(root, folder), { recursive: true });
+  const path = join(root, folder, name);
+  writeFileSync(path, content);
+  return path;
+}
+
+test('a bare command that later resolves to another program on PATH pauses its server instead of trusting it', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const first = syntheticProgram(root, 'path-first', 'synthetic-runtime.exe', 'synthetic runtime 1');
+  const second = syntheticProgram(root, 'path-second', 'synthetic-runtime.exe', 'synthetic runtime 2');
+  const environment: NodeJS.ProcessEnv = { PATH: join(root, 'path-first'), PATHEXT: '.EXE' };
+  const source = pluginSource(root, { name: 'synthetic-path', version: '1.0.0' },
+    { echo: { command: 'synthetic-runtime', args: ['${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs'] } });
+  const { store, bindings, enable, serverId } = setup(t, source, root, undefined, () => environment);
+  enable('writer', ['synthetic-path']);
+  const id = serverId('synthetic-path', 'echo');
+  const server = () => store.customMcpServers().find(entry => entry.id === id) as CustomStdioMcp & { createdAt?: number; updatedAt?: number };
+  // The install confirmation trusted the program it resolved then.
+  assert.equal(server().command[0], first);
+  assert.equal(server().enabled, true);
+  assert.equal(server().trust?.sha256, fingerprint(first).sha256);
+
+  // An earlier folder on PATH now holds another program (another node.exe, an nvm switch). Startup, an agent checkbox
+  // or a settings save resolves it again but never trusts it: the server pauses and offers 「重新信任此版本」.
+  environment.PATH = [join(root, 'path-second'), join(root, 'path-first')].join(delimiter);
+  bindings.syncAll();
+  assert.equal(server().command[0], second);
+  assert.equal(server().enabled, false);
+  assert.equal(server().trust?.changed, true);
+  assert.equal(server().trust?.sha256, fingerprint(first).sha256, 'the record still describes the program the owner trusted');
+  enable('writer', ['synthetic-path']);
+  assert.equal(server().enabled, false);
+
+  // 重新信任此版本 in 能力 → MCP records the current program (main.ts 'trust'); the plugin turns the server on again.
+  const { createdAt: _created, updatedAt: _updated, ...definition } = server();
+  store.saveCustomMcp({ ...definition, trust: fingerprint(second), enabled: true });
+  bindings.sync('synthetic-path');
+  assert.equal(server().enabled, true);
+  assert.equal(server().trust?.changed, undefined);
+
+  // The same path with a changed file pauses it too.
+  writeFileSync(second, 'synthetic runtime 3, changed');
+  bindings.sync('synthetic-path');
+  assert.equal(server().enabled, false);
+  assert.equal(server().trust?.changed, true);
+});
+
+test('a command written as ${user_config.x} that a settings save points elsewhere pauses its server instead of trusting it', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const first = syntheticProgram(root, 'runtime-first', 'synthetic-tool.exe', 'synthetic tool 1');
+  const second = syntheticProgram(root, 'runtime-second', 'synthetic-tool.exe', 'synthetic tool 2');
+  const source = pluginSource(root, { name: 'synthetic-runtime-setting', version: '1.0.0',
+    userConfig: { runtime: { type: 'string', title: 'Runtime', description: 'Synthetic program path', default: first } } },
+  { echo: { command: '${user_config.runtime}', args: ['${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs'] } });
+  const { store, bindings, enable, serverId } = setup(t, source, root);
+  enable('writer', ['synthetic-runtime-setting']);
+  const id = serverId('synthetic-runtime-setting', 'echo');
+  const server = () => store.customMcpServers().find(entry => entry.id === id) as CustomStdioMcp;
+  assert.equal(server().command[0], first);
+  assert.equal(server().enabled, true);
+
+  bindings.saveSettings('synthetic-runtime-setting', { runtime: second });
+  assert.equal(server().command[0], second);
+  assert.equal(server().enabled, false);
+  assert.equal(server().trust?.changed, true);
+  assert.equal(server().trust?.sha256, fingerprint(first).sha256);
 });

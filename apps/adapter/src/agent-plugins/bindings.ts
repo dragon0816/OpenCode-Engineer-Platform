@@ -10,7 +10,7 @@ import { payloadPath } from '../plugins/zip.ts';
 import { blockedEnvironment, type CustomMcp, type CustomStdioMcp, environmentName, validateCustomRemoteMcp,
   validateCustomStdioMcp } from '../runs/custom-mcp.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
-import type { McpFingerprint } from '../runs/mcp-trust.ts';
+import { type McpFingerprint, type McpTrust, monitorMcpTrust } from '../runs/mcp-trust.ts';
 import { AgentPluginError } from './files.ts';
 import type { McpDetails, PluginComponent } from './format.ts';
 import { commandInside, credentialReference, expandCommand, pluginServerId, pluginSkillText, projectedSkillName,
@@ -47,11 +47,15 @@ export class AgentPluginBindings {
   private readonly store: PluginBindingStore;
   private readonly projects: readonly string[];
   private readonly reserved: () => Iterable<string>;
+  private readonly environment: () => NodeJS.ProcessEnv;
+  private readonly unchangedProgram?: ReturnType<typeof monitorMcpTrust>;
   fingerprint?: (path: string) => McpFingerprint;
   credentials?: CredentialEnvironment;
 
   constructor(db: DatabaseSync, registry: AgentPluginRegistry, store: PluginBindingStore, options: { projects: readonly string[];
-    reservedSkillNames: () => Iterable<string>; fingerprint?: (path: string) => McpFingerprint; credentials?: CredentialEnvironment }) {
+    reservedSkillNames: () => Iterable<string>; fingerprint?: (path: string) => McpFingerprint; credentials?: CredentialEnvironment;
+    /** The environment bare MCP commands are looked up in (PATH); tests pass their own. */
+    environment?: () => NodeJS.ProcessEnv }) {
     this.db = db;
     this.registry = registry;
     this.store = store;
@@ -59,6 +63,9 @@ export class AgentPluginBindings {
     this.reserved = options.reservedSkillNames;
     this.fingerprint = options.fingerprint;
     this.credentials = options.credentials;
+    this.environment = options.environment ?? (() => process.env);
+    // The same executable check 能力 → MCP uses, cached by file identity, so a sync does not re-hash unchanged programs.
+    if (options.fingerprint) this.unchangedProgram = monitorMcpTrust(options.fingerprint);
   }
 
   private ready(name: string) {
@@ -306,7 +313,7 @@ export class AgentPluginBindings {
         const command = substituteVariables(details.command ?? '', variables);
         const args = (details.args ?? []).map(arg => substituteVariables(arg, variables));
         waiting ||= [details.command ?? '', ...details.args ?? []].some(unresolved);
-        const program = resolveMcpProgram(command, args, root);
+        const program = resolveMcpProgram(command, args, root, this.environment());
         if ('missing' in program) return;
         const plainEnvironment: Record<string, string> = { CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: data };
         const environment: string[] = [];
@@ -320,13 +327,8 @@ export class AgentPluginBindings {
         }
         const validated = validateCustomStdioMcp(id, { ...common, enabled: false, transport: 'stdio', command: [program.executable, ...program.args],
           cwd: root, environment }, this.projects as never);
-        const reuse = existing?.transport === 'stdio' && existing.trust && existing.command[0].toLowerCase() === program.executable.toLowerCase() &&
-          !(existing.trust.changed && consent);
-        let trust = reuse ? (existing as CustomStdioMcp).trust : undefined;
-        if (!trust) {
-          try { trust = this.fingerprint?.(program.executable); }
-          catch { /* An unreadable executable stays paused, as for any local server. */ }
-        }
+        const trust = this.programTrust(id, existing, [program.executable, ...program.args.slice(0, program.args.length - args.length)],
+          validated.command, consent);
         const enabled = used && !waiting && Boolean(trust) && !trust?.changed;
         return { ...validated, enabled, plainEnvironment, plugin: { name: plugin, server: component.name }, ...(trust && { trust }) } as CustomStdioMcp;
       }
@@ -346,6 +348,30 @@ export class AgentPluginBindings {
         plainHeaders }, this.projects as never);
       return { ...validated, enabled: used && !waiting, plugin: { name: plugin, server: component.name } };
     } catch { return; }
+  }
+
+  /**
+   * The trust of a plugin server's program (C.3 Trust). The program is resolved (a bare `node` on PATH, an npm shim, a
+   * `${user_config.*}` path) and fingerprinted only with the owner's consent: install, update, rollback and 信任目前版本.
+   * Without consent no trust is ever created. A program that now resolves to another path (an earlier `node.exe` on PATH,
+   * an nvm switch, a changed setting) or whose file changed keeps the old record marked changed, so the server pauses and
+   * 能力 → MCP offers 「重新信任此版本」, as for any local server whose executable changed.
+   */
+  private programTrust(id: string, existing: StoredServer | undefined, resolved: readonly string[], command: readonly string[],
+    consent: boolean): McpTrust | undefined {
+    const previous = existing?.transport === 'stdio' ? existing : undefined;
+    const samePath = Boolean(previous) && previous!.command.length === command.length &&
+      resolved.every((part, index) => part.toLowerCase() === previous!.command[index].toLowerCase());
+    if (consent) {
+      if (samePath && previous!.trust && !previous!.trust.changed) return previous!.trust;
+      try { return this.fingerprint?.(resolved[0]); }
+      catch { return; } // An unreadable executable stays paused, as for any local server.
+    }
+    const trust = previous?.trust;
+    if (!trust || trust.changed) return trust;
+    if (!samePath) return { ...trust, changed: true };
+    if (this.unchangedProgram && !this.unchangedProgram({ ...previous!, id, command: [...command], trust })) return { ...trust, changed: true };
+    return trust;
   }
 
   // Per-agent views ---------------------------------------------------------------------------------------------------
