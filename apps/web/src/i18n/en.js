@@ -4251,7 +4251,7 @@ export default {
   'agentPlugins.mcp-command': 'Command line:',
   'agentPlugins.mcp-resolved': 'Runs after install as:',
   'agentPlugins.mcp-downloads': 'This command downloads a package the first time it starts.',
-  'agentPlugins.mcp-program-unknown': 'OEP did not look for this program, because its path is on another computer, is a device, or is outside the plugin. It starts as written.',
+  'agentPlugins.mcp-program-unknown': 'OEP did not look for this program, because its path is on another computer, is a device, or is outside the plugin. Only a full path to an .exe on this computer starts as written; other paths do not start.',
   'agentPlugins.mcp-env': 'Environment variables:',
   'agentPlugins.mcp-env-hidden': '(secret value hidden)',
   'agentPlugins.mcp-url': 'URL:',

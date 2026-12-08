@@ -4251,7 +4251,7 @@ export default {
   'agentPlugins.mcp-command': '啟動指令：',
   'agentPlugins.mcp-resolved': '安裝後實際執行：',
   'agentPlugins.mcp-downloads': '這個指令會在第一次啟動時下載套件。',
-  'agentPlugins.mcp-program-unknown': 'OEP 沒有檢查這個程式是否存在，因為它的路徑在其他電腦上、是裝置，或在外掛資料夾之外。啟動時會照所寫的路徑執行。',
+  'agentPlugins.mcp-program-unknown': 'OEP 沒有檢查這個程式是否存在，因為它的路徑在其他電腦上、是裝置，或在外掛資料夾之外。只有這台電腦上的完整 .exe 路徑會照所寫的路徑執行，其他路徑不會啟動。',
   'agentPlugins.mcp-env': '環境變數：',
   'agentPlugins.mcp-env-hidden': '（密鑰值已隱藏）',
   'agentPlugins.mcp-url': '網址：',

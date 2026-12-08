@@ -145,7 +145,8 @@ function npmShim(shim: string, env: NodeJS.ProcessEnv) {
  * Resolves a stdio MCP `command` to an absolute `.exe`, because the custom MCP validator accepts only that (C.3):
  * a bare name (`node`, `python`, `uv`, `uvx`, `bun`, …) on PATH; an npm `.cmd` shim (`npx.cmd`) to node plus its script;
  * a path inside the plugin copy (`${CLAUDE_PLUGIN_ROOT}/bin/x.exe`). An absolute local `.exe` outside the copy is used
- * as written and not opened here. A UNC, device or relative path outside the copy is not resolved.
+ * as written and not opened here. A UNC, device or relative path outside the copy is not resolved: the plugin detail
+ * marks the program 「未檢查」 (registry `programCheck`) and no server is derived from it.
  */
 export function resolveMcpProgram(command: string, args: readonly string[], root: string, env: NodeJS.ProcessEnv = process.env): ResolvedProgram {
   if (/^[\\/]{2}/.test(command) || /[*?"<>|\u0000-\u001f]/.test(command)) return { missing: command };
@@ -162,6 +163,8 @@ export function resolveMcpProgram(command: string, args: readonly string[], root
       }
       return { missing: command };
     }
+    // A relative path that leaves the copy (`../tool.exe`) is not resolved, whatever it points at.
+    if (!isAbsolute(command)) return { missing: command };
     return /^[a-z]:[\\/]/i.test(target) && extension === '.exe' ? { executable: target, args: [...args] } : { missing: command };
   }
   if (/[:]/.test(command)) return { missing: command };

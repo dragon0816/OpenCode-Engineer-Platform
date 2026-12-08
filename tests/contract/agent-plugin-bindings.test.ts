@@ -10,8 +10,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { commandHeader } from '../../apps/adapter/src/agent-plugins/bindings.ts';
-import { credentialReference, expandCommand, pluginServerId, projectedSkillName, skillNameLimit,
+import { credentialReference, expandCommand, pluginServerId, projectedSkillName, resolveMcpProgram, skillNameLimit,
   substituteVariables } from '../../apps/adapter/src/agent-plugins/projection.ts';
+import { programCheck } from '../../apps/adapter/src/agent-plugins/registry.ts';
 import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
 import type { CustomStdioMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { projects, WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -375,4 +376,19 @@ test('a server waits for its sensitive settings like its plain ones, and its der
   // A plain setting the value also uses rewrites it.
   bindings.saveSettings('synthetic-pending', { region: 'south' });
   assert.equal(secrets.get(credentialReference(echo, 'TOKEN')), 'Bearer synthetic-token-value south');
+});
+
+test('a relative MCP path that leaves the plugin copy is not resolved and is marked unchecked', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const copy = join(root, 'copy');
+  const inside = syntheticProgram(copy, 'bin', 'synthetic-tool.exe', 'synthetic inside');
+  const outside = syntheticProgram(root, 'outside', 'synthetic-tool.exe', 'synthetic outside');
+  assert.deepEqual(resolveMcpProgram('bin/synthetic-tool.exe', ['x'], copy, {}), { executable: inside, args: ['x'] });
+  for (const command of ['../outside/synthetic-tool.exe', 'bin/../../outside/synthetic-tool.exe']) {
+    assert.deepEqual(resolveMcpProgram(command, [], copy, {}), { missing: command });
+    assert.equal(programCheck(command, copy), 'unknown');
+  }
+  // A full local path outside the copy is used as written (not opened here), as before.
+  assert.deepEqual(resolveMcpProgram(outside, [], copy, {}), { executable: outside, args: [] });
 });
