@@ -20,6 +20,7 @@ import { secretToolDefinition } from '../runs/secret-entry.ts';
 import { officeTools } from './office-tools.ts';
 import { terminalToolDefinition } from './terminal-tools.ts';
 import { helpTools } from '../help/tools.ts';
+import { runPluginAgentDefinition } from './subagent-tools.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -74,7 +75,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   for (const { name, validate } of delegationTools) tickets.register(name, validate);
   for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
-  for (const { name, validate } of [...productTools, secretToolDefinition]) tickets.register(name, validate);
+  for (const { name, validate } of [...productTools, secretToolDefinition, runPluginAgentDefinition]) tickets.register(name, validate);
   for (const { name, validate } of helpTools) if (name !== statusTool) tickets.register(name, validate);
   for (const tool of capabilityTools) tickets.register(tool.name, tool.validate, 'explain' in tool ? tool.explain : undefined);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
@@ -141,6 +142,10 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
     })), {
       name: localName(secretToolDefinition.name), description: secretToolDefinition.description,
       inputSchema: schema(secretToolDefinition.properties, secretToolDefinition.required),
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    }, {
+      name: localName(runPluginAgentDefinition.name), description: runPluginAgentDefinition.description,
+      inputSchema: schema(runPluginAgentDefinition.properties, runPluginAgentDefinition.required),
       annotations: { readOnlyHint: false, destructiveHint: false },
     }, ...capabilityTools.map(({ name, description, properties, required, readOnly }) => ({
       name: localName(name), description, inputSchema: schema(properties, [...required]),

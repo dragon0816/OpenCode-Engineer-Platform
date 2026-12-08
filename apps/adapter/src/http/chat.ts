@@ -20,7 +20,7 @@ import { TurnObservationUnavailable, waitForOutcome } from '../opencode/reconcil
 import { awaitBrokerReady, createSession, latestMessages, promptID, settledSubmissionCount, submitOnce, validateSessionProfile,
   withReadyPeer } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
-import { allowedModelTool, biQueryTool, browserTool, delegateTool, delegationResultTool, knowledgeTool, readFileTool, retainsPermissions, samePermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
+import { allowedModelTool, biQueryTool, browserTool, delegateTool, delegationResultTool, knowledgeTool, type Permission, readFileTool, retainsPermissions, runPluginAgentTool, samePermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { actionCode, browserArgs, webTestArgs } from '../../../launcher/src/agent-browser.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice, type SearchArgs } from '../opencode/web-tools.ts';
 import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
@@ -53,6 +53,7 @@ import { turnContext, turnMarker } from '../opencode/turn-limits.ts';
 import { Dispatcher } from '../runs/dispatcher.ts';
 import type { ResolvedOutcome, WorkItem, WorkLease, WorkOutcome, WorkRequest } from '../runs/work-items.ts';
 import type { DelegationService } from '../runs/delegation.ts';
+import { SubagentRunner, subagentReasons } from '../runs/subagents.ts';
 import type { OpenFile } from '../runs/workspace.ts';
 import { DelegationError } from '../runs/delegation-ledger.ts';
 import { verifiedExternalOutput } from '../runs/external-copy.ts';
@@ -143,7 +144,13 @@ type DelegatedTurn = {
   project?: { writable: boolean; provider?: Provider; current: () => boolean };
   beforeRequest: () => void; beforeTool: () => void;
   result: (files: (OpenFile & { name: string; mime?: string })[]) => void;
+  /** Set for a run-scoped sub-agent (runs/subagents.ts): its scope is narrowed from the parent's at every step. */
+  subagent?: SubagentScope;
 };
+/** How a sub-agent turn's scope is derived: its name and description, and the narrowing applied to its delegated scope. */
+export type SubagentScope = { name: string; description: string;
+  narrow<S extends { name: string; instructions: string }>(candidate: { permissions: Permission[]; skills: S[] }):
+    { permissions: Permission[]; skills: S[]; instructions: string } };
 type WorkflowProgress = (lines: WorkflowConclusion[]) => void;
 type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn; onWorkflowProgress?: WorkflowProgress };
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
@@ -501,6 +508,7 @@ export class ChatService {
   private readonly standalone?: { dispatcher: Dispatcher; users: number };
   private readonly workKind: string;
   private readonly delegations?: DelegationService;
+  private readonly subagents?: SubagentRunner;
   private readonly workflows?: WorkflowService;
   private readonly productDocs?: ProductDocs;
   private readonly doctor?: Doctor;
@@ -528,6 +536,18 @@ export class ChatService {
     this.productDocs = productDocs;
     this.doctor = doctor;
     this.proposals = proposals;
+    // Sub-agents run only for web turns, so only the Web service has a runner. No tool call survives a restart: a sub-agent
+    // left running is closed, and so is its child turn (below), so it never blocks archiving the agent.
+    let interruptedSubagents = new Set<string>();
+    if (store.runStore === 'web') {
+      const subagents = store.subagents;
+      interruptedSubagents = new Set(subagents.closeInterrupted());
+      this.subagents = new SubagentRunner({ ledger: subagents, chat: this, bindings: () => ledger.pluginBindings,
+        budget: () => {
+          const budget = store.delegations.budgets();
+          return { tools: budget.toolCallsPerDelegation, requests: budget.modelRequestsPerDelegation };
+        }, notify: sessionID => this.notify(sessionID) });
+    }
     if (ledger.assistantProjects) {
       // Web and Telegram share the physical writer and recovery notifications.
       this.projectMemory = projectMemories.get(ledger) ?? new ProjectMemory(ledger.assistantProjects, runtime.redact);
@@ -558,6 +578,10 @@ export class ChatService {
       try { this.attachments.clean(session.id, this.workspace(session)); }
       catch { /* An unsafe or unavailable workspace is rejected when used. */ }
       for (const run of this.store.turns(session.id).filter(run => active.has(run.state) || run.state === 'indeterminate')) {
+        if (interruptedSubagents.has(run.id)) {
+          this.store.change(run.id, 'cancelled', { finishedAt: Date.now(), errors: [...run.errors ?? [], 'subagent-service-restarted'] });
+          continue;
+        }
         const work = this.dispatcher.items.byRun(this.store.runStore, run.id);
         if ((work?.reasonCode === 'owner-resolved' || work?.reasonCode === 'runtime-reconciled' || work?.reasonCode === 'runtime-submission-absent') && work.state !== 'queued' && work.state !== 'running' &&
             work.state !== 'indeterminate' && work.state !== 'timed_out') this.resolveTurn(work, work.state);
@@ -659,7 +683,8 @@ export class ChatService {
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
-      secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean } = {}) {
+      secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean;
+      pluginAgents?: boolean; subagent?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !this.help?.bundle && !task && session.project === 'default'),
@@ -761,10 +786,22 @@ export class ChatService {
         available: Boolean(this.building && this.runtime.toolTickets), agent: owner.agentID,
         projectBound, projectDelegation: delegation?.project?.writable }),
       secretEntry: grantsSecretEntry({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
-        available: Boolean(this.secrets && this.proposals && this.runtime.toolTickets) }) };
+        available: Boolean(this.secrets && this.proposals && this.runtime.toolTickets) }),
+      // A web turn of an agent with plugin agents runs them as sub-agents (C.5); a sub-agent never does (no nesting).
+      pluginAgents: Boolean(this.subagents && this.runtime.toolTickets && !task && !delegated && origin === 'web' &&
+        this.ledger.pluginBindings?.pluginAgents(owner.agentID).length),
+      subagent: Boolean(delegation?.subagent) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults, canDelegate,
       skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
-    return { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
+    const scope = { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
+    const subagent = delegation?.subagent;
+    if (!subagent) return scope;
+    // A sub-agent holds what its template allows of the parent's grants now, under the template's name and instructions.
+    const narrowed = subagent.narrow({ permissions, skills });
+    const held = (tool: string) => allowedModelTool(narrowed.permissions, tool);
+    return { ...scope, name: subagent.name, introduction: subagent.description, instructions: narrowed.instructions,
+      permissions: narrowed.permissions, skills: narrowed.skills, vaults: held(knowledgeTool) ? vaults : [], bi: held(biQueryTool) ? bi : [],
+      workflows: held(workflowTool) ? workflows : [] };
   }
 
   // Classification labels are informational since the owner directive of 2026-11-30; another system enforces them.
@@ -1202,7 +1239,8 @@ export class ChatService {
     // The message as the owner sent it identifies it, so sending the same message ID again after a plugin update still
     // finds the turn it started instead of answering message-id-in-use.
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
-    input = this.pluginCommand(session, input);
+    // A sub-agent's task is the parent model's text, never an owner's /plugin:command.
+    if (!lease?.delegation?.subagent) input = this.pluginCommand(session, input);
     const existing = this.store.turn(session.id, input.id);
     // A message OEP already has is answered with what it has, also while the conversation's model is being changed: the
     // page sends a message again when its first send got no answer, and that copy must not be told "model changing".
@@ -1777,11 +1815,27 @@ export class ChatService {
       payload: { kind: this.workKind, serialKey: this.store.runStore + ':' + session.id, sessionId: session.id, input, channel },
     };
     if (work && this.store.runStore === 'channel') this.dispatcher.items.enqueue(work, run.createdAt);
-    this.store.saveTurn(session.id, run, hash, reply, this.store.runStore === 'web' ? work : undefined, lease?.delegation?.id, this.runtime.redact(input.text), onAccept);
+    // A sub-agent's child turn is bound to its own row (onAccept), never to a delegation, and its hidden conversation needs no title.
+    const subagent = Boolean(lease?.delegation?.subagent);
+    this.store.saveTurn(session.id, run, hash, reply, this.store.runStore === 'web' ? work : undefined, subagent ? undefined : lease?.delegation?.id,
+      subagent ? undefined : this.runtime.redact(input.text), onAccept);
     if (this.standalone) void this.dispatcher.start();
     this.dispatcher.kick();
     this.notify(session.id);
     return run;
+  }
+
+  /** A sub-agent's child turn, for the runner; undefined when it was never accepted. */
+  subagentRun(id: string) {
+    try { return this.store.get(id); }
+    catch { return; }
+  }
+
+  /** Closes a sub-agent's child turn that is still open after its parent's tool call returned: it never outlives the call. */
+  settleSubagentRun(id: string) {
+    const run = this.subagentRun(id);
+    if (!run || this.executing.has(id) || !(active.has(run.state) || run.state === 'indeterminate')) return;
+    this.store.change(id, 'cancelled', { finishedAt: Date.now(), errors: [...run.errors ?? [], 'The sub-agent ended with its parent tool call'] });
   }
 
   acceptDelegatedDomainRun(session: WebSession, input: Turn, context: DelegatedTurnLease) {
@@ -1823,7 +1877,8 @@ export class ChatService {
         else reconciling = next;
       }
       const latest = this.store.get(run.id);
-      if (latest.state === 'indeterminate') {
+      // A sub-agent's turn ends with its parent's tool call: the runner closes it (settleSubagentRun), so it holds no seat.
+      if (latest.state === 'indeterminate' && !delegation?.subagent) {
         if (!latest.external || latest.external.helperJob && !this.helperStopped(latest)) this.modelSeat.hold(workId);
         if (latest.external) this.recheckHelper(workId, latest, session);
         if (reconciling) this.reconcileWhenIdle(workId, run, reconciling);
@@ -2446,6 +2501,7 @@ export class ChatService {
     // Delegations of this assistant's conversations can outlive their parent turn, and a standing helper's child run
     // belongs to the project's writer, so they are ended by their parent conversation (Tech Lead decision 2026-12-04).
     const delegated = this.delegations?.cancelForAgent(agentID);
+    const subagents = this.subagents?.cancelForAgent(agentID);
     try {
       const turns = this.store.agentOpenTurns(agentID);
       // Stop every claimed turn before awaiting one. Freeing a seat cannot start another turn of this project.
@@ -2472,6 +2528,7 @@ export class ChatService {
       }
     } finally {
       await delegated;
+      await subagents;
     }
   }
 
@@ -2485,10 +2542,12 @@ export class ChatService {
     // The owner's Stop also ends what this turn delegated: queued, running and helper delegations (Tech Lead decision
     // 2026-12-04). An interrupt that makes room for a replacement message leaves them running.
     const delegated = byOwner ? this.delegations?.cancelForParent(this.store.runStore, id) : undefined;
+    const subagents = byOwner ? this.subagents?.cancelForParent(id) : undefined;
     try {
       return await this.cancelTurn(session, id, run, byOwner);
     } finally {
       await delegated;
+      await subagents;
     }
   }
 
@@ -2891,7 +2950,9 @@ export class ChatService {
         if (current && current.agentID === scope.agentID &&
             current.workspaceID === scope.workspaceID && current.origin === scope.origin &&
             current.conversationKey === scope.conversationKey && current.model === scope.model &&
-            retainsPermissions(scope.permissions, current.permissions) && scope.vaults.every((vault) => current.vaults.includes(vault)) &&
+            // Losing the plugin-agent tool (its plugin turned off) ends the sub-agent, not this turn: the tool leaves at the next turn.
+            retainsPermissions(scope.permissions.filter(({ action }) => action !== runPluginAgentTool), current.permissions) &&
+            scope.vaults.every((vault) => current.vaults.includes(vault)) &&
             scope.workflows.every(id => current.workflows.includes(id))) return true;
         stopTurn('Session permissions changed.');
         return false;
@@ -2923,6 +2984,7 @@ export class ChatService {
         : delegation?.project?.writable
           ? `Read files with ${readFileTool} and a relative projectPath. Use ${terminalTool} with cwd project for edits and tests; delegated work has no cwd folder. The folder setting decides whether changes are applied or listed for review.`
         : input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
+        delegation?.subagent ? 'Do the task and reply with its result. Your reply is returned to the parent agent as text.' :
         delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
         scope.name && `智能體名稱：${scope.name}`,
@@ -3480,6 +3542,23 @@ export class ChatService {
             return terminalFailure(error);
           }
         });
+        if (name === runPluginAgentTool) {
+          if (delegation || task || channel || !this.subagents || !allowedModelTool(scope.permissions, name)) {
+            const code = delegation ? 'subagent-nested' : 'subagent-unavailable';
+            return { isError: true, status: 'failed', error: code, reason: subagentReasons[code] };
+          }
+          // The sub-agent's model requests need a seat of their own; this turn takes its seat back before its next request.
+          seat.suspend();
+          try {
+            return await this.subagents.run({ parent: session, parentRunId: run.id, agentId: scope.agentID, workspaceID: scope.workspaceID,
+              agent: args.agent, task: args.task, signal: toolSignal, parentGrants: () => {
+                const live = liveScope();
+                return live && { permissions: live.permissions, skills: live.skills.map(({ name }) => name) };
+              } });
+          } finally {
+            await seat.resume(signal, waiting => this.markQueued(session, run.id, 'pool', waiting)).catch(() => {});
+          }
+        }
         const custom = this.runtime.remoteMcp;
         if (custom?.tools.some(tool => tool.name === name)) {
           return await custom.invoke(name, args, toolSignal) ?? { isError: true, error: 'tool-result-unavailable' };
@@ -3601,7 +3680,10 @@ export class ChatService {
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential, knowledgeGuidance !== ''),
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: hiddenSkills, issue: attempt?.issue, reject: attempt?.reject,
-          brokered: this.runtime.toolTickets?.brokered },
+          brokered: this.runtime.toolTickets?.brokered,
+          // The plugin agents this agent can run, listed in the tool's description at every request (C.5).
+          pluginAgents: () => allowedModelTool(scope.permissions, runPluginAgentTool)
+            ? this.ledger.pluginBindings?.pluginAgents(scope.agentID).map(({ id, description }) => ({ id, description })) : undefined },
         addTools,
       });
       boundarySet = true;

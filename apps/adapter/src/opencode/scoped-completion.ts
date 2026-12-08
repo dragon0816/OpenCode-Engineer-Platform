@@ -1,10 +1,13 @@
-import { allowedModelTool, delegateTool } from './permissions.ts';
+import { allowedModelTool, delegateTool, runPluginAgentTool } from './permissions.ts';
+import { pluginAgentDescription } from './subagent-tools.ts';
 import type { Permission } from './permissions.ts';
 import type { RejectedCall } from './tool-tickets.ts';
 import { containsTransport, nonceMarker, objectRecord, transportField } from './tool-transport.ts';
 
 export type RelayScope = { nonce: string; model: string; permissions: readonly Permission[]; live: () => boolean;
   rejectedSkills?: ReadonlySet<string>;
+  /** The plugin agents oep_run_plugin_agent can run for this turn, read at every request. */
+  pluginAgents?: () => readonly { id: string; description: string }[] | undefined;
   brokered?: (name: string) => boolean;
   issue?: (tool: string, callID: string, args: unknown) => string;
   reject?: (tool: string, callID: string, issue: RejectedCall['issue'], args: unknown, sent: Record<string, unknown>, bytes?: number) => string };
@@ -42,6 +45,14 @@ export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
       // The Gateway rejects top-level composition. The broker still enforces both input modes.
       const { oneOf: _oneOf, ...parameters } = schema;
       return [{ ...tool, function: { ...definition, parameters } }];
+    }
+    if (name === runPluginAgentTool && schema) {
+      // Each agent runs only its own plugins' agents: list them, and accept only their names.
+      const agents = scope.pluginAgents?.() ?? [];
+      if (!agents.length) return [];
+      const properties = objectRecord(schema.properties) ?? {};
+      return [{ ...tool, function: { ...definition, description: pluginAgentDescription(agents),
+        parameters: { ...schema, properties: { ...properties, agent: { ...objectRecord(properties.agent), enum: agents.map(({ id }) => id) } } } } }];
     }
     if (name === 'skill' && scope.rejectedSkills?.size && typeof definition?.description === 'string') {
       return [{ ...tool, function: { ...definition, description: hideRejectedSkills(definition.description, scope.rejectedSkills) } }];
