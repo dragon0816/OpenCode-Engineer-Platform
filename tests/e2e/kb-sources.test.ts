@@ -541,19 +541,23 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await browser.ready(loaded(dashboardSection), 60_000).catch(async error => {
         throw new Error('Dashboard attachment: ' + await browser.evaluate(`document.querySelector('${dashboardSection}')?.innerText`), { cause: error });
       });
-      const failedImages = locale === 'en' ? 'Images that could not be saved: 1.' : '無法儲存的圖片：1 張';
+      const failedImages = locale === 'en' ? 'Images that could not be saved: 2.' : '無法儲存的圖片：2 張';
       assert.ok((await browser.evaluate<string>(`document.querySelector('${dashboardSection}').innerText`)).includes(failedImages));
       const pictures = await until(async () => attachedFrame(browser, 'Boolean(document.getElementById("topic-119"))'), 15_000).catch(error => { throw new Error('Attached frame in the builder', { cause: error }); });
+      // The <picture> chooses its source when the image loads; wait for that before reading which one it used.
+      await until(async () => await pictures.evaluate<boolean>(`document.querySelector('img[alt="Wide chart"]')?.currentSrc !== ''`) || undefined, 10_000);
       const stored = await pictures.evaluate<Record<string, unknown>>(`({
         chart: document.querySelector('img[alt="Synthetic chart"]')?.getAttribute('src')?.slice(0, 22) ?? null,
         placeholder: document.querySelector('img[alt="[secret.png]"]')?.hasAttribute('src') ?? null,
+        picture: document.querySelector('img[alt="Wide chart"]')?.currentSrc.slice(0, 22) ?? null,
+        banner: getComputedStyle(document.getElementById('banner')).backgroundImage.slice(0, 27),
         links: document.querySelectorAll('a[href^="about:srcdoc#"]').length,
         remote: [...document.querySelectorAll('[src], [href]')].filter(node => !/^(?:data:|about:srcdoc#)/.test(node.getAttribute('src') ?? node.getAttribute('href'))).length,
       })`);
       await pictures.detach();
-      assert.deepEqual(stored, { chart: 'data:image/png;base64,', placeholder: false, links: 240, remote: 0 });
-      // The public image was downloaded once while attaching; the private-address image was never requested.
-      assert.deepEqual(imageServer.requests, ['images.example.test/chart.png']);
+      assert.deepEqual(stored, { chart: 'data:image/png;base64,', placeholder: false, picture: 'data:image/png;base64,', banner: 'url("data:image/png;base64,', links: 240, remote: 0 });
+      // The public images were downloaded once while attaching; the private-address images were never requested.
+      assert.deepEqual(imageServer.requests.sort(), ['images.example.test/banner.png', 'images.example.test/chart.png', 'images.example.test/wide.png']);
       const jump = await followAnchor(browser, `${dashboardSection} iframe`, 'a[href="about:srcdoc#topic-100"]', 'topic-100');
       assert.ok(jump.before > 100, 'the target section starts out of view');
       assert.equal(jump.href, 'about:srcdoc#topic-100');

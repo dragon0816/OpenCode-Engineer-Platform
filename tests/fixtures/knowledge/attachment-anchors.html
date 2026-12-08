@@ -6,11 +6,13 @@
   <style>section { min-height: 12rem; } .note { color: #335; }</style>
 </head>
 <body>
-  <!-- Synthetic test fixture: no scripts, many in-page links, one localizable image and one private-address image. -->
+  <!-- Synthetic test fixture: no scripts, many in-page links, three localizable images (an <img>, a <picture> source and a CSS background) and two private-address images. -->
   <main>
     <h1 id="contents">Synthetic report</h1>
     <p class="note">Chart: <img src="https://images.example.test/chart.png" alt="Synthetic chart" width="4" height="4"></p>
     <p class="note">Internal: <img src="https://private.example.test/secret.png" alt=""></p>
+    <p class="note">Wide: <picture><source srcset="//images.example.test/wide.png 2x" media="(min-width: 1px)"><img src="https://private.example.test/narrow.png" alt="Wide chart"></picture></p>
+    <div class="note" id="banner" style="background-image: url('https://images.example.test/banner.png'); min-height: 4px">Banner</div>
     <ol>
       <li><a href="#topic-0">Topic 0</a></li>
       <li><a href="#topic-1">Topic 1</a></li>

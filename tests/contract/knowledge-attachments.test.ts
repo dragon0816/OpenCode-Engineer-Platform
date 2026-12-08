@@ -118,12 +118,12 @@ test('attaching downloads external images over HTTPS only and keeps refused ones
   const signal = AbortSignal.timeout(30_000);
 
   const result = await localizeImages(fixtureHTML, signal, server.transport);
-  assert.deepEqual({ localized: result.localized, failed: result.failed, kept: result.kept }, { localized: 1, failed: 1, kept: 0 });
+  assert.deepEqual({ localized: result.localized, failed: result.failed, kept: result.kept }, { localized: 3, failed: 2, kept: 0 });
   assert.match(result.html, new RegExp(`<img alt="Synthetic chart" width="4" height="4" src="data:image/png;base64,${attachmentPng.toString('base64').replaceAll('+', '\\+')}">`));
   assert.match(result.html, /<img alt="\[secret\.png\]">/);
   assert.doesNotMatch(result.html, /example\.test/);
-  // The private host was refused before any connection; only the public one was contacted.
-  assert.deepEqual(server.requests, ['images.example.test/chart.png']);
+  // The private hosts were refused before any connection; only the public one was contacted.
+  assert.deepEqual(server.requests.sort(), ['images.example.test/banner.png', 'images.example.test/chart.png', 'images.example.test/wide.png']);
   // Everything else in the page is unchanged, including all in-page links.
   assert.equal(result.html.match(/href="#/g)?.length, fixtureHTML.match(/href="#/g)?.length);
 
@@ -133,7 +133,7 @@ test('attaching downloads external images over HTTPS only and keeps refused ones
   server.requests.length = 0;
   await refused('http://images.example.test/a.png', 'scheme');
   await refused('\\\\fileserver\\share\\a.png', 'scheme');
-  await refused('//fileserver/share/a.png', 'scheme');
+  await refused('//fileserver/share/a.png', 'address');
   await refused('file:///C:/a.png', 'scheme');
   await refused('C:\\images\\a.png', 'scheme');
   // Assembled at runtime: the repository's secret scan refuses literal credentials in URLs.
@@ -161,6 +161,82 @@ test('attaching downloads external images over HTTPS only and keeps refused ones
   assert.equal(mixed.kept, 1);
   assert.equal(mixed.localized, 1);
   assert.doesNotMatch(mixed.html, /srcset|onerror|example\.test|placeholder\.gif/);
+});
+
+test('image fetching connects only to the checked address and holds to the redirect, encoding, time and count limits', async context => {
+  const { root, closing } = scratch(context);
+  const server = attachmentImageServer(root);
+  closing(() => server.close());
+  await server.ready;
+  const signal = AbortSignal.timeout(30_000);
+  const refused = async (url: string, reason: ImageRefused['reason'], transport = server.transport) => {
+    await assert.rejects(fetchImage(url, transport, signal), (error: unknown) => error instanceof ImageRefused && error.reason === reason, url);
+  };
+
+  // The connection goes to the address that was checked. A host that answers public once and private afterwards is
+  // never looked up a second time, so the private answer is never used.
+  assert.ok((await fetchImage('https://' + server.rebinding + '/a.png', server.transport, signal)).bytes.equals(attachmentPng));
+  assert.deepEqual(server.connections, [server.rebinding + ' 100.128.0.13']);
+  await refused('https://' + server.rebinding + '/a.png', 'address');
+  assert.equal(server.connections.length, 1);
+
+  // IPv4 literals in decimal, hex and octal notation are IP addresses too.
+  for (const literal of ['2130706433', '0x7f000001', '0177.0.0.1', '0x7f.1', '167772161']) await refused(`https://${literal}/a.png`, 'address');
+  await refused('https://intranet/a.png', 'address');
+
+  // At most three redirects.
+  server.requests.length = 0;
+  assert.ok((await fetchImage('https://chain.example.test/hops/3', server.transport, signal)).bytes.equals(attachmentPng));
+  assert.equal(server.requests.length, 4);
+  await refused('https://chain.example.test/hops/4', 'redirect');
+  // Compressed responses are refused, so the size limit counts the bytes actually stored.
+  await refused('https://gzip.example.test/a.png', 'type');
+  // A host that never answers is cut off by the time limit.
+  await refused('https://slow.example.test/a.png', 'timeout', { ...server.transport, hopTimeoutMs: 300 });
+
+  // At most 64 distinct images per page are fetched; the rest stay placeholders.
+  server.requests.length = 0;
+  const many = Array.from({ length: 70 }, (_, index) => `<img alt="Plot ${index}" src="https://images.example.test/plot-${index}.png">`).join('');
+  const capped = await localizeImages(many, signal, server.transport);
+  assert.equal(server.requests.length, 64);
+  assert.deepEqual([capped.localized, capped.failed], [64, 6]);
+  assert.match(capped.html, /<img alt="Plot 69">$/);
+});
+
+test('protocol-relative images, picture sources and CSS images are stored too, with the same checks', async context => {
+  const { root, closing } = scratch(context);
+  const server = attachmentImageServer(root);
+  closing(() => server.close());
+  await server.ready;
+  const signal = AbortSignal.timeout(30_000);
+  const png = `data:image/png;base64,${attachmentPng.toString('base64')}`;
+  assert.equal(imageURL('//images.example.test/a.png').href, 'https://images.example.test/a.png');
+
+  const html = [
+    '<img src="//images.example.test/relative.png" alt="Relative">',
+    '<img src="//private.example.test/relative.png" alt="Private relative">',
+    '<picture><source srcset="https://images.example.test/wide.png 2x, https://images.example.test/narrow.png 1x" media="(min-width: 40em)">',
+    '<source srcset="https://private.example.test/wide.webp" type="image/webp"><img src="https://images.example.test/fallback.png" alt="Fallback"></picture>',
+    '<div class="banner" style="background-image: url(\'https://images.example.test/banner.png\'); color: #333">Banner</div>',
+    '<div style="background: url(https://private.example.test/inner.png) no-repeat">Inner</div>',
+    '<style>.hero { background-image: url("//images.example.test/hero.png"); } .mask { mask: url(#shape); }',
+    '.quiet { background: url(https://loopback.example.test/q.png); }</style>',
+  ].join('\n');
+  server.requests.length = 0;
+  const result = await localizeImages(html, signal, server.transport);
+  assert.deepEqual(server.requests.sort(), ['images.example.test/banner.png', 'images.example.test/fallback.png', 'images.example.test/hero.png',
+    'images.example.test/relative.png', 'images.example.test/wide.png']);
+  assert.deepEqual([result.localized, result.failed], [5, 4]);
+  assert.doesNotMatch(result.html, /example\.test/);
+  assert.ok(result.html.includes(`<img alt="Relative" src="${png}">`));
+  assert.ok(result.html.includes('<img alt="Private relative">'));
+  // A stored source keeps its media query and becomes a single stored candidate; a refused one is dropped, so the
+  // browser falls back to the <img>.
+  assert.ok(result.html.includes(`<picture><source media="(min-width: 40em)" type="image/png" srcset="${png}">\n<img alt="Fallback" src="${png}"></picture>`));
+  assert.ok(result.html.includes(`style="background-image: url(&quot;${png}&quot;); color: #333"`));
+  assert.ok(result.html.includes('<div style="background: none no-repeat">Inner</div>'));
+  assert.ok(result.html.includes(`.hero { background-image: url("${png}"); } .mask { mask: url(#shape); }`));
+  assert.ok(result.html.includes('.quiet { background: none; }</style>'));
 });
 
 test('the credential check names where an attached page matches, with the match masked', () => {
