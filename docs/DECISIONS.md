@@ -4088,3 +4088,25 @@ Branch `t3/gateway-agent-plugins`. Implements phase 3 of [the proposal](design/P
   - Expanding commands in the browser (channels would not get them, and the message stored would differ from what the model saw).
   - A query string for the commands route (OEP refuses request paths with `?`).
   - OAuth for plugin remote servers in v1 (headers only; listed in TASKS).
+
+### Review follow-up (branch `t3/gateway-agent-plugins-fixes`)
+
+Fixes for the phase 3 review. Still no permission, approval or classification gate; re-trust stays the existing 信任目前版本.
+
+- **Program trust needs consent.** A plugin server's program is resolved and fingerprinted only at install, update, rollback and 信任目前版本. At any other sync (start, agent checkbox, settings save) the recorded trust is kept; if the resolved path differs (PATH changed, a `user_config` value changed the command) or the recorded executable no longer matches, the server is saved with `trust.changed` and paused until 信任目前版本. Before, a re-resolution silently trusted the new program.
+- **Secrets are deleted on uninstall.** 移除外掛 deletes the plugin's `OEP_MCP_<id>_UC_*` settings and every credential its servers use, also when 保留外掛資料 is checked: that option keeps only the data folder. This departs from D.2 ("credentials kept, as for removed MCP servers"): a removed custom server's credentials are kept so the owner can add the definition back, but a plugin's servers are re-created only by installing it again, so its secrets would only outlive it. Deletion runs after the uninstall is committed; a failure leaves the plugin removed and is reported as cleanup pending.
+- **Credential names are per install.** Migration `047_agent_plugin_install_keys.sql` adds `agent_plugins.install_key`, a random 128-bit value set at install and kept through update and rollback. Server IDs and setting credential names include it, so a reinstall never inherits an earlier install's secrets. Rule for rows this branch stored before the column existed: `install_key` stays NULL and those plugins keep their earlier deterministic names until they are removed; removal deletes those names too.
+- **Secret settings.** A server whose value uses a sensitive `userConfig` key stays pending until that secret is saved. Derived credentials (`Bearer ${user_config.token}`) are rewritten when any value they use changes, plain or secret, and at every consented sync.
+- **Relative program paths** that resolve outside the plugin copy are left unresolved and shown as 「未檢查」; only a full local `.exe` path starts as written.
+- **Agent archive and restore** re-derive the agent's plugin servers, as delete already did.
+- **「同時啟用於」 in the install dialog** writes through the agent settings path (`updateAgent` with the agent's revision), so the agent revision changes and a stale agent edit answers `agent-revision-conflict`.
+- **Queued commands.** `/plugin:command` is still expanded at submit, but the turn keeps a stamp (plugin, command, digest of the ready copy). When the turn starts, a plugin that is off for the agent, removed, updated, or no longer has the command fails the turn with `agent-plugin-command-changed` (「外掛指令送出後，外掛已停用、移除或更新，所以這次沒有執行。請重新送出指令。」). The run records the code so the conversation shows that message, not the generic failure. A plugin command is never merged into a running turn. The message ID is identified by the text as sent, so sending the same message again is answered with the existing turn.
+- **Allowed projects of a plugin server** are editable in 能力 → MCP (new action `projects`); they survive every sync. Everything else stays read-only.
+- **Mid-turn changes.** D.2 says a running turn keeps its snapshot. In practice the existing live scope check stops a turn whose permissions shrink, so turning a plugin off mid-turn stops the turn (「Session permissions changed.」) before the plugin's tool can run. This is kept: it is the existing rule for every capability, and the review asked that the tools stop or be blocked.
+- **Isolation proven by tests** (`agent-plugin-turns.test.ts`): another agent naming the plugin's Skill or MCP tool gets the call dropped unrun by the Gateway, and its Skill file read answers 「unavailable」; Telegram expands a command only for the bound agent and stops when the bot is rebound; mid-turn disable as above; a queued command fails clearly; while a runtime restart is pending, the agent the plugin was turned off for gets none of its parts (the broker's per-turn grants exclude it).
+- **Rejected.**
+  - Keeping plugin credentials on uninstall per D.2 (they would outlive the plugin, and a reinstall would silently reuse them).
+  - Keeping secrets when 保留外掛資料 is checked (the option is about the data folder; secrets would have no owner).
+  - A reserved settings row instead of a column for the install key (a column is checked by the ledger reconciliation and the snapshot tooling).
+  - Expanding commands only when the turn starts (the message stored would change after the owner sent it, and same-ID resends would look like a different message).
+  - Re-resolving programs on every sync and trusting the result (the original finding).
