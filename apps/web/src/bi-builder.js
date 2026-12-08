@@ -134,8 +134,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         selectStep(4);
         return openCurrentReview(opener);
       }
-      if (index === 0) {
-        // 「來源」 toggles a source-first view: the other bars collapse and the source type is focused.
+      if (index === 0 && multiSource) {
+        // In the Knowledge-Base Application, 「來源」 toggles a source-first view: the other bars collapse and the
+        // source type is focused. BI Knowledge keeps its ordinary 「來源」 step, which its domain workflow relies on.
         if (sourceFocus && activeView === 'build' && activeStep === 0) {
           setSourceFocus(false);
           return selectStep(sourceNextStage(), true);
@@ -310,7 +311,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceActions.append(createWorkspace);
   if (sourceOperation) sourceActions.append(sourceOperation.button);
   if (!multiSource) sourceActions.append(importWorkspace);
-  sourceActions.append(sourcesDone);
+  if (multiSource) sourceActions.append(sourcesDone);
   const sourceKind = location?.container.querySelector('[name=kind]');
   // The hint describes the source type instead of sitting between the button and the field.
   if (sourceKind) sourceKind.setAttribute('aria-describedby', sourceHint.id);
