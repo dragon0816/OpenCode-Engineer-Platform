@@ -4187,3 +4187,44 @@ Branch `t3/claude-code-helper-plugins`. Implements phase 4 of [the proposal](des
   - Running relative script arguments from the view folder through `cwd` (ignored by Claude Code).
   - Pausing a changed program only for the helper (the same server would keep running for Gateway agents; one record keeps one trust decision).
   - Loading plugins through the owner's `~/.claude` or `claude plugin install` (would change the owner's own Claude Code).
+
+### Review follow-up (branch `t3/claude-code-helper-plugins-fixes`)
+
+Fixes for the phase 4 review. Still no permission, approval or classification gate.
+
+- **Plugin MCP servers start through an OEP launcher.** Claude Code ignores `cwd` in a plugin `.mcp.json` and hands stdio servers its whole environment (both checked live with 2.1.337). A server started natively therefore ran in the helper's writable work folder. `node -e "require('x')"`, `python -m x` or a bare module name could load a file an earlier turn wrote there, and the relative-argument refusal did not catch these.
+  - Each view's `.mcp.json` now names only `node scripts/windows/plugin-mcp-launcher.mjs <spec file>`, inside OEP's install, with `NODE_OPTIONS` and `NODE_PATH` set empty for the launcher itself.
+  - The launcher reads the per-run spec and checks the program's SHA-256 against the one recorded at consent. A changed program exits with 「the program changed since it was trusted」.
+  - It starts the program with `cwd` set to the stored read-only copy.
+  - The environment is the system essentials (the same list as the Gateway's `custom-mcp-stdio.mjs`), the server's declared values and `PYTHONSAFEPATH=1`, without `PYTHONPATH`, `NODE_PATH` or `NODE_OPTIONS`.
+  - It shares its serving code with the Gateway launcher (`custom-mcp-serve.mjs`: stdio relay, remote client, secret masking in errors).
+  - Remote servers go through the same launcher and HTTP client as on the Gateway, so the helper never sees their headers.
+  - The UNC/device/relative argument refusal is kept.
+  - Regression tests plant a `node_modules` module and a `mcp_server_x.py` in the work folder. They run the staged `.mcp.json` lines as Claude Code does (cwd = work folder, its environment plus `PYTHONPATH`/`NODE_PATH` pointing there) and check that neither runs, with a positive control for each.
+  - **Trade-off.** `PYTHONSAFEPATH=1` stops Python from adding the script's folder or the current folder to `sys.path`. A Python server that imports sibling modules of its script, or `python -m pkg` resolved from the plugin root, fails on the helper while it works on Gateway agents. It was set as the review asked; a plugin that needs it should ship as an installed package or a single file.
+  - **Gateway.** Not affected: its bridge starts servers with `cwd` = the stored copy and an essentials-only environment (checked in code).
+- **`${...}` left after OEP's substitution is refused.** Claude Code expands `${VAR}` and `${VAR:-default}` in `.mcp.json` from its own environment, and it has no escape (checked live with 2.1.337):
+  - `$${X}` gives `$` plus the value;
+  - `\${X}` gives `\` plus the value;
+  - plain `$X` is not expanded.
+  - OEP first fills in `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA` and `user_config`. A server whose command, argument, environment value, address or header still contains `${` is then left out of the run with reason `variable` (「它的設定裡有 OEP 不會代入的 ${…} 變數」).
+  - With the launcher, no plugin value reaches `.mcp.json` anyway. The launcher line itself is also checked, so an OEP install path containing `${` pauses every server instead of being expanded.
+  - Secret values are never escaped or refused for containing `${`: they travel only in the spec file, which Claude Code does not read.
+  - **Gateway.** Not affected: OpenCode substitutes `{env:…}`/`{file:…}` only in its own config text. That text holds the template and the broker, never plugin values, and project config is off. A test passes `{env:…}`, `{file:…}` and `${…:-x}` through `custom-mcp-stdio.mjs` and gets them back literally.
+- **Secrets are in a file the helper cannot read.** They used to be in the view's `.mcp.json`, behind one `Read` deny rule, in a folder the helper was told it could read.
+  - Each server's spec now goes to `<profile>/oep-plugin-servers/<random>.json`, created exclusively with mode 0600.
+  - That folder is outside every view and every `--add-dir`, and `Read(<that folder>/**)` is denied.
+  - The views hold no secret (tested by scanning every view file). The profile is deleted after the run.
+- **Mapped command expansion uses the task text only.** The fallback expanded a `/plugin:command` from the whole prompt, attachments included, so an attached file could trigger a command. It now reads the first `task.bytes` of the snapshot (the owner's text).
+- **A plugin command stays first with a handoff.** When a delegation's handoff note is prepended, a task starting with `/plugin:command` of one of the agent's plugins is sent first and the handoff after it, so Claude Code still recognises the command.
+- **The plugin mode shown matches the run.** `pluginMode` is native only when the version is at least 2.1.295 **and** the help lists `--plugin-dir`, the same rule the run uses (`claudePluginStatusMode`). The agent settings show the note only while a plugin is checked for that agent.
+- **Agent `memory:` and a root `settings.json` are left out of the view.** Neither is harmless in OEP's setting, so both are stripped like `hooks`.
+  - `memory: project` or `local` would make a plugin agent keep notes in the helper's persistent work folder, which later turns and other plugins read.
+  - `memory: user` would write into the disposable profile: harmless, but useless.
+  - A plugin-root `settings.json` can set `agent`, which makes a plugin agent the main agent of the whole turn, replacing OEP's system prompt and tool limits.
+- **Rejected.**
+  - Escaping `${` in values (Claude Code has no escape).
+  - Passing secrets through the Claude Code process environment for `${VAR}` expansion (every tool and server would inherit them).
+  - Setting `cwd` in the generated `.mcp.json` (ignored by Claude Code).
+  - An empty per-run folder as `cwd` instead of the stored copy (servers that read their own files by relative path would break; the stored copy is not writable by the helper).
+  - Keeping secrets in the view behind a deny rule (the review finding).
