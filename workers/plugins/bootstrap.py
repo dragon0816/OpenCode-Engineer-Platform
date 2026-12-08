@@ -115,7 +115,8 @@ def main():
     libraries = runtime / "libraries"
     staged = sorted(str(path) for path in libraries.iterdir() if path.is_dir()) if libraries.is_dir() else []
     sys.path.extend((*staged, str(runtime / "dependencies"), str(package / "vendor"), str(package), str(entry.parent)))
-    api = ModuleType("oep_plugin")
+    # Applications import oep_app. oep_plugin is the name from before the rename; installed workers still import it.
+    api = ModuleType("oep_app")
     api.call = call
     api.BrokerError = BrokerError
     api.progress = lambda percent: call("progress.emit", percent=percent)
@@ -123,7 +124,7 @@ def main():
     api.read_source = lambda id: base64.b64decode(call("sources.read", id=id)["base64"])
     api.read_data = lambda path: base64.b64decode(call("data.read", path=path)["base64"])
     api.write_data = lambda path, data: call("data.write", path=path, base64=base64.b64encode(data).decode("ascii"))
-    sys.modules[api.__name__] = api
+    sys.modules["oep_app"] = sys.modules["oep_plugin"] = api
     # Print and tracebacks go to a discarded descriptor, leaving stdout for RPC.
     sys.stdout = sys.stderr
     worker = runpy.run_path(str(entry), run_name="oep_plugin_worker")

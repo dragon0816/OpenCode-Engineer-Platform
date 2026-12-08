@@ -167,7 +167,7 @@ test('paired page routes scope worker jobs, sources, and owner publication to th
     const probeResult = (await frames(probe)).at(-1);
     assert.equal(probeResult.state, 'succeeded', JSON.stringify(probeResult));
     assert.deepEqual(probeResult.result, { privateReadDenied: true, privateWriteDenied: true, packageWriteDenied: true,
-      networkDenied: true, gatewayKeyAbsent: true, sourceDenied: true, publishDenied: true });
+      networkDenied: true, gatewayKeyAbsent: true, sourceDenied: true, publishDenied: true, moduleAlias: true });
     assert.equal(existsSync(outside), false);
     await json(await call('data.write', { path: '../escape.txt', base64: 'WA==' }), 422);
 
