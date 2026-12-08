@@ -1,0 +1,64 @@
+// Git source for plugins (外掛, PROPOSAL_APPLICATIONS_AND_PLUGINS D.1): a shallow fetch of one commit with the isolated
+// knowledge-base Git runner. No hooks, credential helpers, filters, submodules or symlinks; nothing in the repository runs.
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { GitError, GitRunner, localGitRemote, remoteLocation } from '../knowledge-git/git.ts';
+import { AgentPluginError } from './files.ts';
+
+const refPattern = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+const commitPattern = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+export type GitSource = { url: string; ref?: string };
+
+/** Accepts an HTTPS URL without credentials, or an absolute local or file:// repository path, and an optional branch, tag or commit. */
+export function gitSource(url: unknown, ref: unknown): GitSource {
+  const location = remoteLocation(url);
+  if (!location) throw new AgentPluginError('invalid', 'Git URL must be an HTTPS address without a user name or password, or a local repository path');
+  if (ref !== undefined && ref !== '' && (typeof ref !== 'string' || !refPattern.test(ref.trim()))) {
+    throw new AgentPluginError('invalid', 'Git branch, tag or commit is not valid');
+  }
+  return { url: location, ...(typeof ref === 'string' && ref.trim() && { ref: ref.trim() }) };
+}
+
+function failure(error: unknown): never {
+  if (error instanceof GitError) {
+    if (error.reason === 'git-missing') throw new AgentPluginError('git-missing');
+    throw new AgentPluginError('source-unavailable', `Git ${error.reason}`);
+  }
+  throw error;
+}
+
+export class PluginGit {
+  private readonly runner: GitRunner;
+  constructor(stateRoot: string, executable?: string) {
+    this.runner = new GitRunner(join(stateRoot, 'git-state'), { executable, timeoutMs: 120_000 });
+  }
+
+  /** Fetches one commit of the source into the empty folder `target` and checks it out. Returns the commit. */
+  async fetch({ url, ref }: GitSource, target: string, signal?: AbortSignal) {
+    const options = { localTransport: localGitRemote(url), unattended: true, signal };
+    try {
+      mkdirSync(target, { recursive: true });
+      await this.runner.run(['init', '-q', '--', target], options);
+      await this.runner.run(['-C', target, 'fetch', '-q', '--depth', '1', '--no-tags', '--no-recurse-submodules', '--', url,
+        ref ?? 'HEAD'], options);
+      const commit = await this.runner.text(['-C', target, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}'], options);
+      await this.runner.run(['-C', target, '-c', 'core.symlinks=false', 'checkout', '-q', '--detach', commit], options);
+      return commit;
+    } catch (error) { return failure(error); }
+  }
+
+  /** The commit the source currently points to, for the update check. A pinned commit never changes. */
+  async remoteCommit({ url, ref }: GitSource, signal?: AbortSignal) {
+    if (ref && commitPattern.test(ref)) return ref;
+    try {
+      const output = await this.runner.text(['ls-remote', '--', url, ref ?? 'HEAD'],
+        { localTransport: localGitRemote(url), unattended: true, signal });
+      const lines = output.split('\n').map(line => line.split('\t'));
+      const match = lines.find(([, name]) => name === (ref ? `refs/heads/${ref}` : 'HEAD')) ??
+        lines.find(([, name]) => name === `refs/tags/${ref}^{}`) ?? lines.find(([, name]) => name === `refs/tags/${ref}`) ?? lines[0];
+      if (!match?.[0] || !commitPattern.test(match[0])) throw new AgentPluginError('source-unavailable', 'Git reference not found');
+      return match[0];
+    } catch (error) { return failure(error); }
+  }
+}
