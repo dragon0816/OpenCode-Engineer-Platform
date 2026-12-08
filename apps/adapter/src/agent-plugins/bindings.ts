@@ -22,6 +22,10 @@ export type PluginBindingStore = {
   customMcpServers(): StoredServer[];
   saveCustomMcp(definition: CustomMcp): unknown;
   removeCustomMcp(id: string): boolean;
+  /** The agent-settings write path (WebStore), so turning a plugin on from the install dialog changes the agent revision. */
+  agents(): { id: string; revision: number; state: string }[];
+  agentBindings(id: string): { plugins: string[] };
+  updateAgent(id: string, revision: number, settings: { plugins: string[] }, channelStatus: string): void;
 };
 type Setting = { key: string; type: string; title?: string; description?: string; required: boolean; sensitive: boolean; default?: unknown };
 type SkillRow = { name: string; plugin: string; skill: string; description: string; instructions: string; files: string; user_invocable: number };
@@ -93,15 +97,23 @@ export class AgentPluginBindings {
       .map(({ name }) => name);
   }
 
-  /** Turns plugins on for agents, as the install dialog's 「同時啟用於」 does. Unknown or archived agents are refused. */
+  /**
+   * Turns plugins on for agents, as the install dialog's 「同時啟用於」 does. Unknown or archived agents are refused. It
+   * saves through the agent-settings write path, so each agent's revision changes and a settings page opened before
+   * gets the usual revision conflict instead of silently turning the plugin off again.
+   */
   enable(name: string, agents: readonly string[]) {
     if (!agents.length) return;
     const plugin = this.ready(name);
     if (!plugin) throw new AgentPluginError('not-found');
-    const active = new Set((this.db.prepare("SELECT id FROM agents WHERE state = 'active'").all() as { id: string }[]).map(({ id }) => id));
-    if (agents.some(agent => !active.has(agent))) throw new AgentPluginError('invalid', 'Choose active agents');
-    const insert = this.db.prepare("INSERT OR REPLACE INTO agent_capabilities VALUES (?, 'plugin', ?, 1)");
-    for (const agent of agents) insert.run(agent, plugin.name);
+    const current = new Map(this.store.agents().filter(({ state }) => state === 'active').map(agent => [agent.id, agent]));
+    if (agents.some(agent => !current.has(agent))) throw new AgentPluginError('invalid', 'Choose active agents');
+    for (const agent of agents) {
+      const { plugins } = this.store.agentBindings(agent);
+      if (plugins.some(item => item.toLowerCase() === plugin.name.toLowerCase())) continue;
+      // Only the plugin list changes; the channel status matters only to a model-source change.
+      this.store.updateAgent(agent, current.get(agent)!.revision, { plugins: [...plugins, plugin.name] }, 'available');
+    }
   }
 
   // Settings (userConfig) ---------------------------------------------------------------------------------------------

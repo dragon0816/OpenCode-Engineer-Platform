@@ -14,6 +14,7 @@ import { credentialReference, expandCommand, pluginServerId, projectedSkillName,
   substituteVariables } from '../../apps/adapter/src/agent-plugins/projection.ts';
 import { programCheck } from '../../apps/adapter/src/agent-plugins/registry.ts';
 import { agentManagement } from '../../apps/adapter/src/http/agents.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
 import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
 import type { CustomStdioMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
@@ -420,4 +421,20 @@ test('archiving and restoring an agent derive its plugin servers again, as editi
   assert.deepEqual(changed, [['synthetic-notes'], ['synthetic-notes']]);
   assert.equal(enabled(), true, 'the restored agent has its plugin MCP again');
   assert.deepEqual(store.agentBindings('writer').plugins, ['synthetic-notes']);
+});
+
+test('turning a plugin on in the install dialog changes the agent revision, so a stale settings page gets a conflict', (t) => {
+  const { store, bindings } = setup(t);
+  const before = store.agents().find(({ id }) => id === 'reader')!.revision;
+  bindings.enable('synthetic-notes', ['reader']);
+  assert.deepEqual(store.agentBindings('reader').plugins, ['synthetic-notes']);
+  assert.equal(store.agents().find(({ id }) => id === 'reader')!.revision, before + 1);
+  // The settings page opened before the install saves with its old revision.
+  assert.throws(() => store.updateAgent('reader', before, { plugins: [] }, 'available'),
+    (error: unknown) => error instanceof HttpError && error.detail.code === 'agent-revision-conflict');
+  assert.deepEqual(store.agentBindings('reader').plugins, ['synthetic-notes']);
+  // Enabling again changes nothing.
+  bindings.enable('synthetic-notes', ['reader']);
+  assert.equal(store.agents().find(({ id }) => id === 'reader')!.revision, before + 1);
+  assert.throws(() => bindings.enable('synthetic-notes', ['missing-agent']), /Choose active agents|invalid/);
 });
