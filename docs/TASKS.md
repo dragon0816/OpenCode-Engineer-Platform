@@ -2114,9 +2114,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 
 [Decisions](DECISIONS.md#2026-12-08--knowledge-base-application-owner-requests) · [Proposal](design/PROPOSAL_KB_SOURCES_OWNER_REQUESTS.md)
 
-- [ ] 1. Source block at the top of the page.
-- [ ] 2a. Conversion Skill template ZIP, one entry convention, readable script errors, save-default hint.
-- [ ] 3. Helper extraction (12 chunks per run, same verbatim validation, provider shown; confidential allowed).
-- [ ] 2b. Author conversion Skills by chat in the domain project.
+- [x] 1. Source block at the top of the page.
+- [x] 2a. Conversion Skill template ZIP, one entry convention, readable script errors, save-default hint.
+- [x] 3. Helper extraction (12 chunks per run, same verbatim validation, provider shown; confidential allowed).
+- [x] 2b. Author conversion Skills by chat in the domain project.
 - [ ] 4. HTML attachments on cards and Dashboard (display only, images localized, published within 2/16 MiB, manual upload and from HTML source).
 - [ ] Add the second half of the Applications transitional notice, which points to the new 能力 → 外掛 tab, now that phase 2 has merged.
+
+Branch `t3/kb-sources-owner-requests` (items 1, 2a, 3, 2b), choices in [DECISIONS](DECISIONS.md#2026-12-08--knowledge-base-application-owner-requests-implementation-choices-items-1-2a-3-2b). Application `oep.kb-sources` 1.1.0, worker 1.6.0. Still to check on a real computer: a Claude Code, Codex or Cursor agent running 助理擷取 on a real document, and the template download through the Electron shell's download handling.
