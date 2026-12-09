@@ -2385,3 +2385,17 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
     `test:e2e:agent-plugins` 68/68, `test:e2e:delegation` 4/4, `test:e2e:project-orchestration` 2/2, delete session 1/1,
     `npm test` 1263/1264 (1 skipped, 0 failed). Not run: `tests/e2e/install.test.ts` (needs a built desktop ZIP); it
     now also expects `sdk/bin/oep-app`.
+
+## 2026-12-09 · Knowledge-Base builder stage pages (owner request)
+
+Branch `t3/kb-stage-pages`, choices in [DECISIONS](DECISIONS.md) 「Knowledge-Base builder: collapsible top row, 審核 and 發布 as stages, and stage pages」. OEP core only: Knowledge-Base Application stays 1.1.1 (package and worker unchanged); BI Knowledge 1.8.0 unchanged.
+
+- [x] Collapsible top row (「收合 / 展開」, one-line summary, remembered per viewer, `aria-expanded`).
+- [x] No 「來源」 button; the source fields are the top of stage 1 輸入與轉檔; hints updated (`kbSources.ready`, `kbSources.create-hint`).
+- [x] 審核 and 發布 are stages 4 and 5; 自動執行 still stops after 基準測試.
+- [x] 「管理領域…」 is the last item of the 知識庫領域 list; it opens the manager and never becomes a domain.
+- [x] Stage 1 「檢視原始資料」: imported files and a read-only view (PDF, saved HTML copy, text; read text for other formats).
+- [x] Stage 2 Markdown files to ingest, all checked, 全選 / 全不選, view per file; `bi.resume` `sources` (optional, no selection = all); `bi.status` `ingestSources`.
+- [x] Stage 3 without the Dashboard preview and 「Dashboard 設定」; test results and the question list stay; 已發布 Dashboard 設定 stays in 審核.
+- [x] Gates (`ELECTRON_RUN_AS_NODE` unset, fresh `OEP_DATA_DIR` under `%TEMP%` per suite): lint (1186 files), typecheck, scan (0 hits in 2108 files), build, both Application builds, `test:e2e:kb-sources` 6/6, `test:e2e:knowledge` 5/5, `test:e2e:bi-plugin` 15/15, `test:plugins` 30/30, `npm test` 1263/1264 (1 skipped, 0 failed).
+- [ ] Owner: check the page in the desktop app after the next OEP build (no Application reinstall needed).
