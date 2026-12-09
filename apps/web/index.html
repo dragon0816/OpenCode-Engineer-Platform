@@ -846,7 +846,7 @@
         <div class="composer-footer">
           <small data-i18n="ui.enter-to-send-shift-enter-for-a"></small>
           <details id="shortcuts"><summary data-i18n="ui.keyboard-shortcuts"></summary>
-            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span><br><span data-i18n="ui.ctrl-b-to-toggle-sidebar"></span><span id="terminal-shortcut" hidden><br><span data-i18n="terminal.shortcut"></span></span></p>
+            <p><span data-i18n="ui.enter-to-send"></span><br><span data-i18n="ui.shift-enter-for-a-new-line"></span><br><span data-i18n="ui.esc-to-return-to-the-message-box"></span><br><span data-i18n="ui.ctrl-shift-s-to-stop-processing"></span><br><span data-i18n="ui.ctrl-b-to-toggle-sidebar"></span><span id="terminal-shortcut" hidden><br><span data-i18n="terminal.shortcut"></span><br><span data-i18n="terminal.copy-shortcut"></span></span></p>
           </details>
         </div>
       </form>
@@ -868,6 +868,7 @@
           <button id="terminal-new" type="button" data-i18n="terminal.new" disabled></button>
           <button id="terminal-close" type="button" data-i18n="terminal.close" disabled></button>
           <button id="terminal-send-to-chat" type="button" data-i18n="terminal.send-to-chat" disabled></button>
+          <button id="terminal-copy-all" type="button" data-i18n="terminal.copy-all" disabled></button>
         </div>
         <div id="terminal-tabs" role="tablist" data-i18n-aria-label="terminal.title" hidden></div>
         <div id="terminal-displays"></div>
@@ -875,6 +876,11 @@
           <span id="terminal-status" role="status"></span>
           <button id="terminal-stop-writer" type="button" hidden></button>
           <button id="terminal-reconnect" type="button" data-i18n="terminal.reconnect" hidden></button>
+        </div>
+        <div id="terminal-menu" class="menu-actions" role="menu" data-i18n-aria-label="terminal.menu" hidden>
+          <button id="terminal-menu-copy" type="button" role="menuitem" tabindex="-1" aria-keyshortcuts="Control+Shift+C" data-i18n="terminal.copy"></button>
+          <button id="terminal-menu-select-all" type="button" role="menuitem" tabindex="-1" data-i18n="terminal.select-all"></button>
+          <button id="terminal-menu-copy-all" type="button" role="menuitem" tabindex="-1" data-i18n="terminal.copy-all"></button>
         </div>
       </div>
     </section>

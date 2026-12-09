@@ -252,6 +252,7 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 }
 .terminal-display:focus-within { border-color: var(--focus); }
 .terminal-display > .xterm { height: 100%; }
+#terminal-menu { position: fixed; inset: auto; min-width: 8rem; }
 .terminal-status { color: var(--muted); font-size: var(--text-sm); }
 .terminal-status:not(:has(#terminal-status:empty)) { margin-block-start: var(--space-1); }
 .browser-handoff { margin-block: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }

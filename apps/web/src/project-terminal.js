@@ -53,6 +53,53 @@ function theme(display) {
     brightCyan: dark ? '#a9eef3' : '#065a61', brightWhite: dark ? '#f4fbfd' : '#1d2b33' };
 }
 
+/** Plain terminal text for the clipboard: one line per row, without the padding a terminal keeps after the text. */
+export function plainTerminalText(text) {
+  return text.replace(/\r\n?/g, '\n').split('\n').map(line => line.trimEnd()).join('\n');
+}
+
+/**
+ * The whole buffer, scrollback included, as plain text. A row the terminal wrapped joins the row before it, so a long
+ * line copies as one line, and the empty rows below the last output are left out.
+ */
+export function terminalBufferText(terminal) {
+  const buffer = terminal.buffer.active;
+  const lines = [];
+  for (let y = 0; y < buffer.length; y++) {
+    const line = buffer.getLine(y);
+    if (!line) continue;
+    // A row that continues on the next one keeps its trailing cells: they are spaces inside the line, not padding.
+    const text = line.translateToString(!buffer.getLine(y + 1)?.isWrapped);
+    if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  return plainTerminalText(lines.join('\n')).replace(/\n+$/u, '');
+}
+
+// The page may be served over plain HTTP to another computer, where the asynchronous clipboard is missing.
+async function writeClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch (error) {
+    const focused = document.activeElement;
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.opacity = '0';
+    document.body.append(field);
+    field.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch { copied = false; }
+    field.remove();
+    focused?.focus?.();
+    if (!copied) throw error;
+  }
+}
+
+const isCopyKey = event => event.code === 'KeyC' || event.key?.toLowerCase() === 'c';
+
 export function bindProjectTerminal(prompt, transferSelection) {
   const tabs = find('composer-tabs');
   const chat = find('composer-chat-tab');
@@ -67,6 +114,11 @@ export function bindProjectTerminal(prompt, transferSelection) {
   const status = find('terminal-status');
   const stopWriter = find('terminal-stop-writer');
   const reconnect = find('terminal-reconnect');
+  const copyAll = find('terminal-copy-all');
+  const menu = find('terminal-menu');
+  const menuCopy = find('terminal-menu-copy');
+  const menuItems = [...menu.querySelectorAll('button')];
+  let copiedTimer;
   const projects = new Map();
   let workspace;
   let active;
@@ -88,6 +140,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
     shell.disabled = !visible || !workspace?.shells.length || workspace.busy;
     close.disabled = !active || active.closing;
     copy.disabled = !active?.terminal.hasSelection();
+    copyAll.disabled = !active;
     reconnect.hidden = !active?.disconnected;
     stopWriter.hidden = !active?.waiting || active.ended || !active.blocker?.jobId;
     if (!stopWriter.hidden) setText(stopWriter, stopWriterLabel(active.blocker));
@@ -210,6 +263,19 @@ export function bindProjectTerminal(prompt, transferSelection) {
     session.ready = Promise.withResolvers();
     if (session.waiting) session.notice = projectWriterStatus(record.blocker, message('server.terminal-waiting-writer'));
     terminal.onData(text => sendInput(session, text));
+    // Windows Terminal's keys: Ctrl+Shift+C always copies; Ctrl+C copies a selection and otherwise reaches the shell as an
+    // interrupt. A copy sends nothing to the shell.
+    terminal.attachCustomKeyEventHandler(event => {
+      if (!event.ctrlKey || event.altKey || event.metaKey || !isCopyKey(event)) return true;
+      if (!event.shiftKey && !terminal.hasSelection()) return true;
+      event.preventDefault();
+      if (event.type === 'keydown' && !event.repeat) void copySelection(session, !event.shiftKey);
+      return false;
+    });
+    display.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      openMenu(session, event);
+    });
     terminal.onSelectionChange(controls);
     terminal.onResize(({ cols, rows }) => {
       if (!session.waiting && !session.ended && !session.closing) void request(session.path + '/resize', {
@@ -221,6 +287,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
   }
 
   function selectSession(session, focus = true) {
+    closeMenu(false);
     if (active !== session) disconnect();
     active = session;
     workspace.selected = session;
@@ -348,6 +415,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
       const target = workspace;
       if (target && !selectingForCommand) void open(target).catch(error => terminalError(target, error));
     } else {
+      closeMenu(false);
       disconnect();
       active = undefined;
       if (!tabs.hidden) prompt.focus();
@@ -396,6 +464,86 @@ export function bindProjectTerminal(prompt, transferSelection) {
     active.terminal.focus();
     void connect(active);
   });
+  function copyFailed(session) {
+    if (active === session) showStatus(message('terminal.copy-failed'));
+  }
+
+  async function copySelection(session, clear) {
+    const text = session.terminal.getSelection();
+    if (!text) return;
+    try { await writeClipboard(plainTerminalText(text)); }
+    catch { copyFailed(session); return; }
+    if (clear) session.terminal.clearSelection();
+  }
+
+  async function copyBuffer(session, confirm) {
+    try { await writeClipboard(terminalBufferText(session.terminal)); }
+    catch { copyFailed(session); return; }
+    if (!confirm) return;
+    clearTimeout(copiedTimer);
+    setText(copyAll, message('terminal.copied'));
+    showStatus(message('terminal.copied'));
+    copiedTimer = setTimeout(() => {
+      setText(copyAll, message('terminal.copy-all'));
+      if (active === session) showStatus(session.notice);
+    }, 2000);
+  }
+
+  function closeMenu(refocus) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    if (refocus) active?.terminal.focus();
+  }
+
+  function openMenu(session, event) {
+    if (session !== active) return;
+    menuCopy.disabled = !session.terminal.hasSelection();
+    menu.hidden = false;
+    // A context menu key or Shift+F10 has no pointer position; the menu then opens at the terminal's corner.
+    const box = session.display.getBoundingClientRect();
+    const pointer = event.button === 2 || event.clientX || event.clientY;
+    const x = pointer ? event.clientX : box.left + 8;
+    const y = pointer ? event.clientY : box.top + 8;
+    const { width, height } = menu.getBoundingClientRect();
+    menu.style.left = Math.max(0, Math.min(x, innerWidth - width - 4)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y, innerHeight - height - 4)) + 'px';
+    menuItems.find(item => !item.disabled)?.focus();
+  }
+
+  menuCopy.addEventListener('click', () => {
+    const session = active;
+    closeMenu(true);
+    if (session) void copySelection(session, false);
+  });
+  find('terminal-menu-select-all').addEventListener('click', () => {
+    closeMenu(true);
+    // xterm's selectAll() does not report the selection ending at the next click, which left Send to chat enabled.
+    const terminal = active?.terminal;
+    terminal?.select(0, 0, terminal.cols * terminal.buffer.active.length);
+  });
+  find('terminal-menu-copy-all').addEventListener('click', () => {
+    const session = active;
+    closeMenu(true);
+    if (session) void copyBuffer(session, true);
+  });
+  menu.addEventListener('keydown', event => {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      event.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    const enabled = menuItems.filter(item => !item.disabled);
+    const index = enabled.indexOf(document.activeElement);
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: enabled.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    enabled[(next + enabled.length) % enabled.length]?.focus();
+  });
+  menu.addEventListener('focusout', event => { if (!menu.contains(event.relatedTarget)) closeMenu(false); });
+  document.addEventListener('pointerdown', event => { if (!menu.contains(event.target)) closeMenu(false); }, { capture: true });
+  addEventListener('blur', () => closeMenu(false));
+  copyAll.addEventListener('click', () => { if (active) void copyBuffer(active, true); });
+
   copy.addEventListener('click', () => {
     const text = active?.terminal.getSelection();
     if (text && transferSelection(text)) selectPanel(chat);
