@@ -16,14 +16,22 @@ import { createHash } from 'node:crypto';
 import { createReadStream, readFileSync } from 'node:fs';
 import { allowedName, essentialEnvironment, serveMcp } from './custom-mcp-serve.mjs';
 
-const [file] = process.argv.slice(2);
+//
+// The Codex helper (phase 5) starts the same launcher with `--env <name>`: the spec is then the value of that environment
+// variable, which Codex forwards to this server only (its `env_vars` setting) and keeps out of its shell commands
+// (codex-helper.ts). Nothing of the spec is written to a file the sandboxed Codex could read or change. The variable is
+// not passed on to the program: its environment is built from the essentials below.
+const [first, second] = process.argv.slice(2);
 const fail = (reason) => {
   try { process.stderr.write(`OEP plugin MCP launcher: ${reason}\n`); } catch { /* Nothing else to report it to. */ }
   process.exit(1);
 };
 let spec;
-try { spec = JSON.parse(readFileSync(file, 'utf8')); }
-catch { fail('the server settings of this run are unavailable'); }
+try {
+  const variable = first === '--env' && /^OEP_PLUGIN_MCP_[A-Z0-9_]{1,80}$/.test(second ?? '') ? second : undefined;
+  if (first === '--env' && !variable) throw new Error('invalid variable');
+  spec = JSON.parse(variable ? process.env[variable] ?? '' : readFileSync(first, 'utf8'));
+} catch { fail('the server settings of this run are unavailable'); }
 const { server, cwd, sha256 } = spec;
 // Environment names of a local server, header names of a remote one; a local server's names are checked below.
 const secrets = Object.entries(spec.secrets ?? {}).filter(([, value]) => typeof value === 'string' && value);
