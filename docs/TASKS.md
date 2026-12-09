@@ -2124,7 +2124,7 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
   - Its report server ran in the stored copy with `PYTHONSAFEPATH=1`, and without the canary, `PYTHONPATH`, `NODE_PATH` or `NODE_OPTIONS`.
   - Its servers with `${OEP_LIVE_CANARY}` in an argument or address were paused (`variable`), and no `.mcp.json` contained `${` or the canary.
   - Not checked live: a model tool call (no login in the isolated config; the phase 4 live check above covered it).
-- [ ] Phase 4 follow-ups: show a delegation's plugin report (mapped mode, paused servers) in the delegation view (the run records it; only chat turns show it now); switch helper plugin MCP calls to the helper MCP broker when it lands, which brings folder grants, `appliesToProjects` and audit; the Cursor helper can reuse `stageClaudePlugins` and the trust, refusal and secret rules for its own `--plugin-dir` (DECISIONS 2026-12-09 「Cursor loads plugins the same way as Claude Code」); Codex and Gemini/Antigravity get the mapped Skills and MCP servers (phase 5).
+- [ ] Phase 4 follow-ups: show a delegation's plugin report (mapped mode, paused servers) in the delegation view (the run records it; only chat turns show it now); switch helper plugin MCP calls to the helper MCP broker when it lands, which brings folder grants, `appliesToProjects` and audit; the Cursor helper can reuse `stageClaudePlugins` and the trust, refusal and secret rules for its own `--plugin-dir` (DECISIONS 2026-12-09 「Cursor loads plugins the same way as Claude Code」); Codex done in phase 5 (see below); Gemini/Antigravity still to get the mapped Skills and MCP servers.
 - [x] Phase 3b, plugin agents as sub-agents on Gateway agents (branch `t3/phase-3b-plugin-subagents-gateway`, not pushed, 2026-12-09). See DECISIONS 2026-12-09 「Plugin agents as sub-agents on Gateway agents (phase 3b)」.
   - New tool `oep_run_plugin_agent {agent, task}` on paired web turns of Gateway agents. It lists only the plugin agents enabled for that agent, each with its name and description.
   - The sub-agent runs inside the parent's tool call in a hidden child conversation (no sidebar entry), on the parent's model source.
@@ -2158,8 +2158,27 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
   - `oep_spawn_subagent` (general sub-agents) on the same runner (`apps/adapter/src/runs/subagents.ts`);
   - plugin agents in channel (Telegram) turns;
   - sub-agent file outputs and project-folder reads;
-  - Codex (Claude Code already runs plugin agents natively, phase 4);
+  - Codex (done in phase 5 as Codex roles; Claude Code already runs plugin agents natively, phase 4);
   - an e2e for Main running a plugin agent (only a custom agent is covered).
+- [x] Phase 5, Codex helper (branch `t3/phase-5-codex-plugins`, not pushed, 2026-12-09). See DECISIONS 2026-12-09 「Plugins on the Codex helper (phase 5)」.
+  - Skills of enabled plugins are staged into a reserved `.agents/skills` folder of the Codex edit area. It is replaced every turn and removed when no plugin remains; a junction there fails the run; Codex edits under it are ignored.
+  - Plugin MCP servers run through `-c mcp_servers.<name>=…` lines that start OEP's launcher with `--env`. The spec and its secrets travel in one variable that only the launcher receives; it is kept out of shell commands. Trust by SHA-256, pausing and refusals are the same as phase 4. `~/.codex` is never written.
+  - `/plugin:command` is expanded by OEP from the owner's text; the composer lists plugin commands for Codex turns.
+  - Plugin agents become Codex roles (`-c agents.<role>.…` with a role file outside the edit area) from Codex 0.174.0; older versions get them as Skills. The role file restates the parent's sandbox, approval, network and folder rules.
+  - Agent settings, plugin details and the conversation show the Codex mode. Hooks never run.
+  - Checked offline against codex-cli 0.174.0 with `codex debug prompt-input`: Skills, the plugin MCP tool and the role were listed.
+  - Tests: new `tests/contract/codex-helper-plugins.test.ts` (6, fake Codex CLI). Gates: lint, typecheck, scan (0 hits), build, both Applications pass; `test:e2e:agent-plugins` 68/68, `test:e2e:external-helpers` 44/44 + 9/9, `test:plugins` 29/29, `npm test` 1235/1236 (1 skipped, 0 failed).
+- [ ] Phase 5 live checks (need a signed-in Codex; run on a test computer with an isolated OEP data folder):
+  - a spawned plugin role follows its `developer_instructions` and stays inside `workspace-write` without network;
+  - a shell command in the turn does not see `OEP_PLUGIN_MCP_TOKEN_*` or `OEP_HELP_MCP_TOKEN` (`shell_environment_policy.exclude`);
+  - a plugin MCP tool call runs without an approval prompt under `--ask-for-approval never`;
+  - the model uses a staged Skill and follows an expanded `/plugin:command`.
+- [ ] Phase 5 follow-ups:
+  - narrow a Codex role's tools to its template's `tools` list (today it gets the parent's tools);
+  - keep the owner's own `~/.agents/skills` out of Codex runs (Codex loads it today, also without plugins);
+  - add the plugin `-c` keys (`agents.*`, `mcp_servers.*`, `shell_environment_policy`) to the Codex argument check;
+  - show a delegation's plugin report in the delegation view (also open from phase 4);
+  - Cursor next: reuse `stageClaudePlugins`, `launcherSpecs`, `readPluginSecrets` and the launcher for its `--plugin-dir` (not the Codex mapping).
 - [ ] Phase 3 follow-ups: OAuth sign-in for a plugin's remote MCP server (v1 uses headers only); SSE remote servers; plugin variables for sandbox (non-folder) `oep_terminal` commands; plugin commands in the Telegram bot command menu (Telegram names cannot contain `:` or `-`; typing them already works).
 - [ ] Failures that also happen on a clean main `21f4e2f` (checked 2026-12-08 while verifying phase 3): `tests/e2e/custom-mcp.ts` sees undici's 598 s keep-alive timer (the 10-minute workbench keep-alive from 2026-12-04 minus 2 s) as a turn deadline, so `test:e2e:mcp` stops at its first file; `tests/e2e/custom-mcp-probe.ts` reports 「無法確認測試程序已結束。」 instead of the credential error; `test:e2e:capabilities` fails 「imports Skills…」 (the 2026-12-04 guidance names a rejected granted Skill, which the test forbids) and 「generates editable Workflow drafts…」 (`workflow-sop-read`); `test:e2e:prompt-budget` is over budget (main 3,523, branch 3,506 tokens against 2,972).
 - [ ] Live check of phase 3 on a disposable install: install a real plugin with an npx or uvx MCP server, enable it on one Gateway agent, use its Skill, MCP tool and a `/plugin:command`, save a sensitive setting, then turn it off and confirm the next turn lacks it.

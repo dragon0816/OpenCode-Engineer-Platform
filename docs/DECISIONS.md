@@ -4283,3 +4283,58 @@ Branch `t3/phase-3b-plugin-subagent-review-fixes`, on top of `t3/phase-3b-plugin
   - So the parent always gets the sub-agent's own reason (`subagent-timeout`), never the broker's generic `tool-execution-timeout`.
   - Rejected: raising the broker or OpenCode MCP timeout (DECISIONS keeps the broker timeout unchanged: raising it broke external-helper delegation turns); a fixed 70 s from the runner's own start without the broker's number (would drift if the budget changes).
 - **Tests added.** Contract (`agent-plugin-subagents.test.ts`): default tool exclusions, custom-tool acceptance, browser tools and Skills, ledger redaction and restart closing, the real limits as numbers, and runner tests with fakes and shortened limits (timeout, late return before the deadline, 12,000-character reply cap, tool-call cap, model-request cap with `maxTurns`, Gateway choice and refusal reason). `chat-turn-routing.test.ts`: a sub-agent turn off Gateway is refused before anything is saved. E2E (`agent-plugin-subagents.test.ts`): an agent whose default is Claude Code runs its sub-agent on the Gateway model of a conversation switched to Gateway, with narrowed tools; a sub-agent row and child turn left running when OEP stopped are closed as cancelled at the next start. The real 70 s cap is unchanged; only the tests shorten it through the runner's `limits` option.
+
+## 2026-12-09 · Plugins on the Codex helper (phase 5)
+
+Branch `t3/phase-5-codex-plugins`. Implements phase 5 of [the proposal](design/PROPOSAL_APPLICATIONS_AND_PLUGINS.md) (C.1, C.5, §E.1 row 5) for the Codex helper. It reuses phase 4's launcher, SHA-256 trust, secret handling, refusals and command expansion (`claude-helper.ts` now exports them; nothing is copied). No permission, approval or classification gate was added.
+
+- **Checked against the real CLI, codex-cli 0.174.0, offline.** `codex debug prompt-input` shows what the model would receive without a model call or a sign-in. It ran with `CODEX_HOME` set to a scratch folder and with the same arguments OEP builds; the owner's `~/.codex` was not used.
+  - Verified:
+    - `<cwd>/.agents/skills/<name>/SKILL.md` is loaded as a Skill. A parent folder's `.agents/skills` is not loaded outside a Git repository.
+    - `-c mcp_servers={}` followed by `-c mcp_servers.<name>={…}` adds that server; it starts, and its tools are listed as `mcp__<name>_<tool>`. `disabled_tools` removes a tool.
+    - A stdio server gets only Codex's system list of variables (PATH, SYSTEMROOT, TEMP, USERPROFILE and the like) plus those named in `env_vars`. Its default working folder is Codex's own folder, the edit area.
+    - `-c agents.<role>.description=…` and `-c agents.<role>.config_file=…`, with `features.multi_agent=true`, add the role to `spawn_agent`'s `agent_type` list with its description.
+    - End to end through `stageCodexPlugins` with the synthetic-notes plugin: Skills `synthetic-notes-hello` and `synthetic-notes-summarize`, the tool `mcp__plugin_synthetic_notes_echo` started through OEP's launcher, and role `plugin_synthetic_notes_reviewer` were all listed.
+  - Not verifiable offline (needs a signed-in Codex; listed in TASKS):
+    - that the role file's `developer_instructions`, `sandbox_mode` and `approval_policy` apply to the spawned agent;
+    - that `shell_environment_policy.exclude` keeps the named variables out of shell commands;
+    - that plugin MCP calls run without asking under `--ask-for-approval never`;
+    - that the model follows the Skills and the expanded command.
+  - Codex ignores unknown `-c` keys silently, so a missing error proves nothing. Only listings were taken as proof. No `-c` key adds an extra Skill folder (`skills.config`, `skills.paths`, `skills.roots` and `skills.extra_roots` were tried).
+- **Skills are staged into a reserved `.agents` folder of the edit area.** Codex loads Skills only from fixed places, so each enabled plugin Skill is written to `.agents/skills/<name>/SKILL.md`. The name is the same projected name as on Gateway agents (`<plugin>-<skill>`, 64 characters).
+  - The frontmatter keeps only `name` and `description` (1,024 characters). The body has the plugin variables filled in with the stored copy's paths, plus a line naming where it came from.
+  - Small text resources beside the Skill (at most 20 files of 64 KiB) are copied with it, through the same path filter as edit-area copies. Anything else is read from the stored copy, which Codex reads in place and cannot write.
+  - The workspace writer refuses every name starting with a dot, so these files are written with plain file calls under strict checks:
+    - only paths under `.agents/skills/`;
+    - an existing `.agents` that is not a plain folder (for example a junction) fails the run;
+    - each file is created new.
+  - The folder is replaced on every Codex turn and removed when no plugin remains. The scans that find the helper's edits skip it.
+  - **Behaviour change.** Before, a Codex edit at a top-level `.agents` path failed the turn with `external-copy-unsafe`. Now that folder belongs to OEP on Codex edit areas: an edit there is ignored, never copied back. Other helpers are unchanged and still refuse it.
+- **MCP servers through OEP's launcher, with the spec in one environment variable.** Each server line is `node plugin-mcp-launcher.mjs --env OEP_PLUGIN_MCP_TOKEN_<random>`.
+  - The variable holds the whole spec, secrets included. It is set only in the Codex process, named in `env_vars` so Codex passes it to the launcher, and listed in `shell_environment_policy.exclude` with the help token so shell commands never get it.
+  - The launcher reads it, checks the program's SHA-256 against consent, and starts the program in the stored copy with the essentials-only environment. The variable is never passed on.
+  - `NODE_OPTIONS` and `NODE_PATH` are set empty for the launcher, as in phase 4.
+  - Paused servers (changed program, missing secret, leftover `${…}`) are reported exactly as on Claude Code.
+  - Tools turned off in 能力 → MCP go in `disabled_tools`.
+  - The owner's `~/.codex/config.toml` is never written. The run keeps `--ignore-user-config`, `mcp_servers={}`, `features.hooks=false` and `features.plugins=false`.
+- **Commands are expanded by OEP.** Codex has no plugin commands. A `/plugin:command` at the start of the owner's text (the task bytes only, never attachments) is expanded with phase 4's `expandedCommandSection`. The composer lists plugin commands for Codex turns too.
+- **Plugin agents as Codex roles from 0.174.0** (`codexAgentRoleMinimum`).
+  - Each enabled plugin agent becomes role `plugin_<plugin>_<agent>` (lowercase, 64 characters, with a hash on overflow).
+  - Its role file holds:
+    - the template body as `developer_instructions`, followed by the parent turn's folder and confidentiality rules (`subagentAccessRules`);
+    - `sandbox_mode = "workspace-write"`, `approval_policy = "never"` and `network_access = false`, which match the parent's own settings and are stated again so a role cannot ask for more.
+  - The frontmatter's `model`, `tools`, `hooks`, `permissionMode` and `mcpServers` are not mapped.
+  - Role files go to a per-run folder outside the edit area, created with mode 0600 and deleted after the run.
+  - The prompt tells the model which roles exist.
+  - A Codex older than 0.174.0 gets each template as a Skill instead (`<plugin>-agent-<name>`). The agent settings and the conversation say so.
+- **Not narrowed in v1.** A spawned role gets the same tools as its parent (Codex gives it them). The template's `tools` list is not applied, so a role can use the other plugins' Skills and servers of the same turn, never more than the parent.
+- **Shown mode.** From the detected version, the agent settings show either the roles note (`agents.plugins-codex-roles`) or the Skills note (`agents.plugins-codex-skills`, naming the version). The plugin details have a 「Codex 小幫手」 section, and a turn that used the Skills fallback says so in the conversation. Run records carry `plugins.helper = 'codex'` and `plugins.agents`.
+- **Known leak, not fixed here.** Codex also loads the owner's own `~/.agents/skills` (seen in the offline listing). This already happened before phase 5 and is a follow-up.
+- **Cursor next.** Cursor uses plugins the same way as Claude Code (DECISIONS 2026-12-09 「Cursor loads plugins the same way as Claude Code」). It should reuse `stageClaudePlugins`, the launcher in `--env` or file mode, `launcherSpecs` and `readPluginSecrets`, not this Codex mapping.
+- **Rejected.**
+  - Writing plugin servers or roles into the owner's `~/.codex/config.toml` (changes the owner's own Codex).
+  - Codex's native plugins (`features.plugins`): they would install into the owner's Codex home, and they bring their own hook and app handling.
+  - A disposable `CODEX_HOME` per run: Codex keeps its sign-in in the keyring under that home, so the owner would have to sign in again. It would also not keep the owner's `~/.agents/skills` out.
+  - A spec file per server (as on Claude Code): the Codex sandbox can read the run's temporary folders, and no folder was found that it cannot read but the launcher can. A variable that only the launcher receives avoids a file altogether.
+  - Staging Skills through the workspace writer (it refuses dot folders by design), or as ordinary edit-area files (they would show as the helper's edits and be copied back).
+  - Narrowing a role's tools through per-role `mcp_servers` (not verifiable offline; a role file that loads lazily gives no error for a wrong key).
