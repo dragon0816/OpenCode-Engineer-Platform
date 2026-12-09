@@ -2422,4 +2422,11 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 - [ ] Owner live check after that release: sign in with a GitHub account, file one bug and one feature request on the
   real repository, check the masking in the issue text, then 登出 (and revoke on GitHub → Settings → Applications if wanted).
 - [ ] Follow-up (DECISIONS 2026-12-10, part 2): the issue-fixing bot that acts only on issues labelled `approved`.
+- [x] Redaction hardening after the independent review (branch `t3/issue-report-fixes`, DECISIONS addendum
+  "issue report redaction hardening"): honest warning-style review note; known local names wired (Gateway, built-in
+  gateway upstream, knowledge bases and domains, projects, agents, Windows domain); host/account/secret probes masked;
+  Doctor second layer by Doctor's allow-lists; token kept when `/user` fails; cancel drops the device code; fresh status;
+  `issue-report-diagnostics-blocked`; only GitHub issue links listed. Contract and browser tests cover every probe.
+- [ ] Owner live check (with the item above): file a test bug whose description names a customer, product, project and
+  internal host, and confirm the preview masks what OEP knows and the warning asks to check the rest.
 
