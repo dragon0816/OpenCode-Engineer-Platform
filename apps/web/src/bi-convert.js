@@ -136,11 +136,13 @@ export async function showConversionComparison(api, panel, run) {
   await drawOriginal(api, sourceView, run, data, signal);
 }
 
-/** Characters of a source's text shown in the read-only views; the adapter already caps a text original. */
+/** Characters of a source's text shown in the raw-data view; the adapter already caps a text original. */
 const originalTextLimit = 200_000;
 
 // The original as the comparison view shows it: PDF pages, the sandboxed saved copy of an HTML page, a text file's own
 // text, or for other formats the text OEP read from it. The bytes of a binary file are never put into the page.
+// `explain` is the Knowledge-Base raw-data panel: it adds notes, caps the text and keeps its file list on errors. The
+// BI Knowledge comparison view (`explain` false) shows the text as the adapter returns it and replaces it on errors.
 async function drawOriginal(api, target, run, data, signal, explain = false) {
   try {
     if (run.source.originalPDF) {
@@ -152,16 +154,27 @@ async function drawOriginal(api, target, run, data, signal, explain = false) {
       await showSavedCopy(api, target, run.source.title || run.source.ref, run.id, signal);
       return;
     }
-    const text = data.sourceText ?? '';
-    if (explain && data.projected) target.append(element('p', message('kbSources.raw-projected')));
-    if (explain && text.length > originalTextLimit) target.append(element('p', message('kbSources.raw-truncated', { count: originalTextLimit })));
+    let text = data.sourceText ?? '';
+    if (explain) {
+      if (data.projected) target.append(element('p', message('kbSources.raw-projected')));
+      // Cut by the adapter (`sourceTruncated`, a text original over its byte limit) or here.
+      if (data.sourceTruncated || text.length > originalTextLimit) {
+        text = text.slice(0, originalTextLimit);
+        const note = element('p', message('kbSources.raw-truncated', { count: text.length }));
+        note.className = 'kb-raw-truncated';
+        target.append(note);
+      }
+    }
     if (!data.projected) {
       const originalText = element('pre');
-      originalText.textContent = text.slice(0, originalTextLimit);
+      originalText.textContent = text;
       target.append(originalText);
-    } else appendConversionMarkdown(target, text.slice(0, originalTextLimit), api, run.id, signal);
+    } else appendConversionMarkdown(target, text, api, run.id, signal);
   } catch (error) {
-    if (!signal.aborted) target.append(element('p', errorText(error, message('chat.could-not-load-the-preview'))));
+    if (signal.aborted) return;
+    const text = errorText(error, message('chat.could-not-load-the-preview'));
+    if (explain) target.append(element('p', text));
+    else setText(target, text);
   }
 }
 

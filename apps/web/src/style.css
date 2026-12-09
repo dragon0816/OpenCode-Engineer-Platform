@@ -466,8 +466,10 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-ingest-files { display: grid; gap: var(--space-2); min-width: 0; }
 #bi-builder-ingest-file-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; max-block-size: 22rem; overflow: auto; }
 #bi-builder-ingest-file-list li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-#bi-builder-ingest-file-list li > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-#bi-builder-ingest-file-count { color: var(--muted); font-size: var(--text-sm); }
+#bi-builder-ingest-file-list li > span { display: grid; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.bi-ingest-file-origin { color: var(--muted); font-size: var(--text-sm); }
+#bi-builder-ingest-file-count, #bi-builder-ingest-file-note { color: var(--muted); font-size: var(--text-sm); }
+#bi-builder-ingest-file-note { margin: 0; }
 .bi-raw-split { display: grid; gap: var(--space-3); min-width: 0; }
 #bi-builder-raw-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; max-block-size: 30vh; overflow: auto; }
 #bi-builder-raw-list button { inline-size: 100%; text-align: start; overflow-wrap: anywhere; }

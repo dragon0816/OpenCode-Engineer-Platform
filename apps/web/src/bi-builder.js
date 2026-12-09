@@ -140,7 +140,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         return openCurrentReview(opener);
       }
       selectStep(index, true);
-      if (index === 5 && canPublish()) return publishCurrentReview();
+      // BI Knowledge's 發布 button publishes at once; the Knowledge-Base stage 5 only opens the publish page, whose own
+      // 「發布」 button (#bi-builder-publish-review) publishes.
+      if (index === 5 && !multiSource && canPublish()) return publishCurrentReview();
     });
     jump.setAttribute('aria-controls', 'bi-builder-' + stageIds[index] + '-panel');
     // The Knowledge-Base Application has no 「來源」 button (its source fields open stage 1) and shows 審核 and 發布 as
@@ -600,6 +602,26 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // puts the previous domain back; it is never a domain, so it is never scoped to or remembered.
   const manageDomainsOption = multiSource ? optionText(message('kbSources.manage-domains'), manageDomainsValue) : undefined;
   if (manageDomainsOption) manageDomainsOption.dataset.action = 'manage-domains';
+  // With the list closed, ArrowDown, ArrowRight, PageDown and End change the choice at once (Windows Chromium), so they
+  // would open the manager while the owner only moves through the domains. They stop at the last domain instead.
+  // Opening the list (mouse, Alt+↓, F4) and choosing 「管理領域…」 there still opens it.
+  if (manageDomainsOption) domainScope.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const options = [...domainScope.options];
+    const index = domainScope.selectedIndex;
+    let next;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+      next = options.slice(index + 1).find(option => !option.disabled);
+    } else if (event.key === 'PageDown' || event.key === 'End') next = options.findLast(option => !option.disabled);
+    if (next !== manageDomainsOption) return;
+    event.preventDefault();
+    if (event.key !== 'PageDown' && event.key !== 'End') return;
+    const last = options.slice(0, options.indexOf(manageDomainsOption)).findLast(option => !option.disabled);
+    if (last && last !== domainScope.selectedOptions[0]) {
+      domainScope.value = last.value;
+      domainScope.dispatchEvent(new Event('change'));
+    }
+  });
   domainScope.addEventListener('change', () => {
     if (domainScope.selectedOptions[0] === manageDomainsOption) {
       domainScope.value = packDomain;
@@ -970,7 +992,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const ingestFileActions = element('div');
   ingestFileActions.className = 'bi-actions';
   ingestFileActions.append(selectAllFiles, selectNoFiles, ingestFileCount);
-  ingestFiles.append(element('h4', message('kbSources.ingest-files'), 'ingest-files-title'), ingestFileActions, ingestFileList, ingestSelected);
+  // 自動執行 does not use this list; unchecked files are left converted for a later build.
+  const ingestFileNote = element('p', message('kbSources.ingest-note'), 'ingest-file-note');
+  ingestFiles.append(element('h4', message('kbSources.ingest-files'), 'ingest-files-title'), ingestFileNote, ingestFileActions,
+    ingestFileList, ingestSelected);
   areas[1].append(element('p', message('biBuilder.ingestHint')), ...(multiSource ? [ingestFiles] : []), candidateActions, candidateList,
     discardedGroup, extractionReport, ingestActions);
   const testingSettings = stageSettings('testing', message('biBuilder.testingSettings'), [
@@ -1568,6 +1593,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   async function selectWorkspace(workspace, choices) {
     choose(choices);
     schema.value = draft.schema = workspace.choice;
+    // choose() drew the domains and the collapsed top row's summary for the previous choice; draw them for the new one.
+    drawDomains();
     title.value = draft.title = '';
     initialDomains.value = '';
     clearDocumentSource();
@@ -2366,7 +2393,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   // 「檢視原始資料」: the imported files and a read-only view of the chosen one, using the viewers of the comparison view
-  // (PDF pages, the sandboxed saved HTML copy, or the text OEP read). Nothing is fetched until a file is chosen.
+  // (PDF pages, the sandboxed saved HTML copy, or the text OEP read). The first file is shown when the panel opens; each
+  // other file is fetched only when it is chosen.
   function openRawSources(opener) {
     const panel = openPanel('bi-raw-sources', message('kbSources.raw-data'), opener);
     const { body } = panel;
@@ -2408,7 +2436,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // Stage 2's file list: the converted files of a folder or multi-file build, or the single file of this run.
   function ingestItems() {
     if (!multiSource || !current?.conversion || current.repository || current.sourceRemoved) return [];
-    return current.ingestSources ?? [{ id: current.id, ref: sourceName(current) }];
+    return current.ingestSources ?? [{ id: current.id, ref: current.source.ref || sourceName(current) }];
+  }
+
+  // The name of a file's converted copy, which is Markdown: 「notes/alpha-note.txt」 → 「alpha-note.md」. A link uses the
+  // last part of its path. OEP stores the copy itself under the run, so this is the name shown to the owner.
+  function markdownName(ref) {
+    const base = String(ref).split(/[?#]/)[0].split(/[\\/]/).filter(Boolean).pop() || String(ref);
+    return /\.(md|markdown)$/i.test(base) ? base : base.replace(/\.[^.]*$/, '') + '.md';
   }
 
   // The selection only applies while the build waits for ingest; afterwards the build keeps the files it ingested.
@@ -2428,19 +2463,29 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       for (const { id } of items) ingestChecked.add(id);
       ingestFileList.replaceChildren(...items.map(({ id, ref }) => {
         const row = element('li');
+        const markdown = markdownName(ref);
         const choose = check();
         choose.dataset.ingestSource = id;
-        setAttribute(choose, 'aria-label', message('kbSources.ingest-file', { name: ref }));
+        setAttribute(choose, 'aria-label', message('kbSources.ingest-file', { name: markdown, source: ref }));
         choose.addEventListener('change', () => {
           if (choose.checked) ingestChecked.add(id);
           else ingestChecked.delete(id);
           drawIngestFiles();
         });
-        const name = element('span', ref);
+        // The converted Markdown file is what ingest reads, so it is the main label; the file it came from is below.
+        const names = element('span');
+        names.className = 'bi-ingest-file-names';
+        const name = element('span', markdown);
+        name.className = 'bi-ingest-file-name';
+        name.dataset.ingestName = '';
         name.dataset.uiContent = '';
-        const show = button(message('kbSources.view-markdown'), undefined, event => openMarkdown(id, ref, event.currentTarget));
-        setAttribute(show, 'aria-label', message('kbSources.view-named-markdown', { name: ref }));
-        row.append(choose, name, show);
+        const origin = element('span', message('kbSources.ingest-origin', { name: ref }));
+        origin.className = 'bi-ingest-file-origin';
+        origin.dataset.ingestOrigin = '';
+        names.append(name, origin);
+        const show = button(message('kbSources.view-markdown'), undefined, event => openMarkdown(id, markdown, event.currentTarget));
+        setAttribute(show, 'aria-label', message('kbSources.view-named-markdown', { name: markdown }));
+        row.append(choose, names, show);
         return row;
       }));
     }
