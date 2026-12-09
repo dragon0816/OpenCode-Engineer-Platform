@@ -2274,3 +2274,8 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 
 - [x] Owner request on 1.0.55: the 終端機 tab's text can be copied (branch `t3/terminal-copy`, [decision](DECISIONS.md#2026-12-09--copying-text-from-the-project-terminal)). Ctrl+Shift+C, Ctrl+C with a selection (without one it still interrupts), right-click 複製 / 全選 / 複製全部, and a 複製全部 button with 「已複製」 and a refused-clipboard message; plain text without colour codes. Browser test `tests/e2e/terminal-copy-browser.test.ts`.
   - [ ] Owner check in the installed desktop app after the next release: select and copy with Ctrl+C and right-click, 複製全部 into a problem report.
+
+## 2026-12-09 · Conversation delete froze the window (1.0.55 field report)
+
+- [x] **Delete question visible on every page** (branch `t3/fix-delete-conversation-freeze`, [cause and fix](DECISIONS.md#2026-12-09--deleting-a-conversation-froze-the-window-1055-field-report)): `#remove-session-card` moved out of `#chat-view`, so deleting from the sidebar while settings, schedules or another page is open no longer opens an invisible modal dialog that blocks the window; the answer is taken from the clicked button or Esc, so a late `close` event no longer answers the next question. New browser e2e `tests/e2e/delete-session-browser.test.ts`.
+  - [ ] Owner check after the next release: delete a conversation from the sidebar while settings is open; the question appears and the window stays usable.

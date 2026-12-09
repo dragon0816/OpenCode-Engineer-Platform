@@ -4539,3 +4539,39 @@ CANTOPEN all map to it, and the audit line recorded only the code.
   folder names in a bundle the owner shares); raising the probe timeouts or skipping the probe for agent folders
   without evidence (weakens the reparse-point protection for a cause that is not confirmed).
 
+## 2026-12-09 · Deleting a conversation froze the window (1.0.55 field report)
+
+Owner report on 1.0.55 desktop: after deleting a new conversation OEP could not be controlled at all, did not recover
+after more than five minutes, and only killing the process helped.
+
+- **Cause.** The delete confirmation (`#remove-session-card`) lived inside the chat page (`#chat-view`). Conversations
+  are deleted from the sidebar, which stays on screen while settings, schedules, review or an Application page is open,
+  and those pages hide `#chat-view`. `showModal()` on a dialog inside a hidden page opens a
+  modal dialog with no box: nothing is drawn, yet the rest of the window ignores every click. Only Esc closed it. In
+  the desktop shell the window's close button hides OEP to the tray and reopening shows the same blocked page, so it
+  looked like a permanent hang. Reproduced in Chromium: from settings the open dialog measured 0×0 and real mouse
+  clicks on the navigation did nothing.
+- **Ruled out.** The adapter's `/remove` handler only records the decision in `web_action_decisions`, hides the
+  session and clears three in-memory maps; it starts no child program, path check, folder delete or OpenCode call.
+  Removal from the chat page took a few milliseconds in the browser, including the last conversation of an assistant.
+  No renderer loop or adapter block was found, so no removal-step logging was added.
+- **Fix.** The dialog moved next to the other window-level dialogs (`delete-agent-dialog`), outside every page.
+- **Also fixed: a late close event answered the next question.** A dialog's `close` event is queued. When the owner
+  cancelled and reopened the question quickly, the first cancel's event resolved the new question as `reject` too, so
+  the next 「確認刪除」 did nothing (and both questions sent a `reject`). The answer is now taken from the form's
+  `submit` (the clicked button) or the dialog's `cancel` (Esc) when it is given; a stray `close` while the dialog is
+  open is ignored, and a second delete is not started while the question is open. The `reject` request is kept: the
+  action decision log records refusals by design (`web-browser` e2e checks it).
+- **Regression test.** `tests/e2e/delete-session-browser.test.ts` (in `test:e2e:browser`), with real mouse input
+  (a modal dialog blocks it; `element.click()` would not notice): 24 conversations; on the settings, schedules and an
+  assistant's page the dialog is visible and on top, Cancel keeps and Delete removes a conversation, and the navigation
+  still takes clicks; a never-sent new conversation that is open is deleted; a conversation with a running turn is
+  refused with a visible error; every conversation is deleted, the open one last, and a new one can still be started.
+  Without the fix it fails on the settings page (dialog 0×0) and, without the event fix, at the second question.
+- **Rejected:** switching to the chat page before asking (it would drop an unsaved settings or assistant form and
+  change the page the owner was on); keeping the dialog in the chat page and showing the chat page while it is open
+  (same problem); closing the question automatically when it has no box (hides the symptom, the owner still cannot
+  delete from those pages); moving the cleanup in the adapter off the request path (the adapter does no cleanup work
+  there to move).
+- **Workaround for 1.0.55:** press Esc to close the invisible question (then delete from the chat page), or press
+  Ctrl+R to reload the window. Deleting while the chat page is open is not affected.

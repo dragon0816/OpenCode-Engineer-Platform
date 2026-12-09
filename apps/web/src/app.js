@@ -4321,11 +4321,26 @@ async function renameSession(session) {
 
 async function removeSession(session, opener) {
   const card = find('remove-session-card');
+  if (card.open) return;
   const path = sessionPath(session.id);
   setText(find('remove-session-question'), message('chat.delete-session', { session: sessionLabel(session) }));
   card.returnValue = 'reject';
   const decision = await new Promise((resolve) => {
-    card.addEventListener('close', () => resolve(card.returnValue), { once: true });
+    const form = card.querySelector('form');
+    const answer = (value) => {
+      form.removeEventListener('submit', chosen);
+      card.removeEventListener('cancel', dismissed);
+      card.removeEventListener('close', closed);
+      resolve(value);
+    };
+    // The answer is taken when it is given. The close event is queued, so one left over from an earlier question can
+    // arrive after this one opened and must not answer it.
+    const chosen = (event) => answer(event.submitter?.value === 'accept' ? 'accept' : 'reject');
+    const dismissed = () => answer('reject');
+    const closed = () => { if (!card.open) answer('reject'); };
+    form.addEventListener('submit', chosen);
+    card.addEventListener('cancel', dismissed);
+    card.addEventListener('close', closed);
     card.showModal();
   });
   opener.focus({ preventScroll: true });
