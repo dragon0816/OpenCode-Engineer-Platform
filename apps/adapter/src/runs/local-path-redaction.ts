@@ -29,9 +29,10 @@ const before = String.raw`(?<![A-Za-z0-9])`;
 const alone = String.raw`(?<![\w.:/\\~-])`;
 // The last name of a path. Text goes on after it, so a space ends it, with one exception: a folder name of several
 // capitalized words (`My Documents`, `Team Share`, `Leo Chi`). It does not go on after a file name (`calc.py Then`),
-// and a number on its own is never part of it (`calc 3 / 4`).
+// and a number on its own is never part of it (`calc 3 / 4`). Nor is the drive letter of the next path (`C:\x D:\y`): a
+// word right before a colon is not taken, so the next path is masked as a path of its own.
 const extension = String.raw`\.[A-Za-z][A-Za-z0-9]{0,4}`;
-const last = String.raw`${name}+(?:(?<!${extension}[.,;!)\]}]*)[ \t](?!\d+(?:\.\d+)?(?![\w.]))[A-Z0-9]${name}*)*`;
+const last = String.raw`${name}+(?:(?<!${extension}[.,;!)\]}]*)[ \t](?!\d+(?:\.\d+)?(?![\w.]))[A-Z0-9]${name}*(?!${name}|:))*`;
 // A forward slash, also as JSON writes it (`\/`).
 const slash = String.raw`(?:\\?/)+`;
 
@@ -76,9 +77,72 @@ const rules = {
 // Punctuation that ends a sentence or closes a bracket belongs to the text around the path.
 const trailing = /[.,;!)\]}]+$/;
 
-function maskPaths(text: string, code: boolean, strict = false) {
+/**
+ * Folders whose paths an assistant must be able to use as written: the folders of the conversation's own project and the
+ * Application SDK that ships inside OEP (field report on 1.0.56). A sub-agent's result or a handoff that named
+ * `C:\work\demo\app.py` reached the orchestrator as 〔路徑已遮蔽〕, and the orchestrator then ran that marker as part of its
+ * next command. Only text an assistant receives keeps these paths (`delegationSummaryText`, given the roots of the
+ * conversation it goes to); what OEP shows (`redactLocalPaths`) does not, and neither does text without a conversation.
+ */
+let usableRoots: (session: string) => readonly string[] = () => [];
+
+/** Registers how the usable roots of one web conversation are found (its project's folders and the bundled SDK). */
+export function setUsablePathRoots(roots: (session: string) => readonly string[]) { usableRoots = roots; }
+
+/**
+ * The usable roots of one web conversation, so the assistant of one project never receives another project's paths
+ * unmasked. Without a conversation (an error the owner reads, a channel conversation) nothing is usable.
+ */
+export function usablePathRoots(session: string | undefined) { return session ? usableRoots(session) : []; }
+
+/** A path in a common form for comparison: JSON escapes undone, one backslash between names, lower case, no trailing separator. */
+function comparable(path: string) {
+  return path.replaceAll('\\/', '/').replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase();
+}
+
+// A usable root names at least one folder below a drive (`c:\work`) or a share (`\server\share`): a bare drive never counts.
+const rootShape = /^(?:[a-z]:\\[^\\]|\\[^\\]+\\[^\\]+)/;
+// `.` and `..` (and `...`, which Windows also resolves) climb out of a root that the text seems to stay in.
+const dotsOnly = /^\.+$/;
+// What one path inside a root never holds after the root, and what shows that a second path, a list of paths or an option
+// follows in the same match: a character Windows forbids in a name (`;` separates PATH entries, `:` follows another
+// drive), a quote, a name that starts or ends with a space (`a.py C:\x`, `a.py /home/x`), a name that ends where an
+// option's value or a list starts (`--out=`, `a.py,`), and `~` alone (a home folder).
+const foreign = /[;:*?"<>|'\u0060]/;
+const joined = /^\s|[\s=,]$|(?:^|[\s=,])~$/;
+
+/**
+ * True when `path` is exactly one path that is one of `roots` or lies inside one: whole names (`C:\work\demo2` is not in
+ * `C:\work\demo`), no `.` or `..` name (`C:\work\demo\..\..\Users` leaves it), and nothing after the root that can start
+ * another path. A quoted command line or a PATH value that only starts inside the root is not kept: it is masked whole.
+ */
+export function insideUsableRoot(path: string, roots: readonly string[]) {
+  const value = comparable(path);
+  if (value.split('\\').some(name => dotsOnly.test(name))) return false;
+  return roots.some(root => {
+    const base = comparable(root);
+    if (!rootShape.test(base) || base.split('\\').some(name => dotsOnly.test(name))) return false;
+    if (value !== base && !value.startsWith(base + '\\')) return false;
+    const rest = value.slice(base.length + 1);
+    return !foreign.test(rest) && rest.split('\\').every(name => !joined.test(name));
+  });
+}
+
+// The text right after a path match up to the next space or quote: a pattern can stop in the middle of what is written as
+// one path (`C:\work\demo\x C:\Users\y` stops at `x C`, `C:/work/demo/a\..\..\Users` at `a`).
+const follow = /[^\s"'<>|\u0060]*/y;
+
+function maskPaths(text: string, code: boolean, strict = false, keep: readonly string[] = []) {
   const rule = strict ? (code ? rules.strictCode : rules.strictProse) : code ? rules.code : rules.prose;
-  return text.replace(rule, match => pathMarker + (trailing.exec(match)?.[0] ?? ''));
+  return text.replace(rule, (match: string, offset: number) => {
+    const tail = trailing.exec(match)?.[0] ?? '';
+    if (!keep.length) return pathMarker + tail;
+    follow.lastIndex = offset + match.length;
+    const after = follow.exec(text)?.[0] ?? '';
+    // A match is kept only when what is written as one path, its continuation included, lies inside a usable root.
+    const path = after ? match + after.replace(trailing, '') : tail ? match.slice(0, -tail.length) : match;
+    return insideUsableRoot(path, keep) ? match : pathMarker + tail;
+  });
 }
 
 /**
@@ -159,10 +223,12 @@ const header = /(?<![A-Za-z0-9])((?:x-)?(?:api[-_]?key|auth[-_]?token|access[-_]
 /**
  * A delegated assistant's answer as its orchestrator receives it. `redact` removes the secrets OEP knows. Beyond that,
  * only what must not travel is masked, each as the value it is and never as the rest of its line: a local URL, the
- * credentials in a URL, a credential by its shape or as the value of a named setting or header, and a local path.
- * Public URLs, arithmetic and code stay, because the orchestrator works with them.
+ * credentials in a URL, a credential by its shape or as the value of a named setting or header, and a local path outside
+ * `keep` (`usablePathRoots` of the conversation the text goes to). Public URLs, arithmetic, code and paths inside that
+ * conversation's project folders or the bundled SDK stay, because the orchestrator works with them. Without `keep`, every
+ * local path is masked.
  */
-export function delegationSummaryText(text: string, redact: (text: string) => string) {
+export function delegationSummaryText(text: string, redact: (text: string) => string, keep: readonly string[] = []) {
   return mapCode(redact(text), (part, code) => {
     const masked = part
       .replace(fileUrl, urlMarker)
@@ -173,7 +239,7 @@ export function delegationSummaryText(text: string, redact: (text: string) => st
       .replace(quotedStrong, `$1$2${credentialMarker}$2`)
       .replace(quotedWeak, `$1$2${credentialMarker}$2`)
       .replace(header, `$1${credentialMarker}`);
-    return maskPaths(code ? masked.replace(envSetting, `$1${credentialMarker}`) : masked.replace(bare, `$1${credentialMarker}`), code);
+    return maskPaths(code ? masked.replace(envSetting, `$1${credentialMarker}`) : masked.replace(bare, `$1${credentialMarker}`), code, false, keep);
   });
 }
 
@@ -181,6 +247,6 @@ export function delegationSummaryText(text: string, redact: (text: string) => st
 export const delegationReplyLimit = 24_000;
 
 /** A delegation's reply as it is kept and read again: sanitized first, then cut, so a cut never splits a secret open. */
-export function keptDelegationReply(text: string, redact: (text: string) => string) {
-  return delegationSummaryText(text, redact).slice(0, delegationReplyLimit).toWellFormed();
+export function keptDelegationReply(text: string, redact: (text: string) => string, keep: readonly string[] = []) {
+  return delegationSummaryText(text, redact, keep).slice(0, delegationReplyLimit).toWellFormed();
 }

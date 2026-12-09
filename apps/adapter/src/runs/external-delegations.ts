@@ -13,7 +13,7 @@ import type { ExternalDelegationInput } from '../opencode/delegation-tools.ts';
 import type { DelegationInput } from '../opencode/delegation-tools.ts';
 import type { WebSession, WebStore } from './web-store.ts';
 import type { WorkOutcome } from './work-items.ts';
-import { delegationSummaryText } from './local-path-redaction.ts';
+import { delegationSummaryText, usablePathRoots } from './local-path-redaction.ts';
 
 export type ExternalWorkerOptions = {
   executor?: ExternalExecutor;
@@ -109,7 +109,8 @@ export class ExternalDelegations {
               ledger.event(id, 'running', reason, members === undefined ? undefined : { members, orphans: 0 });
             }, validate);
           const files = exportChanges?.(id, result.copyDirectory, result.changes.manifestSha256);
-          const reply = delegationSummaryText(result.reply, redact);
+          // The reply goes to the conversation that asked: only its project's folders (and the SDK) stay usable.
+          const reply = delegationSummaryText(result.reply, redact, usablePathRoots(row.parentStore === 'web' ? row.parentSessionId : undefined));
           landed.set(id, { status: 'succeeded', summary: reply.slice(0, 2000).toWellFormed() || result.summary, reply,
             changes: result.changes, files });
           return { state: 'succeeded' };

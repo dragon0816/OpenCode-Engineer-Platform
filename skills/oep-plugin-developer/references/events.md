@@ -25,4 +25,4 @@ Use a JSON object with at most 8 KiB of UTF-8 data. Send plain values and keep n
 
 By default an installed plugin keeps 20 events, accepts 10 events per rolling minute and dispatches 20 tasks per UTC day. The owner can adjust these values on the plugin's mailbox page. The mailbox lists skipped events as an aggregate. Failed events can be retried by the owner, and that attempt uses the same daily limit. A worker can catch `BrokerError` and report the fixed error code to the owner. Never retry a rate-limited post in a tight loop.
 
-Test a declared event and an undeclared type with synthetic payloads. Check consent in both languages and verify that an event cannot select a different assistant, Skill or workflow through its payload. For a working example, see `templates/oep-plugin-hello`.
+Test a declared event and an undeclared type with synthetic payloads. Check consent in both languages and verify that an event cannot select a different assistant, Skill or workflow through its payload. For a working example, see `apps/app-sdk/templates/hello`.

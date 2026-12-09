@@ -28,6 +28,10 @@ test('release installation and destructive-action guards', { skip: process.platf
     const pointer = join(fixture.install, 'current.json');
     const original = readFileSync(pointer);
     const current = JSON.parse(original.toString());
+    // The Application SDK ships in the release, read-only beside OEP (DECISIONS 2026-12-09).
+    for (const path of ['sdk/oep-app.mjs', 'sdk/bin/oep-app.cmd', 'sdk/bin/oep-app', 'sdk/templates/hello/manifest.json']) {
+      assert.ok(existsSync(join(fixture.install, current.version, path)), path);
+    }
     writeFileSync(pointer, JSON.stringify({ ...current, version: '999.0.0' }));
     fixture.run('Install-OEP', ['-Source', source], /已安裝較新版本/);
     writeFileSync(pointer, original);

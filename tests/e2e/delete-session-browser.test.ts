@@ -129,6 +129,8 @@ test('Chromium deletes conversations from the sidebar on every page without an i
         await mouse('#remove-session-card [value=accept]');
         await page.ready(`!${card}.open && !document.querySelector('#error').hidden`);
         assert.equal(await page.evaluate(count), remaining);
+        // The note of the earlier delete is gone: it is not about this refused one (1.0.56 field report).
+        assert.equal(await page.evaluate("document.querySelector('#command-toast').textContent"), '');
         release.resolve();
         await page.ready("!document.querySelector('#send').disabled || document.querySelector('#cancel-turn').hidden", 30_000);
         release = Promise.withResolvers<void>();

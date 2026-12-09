@@ -2305,9 +2305,9 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   - PARTIAL: Knowledge-Base top row and fieldset are right, but the 知識庫 list showed only the 文件筆記 template for every type. This matches the 2026-12-09 design (bound knowledge bases of that type plus templates and unbound ones) if TP401555 has no source-bound knowledge bases; not confirmed on the machine.
   - BLOCKED: Application acceptance. The installed OEP has no plugin SDK (the help says it is a separate source checkout needing `npm ci` and Node 24), so the agent could not run `info`/`validate`/`pack`. Throwaway project `accept156` is archived for a rerun.
 - [ ] Follow-ups from the TP401555 run:
-  - decide how colleagues get the Application SDK on an installed OEP (bundle it, or an install action), since the standing Application acceptance cannot run without it;
-  - `oep_terminal` masked an absolute path in a command as 〔路徑已遮蔽〕, so the agent's first command failed; relative paths worked;
-  - after a refused delete, the earlier 「已刪除會話。」 toast stays under the composer;
+  - done 2026-12-09 (branch `t3/bundled-app-sdk`): the owner chose to bundle the Application SDK; see "Bundled Application SDK" below;
+  - done 2026-12-09 (same branch): paths inside the project stay usable in text an assistant receives;
+  - done 2026-12-09 (same branch): a refused delete clears the earlier 「已刪除會話。」 note;
   - the installer's `/?` opens the wizard instead of listing options; setup log has a harmless `gateway preflight worker failed` line.
 
 ## 2026-12-09 · Resizable divider above the composer and terminal
@@ -2345,3 +2345,43 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
       `chat-workflow-preview` 1/1, the known flaky one). The prompt-budget test passed in this run.
   - [ ] Owner check after the next release: a project assistant delegates to Claude Code and Codex. The chat continues by
     itself once both finish. A helper's 「要讀取…」 request can be answered on the card without opening the helper.
+
+## 2026-12-09 · Bundled Application SDK and two 1.0.56 field fixes (branch `t3/bundled-app-sdk`)
+
+- [x] **Bundled Application SDK** (owner decision, [rules](DECISIONS.md#2026-12-09--bundle-the-application-sdk-inside-oep-owner-decision)).
+  Every release ships `sdk/oep-app.mjs`, `sdk/bin/oep-app.cmd` and `sdk/templates/hello`; sources in `apps/app-sdk/`.
+  `oep-app info | new hello <folder> | validate <folder> | pack <folder>` runs on OEP.exe, with no checkout, `npm ci`
+  or Node.js. Agents run it with `oep_terminal` (`cwd: "folder"`, program `oep-app`); the 終端機 tab has it on PATH.
+  The help topic `application-development` (en, zh-TW) and the `oep_terminal` description name it. Size: setup
+  +81,279 bytes, ZIP +264,023 bytes against the same 1.0.57 build of `3feb125`.
+- [x] **Paths inside the project stay usable** in sub-agent results and handoffs given to a model; tool cards still
+  mask them ([decision](DECISIONS.md#2026-12-09--paths-inside-the-project-stay-usable-in-text-an-assistant-receives-1056-field-report)).
+- [x] **A refused delete clears the earlier 「已刪除會話。」 note** under the composer.
+- [x] Gates (each with a fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): lint (1186 files),
+  typecheck, scan (0 hits in 2107 files), build, both Applications 9/9 each (same SHA-256 as 1.0.56),
+  `test:plugins` 30/30 (with the new `app-sdk-bundled`), `test:e2e:agent-plugins` 68/68, delete session 1/1, `npm test`
+  1260/1261 (1 skipped, 0 failed). Against this branch's 1.0.57 desktop ZIP: isolated install 1/1 (checks the SDK
+  files), packaged upgrade and rollback 9/9. By hand: the extracted desktop ZIP ran info, new, validate and pack on
+  the real OEP.exe with only System32 on PATH, and the release folder was unchanged.
+- [x] Not in the gate list, failing the same way on unchanged main `3feb125` in this worktree: two
+  `tests/e2e/capabilities.test.ts` cases (SOP to Workflow draft `workflow-sop-read`; Skill and Workflow import times
+  out). Its Hello Application case, which uses the moved template, passes.
+- [ ] Owner check after the next release, on a normally installed OEP: in a project, an agent runs `oep-app info`,
+  `oep-app new hello my-app`, `validate` and `pack` through `oep_terminal`; install the `.oepapp` from
+  能力 → 應用程式 → 從檔案安裝 and run 「執行問候範例」.
+- [ ] Follow-up: the OEP-plugin repository's docs and Skill still describe the separate checkout; point them at the
+  bundled `oep-app` (separate repository, owner pushes).
+- [x] **Review follow-up** (branch `t3/bundled-app-sdk-redaction-fixes`, from `d71f75e`; decisions in the addenda of
+  both entries above):
+  - privacy: a quoted or backticked match that only starts inside a usable root is masked whole; `.`/`..` names never
+    count as inside; usable roots are those of the conversation the text goes to (its project folders, its assistant's
+    bound folder, the SDK), with delegated and sub-agent conversations using their parent's; no roots means mask all;
+  - SDK: `sdk/bin/oep-app` POSIX shim for Git Bash; the installation refusal covers the `OEP\` install root and sibling
+    versions; `withAppSdkPath` moves an existing entry to the front; the bundle check also covers `require("x")` and
+    dynamic `import("x")`; help (en, zh-TW) names the Git Bash shim, the cmd current-folder shadowing and what is
+    actually refused.
+  - Gates (fresh `OEP_DATA_DIR` per run under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): lint (1186 files), typecheck,
+    scan (0 hits in 2108 files), build, `local-path-redaction` 20/20, `test:plugins` 30/30 (Git Bash shim run included),
+    `test:e2e:agent-plugins` 68/68, `test:e2e:delegation` 4/4, `test:e2e:project-orchestration` 2/2, delete session 1/1,
+    `npm test` 1263/1264 (1 skipped, 0 failed). Not run: `tests/e2e/install.test.ts` (needs a built desktop ZIP); it
+    now also expects `sdk/bin/oep-app`.

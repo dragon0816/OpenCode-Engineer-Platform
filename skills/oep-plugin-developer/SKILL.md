@@ -7,7 +7,7 @@ description: Design, build, validate, and review OEP v1 plugins and companion Sk
 
 # Develop an OEP plugin
 
-Use these instructions for OEP 1.0.14. Check the target checkout when the release differs. In OEP, answer in the author's language and use `oep_file_read` with this Skill name and a `references/` path to open a reference. In a coding workspace, read the files directly. The OEP checkout provides `templates/oep-plugin-hello`, the packaging commands, and the host tests.
+Use these instructions for OEP 1.0.14. Check the target checkout when the release differs. In OEP, answer in the author's language and use `oep_file_read` with this Skill name and a `references/` path to open a reference. In a coding workspace, read the files directly. The OEP checkout provides `apps/app-sdk/templates/hello`, the packaging commands, and the host tests.
 
 ## Pick supported components
 

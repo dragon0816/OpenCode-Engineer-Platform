@@ -98,12 +98,12 @@ test('Chromium imports the authoring Skill and runs the non-BI Hello plugin', { 
   const profile = join(root, 'profile');
   const archive = join(root, 'hello-unsigned-dev.oepplugin');
   mkdirSync(profile);
-  execFileSync(process.execPath, ['scripts/plugins/package.mjs', '--pack', 'templates/oep-plugin-hello', archive]);
+  execFileSync(process.execPath, ['scripts/plugins/package.mjs', '--pack', 'apps/app-sdk/templates/hello', archive]);
   const runtime = await startRuntime(root, { ...common, key: randomUUID(),
     fetch: checkedGateway(async () => assert.fail('Unexpected model request from the authoring artifacts')) }, profile);
   try {
     const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-      { dataRoot: root, version: '1.0.14' });
+      { dataRoot: root, version: '1.0.57' });
     try {
       const page = await chromium(join(root, 'chromium'));
       const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);

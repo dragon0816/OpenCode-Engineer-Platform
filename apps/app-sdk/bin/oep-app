@@ -1,0 +1,22 @@
+#!/bin/sh
+# oep-app for Git Bash and other POSIX shells (the 終端機 tab's Git Bash): bash does not use PATHEXT, so it never finds
+# oep-app.cmd as `oep-app`. This does what oep-app.cmd does: it runs the SDK on the Node runtime OEP already ships.
+# OEP.exe in the desktop app (ELECTRON_RUN_AS_NODE=1 for that one process only), vendor/node/node.exe in the bundled ZIP,
+# node on PATH in a source checkout.
+# Shell built-ins only: the terminal's PATH need not hold dirname and the other POSIX tools.
+case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+here=$(cd "$here" && pwd)
+if [ -f "$here/../oep-app.mjs" ]; then
+  cli="$here/../oep-app.mjs"
+  release="$here/../.."
+else
+  cli="$here/../src/cli.ts"
+  release="$here/../../.."
+fi
+if [ -f "$release/OEP.exe" ]; then
+  ELECTRON_RUN_AS_NODE=1 exec "$release/OEP.exe" --disable-warning=ExperimentalWarning "$cli" "$@"
+elif [ -f "$release/vendor/node/node.exe" ]; then
+  exec "$release/vendor/node/node.exe" --disable-warning=ExperimentalWarning "$cli" "$@"
+else
+  exec node --disable-warning=ExperimentalWarning "$cli" "$@"
+fi

@@ -1,6 +1,6 @@
 # OEP 1.0.14 manifest
 
-Start with `templates/oep-plugin-hello/manifest.json` in the OEP checkout. The source manifest excludes `files`. The packer creates it from `payload/` with relative `path`, byte `size` and lowercase SHA-256 `sha256` for every file. The package has a root `manifest.json` and the `payload/` file entries. `manifest.sig` is reserved in this release. `signingKeyId` is an unknown field.
+Start with `apps/app-sdk/templates/hello/manifest.json` in the OEP checkout. The source manifest excludes `files`. The packer creates it from `payload/` with relative `path`, byte `size` and lowercase SHA-256 `sha256` for every file. The package has a root `manifest.json` and the `payload/` file entries. `manifest.sig` is reserved in this release. `signingKeyId` is an unknown field.
 
 The required top-level fields are `format` (`oep.plugin/v1`), `id`, `version`, `publisher`, `oepCompatibility`, `permissions`, `components` and generated `files`. `name` is an optional object with both `zh-TW` and `en` keys. Set it for a UI-facing plugin. `publisher` is a self-declared label. Optional `category` is `knowledge-building`, `workflow-automation`, `channels`, `dashboard` or `tools`. `oepCompatibility` is a SemVer range. Use narrow, tested ranges and maintain compatibility evidence by release.
 

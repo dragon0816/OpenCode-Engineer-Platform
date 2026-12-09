@@ -150,6 +150,8 @@ import { ProjectSecrets, secretValue, useProjectSecrets, windowsSecretStore, typ
 import { fetchProposalFile, proposalPlan, withProposalArtifact } from './http/chat-proposal-plans.ts';
 import { assetKey } from './share-platform/catalog.ts';
 import { objectRecord } from './opencode/tool-transport.ts';
+import { setUsablePathRoots } from './runs/local-path-redaction.ts';
+import { appSdkLocation } from './app-sdk.ts';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -355,6 +357,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   prepareBiWorkspace(root);
   const store = new WebStore(join(root, 'web.sqlite'));
+  // Paths inside the conversation's own project folders and the bundled Application SDK stay usable in text that
+  // conversation's assistant receives (1.0.56 field report). Another project's folders are not usable there.
+  const appSdk = appSdkLocation().root;
+  setUsablePathRoots(session => [...store.conversationFolders(session), appSdk]);
   let testingSearch = false;
   try {
     store.assistantProjects!.recover();

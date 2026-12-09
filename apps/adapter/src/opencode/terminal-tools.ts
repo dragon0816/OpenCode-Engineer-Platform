@@ -141,7 +141,8 @@ export const terminalToolDefinition = {
     'isolated copy of the project: Python accepts --version, -c with Python source, -m unittest, or a project .py file; list ' +
     'other project files to copy in files and use output/ for files the owner can download. Project edits from the copy follow ' +
     'the project setting (applied directly, or listed for the owner). Git in the copy supports status, log, diff, show, ' +
-    'ls-files, blame, rev-parse and branch --list.',
+    'ls-files, blame, rev-parse and branch --list. The OEP Application SDK is built in: with cwd "folder" run program ' +
+    'oep-app with args info, new hello <folder>, validate <folder> or pack <folder> (writes dist/*.oepapp in the project).',
   properties: {
     program: { type: 'string', maxLength: 64 },
     args: { type: 'array', maxItems: maxArgs, items: { type: 'string', maxLength: maxArgLength } },

@@ -1082,6 +1082,38 @@ export class WebStore extends Ledger {
       .all() as { project: ProjectID; folder: string }[];
   }
 
+  /**
+   * The folders of a web conversation's own project, whose paths stay usable in text its assistant receives
+   * (local-path-redaction.ts): the folders added to its project and the folder bound to its assistant. A delegated or
+   * sub-agent conversation answers to the conversation that started it, so that conversation's folders are used: a
+   * specialist bound to another project never hands that project's paths to this one unmasked. A conversation started
+   * from a channel has none.
+   */
+  conversationFolders(sessionID: string): string[] {
+    if (this.telegram) return [];
+    try { return this.ownFolders(sessionID); } catch { return []; }
+  }
+
+  private ownFolders(sessionID: string) {
+    let id = sessionID;
+    const seen = new Set([id]);
+    for (;;) {
+      const parent = this.db.prepare(`SELECT parent_store AS store, parent_session_id AS id FROM delegations WHERE child_session_id=?
+        UNION ALL SELECT 'web', parent_session_id FROM subagent_runs WHERE child_session_id=? LIMIT 1`).get(id, id) as
+        { store: string; id: string } | undefined;
+      if (!parent) break;
+      if (parent.store !== 'web' || seen.has(parent.id)) return [];
+      seen.add(id = parent.id);
+    }
+    const project = this.db.prepare('SELECT project FROM web_session_project WHERE id=?').get(id)?.project as string | undefined;
+    if (!project) return [];
+    const folders = (this.db.prepare('SELECT folder FROM web_project_folders WHERE project=?').all(project) as { folder: string }[])
+      .map(({ folder }) => folder);
+    const agent = this.sessionAgent(id);
+    const bound = agent && this.db.prepare('SELECT path FROM assistant_project_folders WHERE agent_id=?').get(agent)?.path;
+    return typeof bound === 'string' ? [...folders, bound] : folders;
+  }
+
   projectsRoot() {
     return (this.db.prepare('SELECT projects_root FROM web_project_settings WHERE id=1').get()?.projects_root as string | undefined) ?? null;
   }
