@@ -4375,6 +4375,9 @@ async function removeSession(session, opener) {
   } catch (error) {
     // A refused delete (for example while a reply is running) must stay on screen; the next refresh would clear it.
     if (current) current.requestError = true;
+    // The note of an earlier delete under the composer is not about this one, which was refused (1.0.56 field report).
+    const toast = find('command-toast');
+    if (toast.textContent === resolveText(message('chat.session-deleted'))) setText(toast, '');
     showError(error);
   }
 }
