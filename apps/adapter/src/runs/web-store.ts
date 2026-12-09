@@ -17,7 +17,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { AgentPluginRegistry, migrateAgentPluginBindings, migrateAgentPluginInstallKeys, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
@@ -29,6 +29,7 @@ import { defaultTurnConcurrency } from '../opencode/model-seat.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
 import { migrateSubagentRuns, SubagentLedger, verifySubagentRuns } from './subagent-ledger.ts';
+import { agentKindSql, migrateAgentKinds, verifyAgentKinds, type AgentKind } from './agent-kinds.ts';
 import { migrateAgentModelSources, migrateAntigravityCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import type { ModelSelection } from './helper-models.ts';
@@ -284,6 +285,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < agentPluginBindingsVersion) migrateAgentPluginBindings(db);
         if (!telegram && version < agentPluginInstallKeysVersion) migrateAgentPluginInstallKeys(db);
         if (!telegram && version < subagentRunsVersion) migrateSubagentRuns(db);
+        if (!telegram && version < agentKindsVersion) migrateAgentKinds(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -329,6 +331,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT agent_id, enabled FROM agent_orchestration_choices LIMIT 0');
           verifyAgentPlugins(db);
           verifySubagentRuns(db);
+          verifyAgentKinds(db);
         }
       },
     });
@@ -561,16 +564,41 @@ export class WebStore extends Ledger {
     const rows = this.db.prepare(`SELECT id, role, builtin_key AS builtin, state, name, introduction, instructions,
       avatar IS NOT NULL AS hasAvatar, default_model_id AS defaultModel, reply_locale AS replyLocale,
       COALESCE((SELECT source FROM agent_model_sources WHERE agent_id=agents.id), 'gateway') AS modelSource,
-      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli')
+      config_revision AS revision${this.telegram ? '' : `, ${agentKindSql('agents')} AS kind`} FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli')
       ORDER BY builtin_key IS NULL, id<>'main', created_at, id`).all() as {
         id: string; role: 'orchestrator' | 'specialist'; builtin: 'main' | 'bi' | null; state: 'active' | 'archived';
         name: string; introduction: string; instructions: string; hasAvatar: number; defaultModel: string | null;
-        modelSource: ModelSource; replyLocale: 'zh-TW' | 'en'; revision: number;
+        modelSource: ModelSource; replyLocale: 'zh-TW' | 'en'; revision: number; kind?: AgentKind;
       }[];
     return rows.map(agent => {
       const helperModel = this.assistantHelperModel(agent.id, agent.modelSource);
       return { ...agent, ...(helperModel && { helperModel }) };
     });
+  }
+
+  /** The effective kind of an agent (migration 049): `main`, `bot` or `project`; undefined for an unknown id. */
+  agentKind(id: string) {
+    if (this.telegram) throw new Error('Agent kinds are stored in the central Web ledger');
+    return this.db.prepare(`SELECT ${agentKindSql('agents')} AS kind FROM agents WHERE id=?`).get(id)?.kind as AgentKind | undefined;
+  }
+
+  /**
+   * Project folders that have no project orchestrator: no binding holder is a project orchestrator and Main holds none
+   * (rule 3 makes every holder of several read-only bindings a bot). The project rail tells the owner once.
+   */
+  projectsWithoutOrchestrator() {
+    if (this.telegram) return [];
+    const rows = this.db.prepare(`SELECT f.path_key AS key, f.path, a.name FROM assistant_project_folders f JOIN agents a ON a.id=f.agent_id
+      WHERE NOT EXISTS(SELECT 1 FROM assistant_project_folders o JOIN agents b ON b.id=o.agent_id
+        WHERE o.path_key=f.path_key AND (b.builtin_key IS NOT NULL OR ${agentKindSql('b')}='project'))
+      ORDER BY f.path_key, a.created_at, a.id`).all() as { key: string; path: string; name: string }[];
+    const folders = new Map<string, { path: string; assistants: string[] }>();
+    for (const { key, path, name } of rows) {
+      const folder = folders.get(key) ?? { path, assistants: [] };
+      folder.assistants.push(name);
+      folders.set(key, folder);
+    }
+    return [...folders.values()];
   }
 
   agentWorkspaces(agentID: string) {

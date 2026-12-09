@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, subagentRunsVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, subagentRunsVersion, agentKindsVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { legacyAgentRows, migrateAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { migrateChannelAccounts } from '../../apps/adapter/src/channels/accounts.ts';
 import { migrateDelegations } from '../../apps/adapter/src/runs/delegation-schema.ts';
@@ -62,7 +62,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   new KnowledgeStore(knowledge).close();
   const historical = [
     { file: web, prior: 26, latest: webLedgerVersion,
-      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 44, 45, 46, 48].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 44, 45, 46, 48, 49].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: knowledgeSchemaVersion,
       tables: [7, 8, 9, 11].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
@@ -95,7 +95,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
 
 test('Web schemas 41, 42 and 43 converge to the current schema and reconcile with their rollback backups', (t) => {
   assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion,
-    agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 48, 48]);
+    agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 48, 49, 49]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
@@ -270,6 +270,80 @@ test('Web schema 47 gains the empty sub-agent table at 48 and reconciles with it
   assert.deepEqual([before.userVersion, after.userVersion], [47, webLedgerVersion]);
   assert.deepEqual([before.counts.subagent_runs, after.counts.subagent_runs], [undefined, 0]);
   run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
+test('Web schema 48 with project bindings gains the empty agent kind table at 49, classifies by binding and rolls back', (t) => {
+  // PROPOSAL_PROJECT_ORCHESTRATORS §3: the migration adds an empty table and changes no row; kinds are read from the
+  // bindings. Synthetic folders only.
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v49-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  const restored = join(root, 'restored');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  const ids = ['synthetic-writer', 'synthetic-reader', 'synthetic-pair-a', 'synthetic-pair-b', 'synthetic-lone-reader', 'synthetic-bot'];
+  {
+    const store = new WebStore(file);
+    try {
+      for (const id of ids) store.createAgent(store.agentCreation(id, { name: id }, () => {}));
+    } finally { store.close(); }
+  }
+  const bind = [
+    ['synthetic-writer', 'alpha', 'write'], ['synthetic-reader', 'alpha', 'read'],
+    ['synthetic-pair-a', 'beta', 'read'], ['synthetic-pair-b', 'beta', 'read'],
+    ['synthetic-lone-reader', 'gamma', 'read'], ['main', 'delta', 'write'],
+  ] as const;
+  {
+    using db = new DatabaseSync(file);
+    const insert = db.prepare("INSERT INTO assistant_project_folders VALUES (?, ?, ?, ?, 'unclassified', 'review', ?, 1, NULL, NULL)");
+    for (const [agent, folder, access] of bind) insert.run(agent, join(root, folder), folder, '1:2:' + folder, access);
+    db.exec('DROP TABLE agent_kind_choices');
+    db.exec(`PRAGMA user_version=${subagentRunsVersion}`);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [48, webLedgerVersion]);
+  assert.deepEqual([before.counts.agent_kind_choices, after.counts.agent_kind_choices], [undefined, 0]);
+  assert.deepEqual([before.counts.assistant_project_folders, after.counts.assistant_project_folders], [6, 6]);
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+  {
+    const store = new WebStore(file);
+    try {
+      const kinds = Object.fromEntries(store.agents().map(({ id, kind }) => [id, kind]));
+      assert.deepEqual(kinds, { main: 'main', bi: 'bot', 'synthetic-writer': 'project', 'synthetic-reader': 'bot',
+        'synthetic-pair-a': 'bot', 'synthetic-pair-b': 'bot', 'synthetic-lone-reader': 'project', 'synthetic-bot': 'bot' });
+      assert.deepEqual(store.projectsWithoutOrchestrator(), [{ path: join(root, 'beta'), assistants: ['synthetic-pair-a', 'synthetic-pair-b'] }]);
+    } finally { store.close(); }
+  }
+  cpSync(copy, restored, { recursive: true });
+  run(snapshot, ['reconcile-restore', restored, join(copy, 'backup.manifest.json')]);
+  using db = new DatabaseSync(join(restored, 'web.sqlite'), { readOnly: true });
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 48);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_kind_choices'").get(), undefined);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM assistant_project_folders').get()?.count, 6);
+});
+
+test('reconciliation refuses a 49 upgrade that wrote agent kinds', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v49-rows-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  new WebStore(file).close();
+  {
+    using db = new DatabaseSync(file);
+    db.exec('DROP TABLE agent_kind_choices');
+    db.exec(`PRAGMA user_version=${subagentRunsVersion}`);
+  }
+  backup(data, copy);
+  migrate(data);
+  {
+    using db = new DatabaseSync(file);
+    db.exec("INSERT INTO agent_kind_choices VALUES ('main', 'bot', 1)");
+  }
+  run(snapshot, ['reconcile-upgrade', data, copy], /agent_kind_choices/);
 });
 
 test('Web schemas 40 and 43 keep their orchestration rows and turn folder-bound assistants into orchestrators at 44', (t) => {
@@ -1002,7 +1076,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV31Empty'), ...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty'), ...allowedEmptyTables('webV35Empty'),
       ...allowedEmptyTables('webV37Empty'), ...allowedEmptyTables('webV38Empty'), ...allowedEmptyTables('webV39Empty'), ...allowedEmptyTables('webV40Empty'),
       ...allowedEmptyTables('webV41Empty'), ...allowedEmptyTables('webV43Empty'), ...allowedEmptyTables('webV44Empty'), ...allowedEmptyTables('webV45Empty'), ...allowedEmptyTables('webV46Empty'),
-      ...allowedEmptyTables('webV48Empty'),
+      ...allowedEmptyTables('webV48Empty'), ...allowedEmptyTables('webV49Empty'),
       'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
