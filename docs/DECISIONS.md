@@ -4873,3 +4873,45 @@ Owner answers (2026-12-10):
 - **Where the bot runs.** On OpenLab01 as a T3 scheduled task, in this repository with the same Windows test environment. Rejected: a cloud routine (not Windows; the desktop and browser gates cannot run).
 - **Notification.** A GitHub PR with the test results, plus a Telegram message to the owner. The bot never merges; the owner merges on GitHub. Building an installer after a merge is a separate owner decision.
 - **Push.** Local `main` was 1,825 commits ahead of GitHub. The owner approved pushing `main` once (after a secret scan of every unpushed commit) so PRs can target GitHub `main`; from then on, local `main` follows GitHub `main`. Rejected: a local-only bot without PRs.
+
+### Addendum 2026-12-10 · 「回報問題」 design details (branch `t3/issue-report`)
+
+- **Sign-in: GitHub OAuth device flow** (RFC 8628). OEP shows the code, links to `github.com/login/device` and polls
+  `login/oauth/access_token` no faster than GitHub's `interval` (an earlier poll is answered locally; `slow_down` adds
+  five seconds). Scope `public_repo`; the issue is created as the signed-in person through `POST /repos/{repo}/issues`.
+  The OAuth App client ID is public and lives in `config/issue-report.json` (shipped with the release); the shipped
+  value is the placeholder `SET-GITHUB-OAUTH-APP-CLIENT-ID`, which reads as "not configured" (`issue-report-not-configured`).
+  No client secret is used or stored. Only GitHub's own device page is offered (a `verification_uri` on another
+  origin is refused). Rejected: a loopback-redirect web flow (needs a client secret in the app and a local listener);
+  a personal access token pasted by the person (error-prone, broader scopes); a shared bot account (issues would not
+  be the person's own).
+- **Token storage.** Windows Credential Manager through the existing credential helper (`windowsCredentials`), target
+  `OEP/GitHubIssues/<first 16 hex of sha256(data root)>`, per Windows user and data root; the value holds the token and
+  the GitHub login. Never returned, logged or written elsewhere; a 401 from GitHub forgets it
+  (`issue-report-token-expired`). 登出 deletes the entry; revoking on GitHub is the person's step (help topic).
+- **Diagnostics by allow-list, then masking.** A bug carries a summary built from `Doctor.report(all areas)` (already
+  projected to fixed fields) by `diagnosticsSummary`: per area the status, reason codes as failure classes, counts
+  and enumerated states whose values match a fixed shape; Doctor events as recent step names; recent run error codes
+  from `recentHelpError`'s fixed list. No raw logs or free text. The rendered summary, the person's description and
+  the model's rewrite all pass `deidentify`: OEP's known secrets (`runtime.redact`), local paths
+  (`redactLocalPaths`), then tokens/keys/long secrets, Credential Manager names (`OEP/...`, `OEP_*`), emails, URLs,
+  IPv4/IPv6, host names (domain-like names with common TLDs, `DESKTOP-…`, `DOMAIN\user`), legal-form company names,
+  and this computer's account and host names and the Gateway host. A feature request carries no diagnostics.
+- **Rewrite: configured model, template fallback.** The masked description goes to the main assistant's default Gateway
+  model (`runtime.alias`) through `runtime.knowledge.propose`, the path Workflow authoring uses; the prompt treats the
+  report as untrusted data and asks for one JSON object, which OEP renders into fixed sections (bug: summary, steps,
+  expected, actual; feature: problem, proposed behaviour) plus the original description, environment (OEP version,
+  edition from the help bundle, Windows version, app language) and diagnostics. No credentials, no knowledge runtime,
+  a failed call or an unparsable reply → a fixed template with the person's (masked) text as written.
+- **Preview is what is sent.** The title and body are editable; 送出 files exactly that text (no second masking pass,
+  so a deliberate edit is respected). Labels `bug`/`enhancement` are sent; GitHub drops them silently for people
+  without push access.
+- **Screenshots are not attached.** GitHub's REST API has no image upload for issues; OEP says so in the form and
+  uploads nowhere else. The person can drag images into the issue page after sending.
+- **Local record.** `<data root>/issue-reports.json` keeps only URL, number and time (newest 200), shown under 我的回報.
+- **Errors** are stable codes with zh-TW/en text: `issue-report-not-configured`, `-device-flow-disabled`,
+  `-not-signed-in`, `-token-expired`, `-issues-disabled` (410), `-rate-limited` (429, or 403 with
+  `x-ratelimit-remaining: 0`/`retry-after`/"rate limit"), `-offline` (fetch failure or timeout), `-repository-unavailable`
+  (404/403), `-github-failed`, `-sign-in-expired`, `-sign-in-denied`, `-invalid`. No GitHub response text reaches the page.
+- No new approval, permission or classification gate beyond the GitHub sign-in, and no turn or usage limit; network
+  calls keep a 20 s request timeout.

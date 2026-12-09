@@ -2407,3 +2407,19 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   - delete a conversation while a reply is running: the refusal shows and no 「已刪除會話。」 note remains;
   - a sub-agent result that names a file inside the project still shows a usable path to the orchestrator; paths outside the project stay masked;
   - **Application acceptance on TP401555 (blocked on 1.0.56) with the bundled `oep-app`**: in the archived throwaway project `accept156` (or a new one), an agent runs `oep-app info`, `oep-app new hello my-app`, `oep-app validate my-app` and `oep-app pack my-app` through `oep_terminal`, without any source checkout, `npm ci` or Node.js; also once by hand in the 終端機 tab; install the `.oepapp` from 能力 → 應用程式 → 從檔案安裝 and run 「執行問候範例」; check that packing into the OEP install folder is refused.
+
+## 2026-12-10 · 「回報問題」 (Report an issue) to GitHub (branch `t3/issue-report`)
+
+- [x] In-app report on `dragon0816/OpenCode-Engineer-Platform` ([decision](DECISIONS.md#2026-12-10--oep-issue-reports-to-github-and-an-issue-fixing-bot-owner-request), design in its addendum).
+  Entry points: header ⋯ menu, 設定 → 關於, and a link in OEP 診斷. Bug / feature request, short description,
+  model rewrite with template fallback, de-identified Doctor summary for bugs only, editable preview, 送出 as the
+  person's own GitHub account (device flow), URL shown with an open-in-browser link, 我的回報 list (URL and time only),
+  登出. Help topic `report-issue` (en, zh-TW). Screenshots are not attached (no image upload in GitHub's issue API).
+- [ ] **Owner: create the GitHub OAuth App** (once): GitHub → Settings → Developer settings → OAuth Apps → New OAuth
+  App (any homepage and callback URL, e.g. the repository URL) → tick **Enable Device Flow** → Register → copy the
+  **Client ID** (public; no client secret needed) into `config/issue-report.json` (`clientId`) and rebuild the release.
+  Until then the dialog shows `issue-report-not-configured`.
+- [ ] Owner live check after that release: sign in with a GitHub account, file one bug and one feature request on the
+  real repository, check the masking in the issue text, then 登出 (and revoke on GitHub → Settings → Applications if wanted).
+- [ ] Follow-up (DECISIONS 2026-12-10, part 2): the issue-fixing bot that acts only on issues labelled `approved`.
+
