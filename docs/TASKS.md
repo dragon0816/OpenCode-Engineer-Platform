@@ -2254,3 +2254,8 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 - [ ] **Phase 3 · Project UI**: project settings page (basic, model, abilities, sub-agents, Telegram, project folder, memory), the project dialog always creates the orchestrator (writes `project`), the wizard drops its folder step (writes `bot`), Split, Main handover banner, unbind = archive, i18n, `GUI_LAYOUT.md` and help topics.
 - [ ] **Phase 4 · Telegram**: channel-store focus table (empty on upgrade), `/project` `/main` `/where`, per-project conversation keys, read-only project reads, sandbox commands, sub-agents, remote staging, labelled replies, confidential projects chat only, e2e.
 - [ ] **Phase 5 · Optional**: Gateway sub-agents (companion table to `subagent_runs`); sub-agent presets only if the owner asks.
+
+## 2026-12-09 · Copy text from the project terminal
+
+- [x] Owner request on 1.0.55: the 終端機 tab's text can be copied (branch `t3/terminal-copy`, [decision](DECISIONS.md#2026-12-09--copying-text-from-the-project-terminal)). Ctrl+Shift+C, Ctrl+C with a selection (without one it still interrupts), right-click 複製 / 全選 / 複製全部, and a 複製全部 button with 「已複製」 and a refused-clipboard message; plain text without colour codes. Browser test `tests/e2e/terminal-copy-browser.test.ts`.
+  - [ ] Owner check in the installed desktop app after the next release: select and copy with Ctrl+C and right-click, 複製全部 into a problem report.
