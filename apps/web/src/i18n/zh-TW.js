@@ -2981,7 +2981,7 @@ export default {
   'server.turn-received-late': "這則訊息後來已送達 OpenCode，但這次處理已經結束。",
   'server.turn-stopped-not-sent': "已停止這次處理。OpenCode 沒有收到這則訊息，訊息未送出。可以還原到草稿後再送一次。",
   'server.turn-not-sent': "OpenCode 沒有收到這則訊息，訊息未送出。可以還原到草稿後再送一次。",
-  'server.turn-opencode-unreachable': "目前連不上 OpenCode，無法核對這則訊息是否送達。連上後會繼續核對；也可以按「停止處理」結束這次處理。",
+  'server.turn-opencode-busy': "OpenCode 忙碌中，正在等待回應。完成後會自動繼續；也可以按「停止處理」結束這次處理。",
   'server.turn-stopped-unconfirmed': "已停止這次處理。OpenCode 尚未確認已停止，OEP 會繼續要求它停止。",
   'server.turn-time-limit': "已停止：達到回合時限。",
   'server.turn-time-limit-reconciling': "已達回合時限。正在核對是否已停止。",

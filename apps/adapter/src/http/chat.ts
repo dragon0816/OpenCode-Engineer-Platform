@@ -167,6 +167,12 @@ class SubmissionUnsent extends Error {}
  * not answer at all (a suspended process still accepts connections) must not hold the turn any longer than this.
  */
 export const ownerStopWaitMs = 4_000;
+/**
+ * How long the check of an unconfirmed turn may go without an answer from OpenCode before the turn says that OpenCode is
+ * busy. OpenCode often stops answering for 25 seconds or so during long conversations and recovers by itself; a shorter
+ * wait showed an alarming notice for every such pause (owner decision 2026-12-09).
+ */
+export const opencodeBusyNoticeMs = 60_000;
 
 /**
  * The owner's own Stop of a turn that is running. `asked` is aborted at the Stop and `limit` when OpenCode's time to
@@ -402,8 +408,10 @@ export class ChatService {
   private readonly recovering = new Set<string>();
   /** One watcher per unconfirmed turn. The owner's Stop changes its mode instead of starting a second one. */
   private readonly reconciling = new Map<string, { mode: 'interrupt' | 'outcome' | 'restart'; done: Promise<void> }>();
-  /** Unconfirmed turns whose check cannot reach OpenCode right now; their status says so. */
+  /** Unconfirmed turns whose check has had no answer from OpenCode for a while (see opencodeBusyNoticeMs); their status says so. */
   private readonly unreachable = new Set<string>();
+  /** The clock of the busy notice. Tests replace it so they need not wait a minute. */
+  clock: () => number = Date.now;
   /** What the closed record of a turn the owner stopped says: nothing, or that OpenCode has not confirmed the stop. */
   private readonly ownerStops = new Map<string, { errors: string[]; unsubmitted?: true }>();
   /** Late Stops on their way to OpenCode, by OpenCode session. A new turn of that session waits for them (see stopLate). */
@@ -1184,8 +1192,9 @@ export class ChatService {
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail,
       ...(previewMessages.length && { previewMessages }),
       runs: runs.map(run => ({ ...publicRun(run), ...(this.queued.has(run.id) && { queued: this.queued.get(run.id) }),
-        // The check of an unconfirmed turn gets no answer from OpenCode right now.
-        ...(run.state === 'indeterminate' && this.unreachable.has(run.id) && (detail => ({ error: detail.text, errorDetail: detail }))(webMessage('turn-opencode-unreachable'))),
+        // The check of an unconfirmed turn has had no answer from OpenCode for a while. A status, not an error: the turn
+        // waits, nothing is decided, and the page shows it as a calm notice (owner decision 2026-12-09).
+        ...(run.state === 'indeterminate' && this.unreachable.has(run.id) && { noticeDetail: webMessage('turn-opencode-busy') }),
         projectBlocker: this.projectBlocker(run.id) })),
       routed: routed.map(record => this.publicRouted(record)),
       // A conversation OEP opened for a routed message links back to the conversation and message it came from.
@@ -2014,7 +2023,8 @@ export class ChatService {
    *   this process runs (`outcome`), the request may only just have been given up, so three observations in a row, a
    *   second apart, are needed, and the dispatcher reads once more before it records the outcome. One failed read, an
    *   active session or an inbox entry starts the count again, so a passing read failure is never taken for absence.
-   * While OpenCode does not answer, nothing is decided and the turn says that OpenCode cannot be reached.
+   * While OpenCode does not answer, nothing is decided. Once it has not answered for opencodeBusyNoticeMs, the turn says
+   * that OpenCode is busy and OEP is waiting; shorter busy periods show only the usual checking state.
    */
   private reconcileWhenIdle(workId: string, run: RunRecord, recovery: 'interrupt' | 'outcome' | 'restart') {
     if (this.stop.signal.aborted) return;
@@ -2034,7 +2044,8 @@ export class ChatService {
     };
     const watch = async () => {
       let idleInARow = 0;
-      let failures = 0;
+      // When the first check of the current run of unanswered checks started; undefined while OpenCode answers.
+      let unansweredSince: number | undefined;
       while (!signal.aborted) {
         await delay(1_000, undefined, { signal });
         const item = this.dispatcher.items.get(workId);
@@ -2042,9 +2053,10 @@ export class ChatService {
         if (item.state !== 'indeterminate' || !item.leaseId) continue;
         const interrupted = watcher.mode === 'interrupt' || this.store.runStore === 'web' &&
           this.store.routedMessages().hasInterrupt(run.id, run.submissionID);
+        const checkedAt = this.clock();
         const observed = await this.turnSettlement(run.sessionID!, run.submissionID!, signal).catch(() => 'unreachable' as const);
-        failures = observed === 'unreachable' ? failures + 1 : 0;
-        markReachable(failures < 3);
+        unansweredSince = observed === 'unreachable' ? unansweredSince ?? checkedAt : undefined;
+        markReachable(unansweredSince === undefined || this.clock() - unansweredSince < opencodeBusyNoticeMs);
         const evidence = observed === 'unreachable' ? undefined : observed;
         const absent = watcher.mode !== 'interrupt' && evidence?.absent === true;
         const idle = interrupted ? Boolean(evidence) : absent;

@@ -164,6 +164,8 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
   background: var(--error-surface); color: var(--error-text); padding: var(--space-2) var(--space-3); margin: var(--space-3) var(--space-4) 0;
   border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* A status shown where errors appear (OpenCode busy, OEP waiting) uses the warning tone of pending badges, not red. */
+#error[data-tone="warning"] { background: var(--highlight-surface); color: var(--highlight-text); }
 #turn-continue:not([hidden]), .gateway-sign-in:not([hidden]) {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) var(--space-4) 0;
 }
