@@ -10,6 +10,11 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### OpenCode 忙碌提示（2026-12-09，分支 `t3/opencode-busy-notice`）
+
+- [x] 無法確認的 Gateway 回合連續 60 秒得不到 OpenCode 回應時，才顯示「OpenCode 忙碌中，正在等待回應…」，改用警示色（非紅色錯誤）與 `role="status"`；以獨立欄位 `noticeDetail`（`turn-opencode-busy`）傳給網頁，原本的核對與停止邏輯不變。補上可注入時鐘的契約測試與中英文瀏覽器測試。 [決策紀錄](DECISIONS.md#2026-12-09--opencode-busy-a-calm-status-after-a-minute-not-a-red-error-owner-decision)
+- [ ] Find why OpenCode stops answering for 25 s+ during long conversations (needs a colleague's Doctor support bundle; check whether `turnSettlement`/`latestMessages` read too much of long transcripts).
+
 ### 1.0.54 外掛實測修正（2026-12-08，分支 `t3/fix-1054-plugin-acceptance-bugs`）
 
 - [x] 幫手在還不存在的資料夾裡新增檔案時，不再回報 `project-folder-conflict`。提案時記下缺少幾層資料夾，套用時經同一條安全寫入路徑建立，復原時再移除空資料夾。基準後才出現或被換成檔案的資料夾仍算衝突。套用失敗時保留幫手回覆，錯誤顯示在回覆下方。

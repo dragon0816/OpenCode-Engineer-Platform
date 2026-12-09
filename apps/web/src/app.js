@@ -183,6 +183,16 @@ const voice = bindVoice(find('enable-microphone'), find('microphone'), find('mic
 function showError(error) {
   setText(notice, error ? errorText(error) : '');
   notice.hidden = !error;
+  delete notice.dataset.tone;
+  notice.setAttribute('role', 'alert');
+}
+
+// A calm status in the same place as errors, in the warning style: OEP is waiting, nothing went wrong.
+function showStatus(text) {
+  setText(notice, text);
+  notice.hidden = false;
+  notice.dataset.tone = 'warning';
+  notice.setAttribute('role', 'status');
 }
 
 // A turn the owner stopped, or one that failed, keeps the builder drafts it wrote. The owner continues them with one
@@ -811,10 +821,12 @@ function render(context) {
   updateProgress();
   // Refreshes can carry an older turn error after a newer request has failed.
   if (!context.requestError) {
-    // The turn's own note that OpenCode cannot be reached says more than the general one: checking goes on, Stop ends it.
-    const detail = (latest?.errorDetail?.code === 'turn-opencode-unreachable' ? latest.errorDetail : undefined) ??
-      state.stateErrorDetail ?? latest?.errorDetail;
-    showError(detail ? serverText(detail) : state.stateError || latest?.error);
+    // The turn's own note that OpenCode is busy says more than the general one: OEP waits, Stop ends it. It is a status,
+    // not an error, so it is shown in the warning style.
+    const busy = latest?.noticeDetail?.code === 'turn-opencode-busy' ? latest.noticeDetail : undefined;
+    const detail = state.stateErrorDetail ?? latest?.errorDetail;
+    if (busy) showStatus(serverText(busy));
+    else showError(detail ? serverText(detail) : state.stateError || latest?.error);
   }
   showContinue(latest);
   if (state.stateErrorDetail?.code === 'session-unavailable') recheckLater(context);

@@ -2981,7 +2981,7 @@ export default {
   'server.turn-received-late': "This message reached OpenCode after all, but this turn had already ended.",
   'server.turn-stopped-not-sent': "This turn was stopped. OpenCode didn’t receive this message, so it wasn’t sent. Restore it to the draft and send it again.",
   'server.turn-not-sent': "OpenCode didn’t receive this message, so it wasn’t sent. Restore it to the draft and send it again.",
-  'server.turn-opencode-unreachable': "OEP can’t reach OpenCode right now, so it can’t check whether this message arrived. It keeps checking, and Stop ends this turn.",
+  'server.turn-opencode-busy': "OpenCode is busy, so OEP is waiting for its answer. This continues by itself once OpenCode answers, and Stop ends this turn.",
   'server.turn-stopped-unconfirmed': "This turn was stopped. OpenCode hasn’t confirmed the stop yet, and OEP keeps asking it to stop.",
   'server.turn-time-limit': "The turn reached its time limit.",
   'server.turn-time-limit-reconciling': "The turn reached its time limit. OEP is checking whether it stopped.",

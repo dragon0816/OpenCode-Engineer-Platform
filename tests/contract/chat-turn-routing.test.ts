@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import type { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { brokerMcpName, readFileTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
-import { ChatService, type DelegatedTurnLease } from '../../apps/adapter/src/http/chat.ts';
+import { ChatService, opencodeBusyNoticeMs, type DelegatedTurnLease } from '../../apps/adapter/src/http/chat.ts';
 import { SubagentStop } from '../../apps/adapter/src/runs/subagents.ts';
 import { injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
 import type { TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.ts';
@@ -1319,10 +1319,86 @@ function unreachableOpenCode(runtime: ReturnType<typeof syntheticRuntime>['runti
   return Object.assign(state, { recover: () => { session.prompt = prompt; state.down = false; } });
 }
 
-test('a submission lost while OpenCode was unreachable ends as not sent once OpenCode answers idle, without a restart', { timeout: 60_000 }, async t => {
-  const { chat, store, runtime, turn, prompts } = await harness(t);
+/**
+ * Field report on 1.0.54: colleagues often saw a red "cannot reach OpenCode" error on a Gateway turn that recovered by
+ * itself. Owner decision 2026-12-09: the turn says that OpenCode is busy only after a minute without an answer, as a
+ * status rather than an error, and the checks decide exactly what they decided before.
+ */
+test('the busy notice appears only after a minute without an answer from OpenCode, is not an error and decides nothing', { timeout: 90_000 }, async t => {
+  const { chat, store, runtime, turn } = await harness(t);
+  let now = 1_000_000;
+  chat.clock = () => now;
   const session = await chat.create('inspector');
   const outage = unreachableOpenCode(runtime);
+  // Every check of the unconfirmed turn reads the OpenCode session once.
+  let checks = 0;
+  const get = runtime.client.session.get;
+  runtime.client.session.get = async (...args) => { checks++; return get(...args); };
+  const checked = async (count: number) => { const from = checks; await until(() => checks >= from + count, 15_000); };
+  const busy = turn('Synthetic message sent while OpenCode was busy');
+  await chat.submit(session, busy);
+  await until(() => store.get(busy.id).state === 'indeterminate', 20_000);
+  const view = async () => (await chat.state(session)).runs.find(run => run.id === busy.id)!;
+  // The usual checking state of an unconfirmed turn. The busy notice never replaces it.
+  const checking = await view();
+  assert.equal(checking.errorDetail?.code, 'turn-submission-unconfirmed');
+  const calm = async () => {
+    const run = await view();
+    assert.equal(run.state, 'indeterminate', 'nothing is decided while OpenCode does not answer');
+    assert.equal(run.noticeDetail, undefined);
+    assert.deepEqual([run.error, run.errorDetail], [checking.error, checking.errorDetail]);
+  };
+
+  // Several failed checks within the minute show only the usual checking state: no notice and no error.
+  await checked(4);
+  await calm();
+  now += opencodeBusyNoticeMs - 1_000;
+  await checked(2);
+  await calm();
+
+  // A minute without an answer: the turn says that OpenCode is busy. A status, never an error, and still undecided.
+  now += 1_000;
+  const shown = await until(async () => { const run = await view(); return run.noticeDetail && run; }, 10_000);
+  assert.equal(shown.noticeDetail?.code, 'turn-opencode-busy');
+  assert.match(shown.noticeDetail?.text ?? '', /OpenCode 忙碌中/);
+  assert.equal(shown.state, 'indeterminate');
+  assert.deepEqual([shown.error, shown.errorDetail], [checking.error, checking.errorDetail]);
+  assert.equal(store.get(busy.id).state, 'indeterminate');
+
+  // OpenCode answers while still working on the turn: the notice clears and nothing is decided.
+  const active = runtime.client.session.active;
+  runtime.client.session.active = async () => ({ [session.upstreamID]: true });
+  outage.recover();
+  await until(async () => (await view()).noticeDetail === undefined, 10_000);
+  await checked(2);
+  await calm();
+
+  // A new run of unanswered checks needs a whole minute again; the earlier minute does not count.
+  outage.down = true;
+  await checked(3);
+  await calm();
+  now += opencodeBusyNoticeMs;
+  await until(async () => (await view()).noticeDetail?.code === 'turn-opencode-busy', 10_000);
+
+  // Stop always ends the turn, with the notice showing or not.
+  runtime.client.session.active = active;
+  assert.equal((await chat.cancel(session, busy.id)).state, 'cancelled');
+  const stopped = await view();
+  assert.equal(stopped.state, 'cancelled');
+  assert.equal(stopped.noticeDetail, undefined);
+});
+
+test('a submission lost while OpenCode was unreachable ends as not sent once OpenCode answers idle, without a restart', { timeout: 60_000 }, async t => {
+  const { chat, store, runtime, turn, prompts } = await harness(t);
+  // The busy notice needs a minute without an answer. The clock runs a minute ahead once a check of the unconfirmed
+  // turn has failed.
+  let ahead = 0;
+  chat.clock = () => Date.now() + ahead;
+  const session = await chat.create('inspector');
+  const outage = unreachableOpenCode(runtime);
+  let checks = 0;
+  const get = runtime.client.session.get;
+  runtime.client.session.get = async (...args) => { checks++; return get(...args); };
   const lost = turn('Synthetic message lost in the outage');
   await chat.submit(session, lost);
   await until(() => store.get(lost.id).state === 'indeterminate', 20_000);
@@ -1332,7 +1408,10 @@ test('a submission lost while OpenCode was unreachable ends as not sent once Ope
   await until(() => store.workItems.get(work.id)?.state === 'indeterminate', 5_000);
   assert.equal(runtime.modelSeat.taken, 1);
   // While OpenCode does not answer, nothing is decided and the turn says so.
-  const unreachable = await until(async () => (await chat.state(session)).runs.find(run => run.id === lost.id)?.errorDetail?.code === 'turn-opencode-unreachable' &&
+  const checked = checks;
+  await until(() => checks > checked, 10_000);
+  ahead = opencodeBusyNoticeMs;
+  const unreachable = await until(async () => (await chat.state(session)).runs.find(run => run.id === lost.id)?.noticeDetail?.code === 'turn-opencode-busy' &&
     chat.state(session), 15_000);
   assert.equal(unreachable.runs.find(run => run.id === lost.id)?.state, 'indeterminate');
   assert.equal(store.routedMessages().get(queued.id)?.state, 'pending');
