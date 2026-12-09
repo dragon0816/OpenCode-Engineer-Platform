@@ -52,6 +52,8 @@ const parameters = (requirement: string) => ({
 });
 const models = ['synthetic-main', 'synthetic-alt'];
 let specialist = '';
+// A bot bound read-only to the same folder: Main's read-only handoff goes to it, not to the project's orchestrator.
+let reviewer = '';
 const observations: { requirement: string; before: string }[] = [];
 let handoffRead = false;
 const testGateway: typeof fetch = async (_target, init) => {
@@ -78,7 +80,10 @@ const projectScript: Parameters<typeof projectSessionTransport>[2] = async (prom
   }
   if (prompt.includes('ATLAS-HANDOFF')) {
     assert.ok(tools.includes(delegateTool));
-    const result = await invoke(delegateTool, { specialistId: specialist, task: 'ATLAS-REVIEW atlas.py', requestKey: 'atlas-read-only' });
+    // Main delegates to OEP bots only: the project's orchestrator is not a target (owner decision 2026-12-09).
+    const refused = await invoke(delegateTool, { specialistId: specialist, task: 'ATLAS-REVIEW atlas.py', requestKey: 'atlas-orchestrator' });
+    assert.match(JSON.stringify(refused), /DELEGATION_TARGET_UNAVAILABLE/);
+    const result = await invoke(delegateTool, { specialistId: reviewer, task: 'ATLAS-REVIEW atlas.py', requestKey: 'atlas-read-only' });
     assert.match(JSON.stringify(result), /delegationId/);
     return 'Atlas review requested.';
   }
@@ -1160,6 +1165,15 @@ async function verifyDevelopment() {
   assert.deepEqual(observations.at(-1), { requirement: requirements.B, before: measurement(2) });
   assert.equal((await json(await api.get(changes + regenerated.id))).files[0].before, measurement(2));
 
+  {
+    const { revision } = await json(await api.get('/api/agents'));
+    const created = await json(await api.post('/api/agents', { revision, name: 'Synthetic reviewer' }), 201);
+    reviewer = created.agent.id;
+    const bound = await json(await api.post('/api/agents/' + reviewer, { action: 'edit', revision: created.agent.revision,
+      projectFolder: { path: project, confirm: true } }));
+    assert.equal(bound.agent.projectFolder.access, 'read');
+    assert.equal(bound.agent.kind, 'bot');
+  }
   const mainSession = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
   await waitForFixtureBroker(runtime.client, join(root, 'model-work', mainSession.id));
   const mainRoute = '/api/sessions/' + mainSession.id;
@@ -1167,12 +1181,17 @@ async function verifyDevelopment() {
   {
     using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
     const receipt = db.prepare("SELECT status FROM delegations WHERE target_agent_id=? AND status='succeeded'");
-    await until(async () => receipt.get(specialist), 35_000);
+    await until(async () => receipt.get(reviewer), 35_000);
   }
   const handedOver = (await state(mainRoute)).delegations.find((item: { status: string }) => item.status === 'succeeded');
   assert.ok(handedOver);
-  assert.equal(handedOver.targetAgentId, specialist);
+  assert.equal(handedOver.targetAgentId, reviewer);
   assert.ok(handoffRead);
+  {
+    // The reviewer has done its part; release its read-only binding so the later handover steps see one assistant per folder.
+    const { agent } = await json(await api.get('/api/agents/' + reviewer));
+    await json(await api.post('/api/agents/' + reviewer, { action: 'edit', revision: agent.revision, projectFolder: null }));
+  }
   assert.equal(readFileSync(moduleFile, 'utf8'), measurement(2));
   await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(mainSession.id) + ')');
   await reload();

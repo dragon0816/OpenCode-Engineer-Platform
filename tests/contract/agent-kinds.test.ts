@@ -78,3 +78,14 @@ test('an archived project orchestrator keeps its kind, so it stays with the arch
   assert.equal(store.agents().find(({ id }) => id === 'synthetic-writer')?.state, 'archived');
   assert.equal(kinds()['synthetic-writer'], 'project');
 });
+
+test("Main's delegation list and target check leave out project orchestrators and keep bots", (t) => {
+  const { store } = fixture(t, ['synthetic-writer', 'synthetic-reader', 'synthetic-bot'],
+    [['synthetic-writer', 'alpha', 'write'], ['synthetic-reader', 'alpha', 'read']]);
+  const listed = store.delegations.specialists().map(({ id }) => id);
+  assert.ok(!listed.includes('synthetic-writer'), 'a project orchestrator is not an OEP bot');
+  for (const id of ['bi', 'synthetic-reader', 'synthetic-bot']) assert.ok(listed.includes(id), id);
+  assert.throws(() => store.delegations.checkTarget('synthetic-writer'), { message: 'DELEGATION_TARGET_UNAVAILABLE' });
+  assert.doesNotThrow(() => store.delegations.checkTarget('synthetic-reader'));
+  assert.doesNotThrow(() => store.delegations.checkTarget('synthetic-bot'));
+});

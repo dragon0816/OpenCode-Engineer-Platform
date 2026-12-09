@@ -1,3 +1,4 @@
+import { agentKindSql } from './agent-kinds.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Destination } from '../channels/transport.ts';
 import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
@@ -162,18 +163,22 @@ export class DelegationLedger {
     });
   }
 
+  /**
+   * Named assistants and helpers a delegation may go to. Project orchestrators are never listed or accepted: Main
+   * delegates to OEP bots only, and a project orchestrator belongs to its project (owner decision 2026-12-09).
+   */
   specialists(includeExternal = false) {
     return this.db.prepare(`SELECT a.id,a.name,a.introduction,CASE
       WHEN a.state<>'active' THEN 'paused'
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.lease_id IS NOT NULL) THEN 'busy'
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.state='queued') THEN 'queued'
       ELSE 'available' END AS status
-      FROM agents a WHERE a.role='specialist' AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1)=1 AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))
+      FROM agents a WHERE a.role='specialist' AND ${agentKindSql('a')}<>'project' AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1)=1 AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))
       ORDER BY a.created_at,a.id`).all(Number(includeExternal));
   }
 
   checkTarget(id: string, external = false) {
-    if (!this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active'
+    if (!this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active' AND ${agentKindSql('agents')}<>'project'
       AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1
       AND (? OR id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))`)
       .get(id, Number(external))) {
