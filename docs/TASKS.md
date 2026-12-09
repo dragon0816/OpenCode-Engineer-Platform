@@ -2290,5 +2290,11 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
     attention list. Allow continues the same helper, and the orchestrator resumes after it finishes.
   - Stop wins. Each result starts at most one continuation.
   - New e2e `tests/e2e/orchestrator-continuation.test.ts`; new contract tests `tests/contract/orchestrator-continuation.test.ts`.
+  - Gates:
+    - lint, typecheck and build pass; scan finds 0 hits in 2,097 files.
+    - project orchestration 2/2, delegation 4/4, external helpers 44/44 + 10/10, agent plugins 68/68.
+    - `npm test`: 1,254 of 1,255 pass, 1 skipped.
+    - prompt budget: the plain Main turn's system part is 3,459 estimated tokens against a budget of 2,972. It is the same
+      on unchanged `main` `233f495`, so this overrun is older than this work.
   - [ ] Owner check after the next release: a project assistant delegates to Claude Code and Codex. The chat continues by
     itself once both finish. A helper's 「要讀取…」 request can be answered on the card without opening the helper.
