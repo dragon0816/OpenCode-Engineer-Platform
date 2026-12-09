@@ -367,8 +367,9 @@ export class DelegationService {
       const { store, session, input, channel } = turn;
       const owner = store.sessionOwner(session);
       const run = store.turn(session.id, input.id);
+      // An assistant's model source lives in the central store; a channel store such as Telegram's has no such table.
       if (!owner ||
-          store.conversationSource(owner.agentID, session) !== 'gateway' ||
+          this.central.conversationSource(owner.agentID, session) !== 'gateway' ||
           owner.origin !== (channel ? 'channel' : 'web') || store.runStore !== (channel ? 'channel' : 'web') ||
           channel && (owner.channelAccount !== channel.accountId || owner.conversationKey !== channel.conversationKey ||
             owner.bindingRevision !== channel.bindingRevision || channel.agentId !== owner.agentID) ||
