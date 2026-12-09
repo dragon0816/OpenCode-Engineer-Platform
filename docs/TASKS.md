@@ -2279,3 +2279,8 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 
 - [x] **Delete question visible on every page** (branch `t3/fix-delete-conversation-freeze`, [cause and fix](DECISIONS.md#2026-12-09--deleting-a-conversation-froze-the-window-1055-field-report)): `#remove-session-card` moved out of `#chat-view`, so deleting from the sidebar while settings, schedules or another page is open no longer opens an invisible modal dialog that blocks the window; the answer is taken from the clicked button or Esc, so a late `close` event no longer answers the next question. New browser e2e `tests/e2e/delete-session-browser.test.ts`.
   - [ ] Owner check after the next release: delete a conversation from the sidebar while settings is open; the question appears and the window stays usable.
+
+## 2026-12-09 · Resizable divider above the composer and terminal
+
+- [x] Colleague request on 1.0.55: drag the line between the transcript and the 「AI 對話 / 終端機」 area up or down (branch `t3/resizable-composer`, [decision](DECISIONS.md#2026-12-09--resizable-divider-between-the-transcript-and-the-composer-or-terminal-colleague-request-on-1055)). Mouse, touch and pen; arrows, PageUp/PageDown, Home/End; Enter or double-click restore the default; remembered per viewer; the terminal refits. Hidden on narrow screens (≤ 800 px wide or ≤ 500 px tall). Browser test `tests/e2e/composer-splitter-browser.test.ts`.
+  - [ ] Owner check in the installed desktop app after the next release: drag the divider in a project conversation, switch to 終端機, restart OEP and see the height kept.
