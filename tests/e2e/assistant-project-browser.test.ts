@@ -52,6 +52,8 @@ const parameters = (requirement: string) => ({
 });
 const models = ['synthetic-main', 'synthetic-alt'];
 let specialist = '';
+// A bot bound read-only to the same folder: Main's read-only handoff goes to it, not to the project's orchestrator.
+let reviewer = '';
 const observations: { requirement: string; before: string }[] = [];
 let handoffRead = false;
 const testGateway: typeof fetch = async (_target, init) => {
@@ -78,7 +80,10 @@ const projectScript: Parameters<typeof projectSessionTransport>[2] = async (prom
   }
   if (prompt.includes('ATLAS-HANDOFF')) {
     assert.ok(tools.includes(delegateTool));
-    const result = await invoke(delegateTool, { specialistId: specialist, task: 'ATLAS-REVIEW atlas.py', requestKey: 'atlas-read-only' });
+    // Main delegates to OEP bots only: the project's orchestrator is not a target (owner decision 2026-12-09).
+    const refused = await invoke(delegateTool, { specialistId: specialist, task: 'ATLAS-REVIEW atlas.py', requestKey: 'atlas-orchestrator' });
+    assert.match(JSON.stringify(refused), /DELEGATION_TARGET_UNAVAILABLE/);
+    const result = await invoke(delegateTool, { specialistId: reviewer, task: 'ATLAS-REVIEW atlas.py', requestKey: 'atlas-read-only' });
     assert.match(JSON.stringify(result), /delegationId/);
     return 'Atlas review requested.';
   }
@@ -207,8 +212,12 @@ try {
   await click('#agent-next');
   await details();
   await saved('zh-TW');
-  specialist = await page.evaluate<string>(`[...document.querySelectorAll('#agent-list [data-agent]')]
-    .find((row) => row.querySelector('strong').textContent === '\u5408\u6210\u5c08\u6848\u52a9\u7406').dataset.agent`);
+  // An assistant holding the folder's write binding is that project's orchestrator: it is listed once under Projects and
+  // not with the bots (PROPOSAL_PROJECT_ORCHESTRATORS phase 1).
+  await wait('#project-rail-list [data-project-agent]');
+  specialist = await page.evaluate<string>(`[...document.querySelectorAll('#project-rail-list [data-project-agent]')]
+    .find((row) => row.querySelector('.project-rail-open small').textContent === '\u5408\u6210\u5c08\u6848\u52a9\u7406').dataset.projectAgent`);
+  assert.equal(await page.evaluate(`!!document.querySelector('#agent-list ${assistant(specialist)}')`), false);
 
   const db = new WebStore(join(root, 'web.sqlite'));
   try {
@@ -232,11 +241,14 @@ try {
 
     await page.evaluate("localStorage.setItem('oep.locale', 'en')");
     await reload();
-    const row = assistant(specialist);
-    await click(row + ' summary');
-    await wait(row + ' [data-agent-settings]');
-    await click(row + ' [data-agent-settings]');
-    await details();
+    const row = '#project-rail-list [data-project-agent="' + specialist + '"]';
+    const openSettings = async () => {
+      await click(row + ' summary');
+      await wait(row + ' [data-agent-settings]');
+      await click(row + ' [data-agent-settings]');
+      await details();
+    };
+    await openSettings();
     await click('#agent-tab-project');
     assert.equal(await selected('#agent-project-path'), project);
     assert.equal(await page.evaluate("document.querySelector('#agent-project-test-command')"), null);
@@ -250,8 +262,7 @@ try {
     await click('#save-assistant');
     await saved('en');
     await reload();
-    await click(row + ' .agent-row-settings');
-    await details();
+    await openSettings();
     assert.equal(await selected('#assistant-name'), 'Synthetic project assistant');
     assert.equal(await selected('#assistant-instructions'), 'Use only synthetic examples.');
 
@@ -266,13 +277,15 @@ try {
     await verifyExplorer(db);
     await verifyDevelopment();
     await verifyHandover();
-    await click(row + ' .agent-row-settings');
-    await details();
+    await openSettings();
     await click('#agent-tab-project');
     await fill('#agent-project-path', '');
     await click('#save-assistant');
     await saved('en');
     assert.equal(db.assistantProjects!.view(specialist), null);
+    // Without its folder it is a bot again and returns to the Assistant list.
+    await wait('#agent-list ' + assistant(specialist));
+    assert.equal(await page.evaluate(`!!document.querySelector(${JSON.stringify(row)})`), false);
   } finally { db.close(); }
   console.log('Assistant settings and project confirmation, review, apply and reload passed in Chromium (zh-TW and en).');
 } finally {
@@ -1087,7 +1100,8 @@ async function verifyDevelopment() {
     return page.evaluate<string>("localStorage.getItem('oep.activeSession')");
   };
   const first = await openSession(projectCard + ' .project-rail-open');
-  const second = await openSession(assistant(specialist) + ' .agent-row-start');
+  // A second conversation starts from the assistant's group in the conversation list.
+  const second = await openSession('#sessions [data-agent-start][aria-label*="Synthetic project assistant"]');
   assert.notEqual(first, second);
   await click(projectCard + ' .project-rail-open');
   assert.equal(await page.evaluate("localStorage.getItem('oep.activeSession')"), second);
@@ -1160,6 +1174,15 @@ async function verifyDevelopment() {
   assert.deepEqual(observations.at(-1), { requirement: requirements.B, before: measurement(2) });
   assert.equal((await json(await api.get(changes + regenerated.id))).files[0].before, measurement(2));
 
+  {
+    const { revision } = await json(await api.get('/api/agents'));
+    const created = await json(await api.post('/api/agents', { revision, name: 'Synthetic reviewer' }), 201);
+    reviewer = created.agent.id;
+    const bound = await json(await api.post('/api/agents/' + reviewer, { action: 'edit', revision: created.agent.revision,
+      projectFolder: { path: project, confirm: true } }));
+    assert.equal(bound.agent.projectFolder.access, 'read');
+    assert.equal(bound.agent.kind, 'bot');
+  }
   const mainSession = await json(await api.post('/api/sessions', { agent: 'inspector' }), 201);
   await waitForFixtureBroker(runtime.client, join(root, 'model-work', mainSession.id));
   const mainRoute = '/api/sessions/' + mainSession.id;
@@ -1167,12 +1190,17 @@ async function verifyDevelopment() {
   {
     using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
     const receipt = db.prepare("SELECT status FROM delegations WHERE target_agent_id=? AND status='succeeded'");
-    await until(async () => receipt.get(specialist), 35_000);
+    await until(async () => receipt.get(reviewer), 35_000);
   }
   const handedOver = (await state(mainRoute)).delegations.find((item: { status: string }) => item.status === 'succeeded');
   assert.ok(handedOver);
-  assert.equal(handedOver.targetAgentId, specialist);
+  assert.equal(handedOver.targetAgentId, reviewer);
   assert.ok(handoffRead);
+  {
+    // The reviewer has done its part; release its read-only binding so the later handover steps see one assistant per folder.
+    const { agent } = await json(await api.get('/api/agents/' + reviewer));
+    await json(await api.post('/api/agents/' + reviewer, { action: 'edit', revision: agent.revision, projectFolder: null }));
+  }
   assert.equal(readFileSync(moduleFile, 'utf8'), measurement(2));
   await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(mainSession.id) + ')');
   await reload();
@@ -1193,7 +1221,7 @@ async function verifyDevelopment() {
   assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').getAttribute('aria-expanded')"), 'false');
   assert.equal((await json(await api.get('/api/bootstrap'))).workbenchSettings.htmlPreview, true);
   await click('#toggle-sidebar');
-  await wait(assistant(specialist) + ' .agent-row-settings');
+  await wait('[data-project-agent="' + specialist + '"] .project-rail-open');
   await page.evaluate("localStorage.setItem('oep.locale', 'en')");
   await reload();
   const reopenedA = await state(sessions + '/' + first);

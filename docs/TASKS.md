@@ -2242,3 +2242,15 @@ Branch `t3/kb-sources-owner-requests` (items 1, 2a, 3, 2b), choices in [DECISION
   - Telegram Main delegates to a specialist;
   - a project marked confidential refuses external helpers.
 - [ ] Project-local Skills (owner decision 2026-12-09, DECISIONS "Project-local Skills for project orchestrators"): `<project>/.oep/skills/`, for the project orchestrator and its sub-agents on Gateway and external helpers; settings-page list; with project orchestrators phase 3. Fix with it: give an agent's enabled library Skills to its external helpers; keep Codex from loading `~/.agents/skills`; check Cursor and Gemini Skill discovery.
+
+## 2026-12-09 · Project orchestrators and sub-agents (owner decision, proposal accepted)
+
+Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATORS.md); owner answers and phase choices in [DECISIONS](DECISIONS.md#2026-12-09--project-orchestrators-owner-answers-to-the-proposal-questions). Phases 1–3 may ship together; phase 4 may follow.
+
+- [x] **Phase 1 · Kinds and lists** (branch `t3/project-orchestrators-phase-1`, [choices](DECISIONS.md#2026-12-09--project-orchestrators-phase-1-kinds-and-lists-implementation-choices)): Web migration 049 (empty `agent_kind_choices`), `agentKind` rule, `kind` in the agent API, `webV49Empty` reconciliation and allowlist, Assistant list without project orchestrators, one row per project under Projects, Main's delegation list and target check exclude project orchestrators, one-time upgrade notice (no Split).
+  - Gates: lint, typecheck, scan, build, both Applications; upgrade allowlist 32/32; project orchestration 1/1; delegation 4/4; agent plugins 68/68; application upgrade 1/1; browser list split 3/3, project archive 6/6, assistant project 1/1; `npm test` 1250/1251 (1 skipped, 0 failed).
+  - [ ] Owner check after the next release: an install with a folder-bound assistant shows it only under Projects, the notice appears once, Main no longer lists it as a delegation target.
+- [ ] **Phase 2 · Sub-agents only**: refuse named targets from project orchestrators, `oep_spawn_subagent` / `oep_subagent_result` over the delegation and plugin-agent backends, card relabel 「子智能體 · …」, guidance and help text, prompt budget for a folder-bound orchestrator's plain turn.
+- [ ] **Phase 3 · Project UI**: project settings page (basic, model, abilities, sub-agents, Telegram, project folder, memory), the project dialog always creates the orchestrator (writes `project`), the wizard drops its folder step (writes `bot`), Split, Main handover banner, unbind = archive, i18n, `GUI_LAYOUT.md` and help topics.
+- [ ] **Phase 4 · Telegram**: channel-store focus table (empty on upgrade), `/project` `/main` `/where`, per-project conversation keys, read-only project reads, sandbox commands, sub-agents, remote staging, labelled replies, confidential projects chat only, e2e.
+- [ ] **Phase 5 · Optional**: Gateway sub-agents (companion table to `subagent_runs`); sub-agent presets only if the owner asks.

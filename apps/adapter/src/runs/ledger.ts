@@ -53,7 +53,8 @@ export const agentPluginsVersion = 45;
 export const agentPluginBindingsVersion = 46;
 export const agentPluginInstallKeysVersion = 47;
 export const subagentRunsVersion = 48;
-export const webLedgerVersion = subagentRunsVersion;
+export const agentKindsVersion = 49;
+export const webLedgerVersion = agentKindsVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

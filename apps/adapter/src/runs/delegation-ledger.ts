@@ -1,3 +1,4 @@
+import { agentKindSql } from './agent-kinds.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Destination } from '../channels/transport.ts';
 import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
@@ -162,21 +163,27 @@ export class DelegationLedger {
     });
   }
 
-  specialists(includeExternal = false) {
+  /**
+   * Named assistants and helpers a delegation may go to. For Main (`forMain`) project orchestrators are left out: Main
+   * delegates to OEP bots only (owner decision 2026-12-09). Delegation inside a project is unchanged until phase 2 of
+   * PROPOSAL_PROJECT_ORCHESTRATORS, which limits project orchestrators to sub-agents.
+   */
+  specialists(includeExternal = false, forMain = true) {
     return this.db.prepare(`SELECT a.id,a.name,a.introduction,CASE
       WHEN a.state<>'active' THEN 'paused'
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.lease_id IS NOT NULL) THEN 'busy'
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.state='queued') THEN 'queued'
       ELSE 'available' END AS status
-      FROM agents a WHERE a.role='specialist' AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1)=1 AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))
-      ORDER BY a.created_at,a.id`).all(Number(includeExternal));
+      FROM agents a WHERE a.role='specialist' AND (? = 0 OR ${agentKindSql('a')}<>'project') AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1)=1 AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))
+      ORDER BY a.created_at,a.id`).all(Number(forMain), Number(includeExternal));
   }
 
-  checkTarget(id: string, external = false) {
-    if (!this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active'
+  /** `forMain`: a delegation Main started, which may not go to a project orchestrator (see specialists). */
+  checkTarget(id: string, external = false, forMain = true) {
+    if (!this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active' AND (? = 0 OR ${agentKindSql('agents')}<>'project')
       AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1
       AND (? OR id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))`)
-      .get(id, Number(external))) {
+      .get(id, Number(forMain), Number(external))) {
       throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
     }
   }
@@ -511,7 +518,7 @@ export class DelegationLedger {
   admit(id: string, childRunId: string, parent: DelegationParent, input: DelegationInput, hash: string, files: FileManifest[],
     external?: { wait: boolean; executionMs: number }, projectRevision?: number, project?: ProjectDelegation) {
     const helper = Boolean(external || project?.provider);
-    this.checkTarget(input.specialistId, helper);
+    this.checkTarget(input.specialistId, helper, !project);
     const budget = this.checkBudget(parent, helper);
     const now = Date.now();
     const expiresAt = now + budget.queueMs;

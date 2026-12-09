@@ -807,6 +807,8 @@ summary { cursor: pointer; }
 #new-project { margin-block: var(--space-2); }
 #project-rail-list { display: grid; gap: var(--space-1); }
 #project-rail-status:empty { display: none; }
+.project-orchestrator-notice { margin: var(--space-1) 0; padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-control); font-size: 0.85em; }
+.project-orchestrator-notice p { margin: 0 0 var(--space-1); overflow-wrap: anywhere; }
 .project-rail-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1); }
 .project-rail-open { min-inline-size: 0; text-align: start; }
 .project-rail-open[aria-current="true"] { border-color: var(--link); color: var(--link); background: var(--selected); }
