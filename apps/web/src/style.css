@@ -441,21 +441,39 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 }
 .bi-build-view { display: grid; gap: var(--space-3); min-width: 0; }
 .bi-command-bar { position: sticky; top: 0; z-index: 2; }
-/* 「來源」 opens a source-first view: only the knowledge-base row stays above the source block. */
-.bi-builder[data-source-focus] :is(.bi-domain-row, .bi-view-tabs, .bi-build-bar, .bi-progress) { display: none; }
-.bi-builder[data-source-focus] #bi-builder-sources-panel > h3 {
-  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
-}
 .bi-top-row, .bi-domain-row, .bi-build-bar, .bi-view-tabs, .bi-sharing, .bi-stage-heading {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0;
 }
 .bi-top-row > label, .bi-domain-row > label { flex: 1 1 24rem; min-width: 0; }
 /* Knowledge-Base Application: 知識庫來源類型, 知識庫 and 知識庫領域 side by side at the top; they stack on narrow screens. */
-.bi-choice-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); min-width: 0; }
+/* The collapse toggle sits at the end of the row; collapsed, a one-line summary replaces the three controls. */
+.bi-choice-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: var(--space-3); align-items: end; min-width: 0; }
 .bi-builder > .bi-command-bar > .bi-choice-row > label { display: grid; align-content: start; gap: var(--space-1); min-width: 0; font-weight: 650; }
+.bi-builder > .bi-command-bar > .bi-choice-row > [hidden] { display: none; }
+#bi-builder-top-summary { grid-column: 1 / 4; min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 650; }
+#bi-builder-top-toggle { grid-column: 4; grid-row: 1; min-block-size: 2.25rem; white-space: nowrap; }
 .bi-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.bi-action-row:not(:has(> :not([hidden]) > :not([hidden]))) { display: none; }
 .bi-choice-row select { inline-size: 100%; }
-@media (max-width: 740px) { .bi-choice-row { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 740px) {
+  .bi-choice-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .bi-builder > .bi-command-bar > .bi-choice-row > label, #bi-builder-top-summary { grid-column: 1; }
+  #bi-builder-top-toggle { grid-column: 2; }
+}
+/* Knowledge-Base Application: 審核 and 發布 are stages 4 and 5 of the bar. */
+#bi-builder-steps:has(> li:nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+#bi-builder-sources-panel:has(> #kb-build-source) { display: grid; gap: var(--space-3); padding-block-end: var(--space-3); border-block-end: 1px solid var(--line); }
+.bi-ingest-files { display: grid; gap: var(--space-2); min-width: 0; }
+#bi-builder-ingest-file-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; max-block-size: 22rem; overflow: auto; }
+#bi-builder-ingest-file-list li { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+#bi-builder-ingest-file-list li > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#bi-builder-ingest-file-count { color: var(--muted); font-size: var(--text-sm); }
+.bi-raw-split { display: grid; gap: var(--space-3); min-width: 0; }
+#bi-builder-raw-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; max-block-size: 30vh; overflow: auto; }
+#bi-builder-raw-list button { inline-size: 100%; text-align: start; overflow-wrap: anywhere; }
+#bi-builder-raw-list button[aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
+.bi-raw-view { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-control); }
+.bi-raw-view pre, .bi-markdown-view pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bi-build-bar > nav { flex: 1 1 28rem; min-width: 0; }
 .bi-sharing button { display: grid; justify-items: start; }
 .bi-top-row small { color: var(--muted); font-size: var(--text-xs); }
@@ -614,6 +632,7 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   .bi-step-number { grid-row: auto; }
   #bi-builder-steps button { grid-template-columns: minmax(0, 1fr); }
   #bi-builder-steps small { grid-column: 1; }
+  #bi-builder-steps:has(> li:nth-child(5)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .bi-split { grid-template-columns: minmax(0, 1fr); }
   .bi-progress { grid-template-columns: auto minmax(0, 1fr) auto auto; }
   .bi-progress p { grid-row: 2; grid-column: 1 / -1; }

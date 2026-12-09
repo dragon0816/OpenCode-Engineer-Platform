@@ -133,18 +133,51 @@ export async function showConversionComparison(api, panel, run) {
     });
   }
   body.append(grid);
+  await drawOriginal(api, sourceView, run, data, signal);
+}
+
+/** Characters of a source's text shown in the read-only views; the adapter already caps a text original. */
+const originalTextLimit = 200_000;
+
+// The original as the comparison view shows it: PDF pages, the sandboxed saved copy of an HTML page, a text file's own
+// text, or for other formats the text OEP read from it. The bytes of a binary file are never put into the page.
+async function drawOriginal(api, target, run, data, signal, explain = false) {
   try {
     if (run.source.originalPDF) {
       const [{ renderPDF }, response] = await Promise.all([import('./pdf-preview.js'), api.pdf(run.id, signal)]);
-      await renderPDF(sourceView, await response.arrayBuffer(), signal);
-    } else if (run.source.originalHTML) {
-      await showSavedCopy(api, sourceView, run.source.title || run.source.ref, run.id, signal);
-    } else if (!data.projected) {
+      await renderPDF(target, await response.arrayBuffer(), signal);
+      return;
+    }
+    if (run.source.originalHTML) {
+      await showSavedCopy(api, target, run.source.title || run.source.ref, run.id, signal);
+      return;
+    }
+    const text = data.sourceText ?? '';
+    if (explain && data.projected) target.append(element('p', message('kbSources.raw-projected')));
+    if (explain && text.length > originalTextLimit) target.append(element('p', message('kbSources.raw-truncated', { count: originalTextLimit })));
+    if (!data.projected) {
       const originalText = element('pre');
-      originalText.textContent = data.sourceText;
-      sourceView.append(originalText);
-    } else appendConversionMarkdown(sourceView, data.sourceText, api, run.id, signal);
+      originalText.textContent = text.slice(0, originalTextLimit);
+      target.append(originalText);
+    } else appendConversionMarkdown(target, text.slice(0, originalTextLimit), api, run.id, signal);
   } catch (error) {
-    if (!signal.aborted) setText(sourceView, errorText(error, message('chat.could-not-load-the-preview')));
+    if (!signal.aborted) target.append(element('p', errorText(error, message('chat.could-not-load-the-preview'))));
   }
+}
+
+/** A read-only view of an imported source's original (Knowledge-Base 「檢視原始資料」). */
+export async function showOriginalSource(api, target, run, signal) {
+  const status = element('p', message('chat.loading-preview'));
+  status.setAttribute('role', 'status');
+  target.append(status);
+  let data;
+  try {
+    data = await api.call('bi.compareconversion', { id: run.id }, signal);
+  } catch (error) {
+    if (!signal.aborted) setText(status, errorText(error, message('chat.could-not-load-the-preview')));
+    return;
+  }
+  if (signal.aborted) return;
+  status.remove();
+  await drawOriginal(api, target, run, data, signal, true);
 }

@@ -3,7 +3,7 @@ import { openBrowserLink, externalURL, openReader } from './document-preview.js'
 import { openKnowledgeExport } from './knowledge-export.js';
 import { bindSourceAuthor, sourceKindSelect, sourcePicker, sourceResult, sourceStop } from './knowledge-sources.js';
 import { biDocumentIssues } from './bi-documents.js';
-import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison } from './bi-convert.js';
+import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison, showOriginalSource } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
@@ -17,6 +17,11 @@ import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, r
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
 const working = new Set(['converting', 'extracting', 'validating', 'testing']);
 const scopeStorage = 'oep.bi.domainScope.';
+// The Knowledge-Base builder remembers per viewer whether its top row of choices is collapsed.
+const topRowStorage = 'oep.kb-sources.topRowCollapsed';
+const manageDomainsValue = '#manage-domains';
+/** Characters of a converted file shown in its read-only view. */
+const markdownViewLimit = 200_000;
 const steps = [
   message('biBuilder.sources'), message('biBuilder.convert'), message('biBuilder.ingest'),
   message('biBuilder.testing'), message('biBuilder.review'), message('biBuilder.publish'),
@@ -134,21 +139,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         selectStep(4);
         return openCurrentReview(opener);
       }
-      if (index === 0 && multiSource) {
-        // In the Knowledge-Base Application, 「來源」 toggles a source-first view: the other bars collapse and the
-        // source type is focused. BI Knowledge keeps its ordinary 「來源」 step, which its domain workflow relies on.
-        if (sourceFocus && activeView === 'build' && activeStep === 0) {
-          setSourceFocus(false);
-          return selectStep(sourceNextStage(), true);
-        }
-        if (activeView !== 'build') selectView('build');
-        setSourceFocus(true);
-      }
       selectStep(index, true);
       if (index === 5 && canPublish()) return publishCurrentReview();
     });
     jump.setAttribute('aria-controls', 'bi-builder-' + stageIds[index] + '-panel');
-    if (index >= 1 && index <= 3) {
+    // The Knowledge-Base Application has no 「來源」 button (its source fields open stage 1) and shows 審核 and 發布 as
+    // stages 4 and 5 of the same bar; BI Knowledge keeps 「來源」, 審核 and 發布 as buttons beside the knowledge base.
+    if (index >= 1 && (index <= 3 || multiSource)) {
       const number = element('span', String(index));
       number.className = 'bi-step-number';
       number.setAttribute('aria-hidden', 'true');
@@ -231,8 +228,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   initialDomains.maxLength = 2000;
   const titleField = field(message('biBuilder.title'), title);
   const sourceHint = element('p', multiSource ? message('kbSources.create-hint') : message('biBuilder.sourceHint'), 'source-hint');
-  library.append(element('h3', steps[0]));
-  if (!multiSource) library.append(sourceHint);
+  if (!multiSource) library.append(element('h3', steps[0]), sourceHint);
   // The multi-source form asks for the source type first; the name follows only when that type needs one.
   if (!multiSource) library.append(titleField);
   const consent = element('input', undefined, 'consent');
@@ -306,16 +302,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }) : undefined;
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
-  // Leaves the source-first view that the 「來源」 button opens and returns to the build steps.
-  const sourcesDone = button(message('biBuilder.sourcesDone'), 'sources-done', () => {
-    setSourceFocus(false);
-    selectStep(sourceNextStage(), true);
-  });
-  sourcesDone.hidden = true;
   sourceActions.append(createWorkspace);
   if (sourceOperation) sourceActions.append(sourceOperation.button);
   if (!multiSource) sourceActions.append(importWorkspace);
-  if (multiSource) sourceActions.append(sourcesDone);
   const sourceKind = topKind;
   // The hint describes the source type instead of sitting between the button and the field.
   if (sourceKind) sourceKind.setAttribute('aria-describedby', sourceHint.id);
@@ -607,7 +596,19 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     return line;
   });
   let packDomain = '';
-  domainScope.addEventListener('change', () => changeScope(domainScope.value));
+  // Knowledge-Base Application: 「管理領域…」 is the last item of the domain list. Choosing it opens the domain manager and
+  // puts the previous domain back; it is never a domain, so it is never scoped to or remembered.
+  const manageDomainsOption = multiSource ? optionText(message('kbSources.manage-domains'), manageDomainsValue) : undefined;
+  if (manageDomainsOption) manageDomainsOption.dataset.action = 'manage-domains';
+  domainScope.addEventListener('change', () => {
+    if (domainScope.selectedOptions[0] === manageDomainsOption) {
+      domainScope.value = packDomain;
+      drawTopSummary();
+      openStageSettings('domains', domainScope);
+      return;
+    }
+    changeScope(domainScope.value);
+  });
 
   function changeScope(domain) {
     const target = selectedTarget();
@@ -624,6 +625,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       catch (error) {
         packDomain = domainScope.value = previous;
         drawScopeLines();
+        drawTopSummary();
         throw error;
       }
       localStorage.setItem(domainScopeStorage + target.vault, domain);
@@ -707,10 +709,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const reviewBenchmark = button(message('biBuilder.runTesting'), 'review-run-testing', () => perform(async () => {
     await runCheckpoint('bi.benchmark', true);
   }));
-  const resume = () => perform(() => runCheckpoint('bi.resume'));
-  async function runCheckpoint(method, stayInReview) {
+  const resume = () => perform(() => runCheckpoint('bi.resume', false, ingestSelection()));
+  async function runCheckpoint(method, stayInReview, extra) {
     await bindReviewScope(current);
-    await watch(await api.call(method, { id: current.id }), stayInReview);
+    await watch(await api.call(method, { id: current.id, ...extra }), stayInReview);
   }
   function bindReviewScope(run) {
     if (!run.reviewId && !run.scheduled && (run.reviewDomain ?? '') !== packDomain) {
@@ -770,19 +772,21 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     settingsByStage.set(id, { group, onOpen, label, triggers: [] });
     return settingsTrigger(id);
   }
-  function settingsTrigger(stage, id = stage, triggerLabel) {
+  function openStageSettings(stage, opener) {
     const { group, onOpen, label, triggers } = settingsByStage.get(stage);
-    const trigger = button(triggerLabel ?? label, id + '-settings', event => {
-      const preview = openPanel('bi-settings-' + stage, label, event.currentTarget);
-      if (preview.body.contains(group)) return;
-      preview.body.replaceChildren(group);
-      for (const item of triggers) item.setAttribute('aria-expanded', 'true');
-      void onOpen?.();
-      preview.signal.addEventListener('abort', () => {
-        if (group.parentNode === preview.body) settingsRack.append(group);
-        for (const item of triggers) item.setAttribute('aria-expanded', 'false');
-      }, { once: true });
-    });
+    const preview = openPanel('bi-settings-' + stage, label, opener);
+    if (preview.body.contains(group)) return;
+    preview.body.replaceChildren(group);
+    for (const item of triggers) item.setAttribute('aria-expanded', 'true');
+    void onOpen?.();
+    preview.signal.addEventListener('abort', () => {
+      if (group.parentNode === preview.body) settingsRack.append(group);
+      for (const item of triggers) item.setAttribute('aria-expanded', 'false');
+    }, { once: true });
+  }
+  function settingsTrigger(stage, id = stage, triggerLabel) {
+    const { label, triggers } = settingsByStage.get(stage);
+    const trigger = button(triggerLabel ?? label, id + '-settings', event => openStageSettings(stage, event.currentTarget));
     triggers.push(trigger);
     trigger.setAttribute('aria-expanded', 'false');
     return trigger;
@@ -902,13 +906,24 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const convertActions = element('div');
   convertActions.className = 'bi-actions';
   convertActions.append(run, ingestRun);
-  function stageHeading(section, name, settings) {
+  function stageHeading(section, name, ...actions) {
     const heading = element('div');
     heading.className = 'bi-stage-heading';
-    heading.append(element('h3', name), settings);
+    let tools = actions[0];
+    if (actions.length > 1) {
+      tools = element('div');
+      tools.className = 'bi-actions';
+      tools.append(...actions);
+    }
+    heading.append(element('h3', name), tools);
     section.append(heading);
   }
-  stageHeading(areas[0], steps[1], convertSettings);
+  // Knowledge-Base Application: 「檢視原始資料」 lists the imported files and shows the chosen one read-only.
+  const rawSources = multiSource ? button(message('kbSources.raw-data'), 'raw-sources', event => openRawSources(event.currentTarget)) : undefined;
+  stageHeading(areas[0], steps[1], convertSettings, ...(rawSources ? [rawSources] : []));
+  // Knowledge-Base Application: the source fields open stage 1, above the import controls. Creating or importing a
+  // knowledge base works as before; there is no separate 「來源」 step.
+  if (multiSource) areas[0].append(library);
   const pickActions = element('div', undefined, 'pick-actions');
   pickActions.className = 'bi-actions';
   pickActions.append(pickFiles, pickFolder);
@@ -931,7 +946,33 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   ingestActions.append(continueIngest, testingRun, nextTesting);
   stageHeading(areas[1], steps[2], ingestSettings);
   const extractionReport = element('section', undefined, 'extraction-report');
-  areas[1].append(element('p', message('biBuilder.ingestHint')), candidateActions, candidateList, discardedGroup, extractionReport, ingestActions);
+  // Knowledge-Base Application: the converted Markdown files of this build, all checked by default. Ingest reads only the
+  // checked files; each one can be viewed read-only.
+  const ingestFiles = element('section', undefined, 'ingest-files');
+  ingestFiles.className = 'bi-ingest-files';
+  ingestFiles.hidden = true;
+  const ingestFileList = element('ul', undefined, 'ingest-file-list');
+  ingestFileList.setAttribute('aria-labelledby', 'bi-builder-ingest-files-title');
+  const ingestFileCount = element('p', undefined, 'ingest-file-count');
+  ingestFileCount.setAttribute('role', 'status');
+  let ingestFileKey;
+  const ingestChecked = new Set();
+  const selectAllFiles = button(message('kbSources.select-all'), 'ingest-select-all', () => {
+    for (const { id } of ingestItems()) ingestChecked.add(id);
+    drawIngestFiles();
+  });
+  const selectNoFiles = button(message('kbSources.select-none'), 'ingest-select-none', () => {
+    ingestChecked.clear();
+    drawIngestFiles();
+  });
+  const ingestSelected = button(message('kbSources.ingest-selected'), 'ingest-selected', resume);
+  ingestSelected.classList.add('bi-primary');
+  const ingestFileActions = element('div');
+  ingestFileActions.className = 'bi-actions';
+  ingestFileActions.append(selectAllFiles, selectNoFiles, ingestFileCount);
+  ingestFiles.append(element('h4', message('kbSources.ingest-files'), 'ingest-files-title'), ingestFileActions, ingestFileList, ingestSelected);
+  areas[1].append(element('p', message('biBuilder.ingestHint')), ...(multiSource ? [ingestFiles] : []), candidateActions, candidateList,
+    discardedGroup, extractionReport, ingestActions);
   const testingSettings = stageSettings('testing', message('biBuilder.testingSettings'), [
     scopeLines[1], field(message('biBuilder.savedQuestions'), savedQuestions),
     element('h4', message('biBuilder.savedQuestionList')), savedQuestionList,
@@ -1000,7 +1041,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     verifyRequest = undefined;
     verifyDashboardKey = '';
   }
-  areas[2].append(field(message('biBuilder.failedQuestions'), failedQuestions), ratingActions, ratingScore, ratingStatus, verifyQuestions, verifyDashboard);
+  // The Knowledge-Base Application's 基準測試 page keeps the question results and ratings but not the Dashboard preview
+  // and its 「Dashboard 設定」 (owner request 2026-12-09); the published Dashboard settings stay in 審核.
+  areas[2].append(field(message('biBuilder.failedQuestions'), failedQuestions), ratingActions, ratingScore, ratingStatus, verifyQuestions,
+    ...(multiSource ? [] : [verifyDashboard]));
   const reviewSettings = element('div');
   reviewSettings.className = 'bi-actions';
   reviewSettings.append(reviewTestingSettings, dashboardSettings);
@@ -1059,6 +1103,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   reviewArea.insertBefore(nextActions, reviewSettings);
   const panels = [library, ...areas, reviewArea, publishArea];
   panels.forEach((section, index) => {
+    // The Knowledge-Base Application's source block is part of stage 1, not a step of its own.
+    if (multiSource && section === library) return;
     const heading = section.querySelector('h3');
     heading.id = 'bi-builder-heading-' + stageIds[index];
     heading.tabIndex = -1;
@@ -1183,19 +1229,34 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const sharing = element('nav');
   sharing.className = 'bi-sharing';
   sharing.setAttribute('aria-label', resolveText(message('biBuilder.sharing')));
-  sharing.append(stageButtons[4], stageButtons[5]);
+  if (!multiSource) sharing.append(stageButtons[4], stageButtons[5]);
   const topRow = element('div');
   topRow.className = 'bi-top-row';
   const domainRow = element('div');
   domainRow.className = 'bi-domain-row';
   // Knowledge-Base Application: one row of 知識庫來源類型, 知識庫 and 知識庫領域 at the very top; the buttons follow below.
   const choiceRow = topKind && element('div', undefined, 'top-choices');
+  // The row collapses to a one-line summary; the choice is remembered per viewer in this browser.
+  const topSummary = choiceRow && element('p', undefined, 'top-summary');
+  const topToggle = choiceRow && button('', 'top-toggle', () => setTopCollapsed(choiceRow.dataset.collapsed !== 'true', true));
   if (choiceRow) {
     choiceRow.className = 'bi-choice-row';
-    choiceRow.append(field(message('kbSources.top-kind'), topKind), field(message('biBuilder.knowledgeBase'), schema),
-      field(message('kbSources.top-domain'), domainScope));
-    topRow.append(stageButtons[0], sharing);
-    domainRow.append(manageDomains, projectOpen, applyProject, syncProject);
+    const choiceFields = [['kind', field(message('kbSources.top-kind'), topKind)], ['schema', field(message('biBuilder.knowledgeBase'), schema)],
+      ['domain', field(message('kbSources.top-domain'), domainScope)]].map(([name, label]) => {
+      label.id = 'bi-builder-top-' + name + '-field';
+      return label;
+    });
+    topSummary.hidden = true;
+    topToggle.setAttribute('aria-controls', choiceFields.map(({ id }) => id).join(' ') + ' ' + topSummary.id);
+    // The summary follows the selects in the page, so a language switch updates their option text before it.
+    choiceRow.append(...choiceFields, topSummary, topToggle);
+    for (const choice of [topKind, schema, domainScope]) choice.addEventListener('change', drawTopSummary);
+    let collapsed = false;
+    try { collapsed = localStorage.getItem(topRowStorage) === 'true'; } catch { /* Storage can be unavailable; start expanded. */ }
+    setTopCollapsed(collapsed, false);
+    // 審核 and 發布 are stages 4 and 5; 管理領域 is the last item of the domain list.
+    domainRow.append(projectOpen, applyProject, syncProject);
+    topRow.hidden = true;
   } else {
     topRow.append(field(message('biBuilder.knowledgeBase'), schema), stageButtons[0], sharing);
     domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject, syncProject);
@@ -1207,7 +1268,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   commandBar.className = 'bi-command-bar';
   let actionRows = [topRow, domainRow];
   if (choiceRow) {
-    // The buttons of both rows share one line under the choices; the domain actions still hide in the source-first view.
+    // The domain-project buttons share one line under the choices.
     const actionRow = element('div');
     actionRow.className = 'bi-action-row';
     actionRow.append(topRow, domainRow);
@@ -1218,13 +1279,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   historySection.className = 'bi-history';
   historySection.append(element('summary', message('biBuilder.history')), history);
   build.append(...panels.slice(1), historySection);
-  form.append(commandBar, library, ...views.map(({ body }) => body), settingsRack);
+  form.append(commandBar, ...(multiSource ? [] : [library]), ...views.map(({ body }) => body), settingsRack);
 
   let current;
   let busy = false;
   let activeStep = 0;
   let activeView = 'build';
-  let sourceFocus = false;
   let previewSource;
   let sourceRenderKey;
   let settings;
@@ -1241,7 +1301,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let reviewTimer;
   let linkedVault;
   const ledger = new Map();
-  setSourceFocus(false);
   selectView('build');
   selectStep(0);
   signal.addEventListener('abort', () => {
@@ -1380,22 +1439,27 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function sourceNextStage() { return selectedTarget()?.cardCount ? 2 : 1; }
 
-  function setSourceFocus(on) {
-    sourceFocus = on;
-    form.toggleAttribute('data-source-focus', on);
-    stageButtons[0].setAttribute('aria-expanded', String(on));
-    sourcesDone.hidden = !on;
+  function setTopCollapsed(collapsed, remember) {
+    choiceRow.dataset.collapsed = String(collapsed);
+    for (const label of choiceRow.querySelectorAll(':scope > label')) label.hidden = collapsed;
+    topSummary.hidden = !collapsed;
+    topToggle.setAttribute('aria-expanded', String(!collapsed));
+    setText(topToggle, collapsed ? message('kbSources.top-expand') : message('kbSources.top-collapse'));
+    setAttribute(topToggle, 'aria-label', collapsed ? message('kbSources.top-expand-label') : message('kbSources.top-collapse-label'));
+    drawTopSummary();
+    if (!remember) return;
+    try { localStorage.setItem(topRowStorage, String(collapsed)); } catch { /* The choice then lasts for this page only. */ }
   }
 
-  function sourceFirstField() {
-    return sourceKind ?? [...library.querySelectorAll('input, select')].find(control => control.checkVisibility());
+  // 「本機資料夾 · 文件筆記 · 全部領域」: the chosen option of each top-row select.
+  function drawTopSummary() {
+    if (!topSummary) return;
+    setText(topSummary, () => [topKind, schema, domainScope].map(choice => choice.selectedOptions[0]?.textContent.trim())
+      .filter(Boolean).join(' · '));
   }
 
   function selectView(id, focus = false) {
-    if (id !== 'build') {
-      cancelVerifyRequest();
-      setSourceFocus(false);
-    }
+    if (id !== 'build') cancelVerifyRequest();
     activeView = id;
     for (const { id: name, body, tab } of views) {
       body.hidden = name !== id;
@@ -1403,8 +1467,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       tab.setAttribute('aria-selected', String(name === id));
       if (focus && name === id) tab.focus();
     }
-    if (id !== 'build') library.hidden = true;
-    else library.hidden = activeStep !== 0;
+    // The Knowledge-Base Application's source block lives inside stage 1, which hides and shows it.
+    if (!multiSource) library.hidden = id !== 'build' || activeStep !== 0;
     buildBar.hidden = id !== 'build';
     markActiveStage();
     refreshInspection();
@@ -1419,13 +1483,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function selectStep(index, focus = false) {
+    // The Knowledge-Base Application has no 「來源」 step: its source fields are at the top of 輸入與轉檔.
+    if (multiSource && index === 0) index = 1;
     if (focus && activeView !== 'build') selectView('build');
     if (index !== 3) cancelVerifyRequest();
-    if (index !== 0) setSourceFocus(false);
     const previous = panels[activeStep];
     const moveFocus = focus || (index !== activeStep && previous.contains(document.activeElement));
     activeStep = index;
     panels.forEach((section, i) => {
+      if (multiSource && section === library) return;
       section.hidden = i !== index || (i === 0 && activeView !== 'build');
     });
     markActiveStage();
@@ -1439,10 +1505,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     controls();
     drawVerify();
     if (!moveFocus || activeView !== 'build') return;
-    const first = index === 0 && sourceFocus && sourceFirstField();
-    if (!first) return panels[index].querySelector('h3').focus();
-    form.scrollIntoView({ block: 'start' });
-    first.focus({ preventScroll: true });
+    panels[index].querySelector('h3').focus();
   }
 
   function updateReportVisibility() {
@@ -1539,7 +1602,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setText(produced, '');
     const target = selectedTarget();
     setText(feedback, target?.cardCount ? message('biBuilder.readyIngest') :
-      target?.working ? message('biBuilder.readyConvert') : message('biBuilder.ready'));
+      target?.working ? message('biBuilder.readyConvert') : multiSource ? message('kbSources.ready') : message('biBuilder.ready'));
     setText(elapsed, '');
     updateReportVisibility();
     drawHistory();
@@ -1548,6 +1611,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     drawCandidates();
     drawPanel();
     drawVerify();
+    drawIngestFiles();
     labelRun();
   }
 
@@ -1789,8 +1853,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const edit = domainPicker.value;
     const remembered = item && localStorage.getItem(domainScopeStorage + item.vault);
     packDomain = domains.some(({ id }) => id === remembered) ? remembered : '';
-    domainScope.replaceChildren(optionText(message('biBuilder.allDomains'), ''), ...domainOptions(domains));
+    domainScope.replaceChildren(optionText(message('biBuilder.allDomains'), ''), ...domainOptions(domains),
+      ...(manageDomainsOption ? [manageDomainsOption] : []));
     domainScope.value = packDomain;
+    drawTopSummary();
     drawScopeLines();
     const editable = domains.filter(({ id }) => id !== 'unclassified');
     domainPicker.replaceChildren(optionText(message('biBuilder.newDomain'), ''), ...domainOptions(editable));
@@ -1895,6 +1961,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     projectOpen.hidden = applyProject.hidden = syncProject.hidden = !projectAvailable;
     projectOpen.disabled = applyProject.disabled = syncProject.disabled = busy;
     converterSettings.hidden = conversionOverride.hidden = !conversionAvailable;
+    drawIngestFiles();
   }
 
   function labelRun() {
@@ -2292,6 +2359,127 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
   }
 
+  // The imported files of this knowledge base (and domain) that have a converted copy, newest first.
+  function importedSources() {
+    return matchingRuns(true).filter(item => !item.repository && !item.batchCount && !item.sourceRemoved && item.conversion &&
+      sourceInScope(item));
+  }
+
+  // 「檢視原始資料」: the imported files and a read-only view of the chosen one, using the viewers of the comparison view
+  // (PDF pages, the sandboxed saved HTML copy, or the text OEP read). Nothing is fetched until a file is chosen.
+  function openRawSources(opener) {
+    const panel = openPanel('bi-raw-sources', message('kbSources.raw-data'), opener);
+    const { body } = panel;
+    body.classList.add('bi-builder-details');
+    const sources = importedSources();
+    if (!sources.length) {
+      body.replaceChildren(element('p', message('kbSources.raw-empty')));
+      return;
+    }
+    const list = element('ul', undefined, 'raw-list');
+    setAttribute(list, 'aria-label', message('kbSources.raw-files'));
+    const view = element('div', undefined, 'raw-view');
+    view.className = 'bi-raw-view';
+    // The side panel is narrow, so the file list sits above the preview.
+    const split = element('div');
+    split.className = 'bi-raw-split';
+    split.append(list, view);
+    let viewing;
+    const show = (item, pick) => {
+      for (const other of list.querySelectorAll('button[aria-pressed]')) other.setAttribute('aria-pressed', String(other === pick));
+      viewing?.abort();
+      viewing = new AbortController();
+      view.replaceChildren(element('h4', sourceName(item)));
+      void showOriginalSource(api, view, item, AbortSignal.any([panel.signal, viewing.signal]));
+    };
+    list.replaceChildren(...sources.map(item => {
+      const row = element('li');
+      const pick = button(joinText([sourceName(item), item.events?.[0] && formatDate(item.events[0].at)]), undefined,
+        event => show(item, event.currentTarget));
+      pick.setAttribute('aria-pressed', 'false');
+      pick.dataset.rawSource = item.id;
+      row.append(pick);
+      return row;
+    }));
+    body.replaceChildren(element('p', message('kbSources.raw-hint')), split);
+    show(sources[0], list.querySelector('button'));
+  }
+
+  // Stage 2's file list: the converted files of a folder or multi-file build, or the single file of this run.
+  function ingestItems() {
+    if (!multiSource || !current?.conversion || current.repository || current.sourceRemoved) return [];
+    return current.ingestSources ?? [{ id: current.id, ref: sourceName(current) }];
+  }
+
+  // The selection only applies while the build waits for ingest; afterwards the build keeps the files it ingested.
+  function ingestSelection() {
+    const items = ingestItems();
+    if (current?.state !== 'converted' || !items.length) return undefined;
+    return { sources: items.filter(({ id }) => ingestChecked.has(id)).map(({ id }) => id) };
+  }
+
+  function drawIngestFiles() {
+    if (!multiSource) return;
+    const items = ingestItems();
+    const key = JSON.stringify([current?.id, items.map(({ id }) => id)]);
+    if (key !== ingestFileKey) {
+      ingestFileKey = key;
+      ingestChecked.clear();
+      for (const { id } of items) ingestChecked.add(id);
+      ingestFileList.replaceChildren(...items.map(({ id, ref }) => {
+        const row = element('li');
+        const choose = check();
+        choose.dataset.ingestSource = id;
+        setAttribute(choose, 'aria-label', message('kbSources.ingest-file', { name: ref }));
+        choose.addEventListener('change', () => {
+          if (choose.checked) ingestChecked.add(id);
+          else ingestChecked.delete(id);
+          drawIngestFiles();
+        });
+        const name = element('span', ref);
+        name.dataset.uiContent = '';
+        const show = button(message('kbSources.view-markdown'), undefined, event => openMarkdown(id, ref, event.currentTarget));
+        setAttribute(show, 'aria-label', message('kbSources.view-named-markdown', { name: ref }));
+        row.append(choose, name, show);
+        return row;
+      }));
+    }
+    ingestFiles.hidden = !items.length;
+    const editable = current?.state === 'converted';
+    for (const choose of ingestFileList.querySelectorAll('input[data-ingest-source]')) {
+      choose.checked = ingestChecked.has(choose.dataset.ingestSource);
+      choose.disabled = busy || !editable;
+    }
+    selectAllFiles.disabled = busy || !editable || ingestChecked.size === items.length;
+    selectNoFiles.disabled = busy || !editable || !ingestChecked.size;
+    selectAllFiles.hidden = selectNoFiles.hidden = ingestSelected.hidden = !editable;
+    ingestSelected.disabled = busy || !ingestChecked.size;
+    ingestRun.disabled = busy || editable && items.length > 0 && !ingestChecked.size;
+    setText(ingestFileCount, editable ? message('kbSources.ingest-count', { selected: ingestChecked.size, total: items.length }) : '');
+  }
+
+  // A converted file as Markdown, read-only.
+  function openMarkdown(id, name, opener) {
+    const panel = openPanel('bi-markdown-view:' + id, name, opener);
+    const { body, signal: stop } = panel;
+    if (body.childElementCount) return;
+    body.classList.add('bi-builder-details');
+    const status = element('p', message('chat.loading-preview'));
+    status.setAttribute('role', 'status');
+    body.append(status);
+    void api.call('bi.conversionmarkdown', { id }, stop).then(({ markdown }) => {
+      if (stop.aborted) return;
+      const view = element('div');
+      view.className = 'bi-markdown-view';
+      view.dataset.markdownView = id;
+      status.remove();
+      body.append(view);
+      // Very long files are shown in part, so the page stays responsive.
+      if (markdown.length > markdownViewLimit) body.prepend(element('p', message('kbSources.raw-truncated', { count: markdownViewLimit })));
+      appendConversionMarkdown(view, markdown.slice(0, markdownViewLimit), api, id, stop);
+    }).catch(error => { if (!stop.aborted) setText(status, errorText(error, message('chat.could-not-load-the-preview'))); });
+  }
+
   function editSourceHint(source, opener) {
     const label = message('biBuilder.sourceDomain');
     const panel = openPanel('bi-source-hint', label, opener);
@@ -2606,7 +2794,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       if (!verifyQuestions.childElementCount) verifyQuestions.append(element('li', failedQuestions.checked ?
         message('biBuilder.noFailedQuestions') : message('biBuilder.noQuestions')));
     }
-    if (busy) return;
+    if (busy || multiSource) return;
     const dashboardKey = JSON.stringify([schema.value, packDomain, run?.id, run?.canBenchmark, run?.appliedCandidates, run?.conversion?.revision,
       run?.candidates.map(({ id, state, decisions }) => [id, state, decisions?.length ?? 0]),
       settings.dashboard, settings.analysisLayout, settings.analysisDefinitions]);
