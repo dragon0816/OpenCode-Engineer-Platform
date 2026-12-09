@@ -13,10 +13,13 @@ export function appSdkLocation(root = release) {
   return { root: sdk, bin: join(sdk, 'bin'), templates: join(sdk, 'templates') };
 }
 
-/** `env` with the SDK's bin folder first on its PATH (Windows names are case-insensitive: `Path` and `PATH` are one). */
+/**
+ * `env` with the SDK's bin folder first on its PATH (Windows names are case-insensitive: `Path` and `PATH` are one).
+ * An entry for the same folder elsewhere on PATH is moved to the front, so no earlier folder can shadow this SDK.
+ */
 export function withAppSdkPath(env: NodeJS.ProcessEnv, bin = appSdkLocation().bin): NodeJS.ProcessEnv {
   const name = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-  const current = env[name] ?? '';
-  if (current.split(delimiter).some(folder => folder.toLowerCase() === bin.toLowerCase())) return env;
-  return { ...env, [name]: current ? bin + delimiter + current : bin };
+  const same = (folder: string) => folder.replace(/[\\/]+$/, '').toLowerCase() === bin.replace(/[\\/]+$/, '').toLowerCase();
+  const rest = (env[name] ?? '').split(delimiter).filter(folder => folder && !same(folder));
+  return { ...env, [name]: [bin, ...rest].join(delimiter) };
 }

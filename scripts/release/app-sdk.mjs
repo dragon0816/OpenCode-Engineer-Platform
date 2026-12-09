@@ -2,6 +2,7 @@
 // already ships, the templates and the oep-app command, all under sdk/. The sources stay in apps/app-sdk/.
 //   sdk/oep-app.mjs           the CLI with OEP's Application parser and its runtime dependencies, no dev dependencies
 //   sdk/bin/oep-app.cmd       the command the agent terminal and the 終端機 tab put on PATH
+//   sdk/bin/oep-app           the same command for Git Bash, which does not use PATHEXT (a POSIX sh shim)
 //   sdk/templates/<name>/...  read-only starting points; `oep-app new` copies them into a project folder
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -32,7 +33,7 @@ export async function appSdkFiles(version) {
   const files = { [appSdkRoot + 'oep-app.mjs']: Buffer.from(result.outputFiles[0].contents) };
   for (const path of trackedFiles(appSdkSource + 'bin/')) files[appSdkRoot + path.slice(appSdkSource.length)] = readFileSync(join(root, path));
   for (const path of trackedFiles(appSdkSource + 'templates/')) files[appSdkRoot + path.slice(appSdkSource.length)] = readFileSync(join(root, path));
-  if (!files[appSdkRoot + 'bin/oep-app.cmd'] || !files[appSdkRoot + 'templates/hello/manifest.json']) {
+  if (!files[appSdkRoot + 'bin/oep-app.cmd'] || !files[appSdkRoot + 'bin/oep-app'] || !files[appSdkRoot + 'templates/hello/manifest.json']) {
     throw new Error('Application SDK files are missing');
   }
   return files;

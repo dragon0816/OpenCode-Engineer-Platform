@@ -39,9 +39,12 @@ test('the bundled Application SDK runs hello, validate and pack from a packaged 
   }
   // The bundle carries OEP's Application parser and its runtime dependencies; only Node built-ins stay imports.
   const bundle = readFileSync(join(release, 'sdk', 'oep-app.mjs'), 'utf8');
-  for (const [, specifier] of bundle.matchAll(/\bfrom\s*["']([^"']+)["']/g)) {
-    assert.ok(specifier.startsWith('node:') || specifier === 'module', 'bundled import ' + specifier);
+  const builtIn = (specifier: string) => specifier.startsWith('node:') || specifier === 'module';
+  for (const pattern of [/\bfrom\s*["']([^"']+)["']/g, /\brequire\(\s*["']([^"']+)["']\s*\)/g, /\bimport\(\s*["']([^"']+)["']\s*\)/g]) {
+    for (const [, specifier] of bundle.matchAll(pattern)) assert.ok(builtIn(specifier), 'bundled import ' + specifier);
   }
+  // A require or a dynamic import of anything but a string literal would load a module the check cannot see.
+  assert.doesNotMatch(bundle, /\b(?:require|import)\(\s*[^"'\s)]/, 'no computed require or import');
 
   // The agent terminal's environment: standard Windows variables, OEP's Python for its file probe, and no Node.js.
   const python = spawnSync('python', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
@@ -53,9 +56,14 @@ test('the bundled Application SDK runs hello, validate and pack from a packaged 
   const location = appSdkLocation(release);
   assert.equal(location.root, join(release, 'sdk'));
   const env = withAppSdkPath(base, location.bin);
+  // The SDK's bin folder is first on PATH, also when the same folder was already further down.
+  assert.equal(env.PATH!.split(';')[0], location.bin);
+  const moved = withAppSdkPath({ ...base, PATH: [system, location.bin + '\\', dirname(python)].join(';') }, location.bin);
+  assert.deepEqual(moved.PATH!.split(';'), [location.bin, system, dirname(python)]);
   const command = resolveProgram('oep-app', env);
   assert.equal(command?.toLowerCase(), join(release, 'sdk', 'bin', 'oep-app.cmd').toLowerCase());
-  const before = tree(release);
+  const installRoot = dirname(release);
+  const before = tree(installRoot);
   const oepApp = (...args: string[]) => {
     // As runTerminalFolder starts a batch command: cmd.exe /d /s /c "<command> <arguments>".
     const line = '"' + ['"' + command + '"', ...args.map(arg => '"' + arg + '"')].join(' ') + '"';
@@ -90,7 +98,19 @@ test('the bundled Application SDK runs hello, validate and pack from a packaged 
   assert.equal(oepApp('pack', 'my-app').status, 1);
   assert.equal(oepApp('new', 'hello', join(release, 'sdk', 'mine')).status, 1);
   assert.equal(oepApp('pack', 'my-app', join(release, 'mine.oepapp')).status, 1);
-  assert.deepEqual(tree(release), before);
+  // The whole install root is refused: the OEP folder itself and the other installed versions.
+  assert.equal(oepApp('new', 'hello', join(installRoot, 'mine')).status, 1);
+  assert.equal(oepApp('pack', 'my-app', join(installRoot, '1.0.56', 'mine.oepapp')).status, 1);
+  assert.equal(oepApp('pack', 'my-app', join(installRoot, 'current.oepapp')).status, 1);
+  assert.deepEqual(tree(installRoot), before);
+
+  // Git Bash does not use PATHEXT: `oep-app` there is the POSIX shim next to oep-app.cmd.
+  const bash = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe');
+  if (existsSync(bash)) {
+    const result = spawnSync(bash, ['-c', 'oep-app info && test -z "$ELECTRON_RUN_AS_NODE"'], { cwd: project, env, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /OEP Application SDK 1\.0\.57 \(bundled with OEP\)/);
+  } else t.diagnostic('Git Bash not found: the POSIX shim was not run');
 
   // The package installs through the Applications install API, with the digest pack printed.
   const data = join(root, 'data');

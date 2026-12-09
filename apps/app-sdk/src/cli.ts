@@ -17,7 +17,11 @@ export interface SdkLocation {
   /** The OEP release (or checkout) the SDK belongs to. */
   release: string;
   templates: string;
-  /** The folder nothing may be written into: the whole release when installed, the SDK folder in a checkout. */
+  /**
+   * The folder nothing may be written into. Installed by the desktop installer (`<install root>\<version>`, with
+   * current.json in the install root): the whole install root, so the current version, the other versions and the
+   * install root itself. An unpacked release elsewhere (the bundled ZIP): that release. A source checkout: the SDK folder.
+   */
   protectedRoot: string;
   packaged: boolean;
 }
@@ -27,7 +31,11 @@ export function sdkLocation(file = fileURLToPath(import.meta.url)): SdkLocation 
   const packaged = basename(here) !== 'src';
   const sdk = packaged ? here : dirname(here);
   const release = packaged ? dirname(sdk) : resolve(sdk, '..', '..');
-  return { sdk, release, templates: join(sdk, 'templates'), protectedRoot: packaged ? release : sdk, packaged };
+  const installRoot = dirname(release);
+  const versioned = packaged && (/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(basename(release)) ||
+    existsSync(join(installRoot, 'current.json')));
+  return { sdk, release, templates: join(sdk, 'templates'),
+    protectedRoot: !packaged ? sdk : versioned && installRoot !== release ? installRoot : release, packaged };
 }
 
 const version = process.env.OEP_APP_SDK_BUILD || 'source checkout';
