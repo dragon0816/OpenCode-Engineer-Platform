@@ -4733,3 +4733,84 @@ helper's window, approved the request there and typed 「請繼續」 in the orc
     - a queued owner message that fails to start checks again;
     - an owner turn accepted during the continuation's start goes first, and the continuation follows it once.
     All five fail without the fixes.
+
+## 2026-12-09 · Bundle the Application SDK inside OEP (owner decision)
+
+On the company test computer, an installed OEP 1.0.56 could not run the standing Application acceptance (an agent runs
+the SDK `info`, copies `templates/hello`, runs `validate` and `pack`, and the package installs and runs). The help said
+the SDK is a separate OEP-plugin source checkout that needs `npm ci` and Node.js 24. The owner decided that the desktop
+installer carries the SDK, so a colleague or an agent builds an Application with no checkout, no `npm ci` and no
+separate Node.js.
+
+- **What ships.** Every release has a read-only `sdk/` folder:
+  - `sdk/oep-app.mjs`: the CLI (`info`, `new <template> <folder>`, `validate <folder>`, `pack <folder> [output.oepapp]`)
+    bundled by esbuild with OEP's own Application parser (`apps/adapter/src/plugins/package.ts`) and its runtime
+    dependencies. No dev dependency, no `node_modules` lookup;
+  - `sdk/bin/oep-app.cmd`: starts the CLI on OEP.exe with `ELECTRON_RUN_AS_NODE=1` in the desktop app (as VS Code's
+    `code.cmd` does), on `vendor\node\node.exe` in the bundled ZIP, and on `node` from PATH in a source checkout. No
+    second Node.js is added;
+  - `sdk/templates/hello`: the hello template (page, Python worker, event), now in the `oep.app/v1` family.
+  The sources are in `apps/app-sdk/` (CLI, packer, command, templates); `scripts/release/app-sdk.mjs` builds `sdk/`.
+  Templates and the command ship only under `sdk/`, not a second time under `apps/app-sdk/`.
+- **One parser.** The SDK validates and packs with the parser of the OEP it ships in, so a package that passes
+  installs there. The packer moved from `scripts/plugins/package.mjs` to `apps/app-sdk/src/pack.ts` (the old script
+  re-exports it). BI-Knowledge and Knowledge-Base keep their exact bytes (SHA-256 unchanged).
+- **Release root before the parser loads.** OEP's file checks on Windows run `workers/files/windows_probe.py` under
+  `OEP_REPO_ROOT` with `OEP_PYTHON`. The CLI sets both from its own location (and the bundled Python) before it loads
+  the parser lazily. So it works from any project folder with no Python or Node.js on PATH.
+- **Where it runs.** The agent terminal's folder commands (`oep_terminal`, `cwd: "folder"`) and the 終端機 tab put
+  `sdk/bin` first on PATH (`apps/adapter/src/app-sdk.ts`). The `oep_terminal` description and the help topic
+  `application-development` (en and zh-TW) name `oep-app`, its arguments and the `<version folder>\sdk` paths.
+- **Output stays in the project.** `new` and `pack` write relative to the current folder. Both refuse a target inside
+  the installation (in a checkout: inside `apps/app-sdk`), and `pack` never overwrites a file. Nothing is written into
+  the version folder, so upgrade and rollback verification (`Verify-OEP`, the release manifest) is unaffected.
+- **Usable paths.** The SDK folder joins the bound project folders as a usable path root (see the path fix of the same
+  day): a sub-agent's or helper's text that names a path inside it reaches the orchestrator unmasked.
+- **Size.** Desktop 1.0.57 built from this branch against the same build of its base `3feb125`:
+  - setup .exe 472,907,567 bytes against 472,826,288 bytes (+81,279 bytes, about 79 KiB);
+  - ZIP 915,569,778 bytes against 915,305,755 bytes (+264,023 bytes, about 258 KiB: the 243 KB bundle, the template,
+    the command and the CLI sources).
+- **Third-party code.** No new package. The bundle contains fflate, semver and yaml, which OEP already ships and lists
+  in its notices; esbuild keeps their license comments.
+- **Tests.** `tests/e2e/app-sdk-bundled.test.ts` (in `test:plugins`) lays out `sdk/` as the release writes it, next to
+  a stand-in OEP.exe. It runs `oep-app` the way the agent terminal resolves it (found on PATH, from a project folder,
+  no Node.js on PATH, no `node_modules` above the release) through info, new hello, validate and pack. It checks the
+  refusals and that the release folder is unchanged, then installs the package through `/api/applications/install`
+  with the digest `pack` printed. `tests/e2e/install.test.ts` checks that an installed release has the SDK files.
+  Checked by hand: the extracted desktop ZIP runs the four commands on the real OEP.exe with only System32 on PATH.
+- **Rejected:** an on-demand 「安裝工具包」 (install tool kit) download button. It needs network access and a hosted
+  download, and the installed parser and the downloaded SDK could drift apart. Copying the separate OEP-plugin SDK
+  (`@oep/plugin-sdk` 0.2.0, contract 1.1.0, `oep.plugin/v1` only) was rejected too: it is a second parser to keep in
+  step and lags the `oep.app/v1` rename. OEP-plugin stays the place for richer authoring material (the knowledge
+  template, the Python fake host).
+
+## 2026-12-09 · Paths inside the project stay usable in text an assistant receives (1.0.56 field report)
+
+- **Report.** On the company test computer an agent's `oep_terminal` command with an absolute path inside the project
+  failed. The path showed as 〔路徑已遮蔽〕, and relative paths worked.
+- **Cause.** OEP never rewrites the command it runs: `runTerminalFolder` receives the model's arguments unchanged, and
+  the tool card's `toolText` only masks what is shown. But text handed *to* a model is sanitized by
+  `delegationSummaryText`: a sub-agent's result, a helper's reply to its orchestrator, and the conversation handoff
+  (`handoffText`). That sanitizer masked every absolute local path, including the bound project folder. An
+  orchestrator that read 〔路徑已遮蔽〕\my-app in a result put that marker into its next command.
+- **Fix.** `setUsablePathRoots` (registered in `startAdapter`) lists the bound project folders, the project folders and
+  the bundled SDK folder. `delegationSummaryText` keeps a path inside one of them as written, with whole-name matching
+  (`C:\work\demo2` is not inside `C:\work\demo`), case and separators normalized, and JSON escapes undone. A bare drive
+  or share root never counts. Everything else is masked as before. `redactLocalPaths` (tool cards and other shown
+  text) is unchanged and still masks every local path.
+- **Known limit.** The kept delegation reply (`keptDelegationReply`) is also what the delegation card shows, so a
+  project path in a sub-agent's reply is now visible there. These are the owner's own project paths on their own
+  computer.
+- **Test.** `tests/contract/local-path-redaction.test.ts` covers project and SDK paths kept in prose, code and JSON;
+  a sibling folder, the profile and another drive still masked; bare roots refused; tool-card masking unchanged; and
+  the registered roots.
+- **Rejected:** turning masking off for all model-bound text (user profile and other paths would reach helpers and
+  orchestrators again); mapping masked markers back to paths before running a command (the marker is lossy, and
+  changing the command OEP runs is exactly what must not happen).
+
+## 2026-12-09 · A refused delete clears the earlier 「已刪除會話。」 note (1.0.56 field report)
+
+After a refused delete (for example while a reply runs), the note of an earlier delete stayed under the composer next
+to the refusal. `removeSession` now clears `command-toast` on refusal when it still shows that note. Any other note is
+left alone. `tests/e2e/delete-session-browser.test.ts` checks that the note is empty after the refusal; it fails
+without the fix.
