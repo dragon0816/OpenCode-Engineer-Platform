@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,7 +8,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { convertGatewaySections, convertPolicy, gatewayConversionRequestLimit, importConvertSkill, scriptOutputProblem,
   validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
-import { conversionEditSections, conversionEditorMarkdown, editedSegments, stripConversionMarkers } from '../../apps/adapter/src/bi/conversion-markdown.ts';
+import { conversionEditSections, conversionEditorMarkdown, conversionMarkdownLimit, editedSegments, stripConversionMarkers } from '../../apps/adapter/src/bi/conversion-markdown.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { DelegationError } from '../../apps/adapter/src/runs/delegation-ledger.ts';
@@ -501,6 +502,74 @@ test('the Gateway shares its 100-request limit across retries and reports it on 
     assert.equal(requests, gatewayConversionRequestLimit);
     assert.equal(run.state, 'failed');
     assert.equal(run.issue, 'gateway-request-limit');
+  } finally { await extraction.close(); store.close(); }
+});
+
+// Knowledge-Base 「檢視原始資料」: a text original over the adapter's byte limit is cut, and the reply says so.
+test('BI comparison marks a text original that was cut at the conversion Markdown limit', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'),
+    { reviewStore: store, benchmarks: new Map() } as unknown as NonNullable<Runtime['knowledge']>, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) =>
+    ({ sha256: sha256(input), title: '', segments: [{ locator: 'paragraph:1', text: input.subarray(0, 100).toString() }] }) as T;
+  const options = { worker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  try {
+    const ready = (id: string) => until(async () => {
+      const run = extraction.status(id);
+      return run && run.state !== 'converting' && !extraction.busy() ? run : undefined;
+    });
+    const line = 'Synthetic long reading line for the raw-data view.' + String.fromCharCode(10);
+    const large = Buffer.from(line.repeat(Math.ceil(170_000 / line.length)));
+    assert.ok(large.length > conversionMarkdownLimit);
+    const big = await ready(extraction.start({ ref: 'synthetic-large.txt', bytes: large }, extraction.choices()[0].id, false, options).id);
+    const cut = extraction.compareConversion(big.id);
+    assert.equal(cut.sourceTruncated, true);
+    assert.equal(cut.sourceText, large.subarray(0, conversionMarkdownLimit).toString());
+    const small = await ready(extraction.start({ ref: 'synthetic-small.txt', bytes }, extraction.choices()[0].id, false, options).id);
+    const whole = extraction.compareConversion(small.id);
+    assert.equal(whole.sourceTruncated, false);
+    assert.equal(whole.sourceText, bytes.toString());
+  } finally { await extraction.close(); store.close(); }
+});
+
+// Knowledge-Base stage 2: a multi-file build lists only files that still exist, and ingest refuses files of another build
+// or a choice whose files were all deleted.
+test('BI multi-file builds leave deleted files out of ingestSources and refuse a deleted-only choice', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'),
+    { reviewStore: store, benchmarks: new Map() } as unknown as NonNullable<Runtime['knowledge']>, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) =>
+    ({ sha256: sha256(input), title: '', segments: [{ locator: 'paragraph:1', text: input.toString() }] }) as T;
+  const options = { worker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  try {
+    extraction.createWorkspace('Synthetic multi-file build', extraction.choices()[0].id, false, []);
+    const target = extraction.choices(true).find(({ title }) => title === 'Synthetic multi-file build')!;
+    const ready = (id: string) => until(async () => {
+      const run = extraction.status(id);
+      return run && run.state !== 'converting' && !extraction.busy() ? run : undefined;
+    });
+    const members: string[] = [];
+    for (const name of ['alpha', 'beta', 'gamma']) {
+      const run = await ready(extraction.start({ ref: `folder/synthetic-${name}.txt`, bytes: Buffer.from(`Synthetic ${name} reading.`) },
+        target.id, false, options).id);
+      assert.equal(run.state, 'converted', run.issue);
+      members.push(run.id);
+    }
+    const batch = extraction.createBatch(randomUUID(), members)!;
+    assert.deepEqual(extraction.status(batch)?.ingestSources?.map(({ ref }) => ref),
+      ['folder/synthetic-alpha.txt', 'folder/synthetic-beta.txt', 'folder/synthetic-gamma.txt']);
+    // A run that is not a file of this build is refused before anything is ingested.
+    assert.throws(() => extraction.resume(batch, options, ['synthetic-unknown-run']), /Choose converted files of this build/);
+    assert.equal(extraction.status(batch)?.state, 'converted');
+
+    // Delete beta from the working edition: it is no longer listed, and choosing only it is refused with its own code.
+    const { token } = extraction.workingDeletion(target.id, 'run', [members[1]], undefined, false, undefined) as { token: string };
+    extraction.workingDeletion(target.id, 'run', [members[1]], undefined, false, token);
+    assert.deepEqual(extraction.status(batch)?.ingestSources?.map(({ id }) => id), [members[0], members[2]]);
+    assert.throws(() => extraction.resume(batch, options, [members[1]]),
+      (error: unknown) => error instanceof HttpError && error.status === 409 && error.detail.code === 'bi-ingest-sources-deleted');
   } finally { await extraction.close(); store.close(); }
 });
 

@@ -769,7 +769,12 @@ export class PluginRuntime {
           if (source) grant.sources.delete(source.id);
           return result;
         }
-        if (method === 'bi.resume') return extraction.resume(key, { worker: run, signal });
+        if (method === 'bi.resume') {
+          // An optional selection of converted files to ingest (Knowledge-Base builder); without one, every file is ingested.
+          const sources = params.sources;
+          requirePlugin(sources === undefined || Array.isArray(sources) && sources.length > 0 && sources.length <= 2000, 'runtime-input');
+          return extraction.resume(key, { worker: run, signal }, (sources as unknown[] | undefined)?.map(item => id(item)));
+        }
         return status;
       }
       default: throw new PluginError('runtime-forbidden');

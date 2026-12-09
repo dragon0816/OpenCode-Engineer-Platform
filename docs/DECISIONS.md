@@ -4961,3 +4961,133 @@ The repository is public, so the masking errs on masking and the page no longer 
   `doctor-export-blocked` (422) in the Doctor export, with zh-TW/en text. 我的回報 lists only
   `<GitHub>/<repository>/issues/<number>` entries; the page links only `https://github.com/` addresses.
 - No new approval, permission or classification gate and no time or turn limit.
+
+## 2026-12-09 · Knowledge-Base builder: collapsible top row, 審核 and 發布 as stages, and stage pages (owner request)
+
+The owner asked for seven changes to the Knowledge-Base Application's 建立知識庫 page and answered the clarifying
+questions. Branch `t3/kb-stage-pages`. It builds on 「Knowledge-Base builder: source type, knowledge base and domain in
+one top row」 above. BI Knowledge shares `apps/web/src/bi-builder.js` and stays unchanged: every change below is gated
+on `multiSource`.
+
+- **1 · Collapsible top row.** A 「收合 / 展開」 button at the end of `#bi-builder-top-choices` (`#bi-builder-top-toggle`,
+  `aria-expanded`, `aria-controls` naming the three fields and the summary, an `aria-label` that names what it hides).
+  Collapsed, the three fields hide and `#bi-builder-top-summary` shows the chosen options, e.g. 「本機資料夾 · 文件筆記
+  · 全部領域」. The summary follows the selects in the page, so a language switch updates the option text first. The
+  state is remembered per viewer in `localStorage` (`oep.kb-sources.topRowCollapsed`), read and written in try/catch
+  like the composer splitter; without storage the row starts expanded. On narrow screens the toggle stays beside the
+  first field, so nothing is above the source type.
+- **2 · No 「來源」 button.** The source block (`#bi-builder-sources-panel`: the `#kb-build-source` fields for the
+  chosen type, the name, the model consent, 建立知識庫, the status and the Git/service author panel) is now the top of
+  stage 1 輸入與轉檔, above the import controls. Its behaviour is unchanged. The source-first view of 2026-12-09
+  (`data-source-focus`, 「返回建置步驟」, focusing the type) is removed, including its CSS; BI Knowledge never used it.
+  `selectStep(0)` maps to stage 1 for this Application. Hint texts: the 「請選擇現有知識庫，或在「來源」建立或匯入。」
+  line is `kbSources.ready` for this Application (「…或在「輸入與轉檔」的來源欄位建立或匯入。」), because
+  `biBuilder.ready` is shared with BI Knowledge; `kbSources.create-hint` now says it is for creating a knowledge base
+  and to press 「展開」 if the top row is collapsed.
+- **3 · 審核 and 發布 are stages 4 and 5.** The same buttons (`#bi-builder-step-review`, `#bi-builder-step-publish`)
+  move from the 審核與發布 nav into the stage bar, numbered 4 and 5, with the same status line (等待, 可開始, 已完成,
+  需處理, 本機使用中・未發布) and the same actions (open the review when there is one; publish when allowed). The bar has
+  five columns, three per row at 740 px and narrower. **自動執行 does not include them**: it still stops after 基準測試,
+  because sending for review and publishing are the owner's decisions. Rejected: letting 自動執行 submit for review
+  (it would create reviews the owner did not ask for).
+- **4 · 管理領域 in the domain list.** The 知識庫領域 select ends with 「管理領域…」 (value `#manage-domains`, marked
+  `data-action`). Choosing it puts the previous domain back, refreshes the summary and opens the existing domain
+  manager (`openStageSettings('domains', …)`, factored out of `settingsTrigger`). It never reaches `changeScope`, so it
+  is never scoped to, loaded or stored as a domain. The separate 管理領域 button is gone for this Application.
+  Rejected: a button inside the select's label (two controls for one choice on a phone).
+- **5 · Stage 1 「檢視原始資料」.** A button beside 轉檔與 OCR 設定 opens a side panel: the imported files of this
+  knowledge base and domain that have a converted copy, and a read-only view of the chosen one. The view reuses the
+  comparison view's original viewer, now `drawOriginal`/`showOriginalSource` in `bi-convert.js`: PDF pages
+  (`pdf-preview.js`), the sandboxed saved copy of an HTML page, a text file's own text in `<pre>`, or for other
+  formats (Office, images) the text OEP read, with a note. Raw bytes of binary files never enter the page; text is
+  shown up to 200,000 characters with a note (the adapter already caps a text original at 164,000). The panel lists
+  the file names first and loads one file at a time; the list sits above the preview because the side panel is narrow.
+  The 設定 sheet is unchanged.
+- **6 · Stage 2 Markdown files to ingest.** `#bi-builder-ingest-files` lists the converted files of the current build,
+  all checked by default, with 全選 / 全不選, a count (「已選 2／3 個檔案」), a 「檢視」 button per file (a read-only
+  rendered view of `bi.conversionmarkdown`, up to 200,000 characters) and 「擷取選取的檔案」. Ingest (that button and
+  執行擷取入庫 in stage 1) sends `sources` with exactly the checked run IDs; both are disabled with nothing checked.
+  - **API.** `bi.resume` takes an optional `sources` (1–2,000 run IDs). The adapter checks that each is a file of this
+    build (`batchSources`, or the run itself for a single file) and narrows `batchSources` to the checked ones before
+    ingesting; the build then covers only those files. Without `sources` everything is ingested, as before, so BI
+    Knowledge and older pages are unaffected. `bi.status` adds `ingestSources: [{ id, ref }]` for a folder or
+    multi-file build. The selection applies only while the build waits for ingest (`converted`); afterwards the list
+    is shown read-only. Unchecked files stay converted sources and can be ingested later.
+  - The 設定 sheet is unchanged.
+- **7 · Stage 3 without the customized Dashboard.** What "customized dashboard" means here: the `Dashboard` section at
+  the bottom of 基準測試 (`#bi-builder-verify-dashboard`): a live preview of the draft's Dashboard (`bi.inspect` with
+  `preview: true`) and its 「Dashboard 設定」 button (`#bi-builder-verify-dashboard-settings`), which opens the
+  「已發布 Dashboard 設定」 editor (which views and analyses the published Dashboard shows, and their order). For this
+  Application both are removed from 基準測試 and the preview request is not made. The 「已發布 Dashboard 設定」 editor
+  stays available in stage 4 審核 (`#bi-builder-review-dashboard-settings`), where it was already offered, so the
+  setting itself is not lost. The **test-result dashboard** stays as it is: the benchmark summary and question results
+  in the stage report, the question list with expected and actual answers, pass/fail, cited cards, ratings and
+  「只顯示未通過的題目」. The question list's view and edit (基準測試設定, 「編輯題目」) are unchanged. The top-level
+  Dashboard / 卡片 tabs are a different thing (the inspection views of the published or working edition, with their own
+  attachments) and are not touched.
+- **Versions.** The Knowledge-Base Application package and its Python worker do not change, so there is **no bump**
+  (it stays 1.1.1, worker 1.6.0), following the rule that a version changes only with the package. The `sources`
+  selection is OEP core (adapter) only. The page change needs an OEP build with this change.
+- **No new gates.** No approval, permission, classification gate or time/turn limit was added.
+- **Tests.** `tests/e2e/kb-sources.test.ts`: the first test now asserts no 「來源」 button, the source fields inside
+  stage 1 above the file input, five numbered stages with status lines, no 審核與發布 nav. A new test covers collapse
+  and expand by keyboard (state, `aria-expanded`, `aria-controls`, the summary text), both after a reload, 「管理領域…」
+  opening the manager without changing or storing the domain, the raw-data viewer (three synthetic files, the chosen
+  one's exact text, nothing editable), the Markdown list (all checked, none/all, view one), the `bi.resume` payload
+  holding exactly the two checked files and the build's `ingestSources` narrowed to them, 基準測試 without the
+  Dashboard preview and its settings but with the question list, stages 4 and 5 opening their pages, no horizontal
+  scroll at 390 px, and BI Knowledge unchanged (「來源」, 審核/發布 buttons, three stages, 管理領域 button, no toggle,
+  no manage item, no raw-data or file list, Dashboard preview in its 基準測試, label 知識領域). With
+  `OEP_KB_STAGE_SCREENSHOTS` set it saves zh-TW screenshots at 1440 and 390 px.
+
+### Addendum 2026-12-10 · review follow-up (branch `t3/kb-stage-pages-fixes`)
+
+An independent review of `t3/kb-stage-pages` found the issues below. Every change is still gated on `multiSource`, so
+BI Knowledge keeps its behaviour. No approval, permission or classification gate and no time or turn limit was added.
+
+- **Stage 5 no longer publishes at once (blocking).** The stage-bar handler kept BI Knowledge's shortcut
+  `index === 5 && canPublish() → publishCurrentReview()`, so clicking or pressing Enter on 「5 發布」 published with no
+  further step. For the Knowledge-Base Application stage 5 now only opens the publish page; its own 「發布」 button
+  (`#bi-builder-publish-review`) publishes. BI Knowledge's 發布 button still publishes directly, as before.
+- **Cut-text note.** The adapter returns at most `conversionMarkdownLimit` (164,000) bytes of a text original, below
+  the page's 200,000-character cap, so the note never showed. `bi.compareconversion` now returns
+  `sourceTruncated: true` when it cut the original; the raw-data view shows the note when that flag is set or when the
+  page itself cuts at 200,000 characters. The note gives the number of characters actually shown
+  (「檔案很大，只顯示開頭的 {count} 個字元。」). Rejected: comparing against the byte limit in the page (bytes and
+  characters differ, and the page would have to know an adapter constant). A text file over the limit usually fails
+  conversion (`limit`) and is then not listed at all; the note matters for originals that convert to less than they
+  are (for example many blank lines).
+- **BI Knowledge's comparison restored.** The shared `drawOriginal` applies the 200,000-character cap, the notes and
+  the "append the error" behaviour only for the raw-data view (`explain`); the comparison view shows the text as the
+  adapter returns it and replaces its content with the error on failure, as before the branch.
+- **Collapsed summary after creating a knowledge base.** `selectWorkspace` now redraws the domains and the summary
+  right after setting the new choice. The later `clearDocumentSource()` call already redrew them, so the review's
+  stale summary did not reproduce; the explicit call keeps it correct if that order changes. The browser test checks
+  the summary with the top row collapsed.
+- **Keyboard on 「管理領域…」.** With the domain list closed, Windows Chromium changes the choice on ArrowDown,
+  ArrowRight, PageDown and End, which opened the manager while the owner only moved through the domains. A `keydown`
+  guard on the list stops when the next option would be 「管理領域…」; PageDown and End move to the last real domain.
+  Alt/Ctrl/Meta combinations are not touched, so opening the list (mouse, Alt+↓, F4) and choosing the item still
+  opens the manager. The browser test covers the four keys with the list closed; choosing the item from the open
+  popup list cannot be driven in headless Chromium and stays covered by the existing `change` test.
+- **Stage 2 labels.** Each row is named by the converted Markdown file (the source's file name with `.md`, e.g.
+  `alpha-note.md`; a link uses the last part of its path), with 「來源：alpha-note.txt」 below, in zh-TW and en. OEP
+  stores the converted copy under the run, not under a user-facing name, so this derived name is what the owner sees.
+  The checkbox's accessible name gives both names. A note under the heading says that 自動執行 always ingests every
+  file and that unchecked files stay converted but are not added to this build.
+- **Deleted files.** `ingestSources` leaves out a file that was deleted from the working edition (or whose run is
+  gone or removed), so it is neither listed nor opened by 檢視. `bi.resume` with only deleted files returns
+  `bi-ingest-sources-deleted` (409, 「選取的檔案都已刪除。請重新整理檔案清單，再選擇要擷取的檔案。」); a run that is
+  not a file of the build is still refused as before.
+- **Small fixes.** A redundant ternary in the `bi.resume` runtime handler is removed, and the raw-data panel comment
+  now says the first file is shown when the panel opens.
+- **Tests.** Contract (`tests/contract/bi-convert.test.ts`): the cut flag for a synthetic 170 KB text and not for a
+  small one; a three-file build listing its files, refusing an unknown run, then leaving a deleted file out and
+  refusing a deleted-only choice with the new code. Browser (`tests/e2e/kb-sources.test.ts`, stage test): the
+  collapsed summary after creating, the four keys, the Markdown names, source names and note, `sources` refused when
+  empty or over 2,000 entries, no candidate quoting the unchecked file, stage 5 with an approved synthetic review
+  opening the page with no publish request and the review unpublished, the cut-text note on a converted synthetic file,
+  and the shared viewer exercised in the page (BI comparison uncapped and replaced on error; raw-data view capped,
+  noted and keeping its heading on error). Reverting the stage 5 fix or the keyboard guard makes the test fail. `npm test` has one
+  failure that predates this branch (`chat-workflow-preview` times out in the full run; it fails the same way on
+  82d051f and passes alone).

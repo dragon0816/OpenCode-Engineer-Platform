@@ -237,27 +237,24 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   // The 「來源」 fieldset has no type select of its own any more: its fields follow the top-row type.
   assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=kind]').length`), 0);
   assert.doesNotMatch(await browser.evaluate<string>(`document.querySelector('${authorPicker}').innerText`), /來源類型/);
-  // Pressing 「來源」 collapses the other bars and puts the source block right under the top rows: the source type is
-  // focused and on screen with nothing above it. No domain action, view, stage or progress control and no heading.
-  await press(browser, '#bi-builder-step-sources');
-  await browser.ready(`document.activeElement === document.querySelector('${sourceKind}')`);
-  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', sourceKind)),
-    { focused: true, inView: true, above: [] });
-  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-step-sources").getAttribute("aria-expanded")'), 'true');
-  assert.deepEqual(await browser.evaluate(`['.bi-choice-row', '.bi-domain-row', '.bi-view-tabs', '.bi-build-bar', '.bi-progress']
-    .map(row => document.querySelector('#bi-builder-form ' + row).checkVisibility())`), [true, false, false, false, false]);
-  // The name and every other field follow the source type and adapt to it.
+  // There is no 「來源」 button (owner request 2026-12-09): the source fields open stage 1 輸入與轉檔, above its import
+  // controls, and the name and every other field follow the top-row type.
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-step-sources")'), null);
+  assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('#bi-builder-form button')].filter(item => item.checkVisibility())
+    .map(item => item.textContent.trim()).filter(text => text === '來源')`), []);
+  assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-convert-panel').checkVisibility() &&
+    document.querySelector('#bi-builder-convert-panel').contains(document.querySelector('${authorPicker}'))`), true);
+  assert.equal(await browser.evaluate(`Boolean(document.querySelector('${authorPicker}')
+    .compareDocumentPosition(document.querySelector('#bi-builder-file')) & Node.DOCUMENT_POSITION_FOLLOWING)`), true);
   assert.equal(await browser.evaluate(`Boolean(document.querySelector('${sourceKind}')
     .compareDocumentPosition(document.querySelector('#bi-builder-title')) & Node.DOCUMENT_POSITION_FOLLOWING)`), true);
-  // 「返回建置步驟」 brings the bars back; pressing 「來源」 again returns to the source-first view.
-  await press(browser, '#bi-builder-sources-done');
-  await browser.ready('document.querySelector("#bi-builder-form .bi-build-bar").checkVisibility()');
-  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-sources-panel").checkVisibility()'), false);
-  assert.equal(await browser.evaluate(`document.querySelector('${sourceKind}').checkVisibility()`), true);
-  await press(browser, '#bi-builder-step-sources');
-  await browser.ready(`document.activeElement === document.querySelector('${sourceKind}')`);
-  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', sourceKind)),
-    { focused: true, inView: true, above: [] });
+  // 審核 and 發布 are stages 4 and 5 of the stage bar, with their status line, not buttons beside the knowledge base.
+  assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('#bi-builder-steps button')].map(item =>
+    [item.id, item.querySelector('.bi-step-number').textContent, item.querySelector('small').textContent !== ''])`),
+  [['bi-builder-step-convert', '1', true], ['bi-builder-step-ingest', '2', true], ['bi-builder-step-testing', '3', true],
+    ['bi-builder-step-review', '4', true], ['bi-builder-step-publish', '5', true]]);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-form .bi-sharing")?.checkVisibility() ?? false'), false);
+  assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-steps').scrollWidth <= document.querySelector('#bi-builder-steps').clientWidth + 1`), true);
   await fill(browser, sourceKind, 'service');
   await browser.ready('document.querySelector("#bi-builder-create-workspace").disabled');
   // Only the server address is asked for: the person signs in with the Marketplace account, with no token or code field.
@@ -822,13 +819,13 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
     await selectLocale(browser, 'zh-TW');
     await click(browser, '#knowledge-tab-build');
     await click(browser, entry);
-    await press(browser, '#bi-builder-step-sources');
+    // The source fields are at the top of 輸入與轉檔, which the builder opens with.
+    await browser.ready(`document.querySelector('${sourceKind}')?.checkVisibility() && !document.querySelector('${sourceKind}').disabled`, 30_000);
     await fill(browser, sourceKind, 'local');
     await press(browser, authorPicker + ' button:first-child');
     await fill(browser, '#bi-builder-title', 'Synthetic conversion knowledge');
     await press(browser, '#bi-builder-create-workspace');
     await browser.ready('document.querySelector("#bi-builder-source-status")?.textContent.includes("Synthetic conversion knowledge")', 60_000);
-    await press(browser, '#bi-builder-sources-done');
     await click(browser, '#bi-builder-step-convert');
     await click(browser, '#bi-builder-convert-settings');
     await browser.ready('document.querySelector("#chat-files #bi-builder-convert-configuration")?.checkVisibility()');
@@ -937,3 +934,410 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-report [data-conversion-check=script-failed]").textContent'),
       '轉換指令碼執行失敗：ZeroDivisionError: division by zero (convert.py line 3)');
   });
+
+// Owner request 2026-12-09: a collapsible top row, 管理領域 in the domain list, and stage pages for raw data, the
+// Markdown files to ingest and a benchmark page without the custom Dashboard. BI Knowledge keeps its own layout.
+test('Chromium collapses the top row, manages domains from the list and shows the Knowledge-Base stage pages', { timeout: 360_000 }, async context => {
+  const root = dataDirectory();
+  const local = join(root, 'folder');
+  mkdirSync(local);
+  const files = { 'alpha-note.txt': 'Synthetic alpha note.\nThe synthetic pump runs at 4 bar.\n',
+    'beta-note.txt': 'Synthetic beta note.\nThe synthetic valve opens at 2 bar.\n',
+    'gamma-note.txt': 'Synthetic gamma note.\nThe synthetic gauge reads 6 mm.\n' };
+  // The raw files come from their own folder, typed into 資料夾路徑; the knowledge base itself lives in `local`.
+  const raw = join(root, 'raw');
+  mkdirSync(raw);
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(raw, name), text);
+  const writer = await launch(join(root, 'writer'), local);
+  context.after(() => writer.close());
+  const api = await webAPI(writer.app.pairURL());
+  for (const [path, id] of [[process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp', 'oep.kb-sources'],
+    ['dist/plugins/BI-Knowledge.oepapp', 'oep.bi-knowledge']]) {
+    const inspected = await api.bytes('/api/plugins/preview', id + '.oepplugin', Uint8Array.from(readFileSync(resolve(path))));
+    assert.equal(inspected.status, 200, await inspected.clone().text());
+    const installed = await api.post('/api/plugins/install', { token: (await inspected.json()).token, consent: true });
+    assert.equal(installed.status, 200, await installed.clone().text());
+  }
+  const shots = process.env.OEP_KB_STAGE_SCREENSHOTS;
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  async function screenshot(name: string, scroll?: string) {
+    if (!shots) return;
+    mkdirSync(shots, { recursive: true });
+    // Wide screens keep the command bar on top, so a stage page is shown from the top of the page; on a phone the
+    // page scrolls to the named element.
+    await browser.evaluate(scroll ? `document.querySelector(${JSON.stringify(scroll)}).scrollIntoView({ block: 'start' })` : 'scrollTo(0, 0)');
+    await delay(300);
+    const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(shots, name + '.png'), Buffer.from(data, 'base64'));
+  }
+  // After a reload the app restores its last view by itself, so each step is taken only while it is still needed.
+  async function openBuilder(page = entry) {
+    await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
+    const target = JSON.stringify(page);
+    await until(async () => {
+      if (await browser.evaluate<boolean>(`Boolean(document.querySelector(${target})?.checkVisibility())`)) return true;
+      await browser.evaluate(`(() => {
+        const visible = selector => document.querySelector(selector)?.checkVisibility() && !document.querySelector(selector).disabled;
+        if (visible('#knowledge-tab-build') && document.querySelector('#knowledge-tab-build').getAttribute('aria-selected') !== 'true') {
+          return document.querySelector('#knowledge-tab-build').click();
+        }
+        if (visible('#capability-knowledge') && document.querySelector('#capability-knowledge').getAttribute('aria-selected') !== 'true') {
+          return document.querySelector('#capability-knowledge').click();
+        }
+        if (!visible('#capability-knowledge') && visible('#open-capabilities')) return document.querySelector('#open-capabilities').click();
+        if (!visible('#open-capabilities') && visible('#toggle-sidebar')) document.querySelector('#toggle-sidebar').click();
+      })()`);
+      await delay(500);
+      return undefined;
+    }, 30_000);
+    await click(browser, page);
+    await browser.ready(`document.querySelector('#bi-builder-schema')?.options.length > 0 && !document.querySelector('#bi-builder-schema').disabled`, 30_000);
+  }
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: writer.app.pairURL() });
+  await openKnowledge(browser);
+  await selectLocale(browser, 'zh-TW');
+  await click(browser, '#knowledge-tab-build');
+  await click(browser, entry);
+  await browser.ready(`document.querySelector('${sourceKind}')?.checkVisibility() && !document.querySelector('#bi-builder-schema').disabled`, 30_000);
+
+  // The top row collapses to a one-line summary with a keyboard toggle that reports its state, and stays collapsed
+  // after a reload; expanding it is remembered too.
+  const toggle = '#bi-builder-top-toggle';
+  const topState = () => browser.evaluate<{ expanded: string; labels: boolean[]; summary: string | null; controls: string }>(`({
+    expanded: document.querySelector('${toggle}').getAttribute('aria-expanded'),
+    labels: [...document.querySelectorAll('#bi-builder-top-choices > label')].map(label => label.checkVisibility()),
+    summary: document.querySelector('#bi-builder-top-summary').checkVisibility() ? document.querySelector('#bi-builder-top-summary').textContent : null,
+    controls: document.querySelector('${toggle}').getAttribute('aria-controls'),
+  })`);
+  const expanded = await topState();
+  assert.deepEqual([expanded.expanded, expanded.labels, expanded.summary], ['true', [true, true, true], null]);
+  assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-controls').split(' ')
+    .every(id => document.getElementById(id))`), true, expanded.controls);
+  assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-label')`), '收合知識庫來源類型、知識庫與知識庫領域');
+  await screenshot('top-row-expanded-1440');
+  await press(browser, toggle);
+  await browser.ready(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'false'`);
+  assert.deepEqual(await topState(), { ...expanded, expanded: 'false', labels: [false, false, false], summary: '本機資料夾 · 文件筆記 · 全部領域' });
+  assert.equal(await browser.evaluate(`document.activeElement === document.querySelector('${toggle}')`), true);
+  await screenshot('top-row-collapsed-1440');
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await screenshot('top-row-collapsed-390');
+  assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+  await press(browser, toggle);
+  await browser.ready(`document.querySelector('${sourceKind}').checkVisibility()`);
+  await screenshot('top-row-expanded-390');
+  await press(browser, toggle);
+  await browser.ready(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'false'`);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  // After a reload the row is still collapsed; expanding it is remembered too.
+  await browser.command('Page.reload', {});
+  await openBuilder();
+  assert.equal((await topState()).expanded, 'false');
+  await press(browser, toggle);
+  await browser.ready(`document.querySelector('${sourceKind}').checkVisibility()`);
+  await browser.command('Page.reload', {});
+  await openBuilder();
+  assert.deepEqual((await topState()).labels, [true, true, true]);
+
+  // Create a local knowledge base in stage 1, where the source fields now are. The top row is collapsed meanwhile, and its
+  // summary then names the new knowledge base.
+  await fill(browser, sourceKind, 'local');
+  await press(browser, toggle);
+  await browser.ready(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'false'`);
+  await press(browser, authorPicker + ' button:first-child');
+  await fill(browser, '#bi-builder-title', 'Synthetic stage knowledge');
+  await press(browser, '#bi-builder-create-workspace');
+  await browser.ready('document.querySelector("#bi-builder-source-status")?.textContent.includes("Synthetic stage knowledge")', 60_000)
+    .catch(async error => { throw new Error('Create status: ' + await browser.evaluate('document.querySelector("#bi-builder-source-status")?.textContent'), { cause: error }); });
+  assert.equal((await topState()).summary, '本機資料夾 · Synthetic stage knowledge · 全部領域');
+  await press(browser, toggle);
+  await browser.ready(`document.querySelector('${sourceKind}').checkVisibility()`);
+
+  // 「管理領域…」 is the last item of the domain list. It opens the domain manager and the list keeps its domain.
+  const domains = '#bi-builder-domain-scope';
+  assert.deepEqual(await browser.evaluate(`[...document.querySelector('${domains}').options].at(-1).textContent`), '管理領域…');
+  assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-domains-settings')?.checkVisibility() ?? false`), false);
+  const scopeBefore = await browser.evaluate<string>(`document.querySelector('${domains}').value`);
+  await fill(browser, domains, '#manage-domains');
+  await browser.ready('document.querySelector("#chat-files #bi-builder-domains-configuration")?.checkVisibility()');
+  assert.equal(await browser.evaluate(`document.querySelector('${domains}').value`), scopeBefore);
+  assert.equal(await browser.evaluate(`Object.keys(localStorage).filter(key => key.startsWith('oep.kb-sources.domainScope.'))
+    .some(key => localStorage.getItem(key) === '#manage-domains')`), false);
+  await screenshot('manage-domains-1440');
+  await closePreview(browser);
+  // With the list closed, ArrowDown, ArrowRight, PageDown and End stop at the last domain instead of opening the manager.
+  const managerOpen = () => browser.evaluate<boolean>('document.querySelector("#chat-files #bi-builder-domains-configuration")?.checkVisibility() ?? false');
+  const domainKey = async (key: string, windowsVirtualKeyCode: number) => {
+    await browser.ready(`!document.querySelector('${domains}').disabled`);
+    await browser.evaluate(`document.querySelector('${domains}').focus()`);
+    await browser.command('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode });
+    await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode });
+    await delay(300);
+  };
+  const lastDomain = await browser.evaluate<string>(`[...document.querySelector('${domains}').options].at(-2).value`);
+  assert.notEqual(lastDomain, '');
+  await domainKey('End', 35);
+  await browser.ready(`document.querySelector('${domains}').value === ${JSON.stringify(lastDomain)}`);
+  assert.equal(await managerOpen(), false);
+  for (const [key, code] of [['ArrowDown', 40], ['ArrowRight', 39], ['PageDown', 34], ['End', 35]] as const) {
+    await domainKey(key, code);
+    assert.equal(await browser.evaluate(`document.querySelector('${domains}').value`), lastDomain, key);
+    assert.equal(await managerOpen(), false, key);
+  }
+  await browser.ready(`!document.querySelector('${domains}').disabled`);
+  await fill(browser, domains, '');
+  await browser.ready(`document.querySelector('${domains}').value === '' && !document.querySelector('${domains}').disabled`);
+
+  // Stage 1: import a folder of three synthetic files, then 「檢視原始資料」 lists them and shows one read-only.
+  await fill(browser, '#bi-builder-folder-path', raw);
+  await press(browser, '#bi-builder-use-folder-path');
+  await browser.ready('document.querySelector("#bi-builder-picked-sources")?.checkVisibility()');
+  await press(browser, '#bi-builder-run');
+  await browser.ready('document.querySelector("#bi-builder-batch-status")?.textContent === "已轉檔 3 · 略過 0 · 失敗 0"', 120_000);
+  await screenshot('stage-1-convert-1440');
+  await press(browser, '#bi-builder-raw-sources');
+  await browser.ready('document.querySelectorAll("#chat-files #bi-builder-raw-list button").length === 3', 30_000);
+  assert.deepEqual((await browser.evaluate<string[]>(`[...document.querySelectorAll('#bi-builder-raw-list button')].map(item => item.textContent)`))
+    .map(text => text.split(' · ')[0]).sort(), Object.keys(files).sort());
+  await browser.evaluate(`[...document.querySelectorAll('#bi-builder-raw-list button')].find(item => item.textContent.startsWith('beta-note.txt')).click()`);
+  await browser.ready(`document.querySelector('#bi-builder-raw-view pre')?.textContent === ${JSON.stringify(files['beta-note.txt'])}`, 30_000);
+  assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-raw-list button[aria-pressed=true]').textContent.startsWith('beta-note.txt')`), true);
+  assert.equal(await browser.evaluate(`document.querySelectorAll('#bi-builder-raw-view :is(input, textarea, [contenteditable=true])').length`), 0);
+  await screenshot('stage-1-raw-data-1440');
+  await closePreview(browser);
+
+  // Stage 2: the converted Markdown files, all checked; ingest sends exactly the checked ones.
+  await click(browser, '#bi-builder-step-ingest');
+  await browser.ready('document.querySelectorAll("#bi-builder-ingest-file-list input").length === 3', 30_000);
+  // Each row is named by its converted Markdown file, with the file it came from below.
+  const fileRows = () => browser.evaluate<{ name: string; origin: string; id: string; checked: boolean }[]>(`[...document.querySelectorAll('#bi-builder-ingest-file-list li')]
+    .map(row => ({ name: row.querySelector('[data-ingest-name]').textContent, origin: row.querySelector('[data-ingest-origin]').textContent,
+      id: row.querySelector('input').dataset.ingestSource, checked: row.querySelector('input').checked }))`);
+  assert.deepEqual((await fileRows()).map(({ name, origin, checked }) => [name, origin, checked]).sort(),
+    Object.keys(files).sort().map(name => [name.replace(/\.txt$/, '.md'), '來源：' + name, true]));
+  assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-ingest-file-list input[aria-label]').getAttribute('aria-label').startsWith('擷取「')`), true);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-file-note").textContent'),
+    '「自動執行」一律擷取全部檔案。未勾選的檔案仍保留轉檔結果，只是不加入這次建置。');
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-file-count").textContent'), '已選 3／3 個檔案');
+  await press(browser, '#bi-builder-ingest-select-none');
+  await browser.ready('document.querySelector("#bi-builder-ingest-selected").disabled && document.querySelector("#bi-builder-ingest-file-count").textContent === "已選 0／3 個檔案"');
+  await press(browser, '#bi-builder-ingest-select-all');
+  await browser.ready('document.querySelector("#bi-builder-ingest-file-count").textContent === "已選 3／3 個檔案"');
+  // Each file can be viewed as Markdown.
+  const rows = await fileRows();
+  const gamma = rows.find(({ name }) => name === 'gamma-note.md')!;
+  await browser.evaluate(`[...document.querySelectorAll('#bi-builder-ingest-file-list li')].find(row => row.querySelector('[data-ingest-name]').textContent === 'gamma-note.md').querySelector('button').click()`);
+  await browser.ready(`document.querySelector('#chat-files [data-markdown-view=${JSON.stringify(gamma.id)}]')?.textContent.includes('The synthetic gauge reads 6 mm.')`, 30_000);
+  assert.equal(await browser.evaluate(`[...document.querySelectorAll('#panel-tabs [role=tab]')].some(tab => tab.textContent.includes('gamma-note.md'))`), true);
+  await screenshot('stage-2-markdown-1440');
+  await closePreview(browser);
+  await browser.evaluate(`document.querySelector('#bi-builder-ingest-file-list input[data-ingest-source=${JSON.stringify(gamma.id)}]').click()`);
+  await browser.ready('document.querySelector("#bi-builder-ingest-file-count").textContent === "已選 2／3 個檔案"');
+  await screenshot('stage-2-ingest-1440');
+  await browser.evaluate(`(() => {
+    window.__resumes = [];
+    const send = window.fetch;
+    window.fetch = (resource, init) => {
+      try {
+        const body = JSON.parse(init?.body ?? 'null');
+        if (body?.method === 'bi.resume') window.__resumes.push(body.params);
+      } catch { /* Not a JSON request. */ }
+      return send(resource, init);
+    };
+  })()`);
+  await press(browser, '#bi-builder-ingest-selected');
+  await browser.ready('window.__resumes.length === 1');
+  const sent = await browser.evaluate<{ id: string; sources: string[] }>('window.__resumes[0]');
+  assert.deepEqual([...sent.sources].sort(), rows.filter(({ id }) => id !== gamma.id).map(({ id }) => id).sort());
+  const page = await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${verifyPackage(readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp'))).digest}`);
+  const grant = (await page.json()).token;
+  const status = async () => (await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.status', params: { id: sent.id } },
+    undefined, { 'x-oep-plugin': grant })).json()) as { state: string; ingestSources?: { id: string; ref: string }[] };
+  const ingested = await until(async () => {
+    const value = await status();
+    return ['converting', 'extracting', 'validating'].includes(value.state) ? undefined : value;
+  }, 120_000);
+  assert.deepEqual(ingested.ingestSources?.map(({ ref }) => ref).sort(), ['alpha-note.txt', 'beta-note.txt']);
+  // The unchecked file gave no candidates: none of them quotes its text.
+  const candidates = JSON.stringify((ingested as { candidates?: unknown[] }).candidates ?? []);
+  assert.equal(/gauge|6 mm/.test(candidates), false, candidates);
+  // `sources` must hold 1 to 2,000 run IDs.
+  for (const sources of [[], Array.from({ length: 2001 }, (_, index) => 'synthetic-run-' + index)]) {
+    const refused = await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.resume', params: { id: sent.id, sources } },
+      undefined, { 'x-oep-plugin': grant });
+    assert.equal(refused.status, 400, await refused.clone().text());
+    assert.equal((await refused.json()).errorDetail.code, 'plugin-runtime-input');
+  }
+  // The page has caught up with the finished run before it moves to the next stage.
+  await browser.ready('!document.querySelector("#bi-builder-auto").disabled && document.querySelector("#bi-builder-progress").hasAttribute("value")', 30_000);
+
+  // Stage 3: the question list and its results stay; the Dashboard preview and its settings are gone from this page.
+  await click(browser, '#bi-builder-step-testing');
+  await browser.ready('document.querySelector("#bi-builder-testing-panel")?.checkVisibility() && document.querySelector("#bi-builder-verify-questions")?.checkVisibility()');
+  assert.deepEqual(await browser.evaluate(`['#bi-builder-verify-dashboard', '#bi-builder-verify-dashboard-settings']
+    .map(selector => document.querySelector(selector)?.isConnected ?? false)`), [false, false]);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-testing-settings").checkVisibility()'), true);
+  await screenshot('stage-3-testing-1440');
+  // Stages 4 and 5 open the review and publish pages.
+  await click(browser, '#bi-builder-step-review');
+  await browser.ready('document.querySelector("#bi-builder-review-panel")?.checkVisibility()');
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-review-dashboard-settings").checkVisibility()'), true);
+  await screenshot('stage-4-review-1440');
+  await click(browser, '#bi-builder-step-publish');
+  await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
+  await screenshot('stage-5-publish-1440');
+
+  // The same stage pages at phone width.
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  for (const [stage, name] of [['convert', 'stage-1-convert-390'], ['ingest', 'stage-2-ingest-390'], ['testing', 'stage-3-testing-390'],
+    ['review', 'stage-4-review-390'], ['publish', 'stage-5-publish-390']]) {
+    await click(browser, '#bi-builder-step-' + stage);
+    await browser.ready(`document.querySelector('#bi-builder-${stage}-panel')?.checkVisibility()`);
+    assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, stage);
+    await screenshot(name, `#bi-builder-${stage}-panel`);
+  }
+  await press(browser, '#bi-builder-step-convert');
+  await press(browser, '#bi-builder-raw-sources');
+  await browser.ready('document.querySelector("#chat-files #bi-builder-raw-view pre")?.checkVisibility()', 30_000);
+  await screenshot('stage-1-raw-data-390');
+  await closePreview(browser);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  // Stage 5 only opens the publish page, even with a review that can be published; its own 「發布」 button publishes.
+  const runtime = async <T>(method: string, params: object) => {
+    const response = await api.post('/api/plugins/oep.kb-sources/runtime', { method, params }, undefined, { 'x-oep-plugin': grant });
+    assert.equal(response.status, 200, method + ': ' + await response.clone().text());
+    return await response.json() as T;
+  };
+  // The synthetic Gateway is offline here, so the build gets an approved synthetic review the way the BI contract test
+  // gives one: staged in the review store and recorded on the run.
+  const { vault } = await runtime<{ vault: string }>('bi.status', { id: sent.id });
+  const reviewStore = writer.knowledge.reviewStore;
+  const reviewId = 'synthetic-stage-five-review';
+  const note = 'Synthetic alpha note.';
+  const { schema } = reviewStore.reviewBase(vault);
+  const fields = schema.document.fields as string[];
+  reviewStore.stage(reviewId, { vault: { id: vault, kind: 'bi', title: 'Synthetic stage knowledge' }, schema: schema.sha256,
+    cards: [{ id: 'reading', type: 'record', key: 'reading', title: 'Synthetic reading', version: '1',
+      fields: Object.fromEntries(fields.map(name => [name, note])) }],
+    relationships: [], sources: [{ id: 'source', ref: 'alpha-note.md', original: note, markdown: note }],
+    evidence: [{ sourceId: 'source', cardId: 'reading', field: fields[0], start: 0, end: note.length }] });
+  const runs = new DatabaseSync(join(root, 'writer', 'kb-sources-documents.sqlite'));
+  try {
+    runs.prepare("UPDATE runs SET status=json_set(status,'$.stage','ingest','$.state','awaiting-review','$.reviewId',?) WHERE id=?")
+      .run(reviewId, sent.id);
+  } finally { runs.close(); }
+  reviewStore.decideReview(reviewId, 0, 'approved');
+  const attached = await runtime<{ reviewId?: string; state: string }>('bi.status', { id: sent.id });
+  assert.equal(attached.reviewId, reviewId, JSON.stringify(attached));
+  const knowledgeBase = await browser.evaluate<string>('document.querySelector("#bi-builder-schema").value');
+  await browser.command('Page.reload', {});
+  await openBuilder();
+  if (await browser.evaluate<string>('document.querySelector("#bi-builder-schema").value') !== knowledgeBase) {
+    await fill(browser, '#bi-builder-schema', knowledgeBase);
+  }
+  // Open the two-file build from 執行紀錄, so it is the current build again.
+  await browser.ready('[...document.querySelectorAll("#bi-builder-history button")].some(item => item.textContent === "資料夾批次（2 個來源）")', 30_000)
+    .catch(async error => { throw new Error('History: ' + await browser.evaluate<string>(`JSON.stringify([...document.querySelectorAll('#bi-builder-history li')].map(item => item.textContent))`)
+      + ' catalog: ' + JSON.stringify((await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.catalog', params: {} }, undefined, { 'x-oep-plugin': grant })).json())
+        .runs.map(({ id, state, batchCount, reviewId: review, vault: runVault }: Record<string, unknown>) => ({ id, state, batchCount, review, same: runVault === vault, sent: id === sent.id }))), { cause: error }); });
+  await browser.evaluate('[...document.querySelectorAll("#bi-builder-history button")].find(item => item.textContent === "資料夾批次（2 個來源）").click()');
+  await click(browser, '#bi-builder-step-testing');
+  // The review is the current build's and can be published: the publish actions are shown and enabled.
+  await browser.ready('!document.querySelector("#bi-builder-review-next-actions").hidden && !document.querySelector("#bi-builder-publish-review").disabled', 30_000)
+    .catch(async error => { throw new Error('Publish state: ' + await browser.evaluate<string>(`JSON.stringify({ reason: document.querySelector('#bi-builder-publish-reason')?.textContent,
+      next: document.querySelector('#bi-builder-review-next-actions').hidden, stage: document.querySelector('#bi-builder-step-publish').textContent })`), { cause: error }); });
+  await browser.evaluate(`(() => {
+    window.__publishes = 0;
+    const send = window.fetch;
+    window.fetch = (resource, init) => {
+      if (/"action":"publish"/.test(typeof init?.body === 'string' ? init.body : '')) window.__publishes++;
+      return send(resource, init);
+    };
+  })()`);
+  await press(browser, '#bi-builder-step-publish');
+  await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
+  await click(browser, '#bi-builder-step-testing');
+  await click(browser, '#bi-builder-step-publish');
+  await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
+  await delay(1_000);
+  assert.equal(await browser.evaluate('window.__publishes'), 0);
+  assert.ok(!reviewStore.reviewStatus(reviewId)?.publication);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-publish-review").checkVisibility() && !document.querySelector("#bi-builder-publish-review").disabled'), true,
+    await browser.evaluate<string>(`JSON.stringify((() => { const b = document.querySelector('#bi-builder-publish-review'); const n = document.querySelector('#bi-builder-review-next-actions');
+      return { hidden: b.hidden, disabled: b.disabled, inPublish: document.querySelector('#bi-builder-publish-panel').contains(b), nextHidden: n?.hidden,
+        reason: document.querySelector('#bi-builder-publish-reason')?.textContent, panelVisible: document.querySelector('#bi-builder-publish-panel').checkVisibility() }; })())`));
+
+  // 「檢視原始資料」 says when a text file was cut: the adapter returns at most 164,000 bytes of a text original. The file
+  // is over that limit but converts to less (its blank lines are dropped), so it converts and is listed.
+  const large = join(root, 'synthetic-large-note.txt');
+  const line = 'Synthetic long reading line for the raw-data view.' + String.fromCharCode(10);
+  writeFileSync(large, line.repeat(Math.ceil(120_000 / line.length)) + String.fromCharCode(10).repeat(60_000));
+  await click(browser, '#bi-builder-step-convert');
+  await selectFile(browser, '#bi-builder-file', large);
+  await press(browser, '#bi-builder-run');
+  await until(async () => (await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.catalog', params: {} }, undefined,
+    { 'x-oep-plugin': grant })).json()).runs.some(({ source, state, conversion }: { source: { ref: string }; state: string; conversion?: unknown }) =>
+    source.ref === 'synthetic-large-note.txt' && conversion && !['queued', 'converting'].includes(state)) || undefined, 120_000)
+    .catch(async error => { throw new Error('Large file: ' + JSON.stringify((await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.catalog', params: {} },
+      undefined, { 'x-oep-plugin': grant })).json()).runs.map(({ source, state, issue, conversion }: Record<string, unknown>) => ({ ref: (source as { ref: string }).ref, state, issue, conversion: Boolean(conversion) })))
+      + ' page: ' + await browser.evaluate<string>('document.querySelector("#bi-builder-status, #bi-builder-convert-panel [role=status]")?.textContent ?? ""'), { cause: error }); });
+  await browser.ready('!document.querySelector("#bi-builder-raw-sources").disabled', 30_000);
+  await press(browser, '#bi-builder-raw-sources');
+  await browser.ready('[...document.querySelectorAll("#chat-files #bi-builder-raw-list button")].some(item => item.textContent.startsWith("synthetic-large-note.txt"))', 30_000);
+  await browser.evaluate(`[...document.querySelectorAll('#bi-builder-raw-list button')].find(item => item.textContent.startsWith('synthetic-large-note.txt')).click()`);
+  await browser.ready('document.querySelector("#bi-builder-raw-view pre")?.textContent.length === 164000', 30_000);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-raw-view .kb-raw-truncated")?.textContent'), '檔案很大，只顯示開頭的 164000 個字元。');
+  await closePreview(browser);
+
+  // The shared original viewer: BI Knowledge's comparison shows the text as the adapter returns it (no 200,000-character
+  // cap, no note) and replaces it with the error on failure; the Knowledge-Base raw-data view caps it, says so, and
+  // keeps what it shows above the error.
+  assert.deepEqual(await browser.evaluate(`(async () => {
+    const module = await import(new URL('bi-convert.js', [...document.scripts].find(script => script.type === 'module').src));
+    const run = { id: 'synthetic-run', source: {} };
+    const api = data => ({ call: async () => data });
+    const panel = () => ({ body: document.createElement('div'), signal: new AbortController().signal });
+    const long = 'a'.repeat(250000);
+    const compared = panel();
+    await module.showConversionComparison(api({ markdown: 'Synthetic.', sourceText: long, projected: false }), compared, run);
+    const failing = panel();
+    await module.showConversionComparison(api({ markdown: 'Synthetic.', projected: false, get sourceText() { throw new Error('synthetic'); } }), failing, run);
+    const failedView = failing.body.querySelector('[data-bi-convert-compare] section div');
+    const raw = document.createElement('div');
+    await module.showOriginalSource(api({ sourceText: long, projected: false }), raw, run, new AbortController().signal);
+    const cut = document.createElement('div');
+    await module.showOriginalSource(api({ sourceText: 'b'.repeat(1000), sourceTruncated: true, projected: false }), cut, run, new AbortController().signal);
+    const broken = document.createElement('div');
+    broken.append(document.createElement('h4'));
+    await module.showOriginalSource(api({ projected: false, get sourceText() { throw new Error('synthetic'); } }), broken, run, new AbortController().signal);
+    return {
+      comparison: [compared.body.querySelector('pre').textContent.length, Boolean(compared.body.querySelector('.kb-raw-truncated'))],
+      comparisonError: [failedView.childElementCount, failedView.textContent.length > 0],
+      raw: [raw.querySelector('pre').textContent.length, raw.querySelector('.kb-raw-truncated')?.textContent],
+      cut: [cut.querySelector('pre').textContent.length, cut.querySelector('.kb-raw-truncated')?.textContent],
+      rawError: [broken.firstElementChild.tagName, broken.lastElementChild.tagName, broken.childElementCount],
+    };
+  })()`), { comparison: [250000, false], comparisonError: [0, true],
+    raw: [200000, '檔案很大，只顯示開頭的 200000 個字元。'], cut: [1000, '檔案很大，只顯示開頭的 1000 個字元。'], rawError: ['H4', 'P', 2] });
+
+  // BI Knowledge is unchanged: 「來源」, 審核 and 發布 buttons, three stages, 管理領域 as a button, no collapse toggle,
+  // and its benchmark page keeps the Dashboard preview.
+  await openBuilder('[data-plugin-page="oep.bi-knowledge.build"]');
+  await browser.ready('document.querySelector("#bi-builder-step-sources")?.checkVisibility()', 30_000);
+  assert.deepEqual(await browser.evaluate(`({
+    steps: [...document.querySelectorAll('#bi-builder-steps button')].map(item => item.id),
+    sharing: [...document.querySelectorAll('.bi-sharing button')].map(item => item.id),
+    manage: document.querySelector('#bi-builder-domains-settings').checkVisibility(),
+    toggle: Boolean(document.querySelector('#bi-builder-top-toggle')),
+    manageOption: [...document.querySelector('#bi-builder-domain-scope').options].some(option => option.value === '#manage-domains'),
+    rawData: Boolean(document.querySelector('#bi-builder-raw-sources')),
+    ingestFiles: Boolean(document.querySelector('#bi-builder-ingest-files')),
+    verifyDashboard: document.querySelector('#bi-builder-testing-panel').contains(document.querySelector('#bi-builder-verify-dashboard')),
+    domainLabel: document.querySelector('#bi-builder-domain-scope').closest('label').querySelector('span').textContent,
+  })`), { steps: ['bi-builder-step-convert', 'bi-builder-step-ingest', 'bi-builder-step-testing'],
+    sharing: ['bi-builder-step-review', 'bi-builder-step-publish'], manage: true, toggle: false, manageOption: false, rawData: false,
+    ingestFiles: false, verifyDashboard: true, domainLabel: '知識領域' });
+});

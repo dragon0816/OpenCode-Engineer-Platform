@@ -78,6 +78,8 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   summary?: Counts;
   sourceRemoved?: boolean;
   batchCount?: number;
+  /** The converted files a folder or multi-file build covers, in order; ingest can be limited to some of them. */
+  ingestSources?: { id: string; ref: string }[];
   /** 助理擷取: the helper that receives the text, how many helper runs the document takes and candidates over six per chunk. */
   extractionAssistant?: { label: string; provider: string }; assistantRuns?: number; droppedCandidates?: number;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
@@ -1346,6 +1348,7 @@ export class DocumentExtraction {
         ORDER BY rowid DESC LIMIT 1`).get(status.id, revision?.artifact ?? '');
       if (trial) status.activeTrial = String(trial.id);
     }
+    if (stored.batchSources?.length) status.ingestSources = this.liveBatchMembers(stored);
     if (status.conversion && (revision || stored.batchSources)) {
       const stale = !this.conversionCurrent(stored) && stored.stage !== 'convert';
       status.conversion = { ...status.conversion, revision: revision?.revision, edited: revision?.markdown != null, stale,
@@ -1673,10 +1676,12 @@ export class DocumentExtraction {
     const scope = this.conversionKey(stored);
     const artifact = scope && this.knowledge.reviewStore.conversionRevision(scope)?.artifact;
     const projection = artifact ? this.projection(artifact) : this.originalProjection(stored);
-    const sourceText = source.format === 'text' && source.retained ?
-      this.convertFiles.original(source.retained, documentFileLimit).subarray(0, conversionMarkdownLimit).toString('utf8') :
+    const original = source.format === 'text' && source.retained ? this.convertFiles.original(source.retained, documentFileLimit) : undefined;
+    const sourceText = original ? original.subarray(0, conversionMarkdownLimit).toString('utf8') :
       projection.sourceSegments ? convertedMarkdown(projection.sourceSegments) : projection.sourceMarkdown;
-    return { ...result, sourceText: sourceText ?? convertedMarkdown(projection.segments), projected: source.format !== 'text' };
+    // `sourceTruncated`: a text original longer than `conversionMarkdownLimit` bytes was cut, so read-only views can say so.
+    return { ...result, sourceText: sourceText ?? convertedMarkdown(projection.segments), projected: source.format !== 'text',
+      sourceTruncated: Boolean(original && original.length > conversionMarkdownLimit) };
   }
 
   acknowledgeConversion(id: string) {
@@ -2130,7 +2135,11 @@ export class DocumentExtraction {
     this.save(status, receipt);
   }
 
-  resume(id: string, options: BuildOptions) {
+  /**
+   * Continues a step-by-step run. `sources` limits ingest to some of the converted files of a folder or multi-file build
+   * (run IDs from `ingestSources`); without it every converted file is ingested, as before.
+   */
+  resume(id: string, options: BuildOptions, sources?: string[]) {
     const status = this.load(id);
     if (status.trial) throw new Error('Adopt the conversion trial before extracting');
     if (status.sourceRemoved && status.stage === 'convert') throw new Error('BI source has been removed');
@@ -2174,11 +2183,38 @@ export class DocumentExtraction {
     if (status.state === 'converted') {
       const scope = this.conversionKey(status);
       if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
+      if (sources) {
+        const known = status.batchSources?.map(({ id }) => id) ?? [status.id];
+        if (sources.some(item => !known.includes(item))) throw new Error('Choose converted files of this build');
+        const live = status.batchSources ? this.liveBatchMembers(status).map(({ id }) => id) : known;
+        const chosen = live.filter(item => sources.includes(item));
+        // Every chosen file was deleted after the list was drawn.
+        if (!chosen.length) throw new HttpError(409, 'bi-ingest-sources-deleted');
+        if (status.batchSources) status.batchSources = status.batchSources.filter(({ id }) => chosen.includes(id));
+      }
       if (status.batchSources) this.setBatchSources(status, status.batchSources.map(({ id }) => id));
       const groups = this.convertedGroups(status);
       this.run(status, options, (signal, worker) => this.ingest(groups.flat(), checkpoint, status, signal, worker, undefined, groups));
     } else return this.benchmark(id, options);
     return this.status(id)!;
+  }
+
+  /**
+   * The files of a folder or multi-file build that still exist, in order: a file deleted from the working edition (or
+   * whose run is gone) is left out, so it is neither listed for ingest nor opened.
+   */
+  private liveBatchMembers(status: StoredStatus) {
+    const ids = status.batchSources?.map(({ id }) => id) ?? [];
+    if (!ids.length) return [];
+    const deleted = new Set(status.vault ? this.knowledge.reviewStore.biWorkingDeletions(status.vault).items
+      .filter(item => item.kind === 'run').map(item => item.id) : []);
+    const rows = new Map(this.database().prepare(`SELECT id, json_extract(status,'$.source.ref') AS ref,
+      json_extract(status,'$.sourceRemoved') AS removed FROM runs WHERE id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(ids)).map(row => [String(row.id), row]));
+    return ids.flatMap(id => {
+      const row = rows.get(id);
+      return row && !row.removed && !deleted.has(id) ? [{ id, ref: String(row.ref) }] : [];
+    });
   }
 
   private originalProjection(status: StoredStatus) {
