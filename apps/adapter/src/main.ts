@@ -54,7 +54,7 @@ import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
 import { codeForFallback, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
-import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
+import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, uploadFailure, type UploadDiagnosis } from './http/files.ts';
 import { contactsCsv, contactsVCard } from './runs/business-card-export.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { projectPreviewTarget, projectPreviewURL, streamProjectPreview } from './http/project-preview.ts';
@@ -558,6 +558,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, workflows, () => runtime.alias, runtime.redact,
     pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
+  // The latest failed upload's fixed classes, for Doctor's settings area (no path, file name or error text).
+  let lastUpload: (UploadDiagnosis & { at: number }) | undefined;
+  const uploadDiagnostics = (agentID: string) => ({ scope: agentID === 'main' ? 'main' as const : 'assistant' as const,
+    report: (diagnosis: UploadDiagnosis) => { lastUpload = { ...diagnosis, at: Date.now() }; } });
   const knowledgeStore = runtime.knowledge?.reviewStore;
   const localEditions = new LocalKnowledgeEditions(root);
   const localEdition = (vault: string, revision: string) => localEditions.isLocal(vault, revision);
@@ -838,7 +842,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       values: { ...folders.values, externalHelpers: previews.includes('externalAgents'), workflows: previews.includes('workflows'),
         selfGrowth: previews.includes('selfGrowth'), knowledgeTools: store.knowledgeSettings().toolbox,
         searxng: store.searxngFallback(), ...store.agentWebSettings('main'),
-        schema: webLedgerVersion, restartRequired } };
+        schema: webLedgerVersion, restartRequired,
+        ...(lastUpload && { uploadCode: lastUpload.code, uploadIssue: lastUpload.issue, uploadStage: lastUpload.stage ?? 'request',
+          uploadScope: lastUpload.scope, uploadMinutesAgo: Math.floor((Date.now() - lastUpload.at) / 60_000) }) } };
   });
   const helperProviders = Object.keys(helpers) as Provider[];
   const helperRefs = new Map(helperProviders.map(provider => [provider, doctor.setItem('helpers', provider, () => {
@@ -3181,7 +3187,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         signal: client.signal, live: () => sessions.has(id) && Boolean(store.executionProfile(agentID, workspaceID)),
         // Labels no longer keep a file from becoming an attachment (owner directive 2026-11-30).
         confidential: (_file: ReturnType<typeof references.list>[number]) => false,
-        audit: uploadAudit,
+        audit: uploadAudit, diagnostics: uploadDiagnostics(agentID),
       };
       const selected = fields === 2 && (picker === 'file' || picker === 'folder') && (locale === 'en' || locale === 'zh-TW')
         ? await references.choose(picker, locale, client.signal,
@@ -3470,7 +3476,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const attachment = await upload(request, chat, session);
         events.notify(session.id);
         send(response, 201, attachment);
-      } catch (error) { throw uploadFailure(error, uploadAudit); }
+      } catch (error) { throw uploadFailure(error, uploadAudit, uploadDiagnostics(agentID)); }
     } else if (method === 'POST' && resource === 'attachment-diagnostics' && item === undefined) {
       reportClientUpload(uploadAudit, await body(request, 256));
       send(response, 200, {});

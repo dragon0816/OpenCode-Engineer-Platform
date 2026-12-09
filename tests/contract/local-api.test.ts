@@ -447,11 +447,19 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     assert.equal((await post(diagnostics, { code: root })).status, 400);
     assert.equal((await post(diagnostics, { code: 'upload-client-file-read', filename: benchmarkNames[0] })).status, 400);
     assert.equal((await post(diagnostics, { code: 'upload-client-file-read' })).status, 200);
-    const audit = readFileSync(join(root, 'web-uploads.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const auditText = readFileSync(join(root, 'web-uploads.jsonl'), 'utf8');
+    // The log names the failure class, the step and the kind of conversation, never a path or a file name.
+    assert.equal(auditText.includes(root) || auditText.includes(JSON.stringify(root).slice(1, -1)) ||
+      benchmarkNames.some(name => auditText.includes(name)) || auditText.includes('synthetic private storage detail'), false);
+    const audit = auditText.trim().split('\n').map((line) => JSON.parse(line));
     assert.deepEqual(audit.map(({ code }) => code),
       [...Array(4).fill('upload-storage-unavailable'), 'upload-unexpected', 'upload-client-file-read']);
-    for (const entry of audit) assert.deepEqual(entry,
-      { event: 'attachment-upload-failed', code: entry.code, at: new Date(entry.at).toISOString() });
+    const at = (entry: { at: string }) => new Date(entry.at).toISOString();
+    for (const entry of audit.slice(0, 4)) assert.deepEqual(entry, { event: 'attachment-upload-failed', code: 'upload-storage-unavailable',
+      issue: 'unsafe-path', stage: 'folder', scope: 'main', at: at(entry) });
+    assert.deepEqual(audit[4], { event: 'attachment-upload-failed', code: 'upload-unexpected', issue: 'other', stage: 'record',
+      scope: 'main', at: at(audit[4]) });
+    assert.deepEqual(audit[5], { event: 'attachment-upload-failed', code: 'upload-client-file-read', at: at(audit[5]) });
 
     writeFileSync(join(root, 'sessions', first.id, 'attachments', 'staging-00000000-0000-0000-0000-000000000000.tmp'), 'orphan');
     assert.equal((await post('/api/stop', {})).status, 202);

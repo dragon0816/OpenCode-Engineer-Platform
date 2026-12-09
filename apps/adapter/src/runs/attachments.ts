@@ -197,6 +197,26 @@ function attachmentDirectory(workspace: string) {
   return folder;
 }
 
+/** The step of an owner upload that failed, kept for the upload diagnostics (never the path itself). */
+export type UploadStage = 'folder' | 'write' | 'verify' | 'record';
+const uploadStages = new WeakMap<object, UploadStage>();
+
+function markUploadStage(error: unknown, stage: UploadStage) {
+  if (typeof error === 'object' && error !== null && !uploadStages.has(error)) uploadStages.set(error, stage);
+}
+
+export function uploadStage(error: unknown) {
+  return typeof error === 'object' && error !== null ? uploadStages.get(error) : undefined;
+}
+
+function stagedStep<T>(stage: UploadStage, step: () => T) {
+  try { return step(); }
+  catch (error) {
+    markUploadStage(error, stage);
+    throw error;
+  }
+}
+
 export class AttachmentService {
   private pending = 0;
   private readonly store: WebStore;
@@ -229,8 +249,10 @@ export class AttachmentService {
       }
       const id = randomUUID();
       const paths: string[] = [];
-      const folder = attachmentDirectory(workspace);
+      const folder = stagedStep('folder', () => attachmentDirectory(workspace));
+      let stage: UploadStage = 'write';
       const save = (name: string, bytes: Buffer) => {
+        stage = 'write';
         const path = scopedPath(workspace, name);
         const temporary = scopedPath(workspace, `attachments/staging-${randomUUID()}.tmp`);
         const fd = openSync(temporary, 'wx', 0o600);
@@ -239,15 +261,18 @@ export class AttachmentService {
         finally { closeSync(fd); }
         renameSync(temporary, path);
         paths[paths.length - 1] = path;
+        stage = 'verify';
         return openWorkspaceFile(workspace, name, maxUpload).identity;
       };
       try {
         const original = save(sourceName(id), data);
         const converted = projection ? save(projectionName(id), projection) : undefined;
         const record = { id, name, mime, original, projection: converted };
+        stage = 'record';
         this.store.saveAttachment(sessionID, record, ownerUpload);
         return publicAttachment(record);
       } catch (error) {
+        markUploadStage(error, stage);
         try {
           checkDirectory(folder);
           for (const path of paths) unlinkSync(path);

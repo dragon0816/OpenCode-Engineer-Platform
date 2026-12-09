@@ -27,7 +27,7 @@
     "test:e2e:delegation": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/delegation.test.ts",
     "test:e2e:help": "node --import ./tests/require-test-data.mjs --test tests/e2e/oep-help-browser.test.ts",
     "test:e2e:project-orchestration": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/project-orchestration.test.ts",
-    "test:e2e:external-helpers": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/external-helpers.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/helper-install.test.ts tests/e2e/helper-command-run.test.ts",
+    "test:e2e:external-helpers": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/external-helpers.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/helper-install.test.ts tests/e2e/helper-command-run.test.ts tests/e2e/project-attachment-upload.test.ts",
     "knowledge:migrate": "node --disable-warning=ExperimentalWarning scripts/knowledge/migrate.ts",
     "knowledge:inspect": "node --disable-warning=ExperimentalWarning scripts/knowledge/inspect.ts",
     "knowledge:benchmark": "node --disable-warning=ExperimentalWarning scripts/knowledge/benchmark.ts",
