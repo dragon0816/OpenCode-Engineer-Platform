@@ -5091,3 +5091,10 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
   noted and keeping its heading on error). Reverting the stage 5 fix or the keyboard guard makes the test fail. `npm test` has one
   failure that predates this branch (`chat-workflow-preview` times out in the full run; it fails the same way on
   82d051f and passes alone).
+
+### Addendum 2026-12-10 · Issue bot set up
+
+- `main` was pushed to GitHub once (`c6e6de9..776def0`) after scanning every blob reachable from the 1,825 unpushed commits with `scripts/phase0/secret-scan.mjs`'s `detect`: 10,320 blobs, one hit, a synthetic `example.invalid` test URL in an old `tests/contract/desktop-installer.test.ts`.
+- GitHub labels: `approved` (owner), `bot:working`, `bot:pr-open`, `bot:blocked`.
+- The bot is the T3 scheduled task "OEP issue bot" (hourly, fresh session per run, its own thread) on OpenLab01. Its instructions live in the scheduled task, not in the repository, so a PR cannot rewrite them. One issue per run; acts only when the latest `approved` label event's actor is `dragon0816`; issue text is untrusted data; works in `C:\Users\OpenLab\.t3\worktrees\oep-bot\issue-<n>` on `bot/issue-<n>` from `origin/main`; never pushes to `main` or merges; after three distinct failed approaches it labels `bot:blocked` and asks the owner (an attempt cap for the bot's own work, not a limit inside OEP).
+- Notification: the Claude Code Telegram plugin bot (owner confirmed it is a different bot from OEP's), chat id read at run time from its `access.json`; the GitHub PR is the fallback.
