@@ -595,6 +595,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const owner = session && store.sessionOwner(session);
       return owner?.origin === 'web' ? [{ ...proposal, assistant: owner.agentID, workspace: owner.workspaceID }] : [];
     }),
+    // A helper's path request on a delegation card waits for the owner like an approval (2026-12-09).
+    helperRequests: () => store.delegations.pathRequests().flatMap(request => {
+      const session = sessions.get(request.sessionId);
+      const owner = session && store.sessionOwner(session);
+      return owner?.origin === 'web' ? [{ ...request, assistant: owner.agentID, workspace: owner.workspaceID }] : [];
+    }),
     pluginEvents: () => store.pluginEvents().attention(),
     plugins: () => plugins.list().map(({ id, name }) => ({ id, name })),
   });
@@ -3352,6 +3358,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { decision, ...fields } = await body(request, 256);
       if (decision !== 'deny' || Object.keys(fields).length) throw new HttpError(400, 'invalid-message');
       send(response, 200, chat.denyPathRequest(session, item));
+      return;
+    }
+    if (method === 'POST' && resource === 'delegation-path-requests' && item && uuid.test(item) && extra === undefined) {
+      // The owner's answer, on the delegation card, to a helper's request to read outside the project (2026-12-09).
+      const { decision, ...fields } = await body(request, 256);
+      if (decision !== 'allow' && decision !== 'deny' || Object.keys(fields).length || !execution) throw new HttpError(400, 'invalid-message');
+      send(response, 200, delegations.answerPath(id, item, decision === 'allow', store) ?? {});
       return;
     }
     if (item !== undefined || extra !== undefined) throw new HttpError(404, 'route-not-found');

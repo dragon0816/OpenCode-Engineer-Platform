@@ -138,7 +138,9 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
   /** The owner's own choice for a message sent while a turn runs; absent means OEP decides (owner decision 2026-12-02). */
   route?: BusyInputMode;
   /** Set by OEP when it expanded a `/plugin:command`: the plugin version, checked again when the turn starts. */
-  pluginCommand?: PluginCommandStamp };
+  pluginCommand?: PluginCommandStamp;
+  /** Set by OEP for the turn that resumes a project orchestrator with its settled delegations; never from a request. */
+  continuation?: true };
 type DelegatedTurn = {
   id: string; toolCap: number; projectRevision?: number;
   project?: { writable: boolean; provider?: Provider; current: () => boolean };
@@ -306,6 +308,13 @@ function toolText(value: unknown, redact: (text: string) => string): string {
  * A turn that failed or was stopped never showed them to the model, and a turn an external helper ran is not given
  * them at all (a helper receives the owner's message only), so neither counts as having received them.
  */
+/**
+ * The message of a turn OEP starts to resume a project orchestrator (2026-12-09). The transcript shows a label instead;
+ * the results follow in the turn's appended context. Kept short: it is sent with every such turn.
+ */
+export const continuationText = '[OEP] The delegations you started have finished; their results are below. ' +
+  'Continue the task: check the results, run tests, start the next step, or answer the owner.';
+
 export function lastTurnGivenResults<T extends Pick<RunRecord, 'id' | 'state' | 'external'>>(turns: readonly T[], current: string) {
   return turns.slice(0, Math.max(0, turns.findIndex(({ id }) => id === current)))
     .findLast(({ state, external }) => state === 'verified' && !external);
@@ -361,6 +370,7 @@ export function publicRun(run: RunRecord) {
     ...(run.external && { external: true }), externalFiles: run.external?.files,
     externalModelFallback: run.external?.modelFallback,
     ...(run.external?.pathRequest && { externalPathRequest: run.external.pathRequest }),
+    ...(run.continuation && { continuation: true }),
     ...(run.external?.notice && { externalNotice: run.external.notice }),
     ...(run.external?.plugins && { externalPlugins: run.external.plugins }),
     ...(run.external?.readablePath && { externalReadablePath: run.external.readablePath }),
@@ -438,6 +448,11 @@ export class ChatService {
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
+  // The paired owner browser of each web conversation's latest owner turn. A continuation turn (continueAfterDelegations)
+  // acts for the owner who started the work, with the same tools, while that pairing lasts.
+  private readonly conversationPairings = new Map<string, Pairing>();
+  // Conversations whose continuation check is running, and those to check again when it ends.
+  private readonly continuing = new Map<string, boolean>();
   private office?: OfficeCapabilities;
   private help?: OepHelp;
 
@@ -1345,6 +1360,7 @@ export class ChatService {
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
       if (pair && !channel && !lease) {
         this.pairedTurns.set(input.id, { ...pair, product: owner.agentID === 'main' && session.project === 'default' });
+        this.conversationPairings.set(session.id, pair);
       }
       try { return this.acceptTurn(session, input, hash, reply, channel, lease, undefined, onAccept); }
       catch (error) { this.pairedTurns.delete(input.id); throw error; }
@@ -1816,7 +1832,7 @@ export class ChatService {
     if (this.stoppingAgents.has(agentID)) throw new HttpError(409, 'agent-inactive');
     const run: RunRecord = { id: input.id, mode: external ? 'external-chat' : input.workbook ? 'web-workbook' : 'web-chat', state: 'accepted',
       createdAt: Date.now(), workspace: this.modelWorkspace(session), alias: session.alias, sessionID: session.upstreamID,
-      submissionID: promptID(), retries: 0, errors: [], ...(external && { external }) };
+      submissionID: promptID(), retries: 0, errors: [], ...(external && { external }), ...(input.continuation && { continuation: true as const }) };
     const work: WorkRequest | undefined = lease ? undefined : {
       // Web conversations of the same assistant run at the same time (owner decision 2026-12-02): their turns do not take
       // the assistant-wide write lease. Each conversation still runs its turns in order (serialKey), and turns that change
@@ -1928,6 +1944,8 @@ export class ChatService {
     if (lateStop && this.stopUnsettled(this.store.get(run.id))) this.stopLate(session, this.store.get(run.id));
     // A turn that is being reconciled keeps its pending messages until the dispatcher records its outcome.
     if (!channel && !delegation && !task && !reconciling) this.releaseRouted(session, run.id);
+    // Delegations that settled while this turn ran may now resume the orchestrator (2026-12-09).
+    if (!channel && !delegation && !task && this.store.runStore === 'web') this.delegations?.wake(session.id);
     const state = this.store.get(run.id).state;
     if (state === 'verified') return 'succeeded';
     if (state === 'cancelled' || state === 'indeterminate') return state;
@@ -2080,6 +2098,49 @@ export class ChatService {
       markReachable(true);
     });
     this.reconciling.set(workId, watcher);
+  }
+
+  /**
+   * Resumes a project orchestrator whose delegations settled (owner report on 1.0.55, 2026-12-09): OEP starts the
+   * conversation's next turn by itself, labelled in the transcript, and that turn is given the results the orchestrator
+   * has not had (`DelegationLedger.continuable` has the rules). Only a folder-bound project orchestrator's web
+   * conversation on Gateway, when it is idle: an owner message that is running or waiting goes first, and its end checks
+   * again. Main and channel conversations keep their cards and notices. Never throws.
+   */
+  continueAfterDelegations(sessionId: string) {
+    if (this.continuing.has(sessionId)) {
+      this.continuing.set(sessionId, true);
+      return;
+    }
+    this.continuing.set(sessionId, false);
+    void this.continueOnce(sessionId).catch(() => {
+      console.error('OEP could not resume a project orchestrator after its delegations');
+    }).finally(() => {
+      const again = this.continuing.get(sessionId);
+      this.continuing.delete(sessionId);
+      if (again) this.continueAfterDelegations(sessionId);
+    });
+  }
+
+  private async continueOnce(sessionId: string) {
+    const ledger = this.delegations?.ledger;
+    if (!ledger || this.store.runStore !== 'web' || this.stop.signal.aborted) return;
+    const [session] = this.store.sessions(false, sessionId);
+    const owner = session && this.store.sessionOwner(session);
+    if (!session || !owner || owner.origin !== 'web' || owner.agentID === 'main' || this.stoppingAgents.has(owner.agentID) ||
+        !ledger.activeOrchestrator(owner.agentID) || !this.ledger.assistantProjects?.get(owner.agentID) ||
+        this.ledger.conversationSource(owner.agentID, session) !== 'gateway') return;
+    if (this.runningTurn(session) || this.draining.has(session.id) || this.switching.has(session.id) ||
+        this.store.routedMessages().forSession(session.id).some(({ state, decision }) => state === 'pending' && decision !== 'fork')) return;
+    const turns = this.store.turns(session.id);
+    const since = turns.findLast(({ state, external }) => state === 'verified' && !external)?.createdAt ?? 0;
+    const ids = ledger.continuable(session.id, since);
+    if (!ids.length) return;
+    const pairing = this.conversationPairings.get(session.id);
+    const input: Turn = { id: randomUUID(), text: continuationText, attachments: [], workbook: false, continuation: true };
+    // The results and the turn that receives them are recorded together, so a result starts one continuation only.
+    await this.submit(session, input, undefined, undefined, undefined, undefined, pairing?.current() ? pairing : undefined,
+      () => ledger.markContinued(ledger.continuable(session.id, since), input.id));
   }
 
   /** The finished helper turn of this conversation that asked to read `path` and is still waiting for the owner. */

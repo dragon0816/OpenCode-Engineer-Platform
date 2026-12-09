@@ -105,6 +105,8 @@ export type RunRecord = {
   delegationReply?: string;
   delegationProjectFiles?: string[];
   delegationProjectReviews?: { assistantId: string; ids: string[] };
+  /** OEP started this turn to resume a project orchestrator whose delegations settled (2026-12-09). */
+  continuation?: true;
   /** Validated text from the model response interrupted before OpenCode received it. */
   partialReply?: string;
   workflowRounds?: (WorkflowRound & { group: string; at: number })[];

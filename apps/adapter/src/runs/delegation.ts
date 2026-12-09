@@ -9,7 +9,8 @@ import { delegationArgs, delegationResultArgs, externalDelegationArgs } from '..
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { delegateTool, delegationResultTool, listSpecialistsTool } from '../opencode/permissions.ts';
 import { MiB, type AttachmentService } from './attachments.ts';
-import { DelegationError, type DelegationResult, type ProjectDelegation } from './delegation-ledger.ts';
+import { DelegationError, pathRequestReason, type DelegationFollowUp, type DelegationResult, type ProjectDelegation }
+  from './delegation-ledger.ts';
 import type { Dispatcher } from './dispatcher.ts';
 import type { WorkLease, WorkOutcome } from './work-items.ts';
 import { DelegationHandoff } from './delegation-handoff.ts';
@@ -21,6 +22,10 @@ import { helperBlock, helperFix } from '../opencode/delegation-guidance.ts';
 import { blockedExternalText } from './external-sources.ts';
 import { verifiedExternalChanges, verifiedExternalOutput } from './external-copy.ts';
 import { validOutputName } from './controlled-files.ts';
+
+/** Told to a project orchestrator with each accepted delegation, so it ends its turn instead of waiting for results. */
+export const continuationHint = 'OEP starts your next turn with the results when all delegations of this turn have finished. ' +
+  'Finish this turn; do not wait or poll.';
 
 type ParentTurn = { store: WebStore; session: WebSession; input: Turn; channel?: Destination;
   attachments: AttachmentService; workspace: () => string };
@@ -34,6 +39,8 @@ export class DelegationService {
   private readonly stopped = new Map<string, AbortController>();
   private readonly preparationQueue = new ModelSeat(1);
   private external?: ExternalDelegations;
+  /** Resumes a project orchestrator whose delegations settled (ChatService.continueAfterDelegations, 2026-12-09). */
+  private settled?: (sessionId: string) => void;
 
   constructor(central: WebStore, webRoot: string, dispatcher: Dispatcher, notify: (sessionID: string) => void = () => {}) {
     this.central = central;
@@ -78,9 +85,16 @@ export class DelegationService {
         const { fileId, name, bytes, sha256, mime } = file;
         return { fileId, name, bytes, sha256, mime };
       });
+      // A helper that asked to read a path outside the project waits for the owner. The request is shown with its
+      // buttons on the delegation card in the orchestrator's chat, and the turn's delegations stay open until the owner
+      // answers (2026-12-09). An answer given in the helper's own conversation before this settles is respected.
+      const asked = run.external?.pathRequest;
+      const waiting = asked && !asked.decision && { status: 'needs_input' as const, reasonCode: pathRequestReason,
+        pathRequest: { path: asked.path, ...(asked.exposesData && { exposesData: true as const }) } };
       return { status: 'succeeded', summary: run.delegationSummary, reply: run.delegationReply, files,
-        projectFiles: run.delegationProjectFiles, projectReviews: run.delegationProjectReviews };
+        projectFiles: run.delegationProjectFiles, projectReviews: run.delegationProjectReviews, ...waiting };
     };
+    this.settled = (sessionId) => chat.continueAfterDelegations(sessionId);
     this.dispatcher.register('delegation', {
       async execute(item, start, stop) {
         start();
@@ -178,8 +192,11 @@ export class DelegationService {
         if (inbound.length > 4 || inbound.reduce((n, file) => n + file.bytes + (file.projection?.bytes ?? 0), 0) > 40 * MiB) {
           throw new DelegationError('DELEGATION_ATTACHMENT_LIMIT');
         }
-        const session = await chat.create('inspector', 'default', undefined, undefined,
-          { agentId, workspaceID, origin: 'delegation' }, signal);
+        // A follow-up (a path request the owner allowed) continues in the helper conversation that asked.
+        const followUp = item.payload.followUp as DelegationFollowUp | undefined;
+        const session = followUp ? store.sessions(false, followUp.sessionId)[0] : await chat.create('inspector', 'default', undefined,
+          undefined, { agentId, workspaceID, origin: 'delegation' }, signal);
+        if (!session) throw new DelegationError('DELEGATION_CHILD_UNAVAILABLE');
         this.ledger.bindChild(id, session.id);
         const normalizePath = (text: string) => text.toLowerCase().replaceAll('\\', '/');
         const privateRoot = normalizePath(dirname(dirname(chat.workspace(session))));
@@ -209,7 +226,8 @@ export class DelegationService {
         };
         const sources = inbound.map((file) => { check(); return { file, ...this.handoff.read(id, file) }; });
         check();
-        const input: Turn = { id: item.runId, text: String(item.payload.task), attachments: [], workbook: false };
+        const input: Turn = { id: item.runId, text: String(item.payload.task), attachments: [], workbook: false,
+          ...(followUp && { grantPath: followUp.grantPath }) };
         const intakeContext = { type: 'delegation' as const, assistant: row.targetAgentId };
         const only = sources.length === 1 ? sources[0] : undefined;
         const pluginInput = {
@@ -314,8 +332,66 @@ export class DelegationService {
     if (committed) {
       const row = this.ledger.get(id);
       if (row) this.notify(row.parentSessionId);
+      // A settled delegation may complete its turn's delegations. The check runs after the current transaction and
+      // callback, never inside them.
+      if (row?.parentStore === 'web' && row.finishedAt) this.wake(row.parentSessionId);
     }
     return committed;
+  }
+
+  /** Checks, outside the caller's work, whether the conversation's project orchestrator is resumed. Never throws. */
+  wake(sessionId: string) {
+    const settled = this.settled;
+    if (!settled) return;
+    setImmediate(() => {
+      try { settled(sessionId); }
+      catch { console.error('OEP could not check whether to resume a project orchestrator'); }
+    });
+  }
+
+  /**
+   * The owner's answer to a helper's path request, given on the delegation card in the orchestrator's chat (2026-12-09).
+   * Deny keeps the path unreadable and lets the orchestrator continue with the helper's reply. Allow continues the same
+   * helper conversation with the path readable, as a follow-up delegation of the same turn; when it settles, the
+   * orchestrator is resumed with both. No approval is added: this is the request the helper's own chat already showed.
+   */
+  answerPath(sessionId: string, id: string, allow: boolean, store: WebStore) {
+    const row = this.ledger.get(id);
+    const result = row?.result ? JSON.parse(row.result) as DelegationResult : undefined;
+    const request = result?.reasonCode === pathRequestReason ? result.pathRequest : undefined;
+    if (!row || row.parentStore !== 'web' || row.parentSessionId !== sessionId || !request || !row.childSessionId || !row.childRunId) {
+      throw new HttpError(404, 'delegation-not-found');
+    }
+    if (request.decision) {
+      if (request.decision === (allow ? 'allowed' : 'denied')) return this.ledger.cards(sessionId).find(card => card.delegationId === id);
+      throw new HttpError(409, 'external-path-request-missing');
+    }
+    const [child] = store.sessions(false, row.childSessionId);
+    if (!child) throw new HttpError(404, 'delegation-not-found');
+    if (!allow) {
+      const run = store.turn(child.id, row.childRunId)?.run;
+      this.ledger.atomic(() => {
+        if (!this.ledger.decidePath(id, 'denied')) throw new HttpError(409, 'external-path-request-missing');
+        if (run?.external?.pathRequest && !run.external.pathRequest.decision) store.decidePathRequest(run.id, request.path, 'denied');
+      });
+    } else {
+      const work = store.workItems.get(row.workId);
+      const payload = work?.payload as { project?: ProjectDelegation; projectRevision?: number } | undefined;
+      const project = payload?.project && this.projectDelegation(payload.project.parentAgentId, row.targetAgentId);
+      if (!project?.provider || !project.writable) throw new HttpError(409, 'external-settings-changed');
+      const followUp: DelegationFollowUp = { sessionId: child.id, grantPath: request.path, delegationId: id };
+      const task = `The owner allowed reading ${request.path}. Continue the task you were given.`;
+      const parent = { store: 'web' as const, sessionId, runId: row.parentRunId };
+      const args = { specialistId: row.targetAgentId, task, requestKey: `path-grant:${id}` };
+      this.ledger.atomic(() => {
+        if (!this.ledger.decidePath(id, 'allowed')) throw new HttpError(409, 'external-path-request-missing');
+        this.ledger.admit(randomUUID(), randomUUID(), parent, args, this.requestHash([args.specialistId, task, followUp, project]), [],
+          undefined, project.revision, project, followUp);
+      });
+      this.dispatcher.kick();
+    }
+    this.changed(id, true);
+    return this.ledger.cards(sessionId).find(card => card.delegationId === id);
   }
 
   exportFile(id: string, fileId: string) {
@@ -380,7 +456,10 @@ export class DelegationService {
       if (name === delegationResultTool) {
         // The orchestrator reads a result of its own conversation again, whenever it needs it. Reading changes nothing.
         if (!delegationResultArgs(args)) throw new DelegationError('DELEGATION_ARGUMENTS_INVALID');
-        return this.ledger.resultFor(store.runStore, session.id, args.delegationId) ?? { errorCode: 'DELEGATION_NOT_FOUND' };
+        const result = this.ledger.resultFor(store.runStore, session.id, args.delegationId);
+        // A finished result read in a turn is that turn's: OEP does not resume the orchestrator for it (2026-12-09).
+        if (result && store.runStore === 'web') this.ledger.markRead(args.delegationId);
+        return result ?? { errorCode: 'DELEGATION_NOT_FOUND' };
       }
       const external = channel ? undefined : this.external;
       if (name === listSpecialistsTool && !Object.keys(args).length) {
@@ -452,8 +531,12 @@ export class DelegationService {
       }
       const hashes = files.map(({ record }) => [record.original.sha256, record.projection?.sha256 ?? '']);
       const hash = this.requestHash(shared ? [args.specialistId, args.task, hashes.sort(), shared] : [args.specialistId, args.task, hashes.sort()]);
+      // A project orchestrator is resumed with the results once its turn's delegations settle (2026-12-09); a repeated
+      // call is told the same.
+      const hinted = <R extends { status: string }>(receipt: R) => shared && !channel && owner.agentID !== 'main' &&
+        (receipt.status === 'queued' || receipt.status === 'running') ? { ...receipt, next: continuationHint } : receipt;
       const prior = this.ledger.atomic(() => this.ledger.replay(parent, args.requestKey, hash));
-      if (prior) return prior;
+      if (prior) return hinted(prior);
       this.ledger.checkTarget(args.specialistId, Boolean(shared?.provider), !shared);
       this.ledger.checkBudget(parent, Boolean(shared?.provider));
       const id = randomUUID();
@@ -463,7 +546,7 @@ export class DelegationService {
         const receipt = this.ledger.atomic(() => this.ledger.replay(parent, args.requestKey, hash) ??
           this.ledger.admit(id, randomUUID(), parent, args, hash, manifest, undefined, shared?.revision ?? project?.revision, shared));
         this.changed(receipt.delegationId, true);
-        return receipt;
+        return hinted(receipt);
       } finally {
         if (files.length && !this.ledger.hasFiles(id)) this.handoff.discard(id);
         this.dispatcher.kick();

@@ -623,6 +623,7 @@ function render(context) {
       entered.set(item.targetRun, [...(entered.get(item.targetRun) ?? []), item]);
     }
     const lastOfRun = new Map();
+    const continuations = new Set(state.runs.filter(run => run.continuation).map(run => run.id));
     const conclusionsByRun = new Map(state.runs.filter(run => run.workflowConclusions?.length)
       .map(run => [run.id, [...run.workflowConclusions]]));
     const placeConclusions = (runId, through, target) => {
@@ -662,7 +663,12 @@ function render(context) {
           (section, fence) => commandBlocks.render(section, fence, terminal, `command-${item.id}-${blockIndex++}`));
         bindReaderLinks(content, openFeaturePreview);
       }
-      else content.append(node('p', item.text));
+      else if (continuations.has(item.runId)) {
+        // OEP started this turn to resume the orchestrator once its sub-agents finished (2026-12-09).
+        entry.dataset.continuation = item.runId;
+        setText(role, 'OEP');
+        content.append(node('p', message('chat.continuation'), 'message-continuation'));
+      } else content.append(node('p', item.text));
       entry.append(content);
       if (item.role === 'user' && redirectedSteers.has(item.runId)) entry.append(steerFollowUpLabel());
       if (item.unsent) {
@@ -790,7 +796,7 @@ function render(context) {
       else fragment.append(card);
     }
     fragment.append(...renderChatProposals(state.proposals, priorProposals));
-    delegationResults.place(context, fragment, anchors);
+    delegationResults.place(context, fragment, anchors, readOnly);
     messages.replaceChildren(fragment);
     if (focused) {
       const delegation = focused.closest('[data-delegation]')?.dataset.delegation;
