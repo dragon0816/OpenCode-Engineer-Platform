@@ -297,7 +297,12 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     });
   }
 
-  function list() { return { agents: projectAgents(), ...choices() }; }
+  /** Folders whose bindings left no project orchestrator (several read-only assistants, no writer): told once on the rail. */
+  function projectsWithoutOrchestrator() {
+    return store.projectsWithoutOrchestrator().map(({ path, assistants }) => ({ path, assistants: assistants.map((name) => runtime.redact(name)) }));
+  }
+
+  function list() { return { agents: projectAgents(), projectsWithoutOrchestrator: projectsWithoutOrchestrator(), ...choices() }; }
 
   function detail(id: string) {
     const entries = projectAgents();

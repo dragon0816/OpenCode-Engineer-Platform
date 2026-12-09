@@ -74,6 +74,9 @@ test('paired agent management validates revisions and grants and keeps session o
     await expect(await read(main, { ...headers, origin: 'https://example.invalid' }), 403, 'unexpected-origin');
     const list = await (await read('/api/agents')).json();
     assert.deepEqual(list.agents.map(({ id }: { id: string }) => id), ['main', 'bi']);
+    // Agent kinds (migration 049): Main orchestrates, BI is a bot; the page splits its lists by this field.
+    assert.deepEqual(list.agents.map(({ kind }: { kind: string }) => kind), ['main', 'bot']);
+    assert.deepEqual(list.projectsWithoutOrchestrator, []);
     // Excel output is always available, so the settings no longer carry a workbook toggle.
     assert.ok(list.agents.every((agent: object) => !Object.hasOwn(agent, 'workbookWrite')));
     assert.ok(list.hosts.some(({ id, kind, orchestratorHere }: { id: string; kind: string; orchestratorHere: boolean }) =>
