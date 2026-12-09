@@ -113,6 +113,19 @@ function claudeHelperSection(components) {
   return section;
 }
 
+/**
+ * What an agent that uses the Codex helper gets (phase 5): OEP maps the plugin onto Codex (Skills in Codex's own Skill
+ * folder, commands expanded by OEP, agent templates as Codex agent roles), and Codex starts the MCP servers through OEP's
+ * launcher; as on Claude Code, OEP's MCP broker, folder grants and audit do not cover those calls in v1.
+ */
+function codexHelperSection(components) {
+  const section = element('section', undefined, 'agent-plugin-codex-helper');
+  section.dataset.agentPluginKind = 'codex';
+  section.append(element('h3', message('agentPlugins.codex-heading')), element('p', message('agentPlugins.codex-mapped')));
+  if (components.some(item => item.kind === 'mcp')) section.append(element('p', message('agentPlugins.codex-mcp')));
+  return section;
+}
+
 /** One section per component kind, and hooks in their own 「Hook（尚未支援）」 section (D.4). */
 export function componentSections(plugin, components) {
   const sections = [];
@@ -126,7 +139,9 @@ export function componentSections(plugin, components) {
     section.append(element('h3', heading), list);
     sections.push(section);
   }
-  if (components.some(item => ['skill', 'command', 'agent', 'mcp'].includes(item.kind))) sections.push(claudeHelperSection(components));
+  if (components.some(item => ['skill', 'command', 'agent', 'mcp'].includes(item.kind))) {
+    sections.push(claudeHelperSection(components), codexHelperSection(components));
+  }
   const hooks = components.filter(item => item.kind === 'hook');
   if (hooks.length) {
     const section = element('section', undefined, 'agent-plugin-hooks');

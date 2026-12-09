@@ -738,9 +738,11 @@ function render(context) {
         note.setAttribute('role', 'status');
         anchor.after(note);
       }
-      // How a Claude Code turn got the agent's plugins: as text on an older Claude Code, and the MCP servers it left out.
-      if (run.externalPlugins?.mode === 'mapped' || run.externalPlugins?.paused?.length) {
+      // How a helper turn got the agent's plugins: as text on an older Claude Code, agent templates as Skills on an older
+      // Codex, and the MCP servers it left out.
+      if (run.externalPlugins?.mode === 'mapped' || run.externalPlugins?.agents === 'skills' || run.externalPlugins?.paused?.length) {
         const lines = [...run.externalPlugins.mode === 'mapped' ? [message('chat.helper-plugins-mapped')] : [],
+          ...run.externalPlugins.agents === 'skills' ? [message('chat.helper-plugin-agents-skills')] : [],
           ...(run.externalPlugins.paused ?? []).map(({ plugin, server, reason }) =>
             message('chat.helper-plugin-paused', { server: `${plugin}:${server}`, reason: (pausedReasons[reason] ?? pausedReasons.unavailable)() }))];
         for (const line of lines) {
@@ -4656,12 +4658,12 @@ const pausedReasons = {
   'secret-missing': () => message('chat.helper-plugin-paused-secret-missing'),
   unavailable: () => message('chat.helper-plugin-paused-unavailable'),
 };
-// `/plugin:command` entries of the composer agent's enabled plugins: on Gateway turns OEP expands them; on Claude Code
-// turns the helper runs them itself (or OEP expands them for a Claude Code too old to load plugins).
+// `/plugin:command` entries of the composer agent's enabled plugins: on Gateway and Codex turns OEP expands them; on Claude
+// Code turns the helper runs them itself (or OEP expands them for a Claude Code too old to load plugins).
 const pluginCommandLists = new Map();
 function pluginCommands(update) {
   const id = composerAssistant()?.id;
-  if (!id || !['gateway', 'claude_code'].includes(composerSelection().provider)) return [];
+  if (!id || !['gateway', 'claude_code', 'codex_cli'].includes(composerSelection().provider)) return [];
   const cached = pluginCommandLists.get(id);
   if (!cached || Date.now() - cached.at > 15_000) {
     pluginCommandLists.set(id, { at: Date.now(), commands: cached?.commands ?? [] });

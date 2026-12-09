@@ -481,13 +481,20 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       disabled: plugin.state !== 'ready' && !draft.plugins.includes(plugin.id),
       note: plugin.state !== 'ready' ? message('agentPlugins.state-integrity-failed') : message('agents.plugin-summary', plugin.summary) })),
     message('agents.plugins'), message('agents.no-plugins'));
-    // A Claude Code agent loads its plugins natively (phase 4), or as text when its Claude Code cannot (pluginMode is the
-    // decision a turn makes); either way the owner reads here what that means for the plugins' MCP servers. The note shows
-    // only while this agent has a plugin checked.
-    const claude = snapshot.externalModels?.find(({ provider }) => provider === 'claude_code');
-    if (draft.modelSource === 'claude_code' && claude && (snapshot.plugins ?? []).length) {
-      const note = node('p', claude.pluginMode === 'mapped' ? message('agents.plugins-claude-mapped', { version: claude.status?.version ?? '' })
-        : message('agents.plugins-claude-native'), 'agent-plugins-helper-note');
+    // A Claude Code agent loads its plugins natively (phase 4), or as text when its Claude Code cannot; a Codex agent gets
+    // them mapped onto Codex (phase 5), its agent templates as Codex agent roles or, on an older Codex, as Skills. pluginMode
+    // is the decision a turn makes; either way the owner reads here what that means for the plugins' MCP servers. The note
+    // shows only while this agent has a plugin checked.
+    const helper = snapshot.externalModels?.find(({ provider }) => provider === draft.modelSource);
+    const helperNote = () => {
+      const version = helper.status?.version ?? '';
+      if (helper.provider === 'codex_cli') {
+        return helper.pluginMode === 'roles' ? message('agents.plugins-codex-roles') : message('agents.plugins-codex-skills', { version });
+      }
+      return helper.pluginMode === 'mapped' ? message('agents.plugins-claude-mapped', { version }) : message('agents.plugins-claude-native');
+    };
+    if (['claude_code', 'codex_cli'].includes(draft.modelSource) && helper && (snapshot.plugins ?? []).length) {
+      const note = node('p', helperNote(), 'agent-plugins-helper-note');
       note.id = 'agent-plugins-helper-note';
       const choices = parent.lastElementChild;
       const update = () => {
