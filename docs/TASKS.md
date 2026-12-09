@@ -2222,6 +2222,16 @@ Branch `t3/kb-sources-owner-requests` (items 1, 2a, 3, 2b), choices in [DECISION
 - [ ] Plugin MCP launcher: the program's SHA-256 is checked and then the program is started by path, which leaves a small check-then-run gap. It matters only if someone can replace the trusted program between the two steps. Consider holding the file open, or comparing the file identity, while starting it.
 - [ ] Cursor plugin live check (2026-12-09, on a second test computer; OEP's own computer has no signed-in Cursor). Cursor Agent 2026.12.01 has `--plugin-dir <path>` ("Load a local plugin directory", repeatable) and a `plugin marketplace` subcommand, but no `plugin list`. `mcp list` reads only `.cursor/mcp.json` and `~/.cursor/mcp.json` and did not show the probe plugin's `.mcp.json` with or without `.cursor-plugin/plugin.json`, so it cannot tell whether `--plugin-dir` loads plugin MCP. Every prompt run stopped at the account's monthly usage limit, so Skills, commands, MCP and agents from a `.claude-plugin` directory are still unverified. Rerun the probe script (Skill, `/probe`, `/oep-probe:probe`, MCP `probe_echo`, `probe-agent`; first `.claude-plugin` only, then with `.cursor-plugin`) once the account has usage again. Rerun on 2026-12-09 through a T3 Code delegate on the linked test computer: Cursor signed in, all 10 runs stopped at the same monthly usage limit; the flags `-p --output-format text --trust --workspace --plugin-dir --approve-mcps` were accepted without a flag error.
 
+## 2026-12-09 · Knowledge-Base builder top row (owner feedback on 1.0.55)
+
+Branch `t3/kb-top-row-layout`, choices in [DECISIONS](DECISIONS.md#2026-12-09--knowledge-base-builder-source-type-knowledge-base-and-domain-in-one-top-row-owner-feedback-on-1055). Knowledge-Base Application 1.1.1 (worker 1.6.0 unchanged); BI Knowledge 1.8.0 unchanged.
+
+- [x] One row of 知識庫來源類型, 知識庫, 知識庫領域 at the top of 建立知識庫; stacks on narrow screens.
+- [x] 來源類型 removed from the 「來源」 fieldset; its fields follow the top-row type.
+- [x] The top-row type filters the 知識庫 list (`sourceKind` in the builder choices); templates and unbound knowledge bases stay listed.
+- [x] e2e: visible order at 390 px and 1440 px, no type select in the fieldset, filtering.
+- [ ] Owner: check the new top row in the desktop app after the next build (needs this OEP change; Knowledge-Base 1.1.1).
+
 ## 2026-12-09 · Release 1.0.55
 
 - [x] Built from main `5d46098` (not pushed, not tagged, not published). Includes since 1.0.54: Knowledge-Base Application 1.1.0 (owner requests 1, 2a, 2b, 3, 4), the Applications rename (`.oepapp`, `.oepplugin` still installs), Claude Code-format plugins per agent (phases 2, 3, 3b, 4, 5 with their review fixes), the Telegram Main delegation fix and the 1.0.54 live-check fixes. Release note: [1.0.55](releases/1.0.55.md).
