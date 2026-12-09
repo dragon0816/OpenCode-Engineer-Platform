@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { continuationText } from '../../apps/adapter/src/http/chat.ts';
+import { delegateTool, delegationResultTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { attentionItems } from '../../apps/adapter/src/runs/attention.ts';
+import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
+import { continuationHint, DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
+import { pathRequestReason } from '../../apps/adapter/src/runs/delegation-ledger.ts';
+import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
+import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
+import { helpers } from '../../apps/adapter/src/runs/external-ledger.ts';
+import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
+import { WebStore, type WebSession } from '../../apps/adapter/src/runs/web-store.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
+import { dataDirectory } from '../e2e/test-data.ts';
+
+// Continuation rules for project orchestrators (owner report on 1.0.55, DECISIONS 2026-12-09).
+const claude = helpers.claude_code.id;
+const codex = helpers.codex_cli.id;
+
+function fixture() {
+  const root = dataDirectory();
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const dispatcher = new Dispatcher(store.workItems);
+  const service = new DelegationService(store, root, dispatcher);
+  const attachments = new AttachmentService(store);
+  const external = new ExternalDelegations(store, dispatcher, new ExternalSources(store, { attachments,
+    workspace: () => root }, root), () => {}, { synthetic() {}, intakeFixture: () => ({ installation: 'detected', login: 'signedIn' }) });
+  service.registerExternal(external);
+  for (const provider of ['claude_code', 'codex_cli'] as const) {
+    store.external.ensureTarget(provider);
+    store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
+  }
+  const create = async (agent: string, path: string) => {
+    store.createAgent(store.agentCreation(agent, { name: agent }, () => {}));
+    await store.assistantProjects!.configure(agent, { mode: 'review', classification: 'unclassified', confirm: true, path },
+      seal => store.updateAgent(agent, 1, {}, 'available', false, seal));
+  };
+  const start = (agentId: string, session?: WebSession) => {
+    const workspaceID = store.defaultWorkspace(agentId)!;
+    if (!session) {
+      session = { id: randomUUID(), upstreamID: randomUUID(), agent: 'inspector', alias: 'synthetic', project: 'default', createdAt: Date.now() };
+      store.createSession(session, undefined, { agentId, workspaceID });
+    }
+    const input = { id: randomUUID(), text: 'Owner asks for two synthetic steps.', attachments: [], workbook: false };
+    const hash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    store.saveTurn(session.id, { id: input.id, mode: 'web-chat', state: 'accepted', createdAt: Date.now(),
+      workspace: root, alias: session.alias, sessionID: session.upstreamID, retries: 0, errors: [] }, hash, undefined,
+      { agentId, source: 'direct', sourceKey: input.id, effectClass: 'verified_read', run: { store: 'web', id: input.id }, payload: { kind: 'chat' } });
+    assert.ok(store.workItems.claim(item => item.runId === input.id));
+    store.change(input.id, 'running');
+    const turn = { store, session, input, attachments, workspace: () => root };
+    const invoke = (tool: string, args: Record<string, unknown>) => service.invoke(tool, args, turn, new AbortController().signal) as
+      Record<string, unknown> & { delegationId: string };
+    const delegate = (specialistId: string, key: string) => {
+      const receipt = invoke(delegateTool, { specialistId, requestKey: key, task: 'Synthetic step ' + key });
+      assert.ok(receipt.delegationId, JSON.stringify(receipt));
+      return receipt;
+    };
+    const end = (state: 'verified' | 'cancelled' | 'failed' = 'verified') => store.change(input.id, state, { finishedAt: Date.now() });
+    return { session, input, invoke, delegate, end };
+  };
+  const settle = (id: string, result: 'succeeded' | 'failed' | 'cancelled-by-owner' | 'path-request' = 'succeeded') => {
+    const lease = store.workItems.claim(work => work.sourceKey === id)!;
+    store.delegations.claim(lease);
+    if (result === 'cancelled-by-owner') return store.delegations.finish(lease, 'cancelled', 'cancelled-by-owner');
+    if (result === 'failed') return store.delegations.finish(lease, 'failed', 'external-cli-quota');
+    return store.delegations.finish(lease, 'succeeded', undefined, result === 'path-request'
+      ? { status: 'needs_input', reasonCode: pathRequestReason, summary: 'I need the synthetic specification first.',
+        pathRequest: { path: 'C:\\synthetic\\spec.txt' } }
+      : { status: 'succeeded', summary: 'Synthetic step done.' });
+  };
+  return { store, service, create, start, settle, [Symbol.dispose]: () => store.close() };
+}
+
+test('a project orchestrator is resumed once, after all delegations of an answered turn settled, for results it has not had', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  using f = fixture();
+  await f.create('project-lead', guardedFixtureDirectory('oep-continuation-contract-'));
+  const ledger = f.store.delegations;
+  const turn = f.start('project-lead');
+  const alpha = turn.delegate(claude, 'alpha');
+  const beta = turn.delegate(codex, 'beta');
+  // Each accepted delegation tells the orchestrator to end its turn; OEP resumes it.
+  assert.equal(alpha.next, continuationHint);
+  const since = Date.now() - 60_000;
+  f.settle(alpha.delegationId);
+  turn.end();
+  // One delegation of the turn is still running: no continuation yet.
+  assert.deepEqual(ledger.continuable(turn.session.id, since), []);
+  f.settle(beta.delegationId, 'failed');
+  // Both settled, a failure included: both results go to one continuation.
+  assert.deepEqual(ledger.continuable(turn.session.id, since), [alpha.delegationId, beta.delegationId]);
+  // Results that finished before the latest answered turn started were given to it, and are not resumed for.
+  assert.deepEqual(ledger.continuable(turn.session.id, Date.now() + 1), []);
+  // One continuation per result, also when that continuation later fails.
+  ledger.markContinued([alpha.delegationId, beta.delegationId], randomUUID());
+  assert.deepEqual(ledger.continuable(turn.session.id, since), []);
+  // The continuation text stays short: it is sent with every such turn.
+  assert.ok(continuationText.length < 200);
+});
+
+test('no continuation for a stopped turn, a result the turn read itself, or when the owner stopped all there was', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  using f = fixture();
+  await f.create('project-lead', guardedFixtureDirectory('oep-continuation-stop-contract-'));
+  const ledger = f.store.delegations;
+  const since = Date.now() - 60_000;
+  // The owner's Stop of the parent turn: never resumed, whatever its delegations did.
+  const stopped = f.start('project-lead');
+  f.settle(stopped.delegate(claude, 'stopped').delegationId);
+  stopped.end('cancelled');
+  assert.deepEqual(ledger.continuable(stopped.session.id, since), []);
+  // A result read with oep_delegation_result in the turn is that turn's.
+  const reading = f.start('project-lead');
+  const read = reading.delegate(claude, 'read');
+  f.settle(read.delegationId);
+  assert.equal(reading.invoke(delegationResultTool, { delegationId: read.delegationId }).status, 'succeeded');
+  reading.end();
+  assert.deepEqual(ledger.continuable(reading.session.id, since), []);
+  // The owner stopped the only delegation with its card: the owner took over.
+  const ownerStop = f.start('project-lead');
+  f.settle(ownerStop.delegate(claude, 'owner-stop').delegationId, 'cancelled-by-owner');
+  ownerStop.end();
+  assert.deepEqual(ledger.continuable(ownerStop.session.id, since), []);
+  // With another result to report, the stopped one is reported with it.
+  const mixed = f.start('project-lead');
+  const kept = mixed.delegate(claude, 'kept');
+  const cut = mixed.delegate(codex, 'cut');
+  f.settle(kept.delegationId);
+  f.settle(cut.delegationId, 'cancelled-by-owner');
+  mixed.end();
+  assert.deepEqual(ledger.continuable(mixed.session.id, since), [kept.delegationId, cut.delegationId]);
+  // A Main conversation is never offered the continuation hint (Main keeps its cards and notices).
+  const main = f.start('main');
+  f.store.createAgent(f.store.agentCreation('synthetic-reviewer', { name: 'synthetic-reviewer' }, () => {}));
+  const receipt = main.invoke(delegateTool, { specialistId: 'synthetic-reviewer', requestKey: 'main', task: 'Synthetic review' });
+  assert.ok(receipt.delegationId && !('next' in receipt), JSON.stringify(receipt));
+});
+
+test('a helper path request keeps its turn open until the owner answers, and is listed for attention meanwhile', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  using f = fixture();
+  await f.create('project-lead', guardedFixtureDirectory('oep-continuation-path-contract-'));
+  const ledger = f.store.delegations;
+  const since = Date.now() - 60_000;
+  const turn = f.start('project-lead');
+  const asking = turn.delegate(claude, 'asking');
+  const other = turn.delegate(codex, 'other');
+  f.settle(asking.delegationId, 'path-request');
+  f.settle(other.delegationId);
+  turn.end();
+  // The helper waits for the owner: the orchestrator is not resumed, and the request is on the attention list.
+  assert.deepEqual(ledger.continuable(turn.session.id, since), []);
+  const waiting = ledger.pathRequests();
+  assert.deepEqual(waiting.map(({ id, sessionId }) => ({ id, sessionId })), [{ id: asking.delegationId, sessionId: turn.session.id }]);
+  const items = attentionItems({ scheduled: () => [], workflows: () => ({ checkpoints: [], drafts: [] }), pluginEvents: () => [],
+    plugins: () => [], helperRequests: () => waiting.map(item => ({ ...item, assistant: 'project-lead', workspace: 'synthetic' })) });
+  assert.deepEqual(items.map(({ kind, group, important, scope }) => ({ kind, group, important, scope })),
+    [{ kind: 'helper-path-request', group: 'approvals', important: true, scope: 'session:' + turn.session.id }]);
+  const card = ledger.cards(turn.session.id).find(item => item.delegationId === asking.delegationId) as Record<string, unknown>;
+  assert.deepEqual(card.pathRequest, { path: 'C:\\synthetic\\spec.txt' });
+  // The owner answers once; a second answer is refused.
+  assert.equal(ledger.decidePath(asking.delegationId, 'denied'), true);
+  assert.equal(ledger.decidePath(asking.delegationId, 'allowed'), false);
+  assert.deepEqual(ledger.pathRequests(), []);
+  // Denied: the orchestrator is resumed with the helper's reply and the answer.
+  assert.deepEqual(ledger.continuable(turn.session.id, since), [asking.delegationId, other.delegationId]);
+  const next = f.start('project-lead', turn.session);
+  const given = ledger.context({ store: 'web', sessionId: turn.session.id, runId: next.input.id }, Date.now(), since);
+  assert.deepEqual(given.find(item => item.delegationId === asking.delegationId)?.pathRequest,
+    { path: 'C:\\synthetic\\spec.txt', decision: 'denied' });
+});
