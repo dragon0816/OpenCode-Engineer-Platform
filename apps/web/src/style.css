@@ -230,6 +230,26 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .message.user { background: var(--user); }
 .message p { white-space: pre-wrap; margin-top: var(--space-1); }
 #composer { padding: var(--space-2) var(--space-5) var(--space-3); }
+#chat-view { --composer-min-height: 120px; --transcript-min-height: 120px; }
+#composer-splitter {
+  flex: none; display: grid; place-items: center; block-size: 10px;
+  cursor: row-resize; touch-action: none; user-select: none;
+}
+#composer-splitter::before { content: ''; inline-size: 36px; block-size: 3px; border-radius: 2px; background: var(--control-border); }
+#composer-splitter:is(:hover, :focus-visible, [data-dragging]) { background: var(--selected); }
+#composer-splitter:is(:hover, :focus-visible, [data-dragging])::before { background: var(--focus); }
+#composer-splitter:focus-visible { outline-offset: -2px; }
+#composer-splitter[hidden] { display: none; }
+/* After the divider is moved, the transcript keeps a minimum and the composer or terminal takes the chosen height. */
+#chat-view[data-composer-sized] .chat-transcript { min-block-size: var(--transcript-min-height); }
+#chat-view[data-composer-sized] :is(#composer, #project-terminal):not([hidden]) {
+  display: flex; flex-direction: column; flex: 0 1 var(--composer-height);
+}
+#chat-view[data-composer-sized] #composer > #drop { display: flex; flex-direction: column; flex: 1 1 auto; }
+#chat-view[data-composer-sized] #composer .composer-entry { display: flex; flex-direction: column; flex: 1 1 0; }
+#chat-view[data-composer-sized] #prompt { flex: 1 1 0; min-block-size: 48px; max-block-size: none; resize: none; }
+#chat-view[data-composer-sized] #terminal-displays { display: grid; flex: 1 1 0; grid-template-rows: minmax(0, 1fr); min-block-size: 72px; }
+#chat-view[data-composer-sized] .terminal-display { height: auto; min-block-size: 0; }
 #composer-tabs {
   display: flex; gap: var(--space-1); padding-inline: var(--space-5); border-block-end: 1px solid var(--line);
 }

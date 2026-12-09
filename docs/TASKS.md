@@ -2300,3 +2300,8 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   - Knowledge-Base 1.1.1: top row 知識庫來源類型 → 知識庫 → 知識庫領域, the 知識庫 list follows the type, the 來源 block shows that type's fields;
   - paste a screenshot into a project conversation; if it still fails, export a support bundle from Doctor (診斷) and send it back;
   - project orchestrators listed under 專案 (not under 智能體), the one-time notice, Main no longer delegates to them.
+
+## 2026-12-09 · Resizable divider above the composer and terminal
+
+- [x] Colleague request on 1.0.55: drag the line between the transcript and the 「AI 對話 / 終端機」 area up or down (branch `t3/resizable-composer`, [decision](DECISIONS.md#2026-12-09--resizable-divider-between-the-transcript-and-the-composer-or-terminal-colleague-request-on-1055)). Mouse, touch and pen; arrows, PageUp/PageDown, Home/End; Enter or double-click restore the default; remembered per viewer; the terminal refits. Hidden on narrow screens (≤ 800 px wide or ≤ 500 px tall). Browser test `tests/e2e/composer-splitter-browser.test.ts`.
+  - [ ] Owner check in the installed desktop app after the next release: drag the divider in a project conversation, switch to 終端機, restart OEP and see the height kept.

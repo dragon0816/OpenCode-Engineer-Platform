@@ -4575,3 +4575,35 @@ after more than five minutes, and only killing the process helped.
   there to move).
 - **Workaround for 1.0.55:** press Esc to close the invisible question (then delete from the chat page), or press
   Ctrl+R to reload the window. Deleting while the chat page is open is not affected.
+
+## 2026-12-09 · Resizable divider between the transcript and the composer or terminal (colleague request on 1.0.55)
+
+- **Request.** Drag the line between the conversation transcript and the bottom area (「AI 對話 / 終端機」 tabs with
+  the 訊息 box or the terminal) to change their proportions. The short line at the transcript's left edge is the
+  existing transcript navigation rail (`#transcript-navigation`, one tick per message), not a resize handle; nothing
+  partial existed. The side-panel splitter (`#panel-splitter`) was the pattern to follow.
+- **Decision.** A new `#composer-splitter` (`role="separator"`, `aria-orientation="horizontal"`, focusable) sits
+  between `.chat-transcript` and `#composer-tabs`; logic in `apps/web/src/composer-splitter.js`. Pointer events
+  (mouse, touch, pen) with pointer capture; ↑/↓ move 24 px, PageUp/PageDown 96 px, Home/End go to the limits, Enter
+  or double-click restore the default. `aria-valuenow/min/max` are the bottom pane's height in pixels. Label
+  「調整對話與輸入區高度」 / "Resize chat and input area", with a tooltip about double-click.
+- **What is sized.** One height shared by `#composer` and `#project-terminal`, so switching tabs or conversations
+  does not jump; the tab strip is not included. Until the divider is moved nothing changes (natural height, as before);
+  restoring the default returns to that. Sized mode sets `data-composer-sized` and `--composer-height` on `#chat-view`.
+  The message box (`#prompt`) or the terminal display fills the pane; the terminal's existing `ResizeObserver` refits
+  its rows and columns and the shell receives the new size.
+- **Limits.** The transcript keeps at least 120 px. The pane cannot go below 120 px or below its own content (measured,
+  so nothing in the composer is cut off). The pane is a flex item that may shrink, so a shorter window keeps the
+  transcript visible, and the chosen height returns when there is room again; the values are re-read on every resize.
+- **Memory.** `localStorage` key `oep.composerHeight`, per viewer, read and written inside try/catch; without storage
+  the divider still works for the page. The transcript stays pinned to the latest message while resizing if it was
+  there.
+- **Narrow screens.** At `max-width: 800px` or `max-height: 500px` (the existing composer breakpoints) the divider is
+  hidden and the fixed layout is kept; the remembered height applies again on a wider window.
+- **Rejected:** wrapping the tabs, composer and terminal in a new container (moves elements other code and tests rely
+  on); sizing the transcript instead of the pane (the pane would then jump with window resizes); `overflow: auto` on the
+  composer for very small heights (it would clip the attach menu that opens upward); always applying a default height
+  (would change the layout for everyone who never drags).
+- **Test.** `tests/e2e/composer-splitter-browser.test.ts` (in `test:e2e:browser`): real mouse drags, limits, keys,
+  Enter and double-click reset, reload in zh-TW, new conversation, shorter and narrow windows, the terminal's rows and
+  the shell's `[Console]::WindowHeight` after a drag, and blocked storage.
