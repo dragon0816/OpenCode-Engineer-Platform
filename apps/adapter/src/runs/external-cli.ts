@@ -66,6 +66,49 @@ const codexConfig = [
   'features.skill_mcp_dependency_install=false',
   'sandbox_workspace_write.network_access=false', 'check_for_update_on_startup=false', 'windows.sandbox="mxc"',
 ];
+const toml = (value: string) => JSON.stringify(value);
+const tomlList = (values: readonly string[]) => `[${values.map(toml).join(', ')}]`;
+
+/**
+ * The oldest Codex whose `-c agents.<role>.description/config_file` OEP relies on. Checked offline on 0.174.0 with
+ * `codex debug prompt-input` (no model call): the role is listed among spawn_agent's agent types with its description, and
+ * the run's other settings are unchanged. Older versions get the agent templates as Skills.
+ */
+export const codexAgentRoleMinimum = '0.174.0';
+
+/** How a Codex of this version gets plugin agent templates: as Codex agent roles, or as Skills; undefined when unknown. */
+export function codexAgentMode(version?: string): 'roles' | 'skills' | undefined {
+  const parts = version?.split('-')[0].split('.').map(Number);
+  if (!parts || parts.length !== 3 || parts.some(part => !Number.isSafeInteger(part))) return;
+  const want = codexAgentRoleMinimum.split('.').map(Number);
+  for (let index = 0; index < 3; index++) {
+    if (parts[index] !== want[index]) return parts[index] > want[index] ? 'roles' : 'skills';
+  }
+  return 'roles';
+}
+
+/**
+ * The `-c` settings of an agent's plugins on Codex (codex-helper.ts): one MCP server started by OEP's launcher, which reads
+ * its settings from `variable` (forwarded to that server only); a Codex agent role; the shell exclusion of the servers'
+ * variables. The argument check passes the same shapes with placeholder values.
+ */
+export function codexPluginServerSetting(name: string, command: string, args: readonly string[], env: Record<string, string>,
+  variable: string, deniedTools: readonly string[]) {
+  const vars = Object.entries(env).map(([key, value]) => `${key} = ${toml(value)}`);
+  return `mcp_servers.${name}={ command = ${toml(command)}, args = ${tomlList(args)}, env = { ${vars.join(', ')} }, ` +
+    `env_vars = ${tomlList([variable])}, startup_timeout_sec = 30` +
+    (deniedTools.length ? `, disabled_tools = ${tomlList(deniedTools)}` : '') + ' }';
+}
+export const codexRoleSettings = (role: string, description: string, file: string) =>
+  ['-c', `agents.${role}.description=${toml(description)}`, '-c', `agents.${role}.config_file=${toml(file)}`];
+export const codexShellExclusion = (names: readonly string[]) => `shell_environment_policy.exclude=${tomlList(names)}`;
+
+/** Plugin settings with placeholder values, for the argument check of a Codex that would get them on a run. */
+function codexPluginCheckArgs(version?: CliVersion) {
+  return ['-c', codexPluginServerSetting('oep_check', 'node', ['launcher.mjs', '--env', 'OEP_CHECK'], { OEP_CHECK_PATH: 'check' },
+    'OEP_CHECK', ['tool']), ...(codexAgentMode(version) === 'roles' ? codexRoleSettings('oep_check', 'Check', 'oep_check.toml') : []),
+  '-c', codexShellExclusion(['OEP_CHECK'])];
+}
 function cliBefore(version: CliVersion | undefined, minorVersion: number) {
   const [major, minor] = version?.split('.').map(Number) ?? [];
   return major === 0 && minor < minorVersion;
@@ -375,8 +418,10 @@ export function cliArgumentChecks(provider: Provider, version?: CliVersion, help
   const pluginRun = provider === 'claude_code' && claudePluginMode(version) === 'native' ? cliArgs(provider, 'run', undefined, {}, version,
     undefined, undefined, undefined, undefined, { dirs: ['C:\\oep-plugin'], allow: [], deny: [], settings: 'settings.json' }) : [];
   if (provider === 'codex_cli') {
-    const configChecks = [unique[0], ...(helpRun ? [helpRun] : [])].map(run => ({
-      kind: 'config' as const, args: [...run.slice(0, run.indexOf('exec')), 'login', 'status'], listed: [],
+    // The first also carries the settings of an agent's plugins, which a run adds only for such an agent.
+    const configChecks = [unique[0], ...(helpRun ? [helpRun] : [])].map((run, index) => ({
+      kind: 'config' as const, args: [...run.slice(0, run.indexOf('exec')), ...(index ? [] : codexPluginCheckArgs(version)), 'login', 'status'],
+      listed: [],
     }));
     return [...configChecks,
       // Codex reads the message from standard input when the last argument is "-".

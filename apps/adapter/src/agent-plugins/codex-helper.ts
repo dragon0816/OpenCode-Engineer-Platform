@@ -25,28 +25,13 @@ import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { nodeChildEnvironment } from '../node-child.ts';
 import { codexHelpTokenName } from '../help/helper-mcp.ts';
+import { codexPluginServerSetting, codexRoleSettings, codexShellExclusion } from '../runs/external-cli.ts';
 import { copyPathAllowed, stagedSkillsFolder, type StagedHelperFile } from '../runs/external-copy.ts';
 import { claudeServerName, expandedCommandSection, launcherSpecs, pluginMcpLauncher, pluginTextView, readPluginSecrets, type HelperPlugin,
   type PausedServer } from './claude-helper.ts';
 import { projectedSkillName, splitFrontmatter, substituteVariables } from './projection.ts';
 
-/**
- * The oldest Codex whose `-c agents.<role>.description/config_file` OEP relies on. Checked offline on 0.174.0 with
- * `codex debug prompt-input` (no model call): the role is listed among spawn_agent's agent types with its description, and
- * the run's other settings are unchanged. Older versions get the agent templates as Skills.
- */
-export const codexAgentRoleMinimum = '0.174.0';
-
-/** How a Codex of this version gets plugin agent templates: as Codex agent roles, or as Skills; undefined when unknown. */
-export function codexAgentMode(version?: string): 'roles' | 'skills' | undefined {
-  const parts = version?.split('-')[0].split('.').map(Number);
-  if (!parts || parts.length !== 3 || parts.some(part => !Number.isSafeInteger(part))) return;
-  const want = codexAgentRoleMinimum.split('.').map(Number);
-  for (let index = 0; index < 3; index++) {
-    if (parts[index] !== want[index]) return parts[index] > want[index] ? 'roles' : 'skills';
-  }
-  return 'roles';
-}
+export { codexAgentMode, codexAgentRoleMinimum } from '../runs/external-cli.ts';
 
 const textLimit = 24_000;
 const descriptionLimit = 1_024;
@@ -116,7 +101,6 @@ export type CodexPluginRun = {
 };
 
 const toml = (value: string) => JSON.stringify(value);
-const tomlList = (values: readonly string[]) => `[${values.map(toml).join(', ')}]`;
 
 /**
  * Builds the Codex run of an agent's plugins. Role files go to `<folder>/oep-plugin-agents/`, a folder of OEP's data that is
@@ -180,10 +164,8 @@ export function stageCodexPlugins(folder: string, plugins: readonly HelperPlugin
       const name = uniqueName(claudeServerName(plugin.name, server.name), `${plugin.name}:${server.name}`, serverNames);
       const variable = `OEP_PLUGIN_MCP_TOKEN_${randomBytes(12).toString('hex').toUpperCase()}`;
       environment[variable] = JSON.stringify(spec);
-      const env = Object.entries({ ...nodeChildEnvironment(), NODE_OPTIONS: '', NODE_PATH: '' }).map(([key, value]) => `${key} = ${toml(value)}`);
-      args.push('-c', `mcp_servers.${name}={ command = ${toml(process.execPath)}, args = ${tomlList([launcher, '--env', variable])}, ` +
-        `env = { ${env.join(', ')} }, env_vars = ${tomlList([variable])}, startup_timeout_sec = 30` +
-        (server.deniedTools.length ? `, disabled_tools = ${tomlList(server.deniedTools)}` : '') + ' }');
+      args.push('-c', codexPluginServerSetting(name, process.execPath, [launcher, '--env', variable],
+        { ...nodeChildEnvironment(), NODE_OPTIONS: '', NODE_PATH: '' }, variable, server.deniedTools));
     }
 
     for (const agent of plugin.agents ?? []) {
@@ -208,13 +190,13 @@ export function stageCodexPlugins(folder: string, plugins: readonly HelperPlugin
       writeFileSync(file, [`developer_instructions = ${toml(instructions)}`, 'sandbox_mode = "workspace-write"', 'approval_policy = "never"',
         '', '[sandbox_workspace_write]', 'network_access = false', ''].join('\n'), { flag: 'wx', mode: 0o600 });
       const description = [...`Plugin agent ${label}. ${agent.description}`.replace(/\s+/g, ' ').trim()].slice(0, descriptionLimit).join('');
-      args.push('-c', `agents.${role}.description=${toml(description)}`, '-c', `agents.${role}.config_file=${toml(file)}`);
+      args.push(...codexRoleSettings(role, description, file));
       roles.push(role);
     }
   }
   const variables = Object.keys(environment);
   // The help bridge's own exclusion is kept: this setting replaces the list it set.
-  if (variables.length) args.push('-c', `shell_environment_policy.exclude=${tomlList([codexHelpTokenName, ...variables])}`);
+  if (variables.length) args.push('-c', codexShellExclusion([codexHelpTokenName, ...variables]));
   const parts: string[] = [];
   if (options.command) parts.push(expandedCommandSection(options.command));
   if (roles.length) {

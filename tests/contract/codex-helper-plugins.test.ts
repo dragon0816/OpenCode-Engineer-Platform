@@ -17,7 +17,7 @@ import { codexAgentMode, codexAgentRoleMinimum, codexRoleName, codexSkillResourc
 import { readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts';
 import { parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { codexHelpTokenName } from '../../apps/adapter/src/help/helper-mcp.ts';
-import { cliArgs } from '../../apps/adapter/src/runs/external-cli.ts';
+import { cliArgs, cliArgumentChecks, type CliVersion } from '../../apps/adapter/src/runs/external-cli.ts';
 import { replaceStagedHelperFiles } from '../../apps/adapter/src/runs/external-copy.ts';
 import { ExternalExecutor, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
 import { ExternalTiming } from '../../apps/adapter/src/runs/external-timing.ts';
@@ -217,6 +217,26 @@ test('plugin names that map to the same Codex key get distinct keys instead of r
   // The same plugin staged again gets the same names.
   const again = stageCodexPlugins(mkdtempSync(join(root, 'again-')), [first, second], () => ({}), { agents: 'roles' });
   assert.deepEqual(again.roles, run.roles);
+});
+
+test('the Codex argument check carries the plugin settings, with agent roles only for a Codex that gets them', () => {
+  const first = (version: CliVersion) => cliArgumentChecks('codex_cli', version)[0];
+  for (const version of ['0.150.0', '0.174.0'] as const) {
+    const check = first(version);
+    assert.equal(check.kind, 'config');
+    assert.deepEqual(check.args.slice(-2), ['login', 'status']);
+    assert.match(setting(check.args, 'mcp_servers.oep_check=')!, /command = .*args = .*env = \{.*\}, env_vars = \["OEP_CHECK"\], startup_timeout_sec = 30, disabled_tools/);
+    assert.ok(setting(check.args, 'shell_environment_policy.exclude='));
+    assert.ok(setting(check.args, 'features.skill_mcp_dependency_install=false'));
+  }
+  assert.ok(setting(first('0.174.0').args, 'agents.oep_check.description='));
+  assert.ok(setting(first('0.174.0').args, 'agents.oep_check.config_file='));
+  assert.equal(setting(first('0.150.0').args, 'agents.'), undefined);
+  // The check of a turn with the help bridge stays as it was.
+  const help = ['-c', 'mcp_servers.oep_help={ url = "http://127.0.0.1:1" }'];
+  const [, withHelp] = cliArgumentChecks('codex_cli', '0.174.0', help);
+  assert.equal(withHelp.kind, 'config');
+  assert.equal(setting(withHelp.args, 'mcp_servers.oep_check='), undefined);
 });
 
 /**
