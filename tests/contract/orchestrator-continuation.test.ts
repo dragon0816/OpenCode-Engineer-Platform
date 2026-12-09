@@ -176,3 +176,24 @@ test('a helper path request keeps its turn open until the owner answers, and is 
   assert.deepEqual(given.find(item => item.delegationId === asking.delegationId)?.pathRequest,
     { path: 'C:\\synthetic\\spec.txt', decision: 'denied' });
 });
+
+// Review follow-up (2026-12-09): a card Stop on a delegation that still waited in the queue is an owner stop as well.
+test('no continuation when the owner stopped a running and a queued delegation', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  using f = fixture();
+  await f.create('project-lead', guardedFixtureDirectory('oep-continuation-queued-stop-contract-'));
+  const ledger = f.store.delegations;
+  const since = Date.now() - 60_000;
+  const turn = f.start('project-lead');
+  const running = turn.delegate(claude, 'running');
+  const queued = turn.delegate(codex, 'queued');
+  turn.end();
+  // A runs and is stopped with its card; B is stopped with its card before it was dispatched.
+  f.settle(running.delegationId, 'cancelled-by-owner');
+  assert.equal(ledger.get(queued.delegationId)?.status, 'queued');
+  await f.service.cancel(queued.delegationId);
+  const result = JSON.parse(String(ledger.get(queued.delegationId)?.result)) as { status: string; reasonCode: string };
+  assert.deepEqual([result.status, result.reasonCode], ['cancelled', 'cancelled-before-dispatch']);
+  assert.deepEqual(ledger.continuable(turn.session.id, since), []);
+});

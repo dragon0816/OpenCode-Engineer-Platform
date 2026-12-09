@@ -102,6 +102,11 @@ export const pathRequestReason = 'external-path-request';
  */
 const awaitingOwner = `(d.status='needs_input' AND json_extract(d.result,'$.reasonCode')='${pathRequestReason}'
   AND json_extract(d.result,'$.pathRequest.decision') IS NULL)`;
+/**
+ * How a delegation the owner stopped settles: with its card's Stop while it ran, or while it still waited in the queue
+ * (`cancel` closes a queued one before dispatch). Neither resumes the orchestrator on its own (2026-12-09).
+ */
+const ownerStops = new Set(['cancelled-by-owner', 'cancelled-before-dispatch']);
 export const externalCopyUnsafe = 'external-copy-unsafe';
 
 export class DelegationError extends Error {
@@ -391,8 +396,12 @@ export class DelegationLedger {
    * - the orchestrator has not had the result: it finished after the conversation's latest answered turn started
    *   (`since`; that turn's appended results end there), it did not read it with `oep_delegation_result`, and no
    *   earlier continuation was started for it (one continuation per result, also when that continuation failed);
-   * - at least one of them is not a delegation the owner stopped with its card: when the owner stopped all there is
-   *   to report, the owner took over.
+   * - at least one of them is not a delegation the owner stopped (card Stop while it ran, `cancelled-by-owner`, or
+   *   while it still waited in the queue, `cancelled-before-dispatch`): when the owner stopped all there is to report,
+   *   the owner took over.
+   * An `indeterminate` delegation (its outcome could not be confirmed) counts as settled and is reported as such: the
+   * owner resolves it on its card, and that correction reaches the orchestrator as a notice, not as another
+   * continuation. Waiting for it would leave the orchestrator idle for as long as nobody resolves it.
    */
   continuable(sessionId: string, since: number) {
     const rows = this.db.prepare(`SELECT d.id,d.status,json_extract(d.result,'$.reasonCode') AS reason FROM delegations d
@@ -404,7 +413,7 @@ export class DelegationLedger {
         AND NOT EXISTS (SELECT 1 FROM delegations o WHERE o.parent_store='web' AND o.parent_run_id=d.parent_run_id
           AND (o.status IN ('queued','running') OR ${awaitingOwner.replaceAll('d.', 'o.')}))
       ORDER BY d.finished_at,d.rowid`).all(sessionId, since) as { id: string; status: string; reason: string | null }[];
-    return rows.some(({ status, reason }) => !(status === 'cancelled' && reason === 'cancelled-by-owner'))
+    return rows.some(({ status, reason }) => !(status === 'cancelled' && ownerStops.has(reason ?? '')))
       ? rows.map(({ id }) => id) : [];
   }
 
