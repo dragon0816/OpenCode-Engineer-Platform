@@ -2279,3 +2279,16 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 
 - [x] **Delete question visible on every page** (branch `t3/fix-delete-conversation-freeze`, [cause and fix](DECISIONS.md#2026-12-09--deleting-a-conversation-froze-the-window-1055-field-report)): `#remove-session-card` moved out of `#chat-view`, so deleting from the sidebar while settings, schedules or another page is open no longer opens an invisible modal dialog that blocks the window; the answer is taken from the clicked button or Esc, so a late `close` event no longer answers the next question. New browser e2e `tests/e2e/delete-session-browser.test.ts`.
   - [ ] Owner check after the next release: delete a conversation from the sidebar while settings is open; the question appears and the window stays usable.
+
+## 2026-12-09 · Project orchestrator continues after its sub-agents (1.0.55 field report)
+
+- [x] **Auto-continue and permission requests on the card** (branch `t3/orchestrator-auto-continue`,
+  [rules](DECISIONS.md#2026-12-09--project-orchestrators-continue-by-themselves-when-their-sub-agents-finish)).
+  - When all delegations of an answered project-orchestrator turn have settled, OEP starts the next turn by itself,
+    labelled 「子智能體已完成，繼續處理」.
+  - A helper's path request shows with Allow and Deny on the delegation card in the orchestrator's chat and in the
+    attention list. Allow continues the same helper, and the orchestrator resumes after it finishes.
+  - Stop wins. Each result starts at most one continuation.
+  - New e2e `tests/e2e/orchestrator-continuation.test.ts`; new contract tests `tests/contract/orchestrator-continuation.test.ts`.
+  - [ ] Owner check after the next release: a project assistant delegates to Claude Code and Codex. The chat continues by
+    itself once both finish. A helper's 「要讀取…」 request can be answered on the card without opening the helper.
