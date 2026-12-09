@@ -737,14 +737,6 @@
         <button id="jump-latest" type="button" hidden data-i18n="ui.jump-to-latest-message"></button>
       </div>
       <section id="chat-resources" data-i18n-aria-label="ui.session-files" hidden></section>
-      <dialog id="remove-session-card" aria-labelledby="remove-session-question">
-        <form method="dialog">
-          <h2 id="remove-session-question"></h2>
-          <p data-i18n="ui.deleting-this-session-removes-it-from-the"></p>
-          <button value="reject" autofocus data-i18n="ui.cancel"></button>
-          <button value="accept" class="button-danger" data-i18n="ui.confirm-deletion"></button>
-        </form>
-      </dialog>
       <dialog id="attach-git-dialog" aria-labelledby="attach-git-title">
         <form id="attach-git-form">
           <h2 id="attach-git-title" data-i18n="chat.attach-git"></h2>
@@ -1398,6 +1390,16 @@
     <dialog id="agent-plugin-dialog" class="settings-dialog agent-plugin-dialog" aria-labelledby="agent-plugin-dialog-title"></dialog>
     <dialog id="share-mcp-dialog" class="settings-dialog" aria-labelledby="share-mcp-title"></dialog>
     <dialog id="channel-dialog" class="settings-dialog" aria-labelledby="channel-dialog-title"></dialog>
+    <!-- Outside #chat-view: conversations are deleted from the sidebar while any page is open, and a modal dialog
+         inside a hidden page is invisible yet blocks the whole window. -->
+    <dialog id="remove-session-card" aria-labelledby="remove-session-question">
+      <form method="dialog">
+        <h2 id="remove-session-question"></h2>
+        <p data-i18n="ui.deleting-this-session-removes-it-from-the"></p>
+        <button value="reject" autofocus data-i18n="ui.cancel"></button>
+        <button value="accept" class="button-danger" data-i18n="ui.confirm-deletion"></button>
+      </form>
+    </dialog>
     <dialog id="delete-agent-dialog" class="settings-dialog" aria-labelledby="delete-agent-question" aria-describedby="delete-agent-help">
       <form>
         <h2 id="delete-agent-question"></h2>
