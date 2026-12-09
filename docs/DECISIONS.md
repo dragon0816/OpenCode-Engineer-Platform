@@ -4228,3 +4228,35 @@ Fixes for the phase 4 review. Still no permission, approval or classification ga
   - Setting `cwd` in the generated `.mcp.json` (ignored by Claude Code).
   - An empty per-run folder as `cwd` instead of the stored copy (servers that read their own files by relative path would break; the stored copy is not writable by the helper).
   - Keeping secrets in the view behind a deny rule (the review finding).
+
+## 2026-12-09 · Plugin agents as sub-agents on Gateway agents (phase 3b)
+
+Branch `t3/phase-3b-plugin-subagents-gateway`. Implements phase 3b of [the proposal](design/PROPOSAL_APPLICATIONS_AND_PLUGINS.md) (C.5, §E.1 row 3b) for Gateway agents. No permission, approval or classification gate was added.
+
+- **A run-scoped sub-agent runner** (`apps/adapter/src/runs/subagents.ts`), shared later by `oep_spawn_subagent`. A sub-agent runs inside one tool call of a web turn: OEP opens a delegated-origin conversation of the same agent (hidden: no sidebar entry), runs one turn there and returns its reply as the tool result. It belongs to the parent conversation and turn, shows as a card under that turn, and ends when the call returns.
+- **Its own table, not delegation rows.** Web migration `048_subagent_runs.sql`. Delegation rows were rejected for three reasons:
+  - their CHECK excludes Main as a target;
+  - a delegation child takes the agent's write lease, which the parent turn already holds (deadlock);
+  - finished delegations send channel notices.
+  
+  Reused: the delegated-turn lease (`DelegatedTurnLease` with a new `subagent` scope), the delegation card component, the `/api/delegations/<id>` run view and Stop routes (they fall back to the runner), and the Stop paths (`cancelForParent`, `cancelForAgent`). The child run id is bound in the transaction that saves the turn, so the reference is `DEFERRABLE INITIALLY DEFERRED`.
+- **The tool.** `oep_run_plugin_agent { agent, task }`, only on web turns of Gateway agents with an enabled plugin agent. Each model request lists only that agent's plugin agents, in the description and as an enum, so agent B never sees agent A's.
+- **Template mapping** (`agent-plugins/subagent-template.ts`):
+  - The body, with the plugin variables substituted, becomes the sub-agent's instructions; name `plugin:agent`, introduction its description.
+  - The frontmatter never reaches the model. `model` is ignored (the parent's model source and alias); `hooks`, `permissionMode`, `mcpServers`, `memory` and every other unmapped key are ignored.
+  - `tools` maps Claude Code names: Read/Glob/Grep/LS/NotebookRead → `oep_file_read`, WebFetch → `oep_web_read`, WebSearch → `oep_web_search` and `oep_searxng_search`, Skill → Skills, `mcp__plugin_<plugin>_<server>__<tool>` (or `mcp__<server>__…`) → that plugin server's tool. OEP names are taken as they are; anything else grants nothing.
+  - The result is intersected with the parent turn's current rules (action and resource exactly), at every step. It can only narrow.
+  - `skills` preloads those Skills' text, only when the parent holds them now. Without `skills`, the sub-agent may use the parent's Skills when its `tools` allow Skill.
+  - The template file's SHA-256 is checked against the install record; a changed file turns the plugin integrity-failed and nothing runs.
+- **Never for a sub-agent.** Sub-agent and delegation tools (no nesting), file and workbook writes, `oep_terminal`, project documents, sandbox Python, builder, office, Workflow preview, secret entry, product docs and owner product tools. Its result returns as text. A sub-agent's task text is never expanded as a `/plugin:command`.
+- **Limits.** 70 seconds (inside the broker's ~79 s tool deadline); the owner's per-delegation tool and model-request budgets, with `maxTurns` only lowering the request cap; reply cap 12,000 characters (`truncated` flag); task 1–4,000 characters. It takes no write lease and writes no files, so the writer lock and folder rules are unchanged; confidential projects behave as today.
+- **Model seat.** The parent suspends its seat while the sub-agent runs and takes it back before its next request, so a seat capacity of 1 cannot deadlock.
+- **Stop and plugin changes.** Stop on the card, the owner's Stop of the parent turn, and archiving the agent end the sub-agent. Turning its plugin off, removing or updating it stops a running sub-agent within 250 ms (reason `agent-plugin-agent-changed`). Losing the tool alone does not stop the parent turn: the tool leaves at the next turn. Losing the plugin's Skills still stops the parent turn, as in phase 3.
+- **Restart.** No tool call survives a restart: rows left `running` close as `subagent-service-restarted`, and their child turns close as cancelled, so they never block archiving the agent. A child turn whose outcome OEP could not confirm is closed when the call returns; it never holds a model seat.
+- **Reason codes** (tool result and card, zh-TW and English): `agent-plugin-agent-unknown`, `agent-plugin-agent-changed`, `subagent-task-invalid`, `subagent-timeout`, `subagent-tool-cap`, `subagent-model-cap`, `subagent-cancelled`, `subagent-failed`, `subagent-unavailable`, `subagent-nested`, `subagent-service-restarted`.
+- **v1 scope.** Web turns only: channel turns have no card surface. Delegated, scheduled and plugin-event turns never get the tool. The sub-agent has no project-folder access and no file outputs.
+- **Rejected.**
+  - Delegation rows and the dispatcher (reasons above).
+  - A separate agent per plugin agent (it would need its own grants and a sidebar entry; C.5 says run-scoped).
+  - Letting `tools` add grants the parent lacks, or mapping unknown Claude Code tools to the nearest OEP tool.
+  - Stopping the parent turn when only the plugin-agent tool disappears.

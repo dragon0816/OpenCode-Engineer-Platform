@@ -2037,6 +2037,9 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Review M3: 「子代理商」 (sub-distributor) no longer offers the delegation tools.
 - [ ] Prompt budget: the e2e has failed since 1.0.47. Root cause: the Workflow/Skill availability guidance (6967108, merged with f30bee1 on 12-04, plus the test-run line from 2e7689f) adds about 691 tokens to every Web turn, including a plain "OK". Send it only on turns that mention workflows or skills, or record a decision and raise the baseline. The orchestration assertions the review added (M2) do not run until this is fixed.
 - [ ] Delegation e2e "Telegram Main and BI route durable notices" fails on main as well ("Specialist must reach the Gateway"). Investigate.
+  - Cause found 2026-12-09 (main `47e0ade`): `DelegationService.invoke` calls `store.conversationSource()` on the Telegram channel store. That store has no `agent_model_sources` table, so the call throws `no such table: agent_model_sources` and Main gets `DELEGATION_HANDOFF_UNAVAILABLE`.
+  - This came in with `9485d29` (2026-12-07, "Honor conversation sources…").
+  - Telegram Main cannot delegate until the source is read from the central Web store.
 - [ ] Review nits: N1 (a read-only binding can delegate to a writable assistant of the same folder; record in DECISIONS); N2 (`explain` in synthetic test mode).
 
 ## 2026-12-07 · External helpers read the bound project in place
@@ -2122,7 +2125,35 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
   - Its servers with `${OEP_LIVE_CANARY}` in an argument or address were paused (`variable`), and no `.mcp.json` contained `${` or the canary.
   - Not checked live: a model tool call (no login in the isolated config; the phase 4 live check above covered it).
 - [ ] Phase 4 follow-ups: show a delegation's plugin report (mapped mode, paused servers) in the delegation view (the run records it; only chat turns show it now); switch helper plugin MCP calls to the helper MCP broker when it lands, which brings folder grants, `appliesToProjects` and audit; the Cursor helper can reuse `stageClaudePlugins` and the trust, refusal and secret rules for its own `--plugin-dir` (DECISIONS 2026-12-09 「Cursor loads plugins the same way as Claude Code」); Codex and Gemini/Antigravity get the mapped Skills and MCP servers (phase 5).
-- [ ] Phase 3b: run plugin agents (`agents/`) as OEP subagents on Gateway, Codex and Claude Code (owner decision 2026-12-08).
+- [x] Phase 3b, plugin agents as sub-agents on Gateway agents (branch `t3/phase-3b-plugin-subagents-gateway`, not pushed, 2026-12-09). See DECISIONS 2026-12-09 「Plugin agents as sub-agents on Gateway agents (phase 3b)」.
+  - New tool `oep_run_plugin_agent {agent, task}` on paired web turns of Gateway agents. It lists only the plugin agents enabled for that agent, each with its name and description.
+  - The sub-agent runs inside the parent's tool call in a hidden child conversation (no sidebar entry), on the parent's model source.
+  - Its record is in the new `subagent_runs` table (Web migration `048_subagent_runs.sql`). Leftover rows are closed at start.
+  - It shows as a card 「外掛智能體 <plugin>:<agent>」 with its status, run view, reason and 停止子智能體.
+  - It stops when:
+    - the parent turn stops;
+    - the card's Stop is used;
+    - the plugin is disabled or changed;
+    - the timeout (70 s) or the delegation budget is reached.
+  - Template mapping:
+    - the body becomes the instructions;
+    - `tools`/`skills` only narrow the parent's live grants, re-checked every step;
+    - `model`, `hooks`, `permissionMode`, `mcpServers` and `memory` are ignored.
+  - Other limits:
+    - no nesting;
+    - reply capped at 12,000 characters;
+    - writes, terminal, Python, delegation and secret entry are never given.
+  - Reason codes in zh-TW and en.
+  - Tests:
+    - new `tests/contract/agent-plugin-subagents.test.ts` (6);
+    - new `tests/e2e/agent-plugin-subagents.test.ts` (synthetic Gateway: run with narrowed tools and card, card Stop, parent Stop, another agent has no tool, disabling mid-run);
+    - `test:e2e:agent-plugins` 58/58, `npm test` 1218/1219 (1 skipped), `test:plugins`, `test:e2e:project-orchestration`, `test:e2e:bi-plugin` 15/15 and `test:e2e:kb-sources` 5/5 pass; `test:e2e:delegation` 3/4, the same Telegram failure as on main (see the delegation item).
+- [ ] Phase 3b follow-ups:
+  - `oep_spawn_subagent` (general sub-agents) on the same runner (`apps/adapter/src/runs/subagents.ts`);
+  - plugin agents in channel (Telegram) turns;
+  - sub-agent file outputs and project-folder reads;
+  - Codex (Claude Code already runs plugin agents natively, phase 4);
+  - an e2e for Main running a plugin agent (only a custom agent is covered).
 - [ ] Phase 3 follow-ups: OAuth sign-in for a plugin's remote MCP server (v1 uses headers only); SSE remote servers; plugin variables for sandbox (non-folder) `oep_terminal` commands; plugin commands in the Telegram bot command menu (Telegram names cannot contain `:` or `-`; typing them already works).
 - [ ] Failures that also happen on a clean main `21f4e2f` (checked 2026-12-08 while verifying phase 3): `tests/e2e/custom-mcp.ts` sees undici's 598 s keep-alive timer (the 10-minute workbench keep-alive from 2026-12-04 minus 2 s) as a turn deadline, so `test:e2e:mcp` stops at its first file; `tests/e2e/custom-mcp-probe.ts` reports 「無法確認測試程序已結束。」 instead of the credential error; `test:e2e:capabilities` fails 「imports Skills…」 (the 2026-12-04 guidance names a rejected granted Skill, which the test forbids) and 「generates editable Workflow drafts…」 (`workflow-sop-read`); `test:e2e:prompt-budget` is over budget (main 3,523, branch 3,506 tokens against 2,972).
 - [ ] Live check of phase 3 on a disposable install: install a real plugin with an npx or uvx MCP server, enable it on one Gateway agent, use its Skill, MCP tool and a `/plugin:command`, save a sensitive setting, then turn it off and confirm the next turn lacks it.
