@@ -2296,5 +2296,17 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
     - `npm test`: 1,254 of 1,255 pass, 1 skipped.
     - prompt budget: the plain Main turn's system part is 3,459 estimated tokens against a budget of 2,972. It is the same
       on unchanged `main` `233f495`, so this overrun is older than this work.
+  - [x] Review follow-up (2026-12-09, branch `t3/orchestrator-auto-continue-fixes` on top of `b0afdd9`,
+    [addendum](DECISIONS.md#2026-12-09--project-orchestrators-continue-by-themselves-when-their-sub-agents-finish)):
+    - a queued delegation the owner stopped counts as an owner stop;
+    - a continuation gets every result it marks as delivered, not only six;
+    - the check runs again after a late turn outcome, a drain, a model change, and once at startup;
+    - an owner turn accepted meanwhile goes first;
+    - conversation delete forgets the pairing, card answers are refused while the assistant stops, and older
+      continuations show the label.
+    - Gates: lint (1,179 files), typecheck and build pass. Contract `orchestrator-continuation` 8/8. Project
+      orchestration 2/2, delegation 4/4, external helpers 44/44 + 10/10. `npm test`: 1,257 of 1,260 pass, 1 skipped,
+      2 failed. The 2 failures pass when rerun alone (`agent-terminal` 9/9: an `EPERM` while deleting its temp folder;
+      `chat-workflow-preview` 1/1, the known flaky one). The prompt-budget test passed in this run.
   - [ ] Owner check after the next release: a project assistant delegates to Claude Code and Codex. The chat continues by
     itself once both finish. A helper's 「要讀取…」 request can be answered on the card without opening the helper.

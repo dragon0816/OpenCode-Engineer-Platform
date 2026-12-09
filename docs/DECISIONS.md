@@ -4654,3 +4654,50 @@ helper's window, approved the request there and typed 「請繼續」 in the orc
     - Stop during a pending continuation, then nothing restarts;
     - Stop of a parent turn with a running helper, then no continuation.
   - Contract `tests/contract/orchestrator-continuation.test.ts` covers the rules, including Deny and the attention item.
+- **Addendum 2026-12-09 · review follow-up.** An independent review of the branch found four gaps. They are fixed here.
+  No approval step, time limit or turn limit was added. Each rule above still applies.
+  - **A queued delegation the owner stopped counts as an owner stop.** A card Stop on a delegation that was still
+    waiting in the queue settles it with reason `cancelled-before-dispatch`, not `cancelled-by-owner`. "The owner
+    stopped all there was" now covers both reasons (`ownerStops` in `delegation-ledger.ts`). Before this, stopping a
+    running helper and a queued one still resumed the orchestrator.
+  - **A continuation is given every result it resumes for.** `context` listed at most six delegations, but
+    `markContinued` marked every result from `continuable` as delivered, so a seventh result was marked and never
+    shown. Now every result the orchestrator has not had yet (finished after `since`) is given in full, however many
+    there are. Earlier results still fill the list up to six. This was chosen over "mark only what was shown":
+    - The continuation's context is built when the turn runs, after the transaction that records the continuation, so
+      marking only the shown rows would need a second record from inside the model turn.
+    - Results left for a later continuation would cost an extra turn and split one round of parallel work, which Rule 1
+      rejects.
+    - The size stays bounded by the owner's per-message delegation budget and the 500-character summary cap. Each
+      result is given in full only once, in the turn that receives it.
+    The same applies to normal turns, which also lost results past the sixth.
+  - **No lost wake-ups.** The check now runs again in these cases:
+    - when the dispatcher settles a turn that ended unconfirmed (`resolveTurn`, which covers `reconcileWhenIdle` and
+      restart recovery);
+    - when a drain of queued owner messages ends, whether or not a message started (`flushMerges`);
+    - when a model change ends (`applyModel`).
+    OEP also checks once at startup (`ChatService.sweepContinuations`, `DelegationLedger.continuationCandidates`). This
+    covers a result that settled just before OEP stopped. Its query reads delegations and turns once, and the usual
+    rules decide. The earlier line "Not resumed after a restart" is replaced by this. A continuation after a restart has
+    no browser pairing until the owner sends a message again.
+    Duplicates stay impossible: checks are serialised per conversation (`continuing`), and `markContinued` is saved in
+    the same transaction as the turn.
+  - **An owner message goes first, also in a race.** The continuation's `onAccept` refuses with `turn-pending` when an
+    owner turn was accepted in the meantime, or a drain is running, as `drainRouted` does. The refusal is silent, and
+    the end of that turn checks again.
+  - **Indeterminate counts as settled (documented, unchanged).** A delegation whose outcome could not be confirmed is
+    reported as such. The owner resolves it on its card, and the correction reaches the orchestrator as a notice, not as
+    another continuation. Waiting for it would leave the orchestrator idle until someone resolves it.
+  - **Small fixes.**
+    - Deleting a conversation forgets its saved pairing (`forgetConversation`).
+    - An answer on a delegation card is refused with `agent-inactive` while the assistant is being stopped
+      (`ChatService.answerDelegationPath`).
+    - The page shows the 「子智能體已完成，繼續處理」 label for an older continuation whose run is no longer in the
+      run list. It matches the fixed start of `continuationText`, and a contract test keeps the two in step.
+  - **Tests.** The contract file `tests/contract/orchestrator-continuation.test.ts` adds five tests:
+    - a running and a queued delegation, both stopped by the owner, give no continuation;
+    - seven settled results all reach the continuation turn;
+    - a turn settled late by reconciliation checks again;
+    - a queued owner message that fails to start checks again;
+    - an owner turn accepted during the continuation's start goes first, and the continuation follows it once.
+    All five fail without the fixes.
