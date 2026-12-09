@@ -424,6 +424,22 @@ export class DelegationLedger {
       ? rows.map(({ id }) => id) : [];
   }
 
+  /**
+   * The web conversations that may have a result to resume their orchestrator for, checked once when OEP starts: a
+   * settled delegation of an answered turn that no continuation started for, that the turn did not read, and that no
+   * later answered turn of the conversation was given. `continuable` decides; this only narrows the conversations.
+   */
+  continuationCandidates() {
+    return (this.db.prepare(`SELECT DISTINCT d.parent_session_id AS id FROM delegations d
+      JOIN runs r ON r.id=d.parent_run_id AND r.state='verified'
+      WHERE d.parent_store='web' AND d.finished_at IS NOT NULL AND d.status NOT IN ('queued','running')
+        AND NOT EXISTS (SELECT 1 FROM delegation_events e WHERE e.delegation_id=d.id
+          AND e.reason_code IN ('result-read','continuation-started'))
+        AND NOT EXISTS (SELECT 1 FROM web_turns t JOIN runs l ON l.id=t.run_id WHERE t.session_id=d.parent_session_id
+          AND l.state='verified' AND json_extract(l.record,'$.external') IS NULL
+          AND json_extract(l.record,'$.createdAt')>=d.finished_at)`).all() as { id: string }[]).map(({ id }) => id);
+  }
+
   /** Records that the continuation turn `runId` was started for these results, in the transaction that saves it. */
   markContinued(ids: readonly string[], runId: string) {
     for (const id of ids) {

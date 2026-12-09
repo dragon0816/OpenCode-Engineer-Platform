@@ -3592,6 +3592,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     auth = listener.auth!;
     listener.handle = handleRequest;
     mailbox.start();
+    // A delegation result that settled just before OEP stopped resumes its orchestrator now (2026-12-09).
+    chat.sweepContinuations();
   } catch (error) {
     stopEditionEvents?.();
     scheduled.close();

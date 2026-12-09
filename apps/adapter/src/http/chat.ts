@@ -1233,7 +1233,11 @@ export class ChatService {
       session.alias = alias;
       this.notify(session.id);
       return complete();
-    } finally { this.switching.delete(session.id); }
+    } finally {
+      this.switching.delete(session.id);
+      // A continuation check that found the model changing is retried (review follow-up 2026-12-09).
+      this.checkContinuation(session.id);
+    }
   }
 
   async switchModel(session: WebSession, alias: string, selection?: ModelSelection) {
@@ -1629,6 +1633,9 @@ export class ChatService {
     })().finally(() => {
       this.draining.delete(session.id);
       this.notify(session.id);
+      // The turn's end found the drain running. When no owner message started (none left, or it failed to start),
+      // the orchestrator may be resumed now (review follow-up 2026-12-09).
+      this.checkContinuation(session.id);
     });
     this.draining.set(session.id, drain);
     return drain;
@@ -1945,11 +1952,7 @@ export class ChatService {
     // A turn that is being reconciled keeps its pending messages until the dispatcher records its outcome.
     if (!channel && !delegation && !task && !reconciling) this.releaseRouted(session, run.id);
     // Delegations that settled while this turn ran may now resume the orchestrator (2026-12-09).
-    // The check never fails the turn that just ended, also with a narrowed delegation service (helper-only fixtures).
-    if (!channel && !delegation && !task && this.store.runStore === 'web') {
-      try { this.delegations?.wake?.(session.id); }
-      catch { console.error('OEP could not check whether to resume a project orchestrator'); }
-    }
+    if (!channel && !delegation && !task) this.checkContinuation(session.id);
     const state = this.store.get(run.id).state;
     if (state === 'verified') return 'succeeded';
     if (state === 'cancelled' || state === 'indeterminate') return state;
@@ -2145,6 +2148,25 @@ export class ChatService {
     // The results and the turn that receives them are recorded together, so a result starts one continuation only.
     await this.submit(session, input, undefined, undefined, undefined, undefined, pairing?.current() ? pairing : undefined,
       () => ledger.markContinued(ledger.continuable(session.id, since), input.id));
+  }
+
+  /** Asks the delegation service to check, outside the caller's work, whether to resume the conversation's orchestrator. */
+  private checkContinuation(sessionId: string) {
+    if (this.store.runStore !== 'web') return;
+    // The check never fails the caller, also with a narrowed delegation service (helper-only fixtures).
+    try { this.delegations?.wake?.(sessionId); }
+    catch { console.error('OEP could not check whether to resume a project orchestrator'); }
+  }
+
+  /**
+   * Checks every web conversation with a settled delegation that no turn and no continuation has had yet, once when
+   * OEP starts: a result that settled just before OEP stopped would otherwise wait for the conversation's next turn.
+   * The usual rules and the same-transaction record keep it to one continuation per result.
+   */
+  sweepContinuations() {
+    const ledger = this.delegations?.ledger;
+    if (!ledger || this.store.runStore !== 'web') return;
+    for (const sessionId of ledger.continuationCandidates()) this.checkContinuation(sessionId);
   }
 
   /** The finished helper turn of this conversation that asked to read `path` and is still waiting for the owner. */
@@ -2548,6 +2570,9 @@ export class ChatService {
       if (session) {
         this.notify(session.id);
         this.releaseRouted(session, run.id);
+        // A turn that ended unconfirmed and is settled now (reconcileWhenIdle, restart recovery) checks again: its end
+        // in runTurn found the conversation still busy (review follow-up 2026-12-09).
+        this.checkContinuation(session.id);
       }
     }
     this.ownerStops.delete(run.id);

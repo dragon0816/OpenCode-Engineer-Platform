@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { continuationText } from '../../apps/adapter/src/http/chat.ts';
+import { ChatService, continuationText } from '../../apps/adapter/src/http/chat.ts';
+import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { delegateTool, delegationResultTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { attentionItems } from '../../apps/adapter/src/runs/attention.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
@@ -13,6 +15,8 @@ import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delega
 import { helpers } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
 import { WebStore, type WebSession } from '../../apps/adapter/src/runs/web-store.ts';
+import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from '../e2e/test-data.ts';
 
@@ -196,6 +200,7 @@ test('no continuation when the owner stopped a running and a queued delegation',
   const result = JSON.parse(String(ledger.get(queued.delegationId)?.result)) as { status: string; reasonCode: string };
   assert.deepEqual([result.status, result.reasonCode], ['cancelled', 'cancelled-before-dispatch']);
   assert.deepEqual(ledger.continuable(turn.session.id, since), []);
+  assert.deepEqual(ledger.continuationCandidates().filter(id => id === turn.session.id), [turn.session.id]);
 });
 
 // Review follow-up (2026-12-09): a continuation marks every result it resumes for as delivered, so its turn is given
@@ -230,6 +235,123 @@ test('a continuation for seven settled results gives the orchestrator all seven'
   const later = ledger.context({ store: 'web', sessionId: first.session.id, runId: randomUUID() }, Date.now(), Date.now());
   assert.equal(later.length, 6);
   assert.ok(later.every(({ earlier }) => earlier));
-  // Nothing is offered again.
+  // Nothing is offered again, and a later start finds nothing to sweep.
   assert.deepEqual(ledger.continuable(first.session.id, since), []);
+  assert.deepEqual(ledger.continuationCandidates(), []);
+});
+
+/**
+ * A synthetic OpenCode session whose first prompt stays active until the test releases it. With `late`, the first
+ * turn's outcome cannot be read when it ends, so it closes unconfirmed and is settled later by reconciliation.
+ */
+function heldRuntime(alias: string, late = false) {
+  type Message = { id: string; type: 'user' | 'assistant'; text?: string; finish?: 'stop'; content?: { type: 'text'; text: string }[] };
+  const messages: Message[] = [];
+  const prompts: string[] = [];
+  const release = Promise.withResolvers<void>();
+  let busy = false;
+  let settled = !late;
+  let missed = false;
+  let profile: Record<string, unknown> = {};
+  const reply = (id: string) => messages.push({ id: 'reply-' + id, type: 'assistant', finish: 'stop',
+    content: [{ type: 'text', text: 'Synthetic reply' }] });
+  const runtime: Record<string, unknown> = {
+    alias, aliases: [alias], modelSeat: new ModelSeat(), setTurnBoundary: () => undefined,
+    gatewayCursor: () => 0, gatewaySince: () => [{ status: 200, output: 'text' }], redact: (text: string) => text,
+    client: {
+      session: {
+        create: async (input: object) => (profile = { ...input, id: 'synthetic-session-' + randomUUID() }),
+        prompt: async (input: { id: string; text: string; sessionID: string }) => {
+          prompts.push(input.text.split('\n')[0]);
+          messages.push({ id: input.id, type: 'user', text: input.text });
+          busy = true;
+          const first = prompts.length === 1;
+          void (first ? release.promise : Promise.resolve()).then(() => {
+            if (!first || !late) reply(input.id);
+            busy = false;
+          });
+          return { id: input.id, sessionID: input.sessionID };
+        },
+        get: async () => {
+          if (!busy && late && prompts.length === 1 && !settled && !missed) {
+            missed = true;
+            throw new Error('Synthetic outcome read failed');
+          }
+          return { ...profile, model: { id: alias, providerID: 'oep-relay' }, ...(!busy && settled && { outcome: 'succeeded' }) };
+        },
+        update: async () => {}, active: async () => busy ? { [String(profile.id)]: true } : {}, inbox: { list: async () => [] },
+        interrupt: async () => {},
+      },
+      permission: { list: async () => [] },
+      message: {
+        list: async ({ type, order }: { type?: string; order?: string }) => {
+          const selected = messages.filter(message => !type || message.type === type);
+          return { data: order === 'desc' ? selected.toReversed() : selected };
+        },
+      },
+    },
+  };
+  const settle = () => {
+    settled = true;
+    messages.push({ id: 'late-reply', type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Synthetic late reply' }] });
+  };
+  return { runtime, prompts, release: () => release.resolve(), settle };
+}
+
+async function chatFixture(late = false, delegating = false) {
+  const root = dataDirectory();
+  for (const folder of ['sessions', 'model-work']) mkdirSync(join(root, folder), { recursive: true });
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const held = heldRuntime('synthetic-model', late);
+  const dispatcher = delegating ? new Dispatcher(store.workItems) : undefined;
+  const service = dispatcher && new DelegationService(store, root, dispatcher);
+  const chat = new ChatService(store, held.runtime as unknown as Runtime, root, join(root, 'audit.jsonl'), () => {},
+    store, dispatcher, service);
+  if (dispatcher && service) {
+    service.registerWorker(store, chat);
+    await dispatcher.start();
+  }
+  return { root, store, chat, service, ...held, async [Symbol.asyncDispose]() {
+    held.release();
+    await chat.close();
+    await dispatcher?.close();
+    store.close();
+  } };
+}
+
+const watchChecks = (chat: ChatService, look: () => string) => {
+  const checks: string[] = [];
+  (chat as unknown as { checkContinuation: (id: string) => void }).checkContinuation = () => checks.push(look());
+  return checks;
+};
+
+// Review follow-up (2026-12-09): an end that found the conversation busy must be followed by another check.
+test('a turn that ends unconfirmed checks for a continuation again once it is settled', { timeout: 30_000 }, async () => {
+  await using f = await chatFixture(true);
+  const session = await f.chat.create('inspector');
+  const first = { id: randomUUID(), text: 'First question', attachments: [], workbook: false };
+  const checks = watchChecks(f.chat, () => f.store.get(first.id).state);
+  await f.chat.submit(session, first);
+  await until(async () => f.prompts.length || undefined, 10_000);
+  f.release();
+  await until(async () => f.store.workItems.byRun('web', first.id)?.state === 'indeterminate' || undefined, 15_000);
+  assert.ok(!checks.includes('verified'));
+  f.settle();
+  await until(async () => checks.includes('verified') || undefined, 15_000);
+});
+
+test('a queued owner message that fails to start checks for a continuation again', { timeout: 30_000 }, async () => {
+  await using f = await chatFixture();
+  const session = await f.chat.create('inspector');
+  const first = { id: randomUUID(), text: 'First question', attachments: [], workbook: false };
+  const next = { id: randomUUID(), text: 'Next question', attachments: [], workbook: false, route: 'queue' as const };
+  const checks = watchChecks(f.chat, () => f.store.routedMessages().get(next.id)?.state ?? 'none');
+  await f.chat.submit(session, first);
+  await until(async () => f.prompts.length || undefined, 10_000);
+  assert.equal((await f.chat.submit(session, next)).state, 'routed');
+  // The queued message cannot start: Gateway is no longer configured when the first turn ends.
+  f.runtime.credentialsConfigured = false;
+  f.release();
+  await until(async () => f.store.routedMessages().get(next.id)?.state === 'failed' || undefined, 15_000);
+  await until(async () => checks.includes('failed') || undefined, 15_000);
 });
