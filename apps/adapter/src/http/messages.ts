@@ -732,6 +732,18 @@ const messages = {
   'terminal-timeout': '指令超過時間上限，已停止。',
   'terminal-stopped': '指令已停止，無法取得結果。',
   'terminal-failed': '指令無法執行。OEP 已記錄原因代碼。',
+  "issue-report-not-configured": "OEP 尚未設定 GitHub 登入（OAuth App 用戶端 ID），所以還不能回報問題。請聯絡 OEP 管理者。",
+  "issue-report-device-flow-disabled": "這個 GitHub OAuth App 尚未啟用 Device Flow。請 OEP 管理者在 OAuth App 設定中啟用。",
+  "issue-report-not-signed-in": "請先登入 GitHub，再送出回報。",
+  "issue-report-token-expired": "GitHub 登入已過期或已被撤銷。請重新登入 GitHub。",
+  "issue-report-issues-disabled": "這個 GitHub 儲存庫已關閉 issue 功能，目前無法回報。",
+  "issue-report-rate-limited": "GitHub 暫時限制了要求次數。請稍後再試。",
+  "issue-report-offline": "無法連線到 GitHub。請確認網路連線後再試。",
+  "issue-report-repository-unavailable": "你的 GitHub 帳號無法在這個儲存庫建立 issue。請確認帳號狀態，或重新登入。",
+  "issue-report-github-failed": "GitHub 沒有完成這個要求。請稍後再試。",
+  "issue-report-sign-in-expired": "GitHub 登入代碼已過期。請重新登入。",
+  "issue-report-sign-in-denied": "你在 GitHub 拒絕了授權，所以尚未登入。",
+  "issue-report-invalid": "請選擇類型並輸入描述（最多 4000 字）；標題與內容不可空白。",
 };
 
 export type WebMessageCode = keyof typeof messages;
