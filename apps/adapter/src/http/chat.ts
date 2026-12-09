@@ -88,7 +88,7 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
-import { keptDelegationReply, redactLocalPaths } from '../runs/local-path-redaction.ts';
+import { keptDelegationReply, redactLocalPaths, usablePathRoots } from '../runs/local-path-redaction.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
@@ -440,8 +440,16 @@ export class ChatService {
    */
   private safeReply = (text: string) => safeModelText(text, this.runtime.redact);
 
-  private delegatedReply(reply: string, projectFiles?: string[]) {
-    const whole = keptDelegationReply(reply.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
+  /**
+   * The usable roots of a conversation (local-path-redaction.ts): its own project's folders and the bundled SDK. A
+   * conversation of the channel ledger has none, so every local path is masked there.
+   */
+  private usableRoots(session: WebSession) {
+    return usablePathRoots(this.store.runStore === 'web' ? session.id : undefined);
+  }
+
+  private delegatedReply(session: WebSession, reply: string, projectFiles?: string[]) {
+    const whole = keptDelegationReply(reply.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))), this.usableRoots(session));
     return { delegationReply: whole, delegationSummary: whole.slice(0, 2000).toWellFormed(),
       ...(projectFiles?.length && { delegationProjectFiles: projectFiles }) };
   }
@@ -1320,7 +1328,7 @@ export class ChatService {
         const worker = this.delegations?.externalWorker();
         if (!worker) throw new DelegationError('external-helper-unavailable');
         worker.requiresReady(source);
-        const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, this.helperQuote(reply), this.attachments,
+        const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, this.helperQuote(session, reply), this.attachments,
           this.workspace(session), signal, this.references, timing, true, projectDelegation?.current);
         signal.throwIfAborted();
         if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
@@ -2239,7 +2247,7 @@ export class ChatService {
     const capture = async (includeContent = false) => {
       check();
       this.executionOwner(session, channel, Boolean(delegation));
-      const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.helperQuote(this.store.reply(run.id)),
+      const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.helperQuote(session, this.store.reply(run.id)),
         this.attachments, this.workspace(session), signal, this.references, timing, includeContent, delegation?.project?.current);
       if (snapshot.digest !== item.digest) throw new DelegationError('external-changed');
       return snapshot;
@@ -2359,7 +2367,7 @@ export class ChatService {
       check();
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),
         ...(documentEvidence && { projectMemory: { ...documentEvidence, helperOutcome: 'completed' } }),
-        ...(delegation && { ...this.delegatedReply(result.reply, applied), delegationProjectReviews: pendingReview }),
+        ...(delegation && { ...this.delegatedReply(session, result.reply, applied), delegationProjectReviews: pendingReview }),
         external: { ...item, reply, copyDirectory, manifestSha256, timings: report(),
           ...(asked && (asked.readable ? { readablePath: asked.path } :
             { pathRequest: { path: asked.path, ...(asked.exposesData && { exposesData: true as const }) } })),
@@ -2406,8 +2414,8 @@ export class ChatService {
    * A quoted earlier reply as a helper receives it: masked like the conversation handoff instead of refused, so quoting
    * a Gateway reply and the automatic handoff share one sanitizer (owner decision 2026-12-07).
    */
-  private helperQuote(reply: { id: string; text: string } | undefined) {
-    return reply && { ...reply, text: handoffText(reply.text, this.runtime.redact) };
+  private helperQuote(session: WebSession, reply: { id: string; text: string } | undefined) {
+    return reply && { ...reply, text: handoffText(reply.text, this.runtime.redact, this.usableRoots(session)) };
   }
 
   private async helperContinuity(session: WebSession, runId: string, provider: Provider, scope: string) {
@@ -2426,7 +2434,7 @@ export class ChatService {
         own?.run.finishedAt ?? 0) ?? []).filter(({ earlier }) => !earlier).map(({ earlier: _earlier, ...result }) => result);
     } catch { /* A conversation without a delegation ledger hands over its messages only. */ }
     const handoff = unseen.length || delegations.length ? helperHandoff({ turns: conversationTurns(unseen, '', transcript), delegations,
-      resumed: Boolean(own), redact: this.runtime.redact, gatewayUnreadable }) : undefined;
+      resumed: Boolean(own), redact: this.runtime.redact, keep: this.usableRoots(session), gatewayUnreadable }) : undefined;
     return { resume: own?.session, handoff };
   }
 
@@ -3770,7 +3778,7 @@ export class ChatService {
         // Earlier turns are settled before this one runs (one turn at a time per conversation), so this is read once.
         helperTurns: (() => {
           let exchanges: ReturnType<typeof gatewayHelperTurns> | undefined;
-          return () => exchanges ??= gatewayHelperTurns(this.store.turns(session.id), run.id, this.runtime.redact);
+          return () => exchanges ??= gatewayHelperTurns(this.store.turns(session.id), run.id, this.runtime.redact, this.usableRoots(session));
         })(),
         // Messages the owner sent during this turn and OEP merged into it reach the model at its next step.
         merges: () => routedMessages?.merges(run.id).map(({ id, input }) => ({ id, text: input.text, attachments: input.attachments })) ?? [],
@@ -3893,7 +3901,7 @@ export class ChatService {
           if (result.artifact?.identity) outputs.push({ name: workbookName, mime: workbookMime,
             ...openWorkspaceFile(scopedPath(join(this.sessionRoot(session), 'artifacts'), run.id), workbookName, workbookLimit, result.artifact.identity) });
           delegation.result(outputs);
-          Object.assign(result, this.delegatedReply(answer, [...projectFiles]));
+          Object.assign(result, this.delegatedReply(session, answer, [...projectFiles]));
           if (projectReviews.length) result.delegationProjectReviews = { assistantId: scope.agentID, ids: projectReviews };
         }
         state = 'verified';

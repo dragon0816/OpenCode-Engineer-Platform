@@ -357,10 +357,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   prepareBiWorkspace(root);
   const store = new WebStore(join(root, 'web.sqlite'));
-  // Paths inside the bound project folders and the bundled Application SDK stay usable in text an assistant receives
-  // (1.0.56 field report).
+  // Paths inside the conversation's own project folders and the bundled Application SDK stay usable in text that
+  // conversation's assistant receives (1.0.56 field report). Another project's folders are not usable there.
   const appSdk = appSdkLocation().root;
-  setUsablePathRoots(() => [...(store.assistantProjects?.paths() ?? []), ...store.projectFolders().map(({ folder }) => folder), appSdk]);
+  setUsablePathRoots(session => [...store.conversationFolders(session), appSdk]);
   let testingSearch = false;
   try {
     store.assistantProjects!.recover();

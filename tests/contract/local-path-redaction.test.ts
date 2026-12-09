@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { credentialMarker, delegationReplyLimit, delegationSummaryText, keptDelegationReply, pathMarker, redactLocalPaths, setUsablePathRoots, urlMarker } from '../../apps/adapter/src/runs/local-path-redaction.ts';
+import { credentialMarker, delegationReplyLimit, delegationSummaryText, keptDelegationReply, pathMarker, redactLocalPaths, setUsablePathRoots, urlMarker, usablePathRoots } from '../../apps/adapter/src/runs/local-path-redaction.ts';
 
 const same = (text: string) => assert.equal(redactLocalPaths(text), text, text);
 const summary = (text: string) => delegationSummaryText(text, value => value);
@@ -264,10 +264,57 @@ test('paths inside a bound project folder or the bundled SDK stay usable in text
   assert.equal(delegationSummaryText('C:\\Users\\leo\\a.txt', identity, ['C:\\', '\\\\server']), pathMarker);
   // What OEP shows (a tool card) keeps masking every local path, also inside the project.
   assert.equal(redactLocalPaths('python C:\\Work\\demo-project\\tools\\check.py'), `python ${pathMarker}`);
-  // The registered roots apply when no list is passed (handoffs and delegation results).
-  setUsablePathRoots(() => [project]);
+  // A path written with both separators stays when all of it is inside the root.
+  kept('Edit C:\\Work\\demo-project\\src/main.py next.');
+  // Without a list of roots nothing is kept: an owner-facing error and a channel conversation mask every local path.
+  assert.equal(summary('Open C:\\Work\\demo-project\\a.py'), `Open ${pathMarker}`);
+});
+
+// Review of 015ae96: a match that only starts inside a usable root carried other paths past the mask.
+test('a quoted command line or a PATH value that only starts inside a usable root is masked whole', () => {
+  const keep = ['C:\\Work\\demo'];
+  const masked = (text: string) => delegationSummaryText(text, value => value, keep);
+  assert.equal(masked('"C:\\Work\\demo\\a.py C:\\Users\\leo\\secret.txt"'), `"${pathMarker}"`);
+  assert.equal(masked('`C:\\Work\\demo\\x.py --out C:\\Users\\leo\\Desktop\\y.txt`'), `\`${pathMarker}\``);
+  assert.equal(masked("'C:\\Work\\demo\\a;C:\\Users\\leo\\b'"), `'${pathMarker}'`);
+  assert.equal(masked('set PATH="C:\\Work\\demo\\bin;C:\\Users\\leo\\AppData\\Tool"'), `set PATH="${pathMarker}"`);
+  assert.equal(masked('"C:\\Work\\demo\\a.py" "C:\\Users\\leo\\b.py"'), `"C:\\Work\\demo\\a.py" "${pathMarker}"`);
+  // Other ways of putting a second path or a home folder after a kept start.
+  for (const text of ['"C:\\Work\\demo\\a.py /home/leo/x"', '"C:\\Work\\demo\\a.py \\\\fileserver\\share\\x"', '"C:\\Work\\demo\\a.py ~/x"',
+    '`C:\\Work\\demo\\x.py --out=C:\\Users\\leo\\y`', '"C:\\Work\\demo\\a.py,C:\\Users\\leo\\b"']) {
+    const result = masked(text);
+    assert.doesNotMatch(result, /leo|fileserver|~\/x/, `${text} -> ${result}`);
+  }
+  // Unquoted, a path in front of another one is masked on its own and the next is masked too.
+  const both = masked('run C:\\Work\\demo\\x C:\\Users\\leo\\y');
+  assert.doesNotMatch(both, /Users|leo/, both);
+  assert.equal(redactLocalPaths('C:\\Work\\x C:\\Users\\leo\\secret.txt'), `${pathMarker} ${pathMarker}`);
+  // One quoted path inside the root, spaces in its names included, stays.
+  assert.equal(masked('"C:\\Work\\demo\\new folder\\a.py"'), '"C:\\Work\\demo\\new folder\\a.py"');
+  assert.equal(masked('`C:\\Work\\demo\\x.py --out out.txt`'), '`C:\\Work\\demo\\x.py --out out.txt`');
+});
+
+test('a dot or dot-dot name never counts as inside a usable root', () => {
+  const keep = ['C:\\Work\\demo'];
+  const masked = (text: string) => delegationSummaryText(text, value => value, keep);
+  for (const text of ['C:\\Work\\demo\\..\\..\\Users\\leo\\secret.txt', 'C:/Work/demo/../../Users/leo', 'C:\\Work\\demo\\.\\..\\other',
+    '"C:\\Work\\demo\\..\\..\\Users\\leo"', 'C:\\Work\\demo\\...\\x', 'C:/Work/demo/a\\..\\..\\Users\\leo']) {
+    assert.ok(masked(text).startsWith(pathMarker) || masked(text).startsWith(`"${pathMarker}`), `${text} -> ${masked(text)}`);
+  }
+  assert.equal(masked('C:\\Work\\demo\\..\\..\\Users\\leo\\secret.txt'), pathMarker);
+  assert.equal(masked('C:/Work/demo/../../Users/leo'), pathMarker);
+  // A root written with a dot name is not a usable root either.
+  assert.equal(delegationSummaryText('C:\\Work\\demo\\a.py', value => value, ['C:\\Work\\demo\\..']), pathMarker);
+});
+
+test('the usable roots are those of the conversation the text goes to', () => {
+  const roots = new Map([['session-a', ['C:\\Work\\project-a']], ['session-b', ['C:\\Work\\project-b']]]);
+  setUsablePathRoots(session => roots.get(session) ?? []);
   try {
-    assert.equal(summary('Open C:\\Work\\demo-project\\a.py'), 'Open C:\\Work\\demo-project\\a.py');
-    assert.equal(summary('Open C:\\Work\\other\\a.py'), `Open ${pathMarker}`);
+    const text = 'Edit C:\\Work\\project-a\\a.py and C:\\Work\\project-b\\b.py';
+    assert.equal(delegationSummaryText(text, value => value, usablePathRoots('session-a')), `Edit C:\\Work\\project-a\\a.py and ${pathMarker}`);
+    assert.equal(delegationSummaryText(text, value => value, usablePathRoots('session-b')), `Edit ${pathMarker} and C:\\Work\\project-b\\b.py`);
+    assert.deepEqual(usablePathRoots(undefined), []);
+    assert.equal(keptDelegationReply(text, value => value, usablePathRoots('session-a')), `Edit C:\\Work\\project-a\\a.py and ${pathMarker}`);
   } finally { setUsablePathRoots(() => []); }
 });
