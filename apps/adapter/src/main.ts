@@ -3364,7 +3364,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       // The owner's answer, on the delegation card, to a helper's request to read outside the project (2026-12-09).
       const { decision, ...fields } = await body(request, 256);
       if (decision !== 'allow' && decision !== 'deny' || Object.keys(fields).length || !execution) throw new HttpError(400, 'invalid-message');
-      send(response, 200, delegations.answerPath(id, item, decision === 'allow', store) ?? {});
+      send(response, 200, chat.answerDelegationPath(session, item, decision === 'allow') ?? {});
       return;
     }
     if (item !== undefined || extra !== undefined) throw new HttpError(404, 'route-not-found');
@@ -3398,6 +3398,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         }
         if (chat.modelSwitchPending(id)) throw new HttpError(409, 'model-changing');
         store.decideSessionRemoval(id, 'accept');
+        chat.forgetConversation(id);
         sessions.delete(id);
         events.forget(id);
         upstreamIDs.delete(session.upstreamID);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -239,6 +239,9 @@ test('a continuation for seven settled results gives the orchestrator all seven'
   // Nothing is offered again, and a later start finds nothing to sweep.
   assert.deepEqual(ledger.continuable(first.session.id, since), []);
   assert.deepEqual(ledger.continuationCandidates(), []);
+  // The page labels an older continuation by its text when its run is no longer listed.
+  const prefix = /const continuationPrefix = '([^']+)'/.exec(readFileSync('apps/web/src/app.js', 'utf8'))?.[1];
+  assert.ok(prefix && continuationText.startsWith(prefix));
 });
 
 /**

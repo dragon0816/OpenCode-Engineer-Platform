@@ -2179,6 +2179,19 @@ export class ChatService {
     for (const sessionId of ledger.continuationCandidates()) this.checkContinuation(sessionId);
   }
 
+  /** Forgets what OEP kept in memory for a deleted conversation. */
+  forgetConversation(sessionId: string) {
+    this.conversationPairings.delete(sessionId);
+  }
+
+  /** The owner's answer on a delegation card to a helper's path request; refused while the assistant is being stopped. */
+  answerDelegationPath(session: WebSession, delegationId: string, allow: boolean) {
+    const owner = this.store.sessionOwner(session);
+    if (!owner || !this.delegations) throw new HttpError(404, 'delegation-not-found');
+    if (this.stoppingAgents.has(owner.agentID)) throw new HttpError(409, 'agent-inactive');
+    return this.delegations.answerPath(session.id, delegationId, allow, this.store);
+  }
+
   /** The finished helper turn of this conversation that asked to read `path` and is still waiting for the owner. */
   private pendingPathRequest(session: WebSession, path: string) {
     return this.store.turns(session.id).findLast(run => run.external?.pathRequest?.path === path && !run.external.pathRequest.decision);

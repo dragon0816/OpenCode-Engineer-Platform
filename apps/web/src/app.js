@@ -557,6 +557,10 @@ function appendRunTimings(runs, anchors, priorTurnTimings, priorHelperTimings) {
   }
 }
 
+// The start of the fixed message of a turn OEP started to resume a project orchestrator (apps/adapter continuationText).
+// An older turn whose run is no longer in the conversation's run list still shows the label, not the raw text.
+const continuationPrefix = '[OEP] The delegations you started have finished;';
+
 function render(context) {
   const { state, id } = context;
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
@@ -663,9 +667,9 @@ function render(context) {
           (section, fence) => commandBlocks.render(section, fence, terminal, `command-${item.id}-${blockIndex++}`));
         bindReaderLinks(content, openFeaturePreview);
       }
-      else if (continuations.has(item.runId)) {
+      else if (continuations.has(item.runId) || item.role === 'user' && item.text?.startsWith(continuationPrefix)) {
         // OEP started this turn to resume the orchestrator once its sub-agents finished (2026-12-09).
-        entry.dataset.continuation = item.runId;
+        entry.dataset.continuation = item.runId ?? '';
         setText(role, 'OEP');
         content.append(node('p', message('chat.continuation'), 'message-continuation'));
       } else content.append(node('p', item.text));
