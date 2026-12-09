@@ -2279,3 +2279,24 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 
 - [x] **Delete question visible on every page** (branch `t3/fix-delete-conversation-freeze`, [cause and fix](DECISIONS.md#2026-12-09--deleting-a-conversation-froze-the-window-1055-field-report)): `#remove-session-card` moved out of `#chat-view`, so deleting from the sidebar while settings, schedules or another page is open no longer opens an invisible modal dialog that blocks the window; the answer is taken from the clicked button or Esc, so a late `close` event no longer answers the next question. New browser e2e `tests/e2e/delete-session-browser.test.ts`.
   - [ ] Owner check after the next release: delete a conversation from the sidebar while settings is open; the question appears and the window stays usable.
+
+## 2026-12-09 · Release 1.0.56
+
+- [x] Built from main `6ea779d` (not pushed, not tagged, not published). Includes since 1.0.55: the conversation delete freeze fix (delete question outside the chat page; a refused delete keeps its error on screen, `6ea779d`), copying text from the project terminal, Knowledge-Base Application 1.1.1 (top row 來源類型 → 知識庫 → 領域), the calmer OpenCode busy notice, project orchestrators phase 1 and attachment-upload diagnostics. Release note: [1.0.56](releases/1.0.56.md).
+- [x] The previous 1.0.56 attempt stopped on a flaky `tests/e2e/delete-session-browser.test.ts` (8 of 12 runs failed). After `6ea779d` it passed 10/10 alone before any other gate, and again in the gate run.
+- [x] Gates on main `6ea779d`, each with a fresh `OEP_DATA_DIR` under `%TEMP%\o56r` and `ELECTRON_RUN_AS_NODE` unset: lint (1177 files), typecheck, scan (0 hits in 2095 files), build, both Applications 9/9 each, desktop 73/73, `npm test` 1251/1252 (1 skipped, 0 failed), llm-gateway 84/85 (1 opt-in skip), kb-server 19/19, kb-live 17/17, compliance 4/4, e2e bi 15/15, kb-sources 5/5, knowledge 49/49, external helpers 44/44 + install/command/attachment 10/10, company workflows 8/8, project panel 6/6, gateway catalog 2/2, project orchestration 1/1, delegation 4/4, agent plugins 68/68, `test:plugins` 29/29 (includes application upgrade 1.0.55 `5d46098` → 1.0.56 and rollback), terminal copy 6/6, project orchestrator list 3/3, project attachment upload 1/1, delete session 1/1, determinism (desktop) 1/1, packaged upgrade 9/9 and isolated install 1/1 against the 1.0.56 desktop ZIP.
+- [x] Known non-blocking failures (also on unchanged main): prompt budget (system 3468 estimated tokens, budget 2972); `web-browser.test.ts` line 423, English "Gateway" in `#session-gateway-reason`.
+- [x] Test-environment note (no code change): the first packaged upgrade (3/4) and isolated install (0/1) runs were refused by the maintenance guard ("偵測到其他 OEP 啟動程式" / "偵測到正在執行的 OEP 或 OpenCode") because another session on this computer was running OEP e2e tests at the same time; the guard counts any `opencode.exe` or OEP launcher process on the machine. Rerun with no such process: 9/9 and 1/1.
+- [x] Artifacts in `dist/` (1.0.55 files kept; `SHA256SUMS` appended):
+  - `OEP-1.0.56-windows-x64-desktop-setup.exe` — 472,807,053 bytes, SHA-256 `c9708029d3ffa938aea6cbec5cfaa579e78d0f9052388533cca443dd977dabd4`, unsigned;
+  - `OEP-1.0.56-windows-x64-desktop-company-setup.exe` — 472,807,252 bytes, SHA-256 `862c58fb7b79372c2732a4ca83565b2c7753dd3a727f7cd8345039c2cd8e8faa` (internal distribution only; built with `--company-config` and the company gateway file outside the repository, as for 1.0.55);
+  - `OEP-1.0.56-windows-x64-desktop.zip` — 915,269,993 bytes, SHA-256 `46de5ffaea43358a11fd772e835c74943c6f50d75531c82e8346823c9b450aae`; `OEP-1.0.56-windows-x64-desktop.build.json`;
+  - `plugins/Knowledge-Base.oepapp` (1.1.1) — 106,448 bytes, SHA-256 `0754a39cf0cef7500a5de2d92a21e131e982c136eb57712bc565d4c1e097de32`;
+  - `plugins/BI-Knowledge.oepapp` (1.8.0, unchanged, same bytes as 1.0.55) — 105,276 bytes, SHA-256 `825535c8d97293c16be584ae8e1bac11b267bce6438f7a3543c10596e538652c`.
+- [ ] Owner: publish the public setup, `Knowledge-Base.oepapp` and `BI-Knowledge.oepapp` with `SHA256SUMS` to the share, archive 1.0.55, and keep the company setup with the internal company material (not done in this run).
+- [ ] Owner live checks after installing 1.0.56:
+  - delete a conversation from the sidebar while the 設定 page is open: the question appears and the window stays usable; delete one while a reply is running: the refusal message stays on screen;
+  - 終端機 tab: select and copy with Ctrl+C and right-click, 複製全部 into a problem report;
+  - Knowledge-Base 1.1.1: top row 知識庫來源類型 → 知識庫 → 知識庫領域, the 知識庫 list follows the type, the 來源 block shows that type's fields;
+  - paste a screenshot into a project conversation; if it still fails, export a support bundle from Doctor (診斷) and send it back;
+  - project orchestrators listed under 專案 (not under 智能體), the one-time notice, Main no longer delegates to them.
