@@ -3832,6 +3832,8 @@ export default {
   'ui.details': "Details",
   'ui.details-tabs': "Details tabs",
   'ui.resize-side-panel': "Resize side panel",
+  'ui.resize-composer': "Resize chat and input area",
+  'ui.resize-composer-hint': "Drag to resize. Double-click to restore the default height.",
   'ui.display-density': "Display density",
   'ui.domain-folder': "Domain / folder",
   'ui.edit-question': "Edit question",

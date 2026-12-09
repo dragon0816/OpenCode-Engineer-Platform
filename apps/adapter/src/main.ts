@@ -189,6 +189,7 @@ const assets = new Map([
   ['/project-diff.js', ['src/project-diff.js', 'text/javascript; charset=utf-8']],
   ['/project-highlight.js', ['vendor/project-highlight.js', 'text/javascript; charset=utf-8']],
   ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
+  ['/composer-splitter.js', ['src/composer-splitter.js', 'text/javascript; charset=utf-8']],
   ['/command-block.js', ['src/command-block.js', 'text/javascript; charset=utf-8']],
   ['/routed-messages.js', ['src/routed-messages.js', 'text/javascript; charset=utf-8']],
   ['/turn-submit.js', ['src/turn-submit.js', 'text/javascript; charset=utf-8']],

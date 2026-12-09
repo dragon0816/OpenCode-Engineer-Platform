@@ -3832,6 +3832,8 @@ export default {
   'ui.details': "附加資料",
   'ui.details-tabs': "附加資料分頁",
   'ui.resize-side-panel': "調整附加資料寬度",
+  'ui.resize-composer': "調整對話與輸入區高度",
+  'ui.resize-composer-hint': "拖曳可調整高度，按兩下可恢復預設高度。",
   'ui.display-density': "顯示密度",
   'ui.domain-folder': "領域／資料夾",
   'ui.edit-question': "編輯題目",

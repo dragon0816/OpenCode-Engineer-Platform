@@ -38,6 +38,7 @@ import { bindBuilderReview } from './builder-review.js';
 import { bindBuildCards } from './build-plan.js';
 import { bindChatWorkflows } from './chat-workflow.js';
 import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
+import { bindComposerSplitter } from './composer-splitter.js';
 import { bindCommandBlocks } from './command-block.js';
 import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
 import { submitWithResend } from './turn-submit.js';
@@ -326,6 +327,7 @@ function bindRowMenu(menu, trigger, actions) {
 
 const jump = find('jump-latest');
 const transcriptNavigation = bindTranscriptNavigation(messages, find('transcript-navigation'), find('transcript-preview'), jump);
+bindComposerSplitter();
 
 const seconds = (ms) => ((ms ?? 0) / 1000).toFixed(1);
 
