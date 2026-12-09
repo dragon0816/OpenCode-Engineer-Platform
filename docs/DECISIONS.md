@@ -4607,3 +4607,129 @@ after more than five minutes, and only killing the process helped.
 - **Test.** `tests/e2e/composer-splitter-browser.test.ts` (in `test:e2e:browser`): real mouse drags, limits, keys,
   Enter and double-click reset, reload in zh-TW, new conversation, shorter and narrow windows, the terminal's rows and
   the shell's `[Console]::WindowHeight` after a drag, and blocked storage.
+
+## 2026-12-09 · Project orchestrators continue by themselves when their sub-agents finish
+
+Colleague report on 1.0.55. A project orchestrator started two helper sub-agents (Claude Code and Codex). When a helper
+asked for permission, or when it finished, the orchestrator stayed idle. Work resumed only after the owner opened the
+helper's window, approved the request there and typed 「請繼續」 in the orchestrator's chat. Branch
+`t3/orchestrator-auto-continue`. No approval step, time limit or turn limit was added.
+
+- **Cause.** Delegations run in the background. The orchestrator's turn ends while they run. A result was given only
+  to "the first answered turn after it finished" (2026-12-04), and nothing started that turn. The helper's path request
+  (`OEP-REQUEST-PATH`) closed the helper turn as a normal success. The request was then shown only in the helper's hidden
+  conversation, so the orchestrator could only pass on "I need a file".
+- **Rule 1: the results resume the orchestrator.** When the delegations of an answered orchestrator turn have all
+  settled, OEP starts the orchestrator's next turn by itself. Settled means succeeded, failed, timed out or cancelled
+  (`ChatService.continueAfterDelegations`, `DelegationLedger.continuable`).
+  - The turn's message is fixed and short (`continuationText`, under 200 characters). The transcript shows it as
+    「子智能體已完成，繼續處理」 / "Sub-agents finished, continuing" (`RunRecord.continuation`). The results come in the
+    turn's appended context, as for any turn.
+  - **When several run in parallel, it waits for all of them.** OEP resumes once, when every delegation of that turn has
+    settled. Resuming on each result was rejected: each partial result would cost a turn, and an orchestrator that
+    tests or merges would have to work around half-finished work. A later turn's delegations are counted on their own.
+  - **Only results the orchestrator has not had.** A result counts only if it finished after the conversation's latest
+    answered turn started (that turn's appended results end there). It also must not have been read in the turn with
+    `oep_delegation_result`, which is recorded as a `result-read` event. Each result starts at most one continuation
+    (`continuation-started` event, saved in the same transaction as the turn), also when that continuation fails or is
+    stopped. This stops loops: a continuation that starts no new work ends normally, and nothing starts again. A
+    continuation that delegates the next step is resumed again when that step settles.
+  - **Stop wins.** A turn the owner stopped is never resumed; its Stop already cancels its delegations. The owner can stop
+    a continuation like any turn, and its results are not offered again. If the owner stopped every delegation that has
+    something to report (card Stop, `cancelled-by-owner`), nothing resumes: the owner took over. A stopped helper next to
+    a finished one is reported with it.
+  - **Idle only.** If the owner's message is running or queued, it goes first. When it ends, OEP checks again.
+  - The continuation keeps the owner's browser pairing from the turn that started the work, while that pairing is still
+    valid, so it has the same tools (terminal for tests).
+  - Each accepted delegation of a project orchestrator returns
+    `next: "OEP starts your next turn with the results … do not wait or poll."`, so the model ends its turn instead of
+    polling. This adds about 30 tokens to each delegation tool result. Plain turns and tool definitions are unchanged.
+  - **Scope.** This applies only to folder-bound project orchestrators in web conversations on Gateway. Main and Telegram
+    are unchanged. Main hands work to bots whose results already reach the owner through cards and channel notices.
+    Main does not carry a multi-step project, so resuming Main would add turns nobody asked for.
+  - Not resumed after a restart: continuations are checked when a result settles or a turn ends in the running process.
+    A delegation closed by restart recovery settles then, and may resume the orchestrator.
+- **Rule 2: a helper's permission request reaches the owner in the orchestrator's chat.** A delegated helper turn that
+  ends with an unanswered path request settles as `needs_input` with reason `external-path-request` and a `pathRequest`.
+  - The delegation card in the orchestrator's chat shows the same request, with Allow and Deny and the warning about
+    OEP's own data folder.
+  - The request is added to the attention list and the desktop notification as `helper-path-request` (approvals group,
+    important).
+  - The turn's delegations stay open until the owner answers, so Rule 1 waits for the answer.
+  - **Allow** (`POST …/sessions/<id>/delegation-path-requests/<delegation>`) records the answer and starts a follow-up
+    delegation of the same parent turn in the same hidden helper conversation, with `grantPath`. The helper resumes its
+    own session and can read the path. When the follow-up settles, Rule 1 resumes the orchestrator with both results.
+    The follow-up is the same task continued, so it is not counted against the turn's delegation count.
+  - **Deny** records the answer on the delegation and on the helper's run, and the orchestrator resumes with the reply.
+    A second, different answer is refused (409).
+  - This is the existing consent card, now also shown where the owner is. No approval step was added.
+  - Other approval-like cards: a project helper has none today. Main's external confirmation (`awaiting_confirmation`)
+    already shows on the card.
+- **Compatibility with phase 2 (`oep_spawn_subagent`).** The rules use only delegation rows, their parent turn and their
+  events. A sub-agent that phase 2 runs over the delegation backend is covered as it is. Plugin sub-agents
+  (`subagent_runs`) return inside one tool call and need no continuation.
+- **Rejected alternatives.**
+  - Waiting inside the delegation for the owner's answer. This would hold the writer's work slot and block the other
+    helper while the owner is away.
+  - Making the helper's own window the only place to answer. That is the reported problem.
+  - Resuming Main too.
+  - A per-orchestrator "auto-continue" setting. That would add a switch the owner did not ask for.
+  - A limit on how many continuations may run. This was not allowed: the owner rule is no turn limits, and Stop is the
+    way out.
+- **Tests.**
+  - E2E `tests/e2e/orchestrator-continuation.test.ts` (in `test:e2e:project-orchestration`) covers:
+    - Claude Code and Codex in parallel, then one continuation with both results, without owner input, after both
+      settled;
+    - its next step resuming once more, and no further turn;
+    - a path request on the card and in attention, Allow, the follow-up in the same helper conversation, then the
+      continuation;
+    - Stop during a pending continuation, then nothing restarts;
+    - Stop of a parent turn with a running helper, then no continuation.
+  - Contract `tests/contract/orchestrator-continuation.test.ts` covers the rules, including Deny and the attention item.
+- **Addendum 2026-12-09 · review follow-up.** An independent review of the branch found four gaps. They are fixed here.
+  No approval step, time limit or turn limit was added. Each rule above still applies.
+  - **A queued delegation the owner stopped counts as an owner stop.** A card Stop on a delegation that was still
+    waiting in the queue settles it with reason `cancelled-before-dispatch`, not `cancelled-by-owner`. "The owner
+    stopped all there was" now covers both reasons (`ownerStops` in `delegation-ledger.ts`). Before this, stopping a
+    running helper and a queued one still resumed the orchestrator.
+  - **A continuation is given every result it resumes for.** `context` listed at most six delegations, but
+    `markContinued` marked every result from `continuable` as delivered, so a seventh result was marked and never
+    shown. Now every result the orchestrator has not had yet (finished after `since`) is given in full, however many
+    there are. Earlier results still fill the list up to six. This was chosen over "mark only what was shown":
+    - The continuation's context is built when the turn runs, after the transaction that records the continuation, so
+      marking only the shown rows would need a second record from inside the model turn.
+    - Results left for a later continuation would cost an extra turn and split one round of parallel work, which Rule 1
+      rejects.
+    - The size stays bounded by the owner's per-message delegation budget and the 500-character summary cap. Each
+      result is given in full only once, in the turn that receives it.
+    The same applies to normal turns, which also lost results past the sixth.
+  - **No lost wake-ups.** The check now runs again in these cases:
+    - when the dispatcher settles a turn that ended unconfirmed (`resolveTurn`, which covers `reconcileWhenIdle` and
+      restart recovery);
+    - when a drain of queued owner messages ends, whether or not a message started (`flushMerges`);
+    - when a model change ends (`applyModel`).
+    OEP also checks once at startup (`ChatService.sweepContinuations`, `DelegationLedger.continuationCandidates`). This
+    covers a result that settled just before OEP stopped. Its query reads delegations and turns once, and the usual
+    rules decide. The earlier line "Not resumed after a restart" is replaced by this. A continuation after a restart has
+    no browser pairing until the owner sends a message again.
+    Duplicates stay impossible: checks are serialised per conversation (`continuing`), and `markContinued` is saved in
+    the same transaction as the turn.
+  - **An owner message goes first, also in a race.** The continuation's `onAccept` refuses with `turn-pending` when an
+    owner turn was accepted in the meantime, or a drain is running, as `drainRouted` does. The refusal is silent, and
+    the end of that turn checks again.
+  - **Indeterminate counts as settled (documented, unchanged).** A delegation whose outcome could not be confirmed is
+    reported as such. The owner resolves it on its card, and the correction reaches the orchestrator as a notice, not as
+    another continuation. Waiting for it would leave the orchestrator idle until someone resolves it.
+  - **Small fixes.**
+    - Deleting a conversation forgets its saved pairing (`forgetConversation`).
+    - An answer on a delegation card is refused with `agent-inactive` while the assistant is being stopped
+      (`ChatService.answerDelegationPath`).
+    - The page shows the 「子智能體已完成，繼續處理」 label for an older continuation whose run is no longer in the
+      run list. It matches the fixed start of `continuationText`, and a contract test keeps the two in step.
+  - **Tests.** The contract file `tests/contract/orchestrator-continuation.test.ts` adds five tests:
+    - a running and a queued delegation, both stopped by the owner, give no continuation;
+    - seven settled results all reach the continuation turn;
+    - a turn settled late by reconciliation checks again;
+    - a queued owner message that fails to start checks again;
+    - an owner turn accepted during the continuation's start goes first, and the continuation follows it once.
+    All five fail without the fixes.

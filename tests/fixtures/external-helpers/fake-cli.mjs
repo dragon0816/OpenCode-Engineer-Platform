@@ -167,6 +167,32 @@ if (provider === 'antigravity_cli') {
     })) throw new Error(`Claude Code (--restricted) refused to read outside its working directories: ${target}`);
     return readFileSync(target, 'utf8');
   };
+  // Continuation cases (2026-12-09): helpers of a project orchestrator that finish in parallel or ask for a path first.
+  if (mode === 'orchestration' && /^(Synthetic (parallel|path) helper|The owner allowed reading )/.test(task)) {
+    assert.equal(Object.keys(process.env).some(key => key.toUpperCase().startsWith('OEP_')), false);
+    const reply = text => {
+      if (provider === 'codex_cli') {
+        for (const event of [{ type: 'thread.started', thread_id: 'synthetic-thread' }, { type: 'turn.started' },
+          { type: 'item.completed', item: { type: 'agent_message', text } }, { type: 'turn.completed' }]) console.log(JSON.stringify(event));
+      } else console.log(JSON.stringify({ type: 'result', subtype: 'success', result: text, is_error: false }));
+      process.exit(0);
+    };
+    const parallel = /^Synthetic parallel helper (\w+)/.exec(task);
+    if (parallel) {
+      // Each helper holds for a moment, so both are still open when the orchestrator's turn ends.
+      await new Promise(done => setTimeout(done, 1500));
+      writeFileSync(`${parallel[1]}.txt`, `Synthetic ${parallel[1]} result\n`);
+      reply(`Finished ${parallel[1]} on ${provider}.`);
+    }
+    const asked = /^Synthetic path helper (.+)$/m.exec(task);
+    if (asked) reply(`I need the synthetic specification first.\nOEP-REQUEST-PATH: ${asked[1].trim()}`);
+    const allowed = /^The owner allowed reading (.+?)\. Continue/.exec(task);
+    assert.ok(allowed, task);
+    // The allowed path is readable in this conversation from now on.
+    assert.ok(access.includes('The owner allowed reading these paths outside the project in this conversation: ' + allowed[1]), access);
+    writeFileSync('spec-notes.txt', 'Synthetic notes from the allowed specification\n');
+    reply(`Read ${allowed[1]} and wrote spec-notes.txt.`);
+  }
   if (mode === 'orchestration') {
     assert.equal(provider, 'claude_code');
     assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch');

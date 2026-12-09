@@ -2305,3 +2305,34 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 
 - [x] Colleague request on 1.0.55: drag the line between the transcript and the 「AI 對話 / 終端機」 area up or down (branch `t3/resizable-composer`, [decision](DECISIONS.md#2026-12-09--resizable-divider-between-the-transcript-and-the-composer-or-terminal-colleague-request-on-1055)). Mouse, touch and pen; arrows, PageUp/PageDown, Home/End; Enter or double-click restore the default; remembered per viewer; the terminal refits. Hidden on narrow screens (≤ 800 px wide or ≤ 500 px tall). Browser test `tests/e2e/composer-splitter-browser.test.ts`.
   - [ ] Owner check in the installed desktop app after the next release: drag the divider in a project conversation, switch to 終端機, restart OEP and see the height kept.
+
+## 2026-12-09 · Project orchestrator continues after its sub-agents (1.0.55 field report)
+
+- [x] **Auto-continue and permission requests on the card** (branch `t3/orchestrator-auto-continue`,
+  [rules](DECISIONS.md#2026-12-09--project-orchestrators-continue-by-themselves-when-their-sub-agents-finish)).
+  - When all delegations of an answered project-orchestrator turn have settled, OEP starts the next turn by itself,
+    labelled 「子智能體已完成，繼續處理」.
+  - A helper's path request shows with Allow and Deny on the delegation card in the orchestrator's chat and in the
+    attention list. Allow continues the same helper, and the orchestrator resumes after it finishes.
+  - Stop wins. Each result starts at most one continuation.
+  - New e2e `tests/e2e/orchestrator-continuation.test.ts`; new contract tests `tests/contract/orchestrator-continuation.test.ts`.
+  - Gates:
+    - lint, typecheck and build pass; scan finds 0 hits in 2,097 files.
+    - project orchestration 2/2, delegation 4/4, external helpers 44/44 + 10/10, agent plugins 68/68.
+    - `npm test`: 1,254 of 1,255 pass, 1 skipped.
+    - prompt budget: the plain Main turn's system part is 3,459 estimated tokens against a budget of 2,972. It is the same
+      on unchanged `main` `233f495`, so this overrun is older than this work.
+  - [x] Review follow-up (2026-12-09, branch `t3/orchestrator-auto-continue-fixes` on top of `b0afdd9`,
+    [addendum](DECISIONS.md#2026-12-09--project-orchestrators-continue-by-themselves-when-their-sub-agents-finish)):
+    - a queued delegation the owner stopped counts as an owner stop;
+    - a continuation gets every result it marks as delivered, not only six;
+    - the check runs again after a late turn outcome, a drain, a model change, and once at startup;
+    - an owner turn accepted meanwhile goes first;
+    - conversation delete forgets the pairing, card answers are refused while the assistant stops, and older
+      continuations show the label.
+    - Gates: lint (1,179 files), typecheck and build pass. Contract `orchestrator-continuation` 8/8. Project
+      orchestration 2/2, delegation 4/4, external helpers 44/44 + 10/10. `npm test`: 1,257 of 1,260 pass, 1 skipped,
+      2 failed. The 2 failures pass when rerun alone (`agent-terminal` 9/9: an `EPERM` while deleting its temp folder;
+      `chat-workflow-preview` 1/1, the known flaky one). The prompt-budget test passed in this run.
+  - [ ] Owner check after the next release: a project assistant delegates to Claude Code and Codex. The chat continues by
+    itself once both finish. A helper's 「要讀取…」 request can be answered on the card without opening the helper.

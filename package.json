@@ -26,7 +26,7 @@
     "test:e2e:agent-plugins": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/contract/agent-plugins.test.ts tests/contract/agent-plugin-bindings.test.ts tests/contract/agent-plugin-subagents.test.ts tests/e2e/agent-plugins.test.ts tests/e2e/agent-plugin-turns.test.ts tests/e2e/agent-plugin-subagents.test.ts",
     "test:e2e:delegation": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/delegation.test.ts",
     "test:e2e:help": "node --import ./tests/require-test-data.mjs --test tests/e2e/oep-help-browser.test.ts",
-    "test:e2e:project-orchestration": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/project-orchestration.test.ts",
+    "test:e2e:project-orchestration": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/project-orchestration.test.ts tests/e2e/orchestrator-continuation.test.ts",
     "test:e2e:external-helpers": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/external-helpers.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/helper-install.test.ts tests/e2e/helper-command-run.test.ts tests/e2e/project-attachment-upload.test.ts",
     "knowledge:migrate": "node --disable-warning=ExperimentalWarning scripts/knowledge/migrate.ts",
     "knowledge:inspect": "node --disable-warning=ExperimentalWarning scripts/knowledge/inspect.ts",

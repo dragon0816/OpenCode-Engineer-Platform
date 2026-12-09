@@ -10,6 +10,8 @@ import type { Provider } from './external-ledger.ts';
 export type Classification = 'public' | 'unclassified' | 'confidential';
 export type DelegationParent = { store: 'web' | 'channel'; sessionId: string; runId: string; channel?: Destination };
 export type DelegationFile = { fileId: string; name: string; bytes: number; sha256: string; mime: string };
+/** A delegation that continues an earlier one in the same hidden helper conversation, with the path the owner allowed. */
+export type DelegationFollowUp = { sessionId: string; grantPath: string; delegationId: string };
 export type ProjectDelegation = { parentAgentId: string; parentRevision: number; agentId: string; revision: number;
   writable: boolean; provider?: Provider };
 export type FileManifest = DelegationFile & { sourceId: string; classification: Classification; identity: FileIdentity;
@@ -22,7 +24,12 @@ export type DelegationResult = { delegationId: string; status: Terminal; summary
   /** What an external helper itself reported when it failed, sanitized (see external-failure.ts). */
   reasonDetail?: string;
   /** What OEP kept of a failed helper run: exit code and sanitized output tails. */
-  helperOutput?: { exit: number | null; stderr?: string; stdout?: string; frames?: string } };
+  helperOutput?: { exit: number | null; stderr?: string; stdout?: string; frames?: string };
+  /**
+   * A helper asked to read a path outside the project and waits for the owner (status `needs_input`, reason
+   * `external-path-request`). The owner answers on the delegation card in the orchestrator's chat (2026-12-09).
+   */
+  pathRequest?: { path: string; exposesData?: true; decision?: 'allowed' | 'denied' } };
 type Metrics = { requests?: number; tools?: number; elapsedMs?: number; version?: string; settingsRevision?: number;
   sourceCount?: number; members?: number; orphans?: number };
 type EventRow = { sequence: number; at: number; state: string; reasonCode: string | null; metrics: string | null };
@@ -87,6 +94,19 @@ export function parseDelegationBudgets(input: Record<string, unknown>) {
 
 /** How much of an earlier delegation's summary every later turn carries, in characters. */
 export const earlierSummaryLength = 150;
+/** The reason of a delegation whose helper waits for the owner's answer to a path request. */
+export const pathRequestReason = 'external-path-request';
+/**
+ * A project orchestrator's delegation that waits for the owner: a helper's path request without an answer. Such a
+ * delegation keeps its turn's delegations open, so the orchestrator is not resumed before the owner answers.
+ */
+const awaitingOwner = `(d.status='needs_input' AND json_extract(d.result,'$.reasonCode')='${pathRequestReason}'
+  AND json_extract(d.result,'$.pathRequest.decision') IS NULL)`;
+/**
+ * How a delegation the owner stopped settles: with its card's Stop while it ran, or while it still waited in the queue
+ * (`cancel` closes a queued one before dispatch). Neither resumes the orchestrator on its own (2026-12-09).
+ */
+const ownerStops = new Set(['cancelled-by-owner', 'cancelled-before-dispatch']);
 export const externalCopyUnsafe = 'external-copy-unsafe';
 
 export class DelegationError extends Error {
@@ -320,14 +340,15 @@ export class DelegationLedger {
     if (!row) return;
     const { status, name } = row;
     if (!row.result) return { delegationId: id, specialist: name, status };
-    const { summary, reply, files, projectFiles, projectReviews, reviewRef, reasonCode, reasonDetail, helperOutput, changes } =
+    const { summary, reply, files, projectFiles, projectReviews, reviewRef, reasonCode, reasonDetail, helperOutput, changes, pathRequest } =
       JSON.parse(String(row.result)) as DelegationResult;
     return { delegationId: id, specialist: name, status, ...(summary && { summary }), ...(reply && { reply }),
       ...(files?.length && { files: files.map(({ fileId, name: file, bytes, mime }) => ({ fileId, name: file, bytes, mime })) }),
       ...(projectFiles?.length && { projectFiles }),
       ...(projectReviews && { projectReviews }),
       ...(reviewRef && { reviewId: reviewRef.reviewId }), ...(changes && { changedFiles: changes.count }),
-      ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }), ...(helperOutput && { helperOutput }) }) };
+      ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }), ...(helperOutput && { helperOutput }) }),
+      ...(pathRequest && { pathRequest }) };
   }
 
   /**
@@ -338,12 +359,19 @@ export class DelegationLedger {
    * what each delegation was. It reads the whole result again with `oep_delegation_result`.
    */
   context(parent: DelegationParent, before: number, since = 0) {
-    const rows = this.db.prepare(`SELECT d.id,d.status,d.result,d.finished_at AS finishedAt,a.name FROM delegations d
+    // Every result the orchestrator has not had yet is given in full, however many there are: a continuation marks all
+    // the results it resumes for as delivered (`markContinued`), so a result left out here would never reach the model
+    // (review follow-up 2026-12-09). Earlier results fill the list up to six, newest first.
+    const select = `SELECT d.id,d.status,d.result,d.finished_at AS finishedAt,a.name FROM delegations d
       JOIN agents a ON a.id=d.target_agent_id
-      WHERE d.parent_store=? AND d.parent_session_id=? AND d.parent_run_id<>? AND d.finished_at<=?
-      ORDER BY d.finished_at DESC,d.rowid DESC LIMIT 6`).all(parent.store, parent.sessionId, parent.runId, before);
+      WHERE d.parent_store=? AND d.parent_session_id=? AND d.parent_run_id<>? AND d.finished_at<=?`;
+    const arrived = this.db.prepare(`${select} AND d.finished_at>? ORDER BY d.finished_at DESC,d.rowid DESC`)
+      .all(parent.store, parent.sessionId, parent.runId, before, since);
+    const listed = arrived.length >= 6 ? [] : this.db.prepare(`${select} AND d.finished_at<=? ORDER BY d.finished_at DESC,d.rowid DESC
+      LIMIT ?`).all(parent.store, parent.sessionId, parent.runId, before, since, 6 - arrived.length);
+    const rows = [...arrived, ...listed];
     return rows.map(({ id, status, result, name, finishedAt }) => {
-      const { summary, files, reviewRef, reasonCode, reasonDetail } = JSON.parse(String(result)) as DelegationResult;
+      const { summary, files, reviewRef, reasonCode, reasonDetail, pathRequest } = JSON.parse(String(result)) as DelegationResult;
       const earlier = Number(finishedAt) <= since;
       // A delegation that did not succeed tells the orchestrator why, so it can tell a used-up plan from a sign-in.
       const text = summary?.replace(/\s+/g, ' ').trim() ?? '';
@@ -351,8 +379,95 @@ export class DelegationLedger {
       return { delegationId: id, specialist: name, status,
         ...(earlier ? short && { summary: short } : { summary: summary?.slice(0, 500).toWellFormed() }),
         fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId, earlier,
-        ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(!earlier && reasonDetail && { reasonDetail }) }) };
+        ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(!earlier && reasonDetail && { reasonDetail }) }),
+        // What the owner answered to the helper's path request, or that the answer is still awaited.
+        ...(!earlier && pathRequest && { pathRequest: { path: pathRequest.path, decision: pathRequest.decision ?? 'awaiting-owner' } }) };
     });
+  }
+
+  /**
+   * The orchestrator read this finished result with `oep_delegation_result`, so its turn already has it. Recorded once,
+   * as an event; it decides only whether OEP resumes the orchestrator for this result (continuation rules, 2026-12-09).
+   */
+  markRead(id: string) {
+    const row = this.get(id);
+    if (!row?.finishedAt || this.db.prepare("SELECT 1 FROM delegation_events WHERE delegation_id=? AND reason_code='result-read'")
+      .get(id)) return;
+    this.event(id, row.status, 'result-read');
+  }
+
+  /**
+   * The finished delegations of a web conversation that OEP resumes its project orchestrator for (2026-12-09):
+   * - the turn that started them was answered (a stopped or failed turn is not resumed: Stop is the way out);
+   * - every delegation that turn started has settled, and none waits for the owner's answer to a path request;
+   * - the orchestrator has not had the result: it finished after the conversation's latest answered turn started
+   *   (`since`; that turn's appended results end there), it did not read it with `oep_delegation_result`, and no
+   *   earlier continuation was started for it (one continuation per result, also when that continuation failed);
+   * - at least one of them is not a delegation the owner stopped (card Stop while it ran, `cancelled-by-owner`, or
+   *   while it still waited in the queue, `cancelled-before-dispatch`): when the owner stopped all there is to report,
+   *   the owner took over.
+   * An `indeterminate` delegation (its outcome could not be confirmed) counts as settled and is reported as such: the
+   * owner resolves it on its card, and that correction reaches the orchestrator as a notice, not as another
+   * continuation. Waiting for it would leave the orchestrator idle for as long as nobody resolves it.
+   */
+  continuable(sessionId: string, since: number) {
+    const rows = this.db.prepare(`SELECT d.id,d.status,json_extract(d.result,'$.reasonCode') AS reason FROM delegations d
+      JOIN runs r ON r.id=d.parent_run_id AND r.state='verified'
+      WHERE d.parent_store='web' AND d.parent_session_id=? AND d.finished_at IS NOT NULL AND d.finished_at>?
+        AND d.status NOT IN ('queued','running') AND NOT ${awaitingOwner}
+        AND NOT EXISTS (SELECT 1 FROM delegation_events e WHERE e.delegation_id=d.id
+          AND e.reason_code IN ('result-read','continuation-started'))
+        AND NOT EXISTS (SELECT 1 FROM delegations o WHERE o.parent_store='web' AND o.parent_run_id=d.parent_run_id
+          AND (o.status IN ('queued','running') OR ${awaitingOwner.replaceAll('d.', 'o.')}))
+      ORDER BY d.finished_at,d.rowid`).all(sessionId, since) as { id: string; status: string; reason: string | null }[];
+    return rows.some(({ status, reason }) => !(status === 'cancelled' && ownerStops.has(reason ?? '')))
+      ? rows.map(({ id }) => id) : [];
+  }
+
+  /**
+   * The web conversations that may have a result to resume their orchestrator for, checked once when OEP starts: a
+   * settled delegation of an answered turn that no continuation started for, that the turn did not read, and that no
+   * later answered turn of the conversation was given. `continuable` decides; this only narrows the conversations.
+   */
+  continuationCandidates() {
+    return (this.db.prepare(`SELECT DISTINCT d.parent_session_id AS id FROM delegations d
+      JOIN runs r ON r.id=d.parent_run_id AND r.state='verified'
+      WHERE d.parent_store='web' AND d.finished_at IS NOT NULL AND d.status NOT IN ('queued','running')
+        AND NOT EXISTS (SELECT 1 FROM delegation_events e WHERE e.delegation_id=d.id
+          AND e.reason_code IN ('result-read','continuation-started'))
+        AND NOT EXISTS (SELECT 1 FROM web_turns t JOIN runs l ON l.id=t.run_id WHERE t.session_id=d.parent_session_id
+          AND l.state='verified' AND json_extract(l.record,'$.external') IS NULL
+          AND json_extract(l.record,'$.createdAt')>=d.finished_at)`).all() as { id: string }[]).map(({ id }) => id);
+  }
+
+  /** Records that the continuation turn `runId` was started for these results, in the transaction that saves it. */
+  markContinued(ids: readonly string[], runId: string) {
+    for (const id of ids) {
+      const row = this.get(id);
+      if (row) this.event(id, row.status, 'continuation-started');
+    }
+    return runId;
+  }
+
+  /**
+   * The delegations of a web conversation whose helper waits for the owner's answer to a path request, for the
+   * attention badge and the desktop notification. Identifiers only.
+   */
+  pathRequests() {
+    return this.db.prepare(`SELECT d.id,d.parent_session_id AS sessionId,d.finished_at AS at FROM delegations d
+      WHERE d.parent_store='web' AND ${awaitingOwner} ORDER BY d.finished_at`).all() as { id: string; sessionId: string; at: number }[];
+  }
+
+  /** Records the owner's answer to a delegation's path request; false when it was answered already or never asked. */
+  decidePath(id: string, decision: 'allowed' | 'denied') {
+    const row = this.get(id);
+    if (!row?.result || row.status !== 'needs_input') return false;
+    const result = JSON.parse(row.result) as DelegationResult;
+    if (result.reasonCode !== pathRequestReason || !result.pathRequest || result.pathRequest.decision) return false;
+    result.pathRequest = { ...result.pathRequest, decision };
+    this.db.prepare('UPDATE delegations SET result=? WHERE id=?').run(JSON.stringify(result), id);
+    this.event(id, row.status, decision === 'allowed' ? 'path-allowed' : 'path-denied');
+    return true;
   }
 
   claim(item: WorkLease) {
@@ -516,16 +631,20 @@ export class DelegationLedger {
   }
 
   admit(id: string, childRunId: string, parent: DelegationParent, input: DelegationInput, hash: string, files: FileManifest[],
-    external?: { wait: boolean; executionMs: number }, projectRevision?: number, project?: ProjectDelegation) {
+    external?: { wait: boolean; executionMs: number }, projectRevision?: number, project?: ProjectDelegation,
+    followUp?: DelegationFollowUp) {
     const helper = Boolean(external || project?.provider);
     this.checkTarget(input.specialistId, helper, !project);
-    const budget = this.checkBudget(parent, helper);
+    // A follow-up continues a delegation the owner let through (a path request answered with Allow): it is the same task,
+    // so it is not counted as new work of the parent turn.
+    const budget = followUp ? this.budgets() : this.checkBudget(parent, helper);
     const now = Date.now();
     const expiresAt = now + budget.queueMs;
     const { item } = this.work.enqueue({ agentId: project?.agentId ?? input.specialistId, source: 'delegation', sourceKey: id,
       effectClass: projectRevision === undefined || project?.writable ? 'write' : 'verified_read',
       run: { store: 'web', id: childRunId }, expiresAt, readyAt: external?.wait ? expiresAt : now,
-      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task, projectRevision, project } }, now);
+      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task, projectRevision, project,
+        ...(followUp && { followUp }) } }, now);
     this.db.prepare(`INSERT INTO delegations(id,work_id,parent_store,parent_session_id,parent_run_id,target_agent_id,request_key,
       request_hash,status,reserved_requests,reserved_tools,reserved_ms,created_at,destination)
       VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(id, item.id, parent.store, parent.sessionId, parent.runId, input.specialistId,

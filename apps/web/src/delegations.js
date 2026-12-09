@@ -37,6 +37,12 @@ const reasons = {
   'child-tool-or-turn-limit': () => message('delegations.event.child-tool-or-turn-limit'),
   'bi-source-required': () => message('delegations.event.bi-source-required'),
   'restart-reconciliation': () => message('delegations.event.restart-reconciliation'),
+  // Project orchestrator continuation and helper path requests on the card (2026-12-09).
+  'result-read': () => message('delegations.event.result-read'),
+  'continuation-started': () => message('delegations.event.continuation-started'),
+  'path-allowed': () => message('delegations.event.path-allowed'),
+  'path-denied': () => message('delegations.event.path-denied'),
+  'external-path-request': () => message('delegations.event.external-path-request'),
   'subagent-started': () => message('delegations.event.subagent-started'),
   // Sub-agent reason codes (runs/subagents.ts); literal keys so the catalog check sees each one.
   'agent-plugin-agent-unknown': () => message('subagents.reason.agent-plugin-agent-unknown'),
@@ -236,7 +242,42 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
     if (unread) void seen(context, id);
   }
 
-  function card(item, context) {
+  /**
+   * A helper sub-agent asked to read a path outside the project: the same request as in its own conversation, answered
+   * here so the owner never has to open the sub-agent (2026-12-09). Allow lets it continue; Deny keeps the path closed.
+   */
+  function pathRequest(item, context, readOnly) {
+    const { path, decision, exposesData } = item.pathRequest;
+    const box = node('div', undefined, 'helper-project-notice');
+    box.dataset.delegationPathRequest = item.delegationId;
+    box.dataset.decision = decision ?? '';
+    const question = node('p', message('delegations.path-request', { path }));
+    question.setAttribute('role', 'status');
+    box.append(question);
+    if (exposesData && !decision) box.append(node('p', message('chat.helper-path-exposes-data'), 'provider-warning'));
+    if (decision) {
+      box.append(node('p', decision === 'allowed' ? message('chat.helper-path-allowed') : message('chat.helper-path-denied')));
+      return box;
+    }
+    if (readOnly) return box;
+    const buttons = [];
+    const answer = async (allow) => {
+      for (const button of buttons) button.disabled = true;
+      try {
+        await request(`${context.path}/delegation-path-requests/${item.delegationId}`,
+          { data: { decision: allow ? 'allow' : 'deny' }, signal: context.abort.signal });
+        refresh(context);
+      } catch (error) {
+        if (!context.abort.signal.aborted) { showError(error); refresh(context); }
+      } finally { for (const button of buttons) button.disabled = false; }
+    };
+    buttons.push(control(message('chat.helper-path-allow'), item.delegationId, 'path-allow', () => void answer(true)),
+      control(message('chat.helper-path-deny'), item.delegationId, 'path-deny', () => void answer(false)));
+    box.append(...buttons);
+    return box;
+  }
+
+  function card(item, context, readOnly = false) {
     const id = item.delegationId;
     // A run-scoped sub-agent (a plugin agent run by this turn, PROPOSAL_APPLICATIONS_AND_PLUGINS C.5) uses the same card.
     const name = item.subagent ? message('delegations.subagent-title', { name: item.specialistName })
@@ -287,6 +328,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       publication.setAttribute('role', 'status');
       section.append(publication);
     }
+    if (item.pathRequest) section.append(pathRequest(item, context, readOnly));
     appendProjectChanges(section, item);
     appendFiles(section, item, context);
     const actions = node('div', undefined, 'delegation-actions');
@@ -321,14 +363,14 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
 
   return {
     openRun,
-    place(context, fragment, anchors) {
+    place(context, fragment, anchors, readOnly = false) {
       const previous = context.delegationCards ?? new Map();
       const next = new Map();
       for (const item of context.state.delegations ?? []) {
         const id = item.delegationId;
-        const signature = JSON.stringify(item);
+        const signature = JSON.stringify(item) + (readOnly ? ':read-only' : '');
         const old = previous.get(id);
-        const element = old?.signature === signature ? old.element : card(item, context);
+        const element = old?.signature === signature ? old.element : card(item, context, readOnly);
         (anchors.get(item.parentRunId) ?? fragment).append(element);
         next.set(id, { element, signature });
         if (old?.signature !== signature) updateRun(context, id);
