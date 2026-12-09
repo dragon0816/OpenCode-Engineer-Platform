@@ -2236,3 +2236,4 @@ Branch `t3/kb-sources-owner-requests` (items 1, 2a, 3, 2b), choices in [DECISION
   - 能力 → 外掛: install a real plugin, enable it on one Gateway agent, use its Skill, MCP tool, `/plugin:command` and a plugin agent; then on the Claude Code helper and a signed-in Codex helper (phase 5 live checks above);
   - Telegram Main delegates to a specialist;
   - a project marked confidential refuses external helpers.
+- [ ] Project-local Skills (owner decision 2026-12-09, DECISIONS "Project-local Skills for project orchestrators"): `<project>/.oep/skills/`, for the project orchestrator and its sub-agents on Gateway and external helpers; settings-page list; with project orchestrators phase 3. Fix with it: give an agent's enabled library Skills to its external helpers; keep Codex from loading `~/.agents/skills`; check Cursor and Gemini Skill discovery.

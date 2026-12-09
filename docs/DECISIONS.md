@@ -4399,3 +4399,21 @@ The owner accepted all six recommendations of `docs/design/PROPOSAL_PROJECT_ORCH
 5. No saved sub-agent presets for now; task text and plugin sub-agents first.
 6. Unbinding a project's folder archives the project (restorable); Split remains the way to keep a bot.
 Implementation follows the proposal's phases (§9); phases 1–3 may ship together, Telegram (phase 4) may follow.
+
+## 2026-12-09 · Project-local Skills for project orchestrators (owner decision)
+
+Today OEP has no project-local Skill scope: every Skill is installed once into the Skill library and enabled per agent;
+Skills inside a project folder are never read (Gateway turns run with project config disabled, Claude Code runs without
+the project's `.claude` folder). Owner decision of 2026-12-09, accepting the recommendation:
+
+- **Add project Skills.** A project keeps its own Skills in `<project>/.oep/skills/<name>/SKILL.md` (beside the
+  project memory documents in `.oep/`). They are available only to that project's orchestrator and the sub-agents it
+  starts (Gateway, plugin sub-agents and external helpers such as Claude Code and Codex). Library Skills stay as they are:
+  installed once and enabled per agent.
+- The project Skills stay in the project folder; deleting or archiving the project never deletes them.
+- Delivered with project orchestrators phase 3 (project settings page). Hook stripping, name rules and the external-
+  helper staging of plugin Skills are reused; no new owner approval gate.
+- Related gaps found in the same review, to fix alongside: library Skills enabled for an agent are not yet given to its
+  external helpers; Codex also loads the owner's `~/.agents/skills`; Cursor and Gemini Skill discovery is unchecked.
+- Rejected: keeping only the library plus per-agent grants (a project's Skills would pile up in the global library and
+  outlive the project).
