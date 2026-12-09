@@ -212,8 +212,12 @@ try {
   await click('#agent-next');
   await details();
   await saved('zh-TW');
-  specialist = await page.evaluate<string>(`[...document.querySelectorAll('#agent-list [data-agent]')]
-    .find((row) => row.querySelector('strong').textContent === '\u5408\u6210\u5c08\u6848\u52a9\u7406').dataset.agent`);
+  // An assistant holding the folder's write binding is that project's orchestrator: it is listed once under Projects and
+  // not with the bots (PROPOSAL_PROJECT_ORCHESTRATORS phase 1).
+  await wait('#project-rail-list [data-project-agent]');
+  specialist = await page.evaluate<string>(`[...document.querySelectorAll('#project-rail-list [data-project-agent]')]
+    .find((row) => row.querySelector('.project-rail-open small').textContent === '\u5408\u6210\u5c08\u6848\u52a9\u7406').dataset.projectAgent`);
+  assert.equal(await page.evaluate(`!!document.querySelector('#agent-list ${assistant(specialist)}')`), false);
 
   const db = new WebStore(join(root, 'web.sqlite'));
   try {
@@ -237,11 +241,14 @@ try {
 
     await page.evaluate("localStorage.setItem('oep.locale', 'en')");
     await reload();
-    const row = assistant(specialist);
-    await click(row + ' summary');
-    await wait(row + ' [data-agent-settings]');
-    await click(row + ' [data-agent-settings]');
-    await details();
+    const row = '#project-rail-list [data-project-agent="' + specialist + '"]';
+    const openSettings = async () => {
+      await click(row + ' summary');
+      await wait(row + ' [data-agent-settings]');
+      await click(row + ' [data-agent-settings]');
+      await details();
+    };
+    await openSettings();
     await click('#agent-tab-project');
     assert.equal(await selected('#agent-project-path'), project);
     assert.equal(await page.evaluate("document.querySelector('#agent-project-test-command')"), null);
@@ -255,8 +262,7 @@ try {
     await click('#save-assistant');
     await saved('en');
     await reload();
-    await click(row + ' .agent-row-settings');
-    await details();
+    await openSettings();
     assert.equal(await selected('#assistant-name'), 'Synthetic project assistant');
     assert.equal(await selected('#assistant-instructions'), 'Use only synthetic examples.');
 
@@ -271,13 +277,15 @@ try {
     await verifyExplorer(db);
     await verifyDevelopment();
     await verifyHandover();
-    await click(row + ' .agent-row-settings');
-    await details();
+    await openSettings();
     await click('#agent-tab-project');
     await fill('#agent-project-path', '');
     await click('#save-assistant');
     await saved('en');
     assert.equal(db.assistantProjects!.view(specialist), null);
+    // Without its folder it is a bot again and returns to the Assistant list.
+    await wait('#agent-list ' + assistant(specialist));
+    assert.equal(await page.evaluate(`!!document.querySelector(${JSON.stringify(row)})`), false);
   } finally { db.close(); }
   console.log('Assistant settings and project confirmation, review, apply and reload passed in Chromium (zh-TW and en).');
 } finally {
@@ -1092,7 +1100,8 @@ async function verifyDevelopment() {
     return page.evaluate<string>("localStorage.getItem('oep.activeSession')");
   };
   const first = await openSession(projectCard + ' .project-rail-open');
-  const second = await openSession(assistant(specialist) + ' .agent-row-start');
+  // A second conversation starts from the assistant's group in the conversation list.
+  const second = await openSession('#sessions [data-agent-start][aria-label*="Synthetic project assistant"]');
   assert.notEqual(first, second);
   await click(projectCard + ' .project-rail-open');
   assert.equal(await page.evaluate("localStorage.getItem('oep.activeSession')"), second);
@@ -1212,7 +1221,7 @@ async function verifyDevelopment() {
   assert.equal(await page.evaluate("document.querySelector('#toggle-sidebar').getAttribute('aria-expanded')"), 'false');
   assert.equal((await json(await api.get('/api/bootstrap'))).workbenchSettings.htmlPreview, true);
   await click('#toggle-sidebar');
-  await wait(assistant(specialist) + ' .agent-row-settings');
+  await wait('[data-project-agent="' + specialist + '"] .project-rail-open');
   await page.evaluate("localStorage.setItem('oep.locale', 'en')");
   await reload();
   const reopenedA = await state(sessions + '/' + first);

@@ -2610,6 +2610,9 @@ const deleteAgentDialog = find('delete-agent-dialog');
 let deletion;
 
 const projectFolderName = (entry) => entry.projectFolder.path.split(/[\\/]/).at(-1);
+// A project orchestrator is listed under Projects, never with Main, BI and the bots (owner decision 2026-12-09). The kind
+// comes from the server (migration 049); without a folder it falls back to the Assistants list so it never disappears.
+const isProjectEntry = (entry) => entry.kind === 'project' && Boolean(entry.projectFolder);
 
 function deleteAgent(entry, opener) {
   if (deleteAgentDialog.open) return;
@@ -3057,9 +3060,48 @@ async function openProjectChat(id) {
   sessionTitle.focus({ preventScroll: true });
 }
 
+// One-time notice after the upgrade that moved project orchestrators out of the Assistants list (PROPOSAL_PROJECT_ORCHESTRATORS
+// §3). Dismissal is a per-browser convenience; without storage the notice simply shows again.
+const projectNoticeKey = 'oep.notice.project-orchestrators';
+let projectsWithoutOrchestrator = [];
+function dismissedProjectNotice() {
+  try {
+    const value = JSON.parse(localStorage.getItem(projectNoticeKey) ?? 'null');
+    return { moved: value?.moved === true, orphans: Array.isArray(value?.orphans) ? value.orphans.map(String) : [] };
+  } catch { return { moved: false, orphans: [] }; }
+}
+function renderProjectNotice(entries) {
+  const notice = find('project-orchestrator-notice');
+  const dismissed = dismissedProjectNotice();
+  const moved = entries.length > 0 && !dismissed.moved;
+  const orphans = projectsWithoutOrchestrator.filter(({ path }) => !dismissed.orphans.includes(path));
+  const lines = [];
+  if (moved) lines.push(node('p', message('project.orchestrators-moved')));
+  for (const { path, assistants } of orphans) {
+    const line = node('p', message('project.no-orchestrator', { name: path.split(/[\\/]/).at(-1),
+      assistants: assistants.join(t('ui.list-separator')) }));
+    line.dataset.projectWithoutOrchestrator = path;
+    line.title = path;
+    line.toggleAttribute('data-ui-content', true);
+    lines.push(line);
+  }
+  const close = action(message('project.notice-dismiss'), () => {
+    try {
+      localStorage.setItem(projectNoticeKey, JSON.stringify({ moved: dismissed.moved || entries.length > 0,
+        orphans: [...new Set([...dismissed.orphans, ...orphans.map(({ path }) => path)])] }));
+    } catch { /* storage unavailable: the notice returns on the next visit */ }
+    notice.hidden = true;
+    notice.replaceChildren();
+    find('new-project').focus();
+  });
+  close.className = 'link-button project-notice-dismiss';
+  notice.replaceChildren(...lines, ...(lines.length ? [close] : []));
+  notice.hidden = !lines.length;
+}
+
 function renderProjectRail() {
   const rail = find('project-rail-list');
-  const entries = assistantEntries.filter(({ role, state, projectFolder }) => role === 'specialist' && state === 'active' && projectFolder);
+  const entries = assistantEntries.filter((entry) => entry.state === 'active' && isProjectEntry(entry));
   find('open-project-handover').hidden = !assistantEntries.some(({ id, projectFolder }) => id === 'main' && projectFolder);
   rail.replaceChildren(...entries.map(entry => {
     const row = node('div', undefined, 'project-rail-row');
@@ -3075,6 +3117,7 @@ function renderProjectRail() {
     setAttribute(trigger, 'aria-label', message('agents.more-named', { name: folder }));
     const openFromMenu = action(message('project.open'), () => void openProjectChat(entry.id));
     const settings = action(message('ui.settings'), () => queueMicrotask(() => openAgent(entry.id, false, open, 'project')));
+    settings.dataset.agentSettings = '';
     const changes = action(message('project.changes'), () => queueMicrotask(() => openProjectChanges(entry.id, open)));
     changes.className = 'project-rail-changes';
     const memory = action(message('project.memory'), () => queueMicrotask(() => void openProjectMemory(entry.id, open)));
@@ -3101,7 +3144,7 @@ function renderProjectRail() {
     return row;
   }));
   if (!entries.length) rail.append(node('p', message('project.empty')));
-  const archived = assistantEntries.filter(({ role, state, projectFolder }) => role === 'specialist' && state === 'archived' && projectFolder);
+  const archived = assistantEntries.filter((entry) => entry.state === 'archived' && isProjectEntry(entry));
   find('archived-project-list').replaceChildren(...archived.map(entry => {
     const row = node('div', undefined, 'project-rail-row archived-project-row');
     row.dataset.archivedProject = entry.id;
@@ -3115,6 +3158,7 @@ function renderProjectRail() {
     return row;
   }));
   find('archived-projects').hidden = !archived.length;
+  renderProjectNotice(entries);
 }
 find('close-agent').addEventListener('click', () => {
   if (panelTabs.has(agentSettingsTab)) { closeTab(agentSettingsTab); return; }
@@ -3137,8 +3181,8 @@ agentView.addEventListener('keydown', (event) => {
 function renderAgents() {
   const states = { available: message('agents.status-available'), busy: message('agents.status-busy'), queued: message('agents.status-queued'),
     disabled: message('agents.status-disabled') };
-  const active = assistantEntries.filter(({ state }) => state === 'active');
-  const archived = assistantEntries.filter(({ state, projectFolder }) => state === 'archived' && !projectFolder);
+  const active = assistantEntries.filter((entry) => entry.state === 'active' && !isProjectEntry(entry));
+  const archived = assistantEntries.filter((entry) => entry.state === 'archived' && !isProjectEntry(entry));
   setText(find('assistant-count'), active.length);
   const rowFor = (entry) => {
     const row = node('article', undefined, 'agent-row');
@@ -3173,11 +3217,8 @@ function renderAgents() {
     menuSettings.dataset.agentSettings = '';
     const copy = sessionButton(message('agents.copy'), () => openAgent(entry.id, true, open));
     const actions = [menuSettings, copy];
-    if (!entry.builtin && entry.state === 'active' && entry.projectFolder) {
-      const archive = sessionButton(message('project.archive-project'), () => void archiveProject(entry));
-      archive.dataset.archiveProject = '';
-      actions.push(archive);
-    } else if (!entry.builtin && entry.state === 'active') {
+    // Archiving belongs to project rows; a bot that reads a project folder is deleted like any bot (deleting unbinds it).
+    if (!entry.builtin && entry.state === 'active') {
       const remove = sessionButton(message('agents.delete'), () => deleteAgent(entry, trigger));
       remove.className = 'danger-action';
       remove.dataset.deleteAgent = '';
@@ -3205,11 +3246,13 @@ function renderAgents() {
 }
 
 async function refreshAgents() {
-  const { agents: entries, externalModels: choices } = await request('/api/agents');
-  updateAgents(entries, choices);
+  const { agents: entries, externalModels: choices, projectsWithoutOrchestrator: orphans } = await request('/api/agents');
+  updateAgents(entries, choices, orphans);
 }
 
-function updateAgents(entries, choices) {
+function updateAgents(entries, choices, orphans) {
+  const orphansChanged = orphans !== undefined && JSON.stringify(orphans) !== JSON.stringify(projectsWithoutOrchestrator);
+  if (orphans !== undefined) projectsWithoutOrchestrator = orphans;
   // Notes like 「可以選用的助理：…」 follow every grant change, also one made in 管理存取 or the assistant settings.
   refreshAssistantsNotes(entries);
   const currentAgent = composerAssistant();
@@ -3219,6 +3262,7 @@ function updateAgents(entries, choices) {
     JSON.stringify(currentAgent?.helperModel) !== JSON.stringify(nextAgent?.helperModel);
   externalModels = choices;
   if (JSON.stringify(entries) === JSON.stringify(assistantEntries)) {
+    if (orphansChanged) renderProjectRail();
     if (modelsChanged && !composerModelUpdating()) {
       updateSessionAlias();
       setControls();
@@ -5150,13 +5194,13 @@ try {
   }).catch(() => { setText(appearanceStatus, message('chat.could-not-load-appearance-settings-refresh-the')); });
   const savedProject = localStorage.getItem('oep.activeProject');
   if (projects.some(({ id }) => id === savedProject)) project = savedProject;
-  const { agents: startingAgents, externalModels: startingModels } = await request('/api/agents');
+  const { agents: startingAgents, externalModels: startingModels, projectsWithoutOrchestrator: startingOrphans } = await request('/api/agents');
   await Promise.all(startingAgents.flatMap((assistant) => assistant.workspaces.map(async (workspace) => {
     const entries = await request(sessionsPath(assistant.id, workspace.id));
     for (const session of entries) addSession(session, assistant.id, workspace.id);
   })));
   // Publish assistant actions in the same render as the restored conversation and project controls.
-  updateAgents(startingAgents, startingModels);
+  updateAgents(startingAgents, startingModels, startingOrphans);
   const saved = localStorage.getItem('oep.activeSession') ?? localStorage.getItem(`oep.activeSession.${project}`);
   const recent = assistantSessions('main').at(-1);
   renderSessions();
