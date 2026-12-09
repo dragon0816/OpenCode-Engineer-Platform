@@ -2145,9 +2145,19 @@ export class ChatService {
     if (!ids.length) return;
     const pairing = this.conversationPairings.get(session.id);
     const input: Turn = { id: randomUUID(), text: continuationText, attachments: [], workbook: false, continuation: true };
-    // The results and the turn that receives them are recorded together, so a result starts one continuation only.
-    await this.submit(session, input, undefined, undefined, undefined, undefined, pairing?.current() ? pairing : undefined,
-      () => ledger.markContinued(ledger.continuable(session.id, since), input.id));
+    try {
+      // The results and the turn that receives them are recorded together, so a result starts one continuation only.
+      await this.submit(session, input, undefined, undefined, undefined, undefined, pairing?.current() ? pairing : undefined, () => {
+        // An owner message accepted while this was being prepared (for example during a model change) goes first; its
+        // end checks again (review follow-up 2026-12-09).
+        if (this.runningTurn(session) || this.draining.has(session.id)) throw new HttpError(409, 'turn-pending');
+        ledger.markContinued(ledger.continuable(session.id, since), input.id);
+      });
+    } catch (error) {
+      // The conversation became busy: a later wake (the end of that turn or model change) retries.
+      if (error instanceof HttpError && ['turn-pending', 'model-changing'].includes(error.detail.code)) return;
+      throw error;
+    }
   }
 
   /** Asks the delegation service to check, outside the caller's work, whether to resume the conversation's orchestrator. */

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { ChatService, continuationText } from '../../apps/adapter/src/http/chat.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
@@ -354,4 +355,51 @@ test('a queued owner message that fails to start checks for a continuation again
   f.release();
   await until(async () => f.store.routedMessages().get(next.id)?.state === 'failed' || undefined, 15_000);
   await until(async () => checks.includes('failed') || undefined, 15_000);
+});
+
+// Review follow-up (2026-12-09): an owner message accepted while the continuation was being prepared goes first.
+test('a continuation refuses to start behind an owner turn accepted meanwhile, and starts after it', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async () => {
+  await using f = await chatFixture(false, true);
+  const { store, chat: wired } = f;
+  const service = f.service!;
+  {
+    store.createAgent(store.agentCreation('project-lead', { name: 'project-lead' }, () => {}));
+    await store.assistantProjects!.configure('project-lead', { mode: 'review', classification: 'unclassified', confirm: true,
+      path: guardedFixtureDirectory('oep-continuation-race-contract-') }, seal => store.updateAgent('project-lead', 1, {}, 'available', false, seal));
+    const session = await wired.create('inspector', 'default', undefined, undefined,
+      { agentId: 'project-lead', workspaceID: store.defaultWorkspace('project-lead')! });
+    // The ledger's decision is fixed here: one result waits until a continuation is recorded for it.
+    const marked: string[] = [];
+    Object.assign(service.ledger, {
+      continuable: () => marked.length ? [] : ['synthetic-result'],
+      markContinued: (_ids: readonly string[], runId: string) => marked.push(runId),
+    });
+    const owner = { id: randomUUID(), text: 'Owner question meanwhile', attachments: [], workbook: false };
+    const submit = wired.submit.bind(wired);
+    let raced = false;
+    wired.submit = async (target, input, ...rest) => {
+      if (input.continuation && !raced) {
+        raced = true;
+        // The owner's message is accepted and running before the continuation is saved.
+        await submit(target, owner);
+        await until(async () => f.prompts.length || undefined, 10_000);
+      }
+      return submit(target, input, ...rest);
+    };
+    wired.continueAfterDelegations(session.id);
+    await until(async () => raced && f.prompts.length === 1 || undefined, 10_000);
+    await delay(200);
+    // Refused: nothing was recorded and no continuation waits behind the owner's turn.
+    assert.deepEqual(marked, []);
+    assert.equal(store.turns(session.id).filter(run => run.continuation).length, 0);
+    f.release();
+    // The owner turn's end checks again, and the continuation starts after it.
+    await until(async () => store.turns(session.id).find(run => run.continuation && run.state === 'verified'), 20_000);
+    const turns = store.turns(session.id);
+    assert.deepEqual(turns.map(run => run.id === owner.id ? 'owner' : run.continuation ? 'continuation' : 'other'), ['owner', 'continuation']);
+    assert.equal(marked.length, 1);
+    assert.deepEqual(f.prompts, [owner.text, continuationText]);
+  }
 });
