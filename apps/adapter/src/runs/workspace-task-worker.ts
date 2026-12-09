@@ -5,7 +5,7 @@ import { HttpError } from '../http/errors.ts';
 import { checkProjectPreview, exploreProjectFolder, readHelperDrafts, readProjectGit, readProjectInputs,
   verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
 import { DelegationError } from './delegation-ledger.ts';
-import { createExternalCopy, ExternalCopy } from './external-copy.ts';
+import { createExternalCopy, ExternalCopy, type StagedHelperFile } from './external-copy.ts';
 import { collectHelperTurn, stageHelperTurn } from './external-turn-copy.ts';
 import type { Snapshot } from './external-ledger.ts';
 import type { OutputDirectory } from './workspace-write.ts';
@@ -67,9 +67,9 @@ const tasks = {
   projectMemoryGit: (...args: WithoutCheck<Parameters<typeof projectMemoryGit>>) => projectMemoryGit(...args, cancellation),
   prepareProjectEdit: (...args: WithoutCheck<Parameters<typeof prepareProjectEdit>>) => prepareProjectEdit(...args, check),
   writeProjectEdit: (...args: WithoutCheck<Parameters<typeof writeProjectEdit>>) => writeProjectEdit(...args, check),
-  stageCopy(root: string, runId: string, snapshot: Snapshot, dedicatedRoot: boolean) {
+  stageCopy(root: string, runId: string, snapshot: Snapshot, dedicatedRoot: boolean, staged?: StagedHelperFile[]) {
     const copy = createExternalCopy(root, runId, snapshot.provider, dedicatedRoot);
-    try { return { run: copy.run, staged: copy.stage(snapshot, check) }; }
+    try { return { run: copy.run, staged: copy.stage(snapshot, check, staged) }; }
     catch (error) {
       try { copy.discard(() => {}); }
       catch { throw new UnverifiedWorkspaceCleanup(); }

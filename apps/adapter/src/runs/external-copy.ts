@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, readdirSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { maxUpload, MiB, uuid } from './attachments.ts';
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
@@ -80,6 +80,14 @@ function readChangedFile(directory: string, selection: Change) {
   return { name: selection.path.split('/').at(-1)!, ...file, sha256: selection.after };
 }
 
+/** Whether a relative path may be in a helper copy (see `blocked`): checkedCopyPath refuses the others. */
+export function copyPathAllowed(path: string, provider?: Snapshot['provider']) {
+  const parts = path.split('/');
+  return !(reservedProjectMemoryPath.test(path) || provider === 'antigravity_cli' && antigravityCustomization.test(path) ||
+    parts.length > 16 || parts.some((part) => !part || part === '.' || part === '..' || part.length > 120 || blocked.test(part) ||
+      /^staging-/i.test(part)));
+}
+
 export function checkedCopyPath(root: string, path: string, provider?: Snapshot['provider']) {
   const parts = path.split('/');
   if (reservedProjectMemoryPath.test(path) || provider === 'antigravity_cli' && antigravityCustomization.test(path) ||
@@ -87,6 +95,51 @@ export function checkedCopyPath(root: string, path: string, provider?: Snapshot[
     throw new DelegationError(externalCopyUnsafe);
   }
   return scopedPath(root, path);
+}
+
+/**
+ * A file OEP puts in a helper's edit area for one run and that is never a helper edit: the Codex helper's plugin Skills
+ * (PROPOSAL_APPLICATIONS_AND_PLUGINS C.4.1), which Codex reads only from `.agents/skills` in its working folder.
+ */
+export type StagedHelperFile = { path: string; data: Uint8Array };
+export const stagedSkillsFolder = '.agents/skills';
+/**
+ * The top-level folder of a Codex edit area that belongs to OEP: written again at every turn from the plugins enabled
+ * then (removed when there are none), and never read as helper edits. The edit area refuses every name that starts with
+ * a dot, so a Codex edit there used to fail the turn; it is now left out instead.
+ */
+export const stagedHelperRoot = '.agents';
+export const reservesStagedRoot = (provider?: Snapshot['provider']) => provider === 'codex_cli';
+/** Whether a top-level entry of the edit area is OEP's staged folder, which edit scans skip. */
+export const stagedRootEntry = (name: string, provider?: Snapshot['provider']) =>
+  reservesStagedRoot(provider) && name.toLowerCase() === stagedHelperRoot;
+
+/**
+ * Replaces OEP's staged folder of a Codex edit area with `files` (none: the folder is removed). The folder found there
+ * must be a plain folder (never a link or junction the helper put there); its contents are removed without following links.
+ * Called only when no helper process runs in the folder.
+ */
+export function replaceStagedHelperFiles(work: string, files: readonly StagedHelperFile[] | undefined, provider: Snapshot['provider']) {
+  if (!reservesStagedRoot(provider)) {
+    if (files?.length) throw new DelegationError(externalCopyUnsafe);
+    return;
+  }
+  const target = join(work, stagedHelperRoot);
+  const found = lstatSync(target, { throwIfNoEntry: false });
+  if (found) {
+    if (!found.isDirectory() || found.isSymbolicLink()) throw new DelegationError(externalCopyUnsafe);
+    rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+  if (!files?.length) return;
+  for (const { path, data } of files) {
+    const rest = path.slice(stagedHelperRoot.length + 1);
+    if (!path.toLowerCase().startsWith(stagedSkillsFolder + '/') || rest.split('/').length < 3 || !copyPathAllowed(path, provider)) {
+      throw new DelegationError(externalCopyUnsafe);
+    }
+    const file = scopedPath(target, rest);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, data, { flag: 'wx' });
+  }
 }
 
 export function ensureCopyDirectory(parent: string | OutputDirectory, name: string) {
@@ -139,7 +192,7 @@ export class ExternalCopy {
     this.provider = provider;
   }
 
-  stage(snapshot: Snapshot, check: () => void) {
+  stage(snapshot: Snapshot, check: () => void, staged?: readonly StagedHelperFile[]) {
     verifyDirectory(this.run);
     const work = createWorkspaceOutput(this.run, 'work');
     const inputs = createWorkspaceOutput(work, externalInputsFolder);
@@ -168,6 +221,9 @@ export class ExternalCopy {
       if (workspace) baseline.push({ path: name, sha256: put(work, name, data).sha256 });
       else fixedInputs.set(name, put(inputs, name, data));
     }
+    // OEP's own files for this run (the Codex helper's plugin Skills): never in the baseline, never collected.
+    check();
+    if (staged?.length) replaceStagedHelperFiles(work.root, staged, this.provider ?? snapshot.provider);
     const record = Buffer.from(JSON.stringify(baseline));
     const baselineIdentity = writeWorkspaceFile(this.run, 'baseline.json', record, maxUpload, 'copy');
     return { work, inputs, scratch, prompt, baseline, baselineIdentity, fixedInputs };
@@ -193,7 +249,7 @@ export class ExternalCopy {
     const walk = (path = '') => {
       for (const name of readdirSync(path ? checkedCopyPath(copy.work.root, path) : copy.work.root).sort()) {
         check();
-        if (!path && name === externalInputsFolder) continue;
+        if (!path && (name === externalInputsFolder || stagedRootEntry(name, this.provider))) continue;
         const relative = path ? `${path}/${name}` : name;
         const full = checkedCopyPath(copy.work.root, relative, this.provider);
         const key = relative.toLowerCase();

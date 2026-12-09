@@ -4,7 +4,8 @@ import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { maxUpload, MiB, uuid } from './attachments.ts';
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
-import { checkedCopyPath, createExternalCopy, ensureCopyDirectory, externalCopyInputs, externalInputsFolder } from './external-copy.ts';
+import { checkedCopyPath, createExternalCopy, ensureCopyDirectory, externalCopyInputs, externalInputsFolder, replaceStagedHelperFiles,
+  reservesStagedRoot, stagedRootEntry, type StagedHelperFile } from './external-copy.ts';
 import { recoverGeminiKeyAuth } from './external-gemini-auth.ts';
 import { helpers, type Snapshot } from './external-ledger.ts';
 import { batchWorkspaceChecks, checkDirectory, openWorkspaceFile, sameFileMetadata, scopedPath } from './workspace.ts';
@@ -72,6 +73,8 @@ function scan(work: OutputDirectory, previous: FileIndex, allowedPaths: number, 
       check();
       const name = parent ? parent + '/' + entry.name : entry.name;
       if (documentRoots && reservedDocumentPath(name, documentRoots)) continue;
+      // OEP's own folder (the Codex helper's plugin Skills) is never a helper edit (external-copy.ts).
+      if (!parent && stagedRootEntry(entry.name, provider)) continue;
       const full = checkedCopyPath(work.root, name, provider);
       const key = name.toLowerCase();
       if (names.has(key) || names.size >= allowedPaths) throw new DelegationError('external-output-limit');
@@ -172,7 +175,8 @@ export function projectAccessPrompt(snapshot: Pick<Snapshot, 'manifest'>, index?
   return lines.join('\n');
 }
 
-export async function stageHelperTurn(root: string, snapshot: Snapshot, previous: WorkingCopy | undefined, check: () => void): Promise<Staged> {
+export async function stageHelperTurn(root: string, snapshot: Snapshot, previous: WorkingCopy | undefined, staged: StagedHelperFile[] | undefined,
+  check: () => void): Promise<Staged> {
   const startedAt = Date.now();
   const { files, prompt: task } = desiredFiles(snapshot, check);
   const bound = snapshot.manifest.project;
@@ -224,6 +228,9 @@ export async function stageHelperTurn(root: string, snapshot: Snapshot, previous
       baseline.set(path, identity);
     }
   }
+  // OEP's own folder of a Codex edit area: written again from this turn's plugins, or removed when there are none.
+  check();
+  if (staged?.length || reservesStagedRoot(snapshot.provider)) replaceStagedHelperFiles(work.root, staged, snapshot.provider);
   const inputsRoot = join(work.root, externalInputsFolder);
   return { work, inputs: { root: inputsRoot, inode: existing.inputs ?? String(checkDirectory(inputsRoot).ino) },
     baseline: new Map([...files.keys()].map(path => [path, baseline.get(path)!])), pathCount, prompt, documentRoots: documentRootsOf(snapshot),
