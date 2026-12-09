@@ -227,6 +227,8 @@ export class DocumentExtraction {
   conversionAssistant?: ConvertAssistant;
   authoringProject?: AuthoringProject;
   otherBuilderOwns?: (vault: string) => boolean;
+  /** The source type a knowledge base is bound to (Knowledge-Base Application), used to filter the builder's list. */
+  sourceKind?: (vault: string) => string | undefined;
   /** HTML attachments on cards and the Dashboard (Knowledge-Base Application builder only). */
   attachments?: AttachmentStore;
   attachmentImages?: ImageTransport;
@@ -342,7 +344,8 @@ export class DocumentExtraction {
       .map(([id, { vault, title, schema }]) => {
         const workspace = workspaces.get(vault);
         const template = biTemplate(schema);
-        return { id, vault, title, schema: schema.id, version: template?.version ?? schema.version,
+        const sourceKind = workspace && this.sourceKind?.(vault);
+        return { id, vault, title, schema: schema.id, version: template?.version ?? schema.version, ...(sourceKind && { sourceKind }),
           ...(template && { template, templateDomains: domainList(schema.document.domains).map(({ id }) => id) }),
           fields: schema.document.fields as string[], builtin: schema.sha256 === fallback.sha256 && vault.startsWith('bi-document-'),
           domains: this.domains(vault, schema, workspace?.domains),
