@@ -1,7 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { maxUpload, uploadName, uploadType } from '../runs/attachments.ts';
-import { WorkspacePathError } from '../runs/workspace.ts';
+import { maxUpload, uploadName, uploadStage, uploadType, type UploadStage } from '../runs/attachments.ts';
+import { WorkspaceFileChanged, WorkspacePathError, WorkspaceProbeError } from '../runs/workspace.ts';
 import type { ChatService } from './chat.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
 import type { WebSession } from '../runs/web-store.ts';
@@ -12,22 +12,37 @@ const clientUploadCodes = ['upload-client-file-read', 'upload-client-response', 
 type ClientUploadCode = typeof clientUploadCodes[number];
 type ServerUploadCode = 'upload-storage-unavailable' | 'upload-storage-full' | 'upload-busy' | 'upload-incomplete';
 
-function auditUpload(path: string, code: ClientUploadCode | ServerUploadCode | 'upload-unexpected') {
-  const entry = JSON.stringify({ event: 'attachment-upload-failed', code, at: new Date().toISOString() });
-  try { appendFileSync(path, entry + '\n', { mode: 0o600 }); }
-  catch { console.error(entry); }
+const errnoIssues = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EBUSY', 'EROFS', 'EIO', 'ENOSPC', 'EDQUOT', 'ECONNRESET'] as const;
+const sqliteIssues: Record<number, string> = { 5: 'sqlite-busy', 6: 'sqlite-locked', 8: 'sqlite-readonly', 10: 'sqlite-ioerr',
+  13: 'sqlite-full', 14: 'sqlite-cantopen' };
+/** Fixed classes of a failed upload for the audit log and Doctor. They never carry a path, a file name or error text. */
+export const uploadIssues = ['probe-timeout', 'probe-python-missing', 'probe-acl-denied', 'unsafe-path', 'changed',
+  ...errnoIssues.map(code => code.toLowerCase()), ...Object.values(sqliteIssues), 'other'] as const;
+export const uploadStages: readonly UploadStage[] = ['folder', 'write', 'verify', 'record'];
+export const uploadScopes = ['main', 'assistant'] as const;
+export type UploadDiagnosis = { code: ServerUploadCode | 'upload-unexpected'; issue: string; stage?: UploadStage;
+  scope?: typeof uploadScopes[number] };
+
+function auditUpload(path: string, entry: { code: ClientUploadCode } | UploadDiagnosis) {
+  const line = JSON.stringify({ event: 'attachment-upload-failed', ...entry, at: new Date().toISOString() });
+  try { appendFileSync(path, line + '\n', { mode: 0o600 }); }
+  catch { console.error(line); }
 }
 
 export function reportClientUpload(path: string, input: Record<string, unknown>) {
   const code = clientUploadCodes.find((code) => code === input.code);
   if (!code || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
-  auditUpload(path, code);
+  auditUpload(path, { code });
+}
+
+function systemCodes(error: unknown) {
+  const { code, errcode } = error instanceof Error ? error as NodeJS.ErrnoException & { errcode?: number } : {};
+  // Extended SQLite result codes retain the primary result in the low byte.
+  return { code, sqlite: code === 'ERR_SQLITE_ERROR' && errcode !== undefined ? errcode & 0xff : 0 };
 }
 
 function uploadSystemError(error: unknown): { status: number; code: ServerUploadCode } | undefined {
-  const { code, errcode } = error instanceof Error ? error as NodeJS.ErrnoException & { errcode?: number } : {};
-  // Extended SQLite result codes retain the primary result in the low byte.
-  const sqlite = code === 'ERR_SQLITE_ERROR' && errcode !== undefined ? errcode & 0xff : 0;
+  const { code, sqlite } = systemCodes(error);
   if (code === 'ECONNRESET') return { status: 400, code: 'upload-incomplete' };
   if (sqlite === 5 || sqlite === 6) return { status: 429, code: 'upload-busy' };
   if (code === 'ENOSPC' || code === 'EDQUOT' || sqlite === 13) return { status: 507, code: 'upload-storage-full' };
@@ -35,10 +50,27 @@ function uploadSystemError(error: unknown): { status: number; code: ServerUpload
       [8, 10, 14].includes(sqlite)) return { status: 503, code: 'upload-storage-unavailable' };
 }
 
-export function uploadFailure(error: unknown, audit: string) {
+/** The fixed class of an upload failure, so a hidden storage error can be told apart in the log and Doctor. */
+export function uploadIssue(error: unknown): typeof uploadIssues[number] {
+  if (error instanceof WorkspaceProbeError) return `probe-${error.kind}`;
+  if (error instanceof WorkspaceFileChanged) return 'changed';
+  if (error instanceof WorkspacePathError) return 'unsafe-path';
+  const { code, sqlite } = systemCodes(error);
+  const errno = errnoIssues.find(value => value === code);
+  if (errno) return errno.toLowerCase() as typeof uploadIssues[number];
+  return (sqliteIssues[sqlite] ?? 'other') as typeof uploadIssues[number];
+}
+
+export function uploadFailure(error: unknown, audit: string, context?: { scope?: UploadDiagnosis['scope'];
+  report?: (diagnosis: UploadDiagnosis) => void }) {
   if (error instanceof HttpError) return error;
   const known = uploadSystemError(error);
-  auditUpload(audit, known?.code ?? 'upload-unexpected');
+  const diagnosis: UploadDiagnosis = { code: known?.code ?? 'upload-unexpected', issue: uploadIssue(error),
+    ...(uploadStage(error) && { stage: uploadStage(error) }), ...(context?.scope && { scope: context.scope }) };
+  auditUpload(audit, diagnosis);
+  console.error(`OEP attachment upload failed: ${diagnosis.code} ${diagnosis.issue} at ${diagnosis.stage ?? 'request'} ` +
+    `(${diagnosis.scope ?? 'unknown'} conversation)`);
+  context?.report?.(diagnosis);
   return known ? new HttpError(known.status, known.code) : error;
 }
 
@@ -65,7 +97,8 @@ export function upload(request: IncomingMessage, chat: ChatService, session: Web
 }
 
 export async function attachLocalFiles(chat: ChatService, session: WebSession, paths: string[],
-  access: { signal: AbortSignal; live: () => boolean; confidential: (file: LocalReference) => boolean; audit: string },
+  access: { signal: AbortSignal; live: () => boolean; confidential: (file: LocalReference) => boolean; audit: string;
+    diagnostics?: Parameters<typeof uploadFailure>[2] },
   directory?: boolean) {
   const references = chat.references!;
   const uploads: Awaited<ReturnType<typeof chat.attachments.upload>>[] = [];
@@ -100,7 +133,7 @@ export async function attachLocalFiles(chat: ChatService, session: WebSession, p
       uploads.push(await chat.attachments.upload(session.id, chat.workspace(session), name, mime, size,
         async () => (await references.readSelectedFile(file, access.signal)).bytes, true, authorize));
     } catch (error) {
-      const failure = uploadFailure(error, access.audit);
+      const failure = uploadFailure(error, access.audit, access.diagnostics);
       failures.push({ name: file.name, detail: (failure instanceof HttpError ? failure : new HttpError(500, 'unavailable')).detail });
     }
   }

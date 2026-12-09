@@ -4,6 +4,7 @@ import { startupStages } from '../../../../packages/contracts/src/startup.ts';
 import { gatewayBuiltinStages, gatewayHandoffStages } from '../../../../packages/contracts/src/gateway-handoff.ts';
 import { builtinGatewayStates } from '../llm-gateway/control.ts';
 import { folderKinds, folderStages } from './project-folder-acl.ts';
+import { uploadIssues, uploadScopes, uploadStages } from '../http/files.ts';
 import { firewallRuleStates } from '../llm-gateway/lan.ts';
 
 export const doctorAreas = ['gateway', 'search', 'web-reading', 'settings', 'helpers', 'marketplace',
@@ -33,7 +34,9 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
   'web-reading': { edgeDetected: 'bool', running: 'bool', controlConnected: 'bool', handingOff: 'bool', profileBusy: 'bool' },
   settings: { externalHelpers: 'bool', workflows: 'bool', selfGrowth: 'bool', searxng: 'bool', knowledgeTools: 'bool',
     webRead: 'bool', webSearch: 'bool', schema: 'count', restartRequired: 'bool', folderStage: folderStages, folderIssue: folderKinds,
-    folderPreparing: 'count', folderLegacyGrants: 'count', folderReleaseUnverified: 'bool' },
+    folderPreparing: 'count', folderLegacyGrants: 'count', folderReleaseUnverified: 'bool',
+    uploadCode: ['upload-storage-unavailable', 'upload-storage-full', 'upload-busy', 'upload-incomplete', 'upload-unexpected'],
+    uploadIssue: uploadIssues, uploadStage: [...uploadStages, 'request'], uploadScope: uploadScopes, uploadMinutesAgo: 'count' },
   helpers: { total: 'count', enabled: 'count', ready: 'count', provider: ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli', 'antigravity_cli'],
     preview: 'bool', active: 'bool', version: 'version', installation: ['detected', 'missing', 'unknown', 'unsupported'],
     login: ['signedIn', 'signedOut', 'unknown', 'probeFailed', 'reauthRequired'] },
