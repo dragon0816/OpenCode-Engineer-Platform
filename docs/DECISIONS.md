@@ -4441,8 +4441,9 @@ of OpenCode may take up to 8 s, so a pause of about 25 s in a long conversation 
 - **Rejected:** hiding the notice entirely (a turn that waits for minutes with no explanation looks frozen, and the
   owner wants Stop pointed out); keeping three failures with only a softer style (still shown for every short pause);
   reusing `errorDetail` with a tone flag (every reader of `error` would still treat a wait as a failure).
-- Open: why OpenCode stops answering for 25 s or more during long conversations (TASKS).
-## 2026-12-09 · Project orchestrators phase 1: kinds and lists (implementation choices)
+- Open: why OpenCode stops answering for 25 s or more during long conversations 
+
+: kinds and lists (implementation choices)
 
 Phase 1 of `docs/design/PROPOSAL_PROJECT_ORCHESTRATORS.md` (§9), branch `t3/project-orchestrators-phase-1`, following the owner decision and answers above. No delegation limits for project orchestrators yet (phase 2), no project settings page or Split (phase 3), no Telegram focus (phase 4). No permission, approval, time or turn limit was added.
 
