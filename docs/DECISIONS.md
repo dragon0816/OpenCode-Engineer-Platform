@@ -4458,3 +4458,40 @@ Phase 1 of `docs/design/PROPOSAL_PROJECT_ORCHESTRATORS.md` (§9), branch `t3/pro
   - Rejected: a server-side "seen" record (a new table or audit row for a one-time hint; the attention store is for work items); showing the move notice only when an upgrade happened (OEP keeps no "previous schema" marker for the page, and the wording also fits a first project on a new install).
 - **Tests.** New `tests/contract/agent-kinds.test.ts` (write binding, read-only beside a writer, several read-only, single read-only, Main-bound, recorded kind both ways, built-ins ignore recorded kinds, archived keeps kind, Main's list and target check). `upgrade-allowlist.test.ts`: schema 48 with six bindings upgrades to 49 with the table empty and all bindings kept, classifies as §3, reconciles, and restores to 48 without the table; a 49 upgrade that wrote a kind row is refused. `agent-api.test.ts` checks the `kind` field. New browser e2e `tests/e2e/project-orchestrator-list-browser.test.ts` (zh-TW at 390 px, en at 1440 px): list split, one project row, assistant count, bot menu, notice text and dismissal across a reload.
 - **Gate results on this branch** (each suite with a fresh short `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): both Application builds, lint (1174 files), typecheck, scan (0 hits in 2092 files), build; `upgrade-allowlist` 32/32; `test:e2e:project-orchestration` 1/1; `test:e2e:delegation` 4/4; `test:e2e:agent-plugins` 68/68; `application-upgrade` 1/1; browser e2e: new list split 3/3, project archive 6/6, assistant project 1/1; full `npm test` 1251 tests, 1250 pass, 1 skipped, 0 failed. The prompt budget e2e was not run (known pre-existing overrun; phase 1 adds no prompt text).
+
+## 2026-12-09 · Deleting a conversation froze the window (1.0.55 field report)
+
+Owner report on 1.0.55 desktop: after deleting a new conversation OEP could not be controlled at all, did not recover
+after more than five minutes, and only killing the process helped.
+
+- **Cause.** The delete confirmation (`#remove-session-card`) lived inside the chat page (`#chat-view`). Conversations
+  are deleted from the sidebar, which stays on screen while settings, schedules, review or an Application page is open,
+  and those pages hide `#chat-view`. `showModal()` on a dialog inside a hidden page opens a
+  modal dialog with no box: nothing is drawn, yet the rest of the window ignores every click. Only Esc closed it. In
+  the desktop shell the window's close button hides OEP to the tray and reopening shows the same blocked page, so it
+  looked like a permanent hang. Reproduced in Chromium: from settings the open dialog measured 0×0 and real mouse
+  clicks on the navigation did nothing.
+- **Ruled out.** The adapter's `/remove` handler only records the decision in `web_action_decisions`, hides the
+  session and clears three in-memory maps; it starts no child program, path check, folder delete or OpenCode call.
+  Removal from the chat page took a few milliseconds in the browser, including the last conversation of an assistant.
+  No renderer loop or adapter block was found, so no removal-step logging was added.
+- **Fix.** The dialog moved next to the other window-level dialogs (`delete-agent-dialog`), outside every page.
+- **Also fixed: a late close event answered the next question.** A dialog's `close` event is queued. When the owner
+  cancelled and reopened the question quickly, the first cancel's event resolved the new question as `reject` too, so
+  the next 「確認刪除」 did nothing (and both questions sent a `reject`). The answer is now taken from the form's
+  `submit` (the clicked button) or the dialog's `cancel` (Esc) when it is given; a stray `close` while the dialog is
+  open is ignored, and a second delete is not started while the question is open. The `reject` request is kept: the
+  action decision log records refusals by design (`web-browser` e2e checks it).
+- **Regression test.** `tests/e2e/delete-session-browser.test.ts` (in `test:e2e:browser`), with real mouse input
+  (a modal dialog blocks it; `element.click()` would not notice): 24 conversations; on the settings, schedules and an
+  assistant's page the dialog is visible and on top, Cancel keeps and Delete removes a conversation, and the navigation
+  still takes clicks; a never-sent new conversation that is open is deleted; a conversation with a running turn is
+  refused with a visible error; every conversation is deleted, the open one last, and a new one can still be started.
+  Without the fix it fails on the settings page (dialog 0×0) and, without the event fix, at the second question.
+- **Rejected:** switching to the chat page before asking (it would drop an unsaved settings or assistant form and
+  change the page the owner was on); keeping the dialog in the chat page and showing the chat page while it is open
+  (same problem); closing the question automatically when it has no box (hides the symptom, the owner still cannot
+  delete from those pages); moving the cleanup in the adapter off the request path (the adapter does no cleanup work
+  there to move).
+- **Workaround for 1.0.55:** press Esc to close the invisible question (then delete from the chat page), or press
+  Ctrl+R to reload the window. Deleting while the chat page is open is not affected.

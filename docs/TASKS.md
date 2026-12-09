@@ -2254,3 +2254,8 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
 - [ ] **Phase 3 · Project UI**: project settings page (basic, model, abilities, sub-agents, Telegram, project folder, memory), the project dialog always creates the orchestrator (writes `project`), the wizard drops its folder step (writes `bot`), Split, Main handover banner, unbind = archive, i18n, `GUI_LAYOUT.md` and help topics.
 - [ ] **Phase 4 · Telegram**: channel-store focus table (empty on upgrade), `/project` `/main` `/where`, per-project conversation keys, read-only project reads, sandbox commands, sub-agents, remote staging, labelled replies, confidential projects chat only, e2e.
 - [ ] **Phase 5 · Optional**: Gateway sub-agents (companion table to `subagent_runs`); sub-agent presets only if the owner asks.
+
+## 2026-12-09 · Conversation delete froze the window (1.0.55 field report)
+
+- [x] **Delete question visible on every page** (branch `t3/fix-delete-conversation-freeze`, [cause and fix](DECISIONS.md#2026-12-09--deleting-a-conversation-froze-the-window-1055-field-report)): `#remove-session-card` moved out of `#chat-view`, so deleting from the sidebar while settings, schedules or another page is open no longer opens an invisible modal dialog that blocks the window; the answer is taken from the clicked button or Esc, so a late `close` event no longer answers the next question. New browser e2e `tests/e2e/delete-session-browser.test.ts`.
+  - [ ] Owner check after the next release: delete a conversation from the sidebar while settings is open; the question appears and the window stays usable.
