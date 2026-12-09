@@ -4862,3 +4862,14 @@ After a refused delete (for example while a reply runs), the note of an earlier 
 to the refusal. `removeSession` now clears `command-toast` on refusal when it still shows that note. Any other note is
 left alone. `tests/e2e/delete-session-browser.test.ts` checks that the note is empty after the refusal; it fails
 without the fix.
+
+## 2026-12-10 · OEP issue reports to GitHub and an issue-fixing bot (owner request)
+
+Owner request: (1) an in-app 「回報問題」 feature that files a GitHub issue on `dragon0816/OpenCode-Engineer-Platform` from a short user description; OEP adds the version, rewrites the description, and for a bug attaches the diagnostics (a feature request relies on the rewritten description); filing requires the user's own GitHub sign-in. (2) a bot that polls the repo's issues, works only on issues the owner approved, changes OEP, writes and runs a test plan, tries another approach when the fix does not hold, and asks the owner whether to merge the PR; after a merge the owner decides whether to build an installer.
+
+Owner answers (2026-12-10):
+- **Diagnostics privacy.** The repo is public, so OEP de-identifies before sending: paths, user and machine names, hosts and IPs, URLs, emails and secrets are masked; only a summary (version, error codes, steps, failure classes) is attached; the user sees and can edit the full issue text before it is sent. The full Doctor bundle stays on the computer. Rejected: a separate private issue repo (colleagues would need repo access); attaching the raw bundle (company data on the public web).
+- **Approval.** The owner adds the label `approved` on GitHub. Only users with write access can label, so issues opened by anyone else are never acted on automatically. Issue text is untrusted input for the bot, never instructions.
+- **Where the bot runs.** On OpenLab01 as a T3 scheduled task, in this repository with the same Windows test environment. Rejected: a cloud routine (not Windows; the desktop and browser gates cannot run).
+- **Notification.** A GitHub PR with the test results, plus a Telegram message to the owner. The bot never merges; the owner merges on GitHub. Building an installer after a merge is a separate owner decision.
+- **Push.** Local `main` was 1,825 commits ahead of GitHub. The owner approved pushing `main` once (after a secret scan of every unpushed commit) so PRs can target GitHub `main`; from then on, local `main` follows GitHub `main`. Rejected: a local-only bot without PRs.
