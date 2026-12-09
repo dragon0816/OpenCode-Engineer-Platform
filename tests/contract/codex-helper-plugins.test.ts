@@ -191,6 +191,34 @@ test('Codex never gets a plugin Skill’s own Codex metadata, a nested SKILL.md 
   }
 });
 
+test('plugin names that map to the same Codex key get distinct keys instead of replacing or dropping one', (t) => {
+  const root = scratch(t);
+  const base = syntheticNotes(root);
+  const [server] = base.servers;
+  const reviewer = base.agents![0];
+  // Plugin a_b server c and plugin a server b_c are both plugin_a_b_c; agents rev-x and rev_x are both plugin_..._rev_x.
+  const first: HelperPlugin = { ...base, name: 'a_b', servers: [{ ...server, name: 'c' }],
+    agents: [{ ...reviewer, name: 'rev-x' }, { ...reviewer, name: 'rev_x' }] };
+  const second: HelperPlugin = { ...base, name: 'a', servers: [{ ...server, name: 'b_c' }], agents: [{ ...reviewer, name: 'Rev.X' }] };
+  const run = stageCodexPlugins(root, [first, second], () => ({}), { agents: 'roles' });
+  const servers = run.args.filter(arg => arg.startsWith('mcp_servers.')).map(arg => arg.slice(0, arg.indexOf('=')));
+  assert.equal(servers.length, 2, servers.join(', '));
+  assert.equal(servers[0], 'mcp_servers.plugin_a_b_c');
+  assert.match(servers[1], /^mcp_servers\.plugin_a_b_c_[0-9a-f]{6}$/);
+  assert.equal(Object.keys(run.environment).length, 2, 'each server keeps its own launcher settings');
+  assert.equal(run.roles.length, 3, run.roles.join(', '));
+  assert.equal(new Set(run.roles).size, 3);
+  assert.equal(run.roles[0], 'plugin_a_b_rev_x');
+  for (const role of run.roles) {
+    assert.match(role, /^[a-z0-9_]{1,64}$/);
+    assert.ok(existsSync(JSON.parse(setting(run.args, `agents.${role}.config_file=`)!.split('=').slice(1).join('='))), role);
+  }
+  assert.match(run.prompt, new RegExp(run.roles.join(', ')));
+  // The same plugin staged again gets the same names.
+  const again = stageCodexPlugins(mkdtempSync(join(root, 'again-')), [first, second], () => ({}), { agents: 'roles' });
+  assert.deepEqual(again.roles, run.roles);
+});
+
 /**
  * Starts a server line as Codex does: the launcher with `--env <name>`, the edit area as working folder, and only Codex's
  * short list of system variables plus the forwarded one (checked with Codex 0.174.0). Returns the lines the server wrote.

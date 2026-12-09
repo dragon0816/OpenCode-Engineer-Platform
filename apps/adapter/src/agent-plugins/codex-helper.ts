@@ -70,6 +70,16 @@ export function codexSkillResource(relative: string) {
     !parts.some(part => part.startsWith('.') || part.toLowerCase() === 'agents');
 }
 
+/** `base`, or when that name is taken (in any case) a name with a short hash of `key`, at most 64 characters. */
+function uniqueName(base: string, key: string, taken: Set<string>) {
+  let name = base;
+  for (let attempt = 0; taken.has(name.toLowerCase()); attempt++) {
+    name = `${base.slice(0, 57).replace(/_+$/, '')}_${hash(`${key}:${attempt}`)}`;
+  }
+  taken.add(name.toLowerCase());
+  return name;
+}
+
 /** A Codex agent role name: `plugin_<plugin>_<agent>` in lower case, letters, digits and underscores, at most 64 characters. */
 export function codexRoleName(plugin: string, agent: string) {
   const base = `plugin_${plugin}_${agent}`.toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/_+/g, '_').replace(/_$/, '');
@@ -122,6 +132,10 @@ export function stageCodexPlugins(folder: string, plugins: readonly HelperPlugin
   const files: StagedHelperFile[] = [];
   const paused: PausedServer[] = [];
   const roles: string[] = [];
+  // Names that differ only in case or punctuation (`rev-x` and `rev_x`, plugin `a_b` server `c` and plugin `a` server
+  // `b_c`) map to the same Codex key; the later one gets a hashed suffix instead of replacing or being dropped.
+  const roleNames = new Set<string>();
+  const serverNames = new Set<string>();
   const taken = new Set<string>();
   const skillFolder = (name: string) => {
     let folder = name;
@@ -163,7 +177,7 @@ export function stageCodexPlugins(folder: string, plugins: readonly HelperPlugin
     const { ready, paused: left } = launcherSpecs(plugin, secrets);
     paused.push(...left);
     for (const { server, spec } of ready) {
-      const name = claudeServerName(plugin.name, server.name);
+      const name = uniqueName(claudeServerName(plugin.name, server.name), `${plugin.name}:${server.name}`, serverNames);
       const variable = `OEP_PLUGIN_MCP_TOKEN_${randomBytes(12).toString('hex').toUpperCase()}`;
       environment[variable] = JSON.stringify(spec);
       const env = Object.entries({ ...nodeChildEnvironment(), NODE_OPTIONS: '', NODE_PATH: '' }).map(([key, value]) => `${key} = ${toml(value)}`);
@@ -184,8 +198,7 @@ export function stageCodexPlugins(folder: string, plugins: readonly HelperPlugin
           'plugin agents: follow it yourself in this turn.')));
         continue;
       }
-      const role = codexRoleName(plugin.name, agent.name);
-      if (roles.includes(role)) continue;
+      const role = uniqueName(codexRoleName(plugin.name, agent.name), `${plugin.name}:${agent.name}`, roleNames);
       const instructions = [`You are the plugin agent ${label}, started by an OEP Codex turn.`, body,
         ...(options.accessRules ? [options.accessRules] : [])].join('\n\n');
       const directory = join(folder, 'oep-plugin-agents');
