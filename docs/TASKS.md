@@ -2371,3 +2371,17 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   能力 → 應用程式 → 從檔案安裝 and run 「執行問候範例」.
 - [ ] Follow-up: the OEP-plugin repository's docs and Skill still describe the separate checkout; point them at the
   bundled `oep-app` (separate repository, owner pushes).
+- [x] **Review follow-up** (branch `t3/bundled-app-sdk-redaction-fixes`, from `d71f75e`; decisions in the addenda of
+  both entries above):
+  - privacy: a quoted or backticked match that only starts inside a usable root is masked whole; `.`/`..` names never
+    count as inside; usable roots are those of the conversation the text goes to (its project folders, its assistant's
+    bound folder, the SDK), with delegated and sub-agent conversations using their parent's; no roots means mask all;
+  - SDK: `sdk/bin/oep-app` POSIX shim for Git Bash; the installation refusal covers the `OEP\` install root and sibling
+    versions; `withAppSdkPath` moves an existing entry to the front; the bundle check also covers `require("x")` and
+    dynamic `import("x")`; help (en, zh-TW) names the Git Bash shim, the cmd current-folder shadowing and what is
+    actually refused.
+  - Gates (fresh `OEP_DATA_DIR` per run under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): lint (1186 files), typecheck,
+    scan (0 hits in 2108 files), build, `local-path-redaction` 20/20, `test:plugins` 30/30 (Git Bash shim run included),
+    `test:e2e:agent-plugins` 68/68, `test:e2e:delegation` 4/4, `test:e2e:project-orchestration` 2/2, delete session 1/1,
+    `npm test` 1263/1264 (1 skipped, 0 failed). Not run: `tests/e2e/install.test.ts` (needs a built desktop ZIP); it
+    now also expects `sdk/bin/oep-app`.

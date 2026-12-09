@@ -4761,9 +4761,9 @@ separate Node.js.
 - **Where it runs.** The agent terminal's folder commands (`oep_terminal`, `cwd: "folder"`) and the 終端機 tab put
   `sdk/bin` first on PATH (`apps/adapter/src/app-sdk.ts`). The `oep_terminal` description and the help topic
   `application-development` (en and zh-TW) name `oep-app`, its arguments and the `<version folder>\sdk` paths.
-- **Output stays in the project.** `new` and `pack` write relative to the current folder. Both refuse a target inside
-  the installation (in a checkout: inside `apps/app-sdk`), and `pack` never overwrites a file. Nothing is written into
-  the version folder, so upgrade and rollback verification (`Verify-OEP`, the release manifest) is unaffected.
+- **Output and the installation.** `new` and `pack` write relative to the current folder. Both refuse a target inside
+  the installation (in a checkout: inside `apps/app-sdk`), and `pack` never overwrites a file. That refusal is what is
+  enforced: other targets (outside the project too) are not checked. See the review addendum below for its extent.
 - **Usable paths.** The SDK folder joins the bound project folders as a usable path root (see the path fix of the same
   day): a sub-agent's or helper's text that names a path inside it reaches the orchestrator unmasked.
 - **Size.** Desktop 1.0.57 built from this branch against the same build of its base `3feb125`:
@@ -4771,7 +4771,8 @@ separate Node.js.
   - ZIP 915,569,778 bytes against 915,305,755 bytes (+264,023 bytes, about 258 KiB: the 243 KB bundle, the template,
     the command and the CLI sources).
 - **Third-party code.** No new package. The bundle contains fflate, semver and yaml, which OEP already ships and lists
-  in its notices; esbuild keeps their license comments.
+  in its notices. The minified bundle does not carry their license comments; their license coverage comes from those
+  existing third-party notices.
 - **Tests.** `tests/e2e/app-sdk-bundled.test.ts` (in `test:plugins`) lays out `sdk/` as the release writes it, next to
   a stand-in OEP.exe. It runs `oep-app` the way the agent terminal resolves it (found on PATH, from a project folder,
   no Node.js on PATH, no `node_modules` above the release) through info, new hello, validate and pack. It checks the
@@ -4783,6 +4784,23 @@ separate Node.js.
   (`@oep/plugin-sdk` 0.2.0, contract 1.1.0, `oep.plugin/v1` only) was rejected too: it is a second parser to keep in
   step and lags the `oep.app/v1` rename. OEP-plugin stays the place for richer authoring material (the knowledge
   template, the Python fake host).
+- **Review addendum (2026-12-09).**
+  - *Installation refusal.* `sdkLocation` (`apps/app-sdk/src/cli.ts`) now protects the install root when the release is
+    a version folder of the desktop installer's layout (`<install root>\<version>`, recognized by a version-shaped
+    folder name or `current.json` in its parent): the `OEP\` folder, the current version and every sibling version.
+    An unpacked release elsewhere (the bundled ZIP) protects that release only, so an extraction into Downloads never
+    blocks Downloads. No new approval was added: it is the same refusal with a wider root.
+  - *Git Bash.* bash ignores PATHEXT, so `oep-app` did not resolve in a Git Bash 終端機 tab. `sdk/bin/oep-app` is a
+    POSIX sh shim (shell built-ins only) that runs the CLI the way `oep-app.cmd` does, with `ELECTRON_RUN_AS_NODE=1`
+    set for that one process. The release picks it up with the other tracked `bin/` files.
+  - *cmd.exe shadowing.* cmd.exe looks in the current folder before PATH, so a project file `oep-app.cmd` would run
+    instead of the SDK in a cmd tab. Low risk (the project is the owner's own); the help topic says so instead of
+    changing how commands resolve. The agent terminal resolves `oep-app` by PATH only (`resolveProgram`) and is not
+    affected.
+  - *PATH order.* `withAppSdkPath` now removes the SDK's bin folder from wherever it already is on PATH and puts it
+    first, so an older entry later on PATH cannot win and an existing entry is never left behind a stale SDK.
+  - *Bundle check.* `app-sdk-bundled.test.ts` also refuses a `require("x")` or dynamic `import("x")` of anything but a
+    Node built-in in the bundle, and covers the refusal for the install root and a sibling version.
 
 ## 2026-12-09 · Paths inside the project stay usable in text an assistant receives (1.0.56 field report)
 
@@ -4807,6 +4825,36 @@ separate Node.js.
 - **Rejected:** turning masking off for all model-bound text (user profile and other paths would reach helpers and
   orchestrators again); mapping masked markers back to paths before running a command (the marker is lossy, and
   changing the command OEP runs is exactly what must not happen).
+- **Review addendum (2026-12-09): three privacy gaps closed.**
+  - *A match that only starts inside a root.* A quoted or backticked match is the whole quoted text, so
+    `"C:\Work\demo\a.py C:\Users\name\secret.txt"`, a `--out C:\Users\...` command line or a PATH value
+    `C:\Work\demo\bin;C:\Users\...` was kept whole. `insideUsableRoot` now keeps a match only when it is exactly one
+    path inside the root: after the root it may not hold a character Windows forbids in a name (`;` `:` and the
+    others), a quote, a name that starts or ends with a space, a name that ends in `=` or `,`, or `~` alone. Otherwise
+    the **whole match is masked** (chosen over masking only the outside parts: splitting a quoted command line into
+    paths again is the same guesswork that let the gap in, and a wrong split leaks). One quoted path with spaces in its
+    names inside the root still stays. `maskPaths` also checks what is written right after a match up to the next space
+    or quote, so a match the pattern stopped early (`C:/Work/demo/a\..\..\Users`) is judged with its continuation.
+    The pattern's last-name rule no longer takes the drive letter of the next path (`C:\x D:\y` was one match ending at
+    ` D`), which also fixes shown text (`redactLocalPaths`).
+  - *`.` and `..`.* The comparison is textual, so `C:\Work\demo\..\..\Users\name` was "inside". Any name made only of
+    dots, in the path or in the root, now refuses the match (refusing was chosen over `path.win32.normalize`: the text
+    is what the next reader sees, and a normalized comparison would keep a text that still names a place outside).
+  - *Per-project roots.* `setUsablePathRoots` took one list for every conversation: all bound folders of all projects.
+    It now takes a function of the conversation. `WebStore.conversationFolders` gives the folders of the
+    conversation's project (`web_project_folders`) and the folder bound to its assistant; a delegated or sub-agent
+    conversation (`delegations`, `subagent_runs`) uses the conversation that started it, so a specialist bound to
+    another project never hands that project's paths over unmasked. `startAdapter` adds the SDK folder. Each
+    model-bound call passes the roots of the conversation the text goes to: `delegatedReply`, the helper handoff and
+    quote (`handoffText`, `helperHandoff`, `gatewayHelperTurns`) and an external helper's delegation result (by its
+    parent session; a channel parent gets none). `delegationSummaryText` without roots masks every path, so a caller
+    that does not name a conversation fails closed. This also returns `external-failure.ts` (an error the owner reads)
+    to masking every path, as before the fix.
+  - *Known limit.* A channel (Telegram) conversation keeps masking project paths in delegation results, as before the
+    field fix. The pattern can still leave the text after an early stop visible (`:\Users\...` behind a masked match),
+    as it did before; the kept-root check never keeps such a match.
+  - *Tests.* `tests/contract/local-path-redaction.test.ts`: the four review examples and the already-correct pair of
+    quoted paths, other second-path forms, both `..` forms and a dotted root, and roots chosen per conversation.
 
 ## 2026-12-09 · A refused delete clears the earlier 「已刪除會話。」 note (1.0.56 field report)
 
