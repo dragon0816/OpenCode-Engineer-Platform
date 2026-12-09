@@ -23,7 +23,7 @@
 
 - [x] 綁定專案資料夾的智能體預設可以交辦工作給同專案的智能體與外部幫手；擁有者在「觸發」分頁關閉後仍會保留。Web migration 044 新增 `agent_orchestration_choices`，舊表的列不再讀取，回退時保持原樣。 [決策紀錄](DECISIONS.md#2026-12-07--folder-bound-assistants-orchestrate-by-default)
 - [x] 無法交辦時說明原因與解法：協調關閉、對話使用外部幫手（需切回 LLM Gateway）、幫手未安裝、未登入、未啟用或資料夾唯讀。「sub agent」、「subagent」、「子智能體」與「委派」都會帶出交辦工具。
-- [ ] 主分支 `72950da` 的 `test:e2e:delegation`「Telegram Main and BI route durable notices」失敗（Specialist must reach the Gateway），與本分支無關，需另查。
+- [x] 主分支 `72950da` 的 `test:e2e:delegation`「Telegram Main and BI route durable notices」失敗（Specialist must reach the Gateway）。2026-12-09 已修正：交辦時改從中央 Web 資料庫讀取助理的模型來源。 [決策紀錄](DECISIONS.md#2026-12-09--telegram-main-delegates-again-read-assistant-settings-from-the-central-store)
 - [ ] 主分支 `72950da` 的一般主智能體回合系統提示為 3,504 估計 token，超過預算 2,972，`npm run test:e2e:prompt-budget` 在主分支本身就失敗。需另行決定縮減或附理由調整基準。
 
 ### 對話模型選單（2026-12-07）
@@ -2036,10 +2036,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Review M1: a delegation request now names every missing step. A Gateway assistant without a project folder is told to choose one; a helper conversation also names a missing folder or orchestration that is turned off.
 - [x] Review M3: 「子代理商」 (sub-distributor) no longer offers the delegation tools.
 - [ ] Prompt budget: the e2e has failed since 1.0.47. Root cause: the Workflow/Skill availability guidance (6967108, merged with f30bee1 on 12-04, plus the test-run line from 2e7689f) adds about 691 tokens to every Web turn, including a plain "OK". Send it only on turns that mention workflows or skills, or record a decision and raise the baseline. The orchestration assertions the review added (M2) do not run until this is fixed.
-- [ ] Delegation e2e "Telegram Main and BI route durable notices" fails on main as well ("Specialist must reach the Gateway"). Investigate.
+- [x] Delegation e2e "Telegram Main and BI route durable notices" fails on main as well ("Specialist must reach the Gateway"). Fixed 2026-12-09 on `t3/fix-telegram-delegation`: the source is read from the central Web store; contract test `tests/contract/channel-delegation.test.ts`; delegation e2e 4/4. [Decision record](DECISIONS.md#2026-12-09--telegram-main-delegates-again-read-assistant-settings-from-the-central-store)
   - Cause found 2026-12-09 (main `47e0ade`): `DelegationService.invoke` calls `store.conversationSource()` on the Telegram channel store. That store has no `agent_model_sources` table, so the call throws `no such table: agent_model_sources` and Main gets `DELEGATION_HANDOFF_UNAVAILABLE`.
   - This came in with `9485d29` (2026-12-07, "Honor conversation sources…").
-  - Telegram Main cannot delegate until the source is read from the central Web store.
+  - Telegram Main could not delegate until the source was read from the central Web store (done).
 - [ ] Review nits: N1 (a read-only binding can delegate to a writable assistant of the same folder; record in DECISIONS); N2 (`explain` in synthetic test mode).
 
 ## 2026-12-07 · External helpers read the bound project in place
