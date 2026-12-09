@@ -197,3 +197,39 @@ test('no continuation when the owner stopped a running and a queued delegation',
   assert.deepEqual([result.status, result.reasonCode], ['cancelled', 'cancelled-before-dispatch']);
   assert.deepEqual(ledger.continuable(turn.session.id, since), []);
 });
+
+// Review follow-up (2026-12-09): a continuation marks every result it resumes for as delivered, so its turn is given
+// every one of them, not only the newest six.
+test('a continuation for seven settled results gives the orchestrator all seven', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  using f = fixture();
+  await f.create('project-lead', guardedFixtureDirectory('oep-continuation-seven-contract-'));
+  const ledger = f.store.delegations;
+  const since = Date.now() - 60_000;
+  // The default budget allows three delegations per message: three answered turns start seven between them.
+  const first = f.start('project-lead');
+  const ids: string[] = [];
+  let turn = first;
+  for (const [index, provider] of [claude, codex, claude, codex, claude, codex, claude].entries()) {
+    if (index && index % 3 === 0) {
+      turn.end();
+      turn = f.start('project-lead', first.session);
+    }
+    ids.push(turn.delegate(provider, 'step-' + index).delegationId);
+  }
+  turn.end();
+  for (const id of ids) f.settle(id);
+  const continued = ledger.continuable(first.session.id, since);
+  assert.deepEqual(continued.toSorted(), ids.toSorted());
+  ledger.markContinued(continued, randomUUID());
+  const next = f.start('project-lead', first.session);
+  const given = ledger.context({ store: 'web', sessionId: first.session.id, runId: next.input.id }, Date.now(), since);
+  assert.deepEqual(given.filter(({ earlier }) => !earlier).map(({ delegationId }) => delegationId).toSorted(), ids.toSorted());
+  // Once given, they are listed as earlier results again, up to six.
+  const later = ledger.context({ store: 'web', sessionId: first.session.id, runId: randomUUID() }, Date.now(), Date.now());
+  assert.equal(later.length, 6);
+  assert.ok(later.every(({ earlier }) => earlier));
+  // Nothing is offered again.
+  assert.deepEqual(ledger.continuable(first.session.id, since), []);
+});

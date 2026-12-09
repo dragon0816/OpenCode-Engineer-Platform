@@ -359,10 +359,17 @@ export class DelegationLedger {
    * what each delegation was. It reads the whole result again with `oep_delegation_result`.
    */
   context(parent: DelegationParent, before: number, since = 0) {
-    const rows = this.db.prepare(`SELECT d.id,d.status,d.result,d.finished_at AS finishedAt,a.name FROM delegations d
+    // Every result the orchestrator has not had yet is given in full, however many there are: a continuation marks all
+    // the results it resumes for as delivered (`markContinued`), so a result left out here would never reach the model
+    // (review follow-up 2026-12-09). Earlier results fill the list up to six, newest first.
+    const select = `SELECT d.id,d.status,d.result,d.finished_at AS finishedAt,a.name FROM delegations d
       JOIN agents a ON a.id=d.target_agent_id
-      WHERE d.parent_store=? AND d.parent_session_id=? AND d.parent_run_id<>? AND d.finished_at<=?
-      ORDER BY d.finished_at DESC,d.rowid DESC LIMIT 6`).all(parent.store, parent.sessionId, parent.runId, before);
+      WHERE d.parent_store=? AND d.parent_session_id=? AND d.parent_run_id<>? AND d.finished_at<=?`;
+    const arrived = this.db.prepare(`${select} AND d.finished_at>? ORDER BY d.finished_at DESC,d.rowid DESC`)
+      .all(parent.store, parent.sessionId, parent.runId, before, since);
+    const listed = arrived.length >= 6 ? [] : this.db.prepare(`${select} AND d.finished_at<=? ORDER BY d.finished_at DESC,d.rowid DESC
+      LIMIT ?`).all(parent.store, parent.sessionId, parent.runId, before, since, 6 - arrived.length);
+    const rows = [...arrived, ...listed];
     return rows.map(({ id, status, result, name, finishedAt }) => {
       const { summary, files, reviewRef, reasonCode, reasonDetail, pathRequest } = JSON.parse(String(result)) as DelegationResult;
       const earlier = Number(finishedAt) <= since;
