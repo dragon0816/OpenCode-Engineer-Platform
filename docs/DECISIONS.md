@@ -4388,3 +4388,14 @@ into the orchestrator's workspace, end with the task, never listed as agents).
 - Not yet designed: how existing folder-bound assistants migrate, how Telegram addresses a project orchestrator, and
   what happens to a project's orchestrator, memory and workspace when the project is deleted. A design proposal comes
   first; no code changes before the owner reviews it.
+
+## 2026-12-09 · Project orchestrators: owner answers to the proposal questions
+
+The owner accepted all six recommendations of `docs/design/PROPOSAL_PROJECT_ORCHESTRATORS.md` §10 ("照建議"):
+1. A folder-bound assistant also used as a bot becomes the project orchestrator, with a one-click Split that keeps a bot.
+2. Telegram reaches project orchestrators through Main's bot with `/project <name>`, `/main` and `/where`; existing per-project bots keep working.
+3. Changes requested from Telegram stay staged until applied on the computer, also in direct mode (existing protection, no new gate).
+4. Confidential projects over Telegram are chat only: no file content, no external helpers.
+5. No saved sub-agent presets for now; task text and plugin sub-agents first.
+6. Unbinding a project's folder archives the project (restorable); Split remains the way to keep a bot.
+Implementation follows the proposal's phases (§9); phases 1–3 may ship together, Telegram (phase 4) may follow.
