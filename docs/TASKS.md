@@ -2300,6 +2300,15 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   - Knowledge-Base 1.1.1: top row 知識庫來源類型 → 知識庫 → 知識庫領域, the 知識庫 list follows the type, the 來源 block shows that type's fields;
   - paste a screenshot into a project conversation; if it still fails, export a support bundle from Doctor (診斷) and send it back;
   - project orchestrators listed under 專案 (not under 智能體), the one-time notice, Main no longer delegates to them.
+- [x] 2026-12-09 TP401555 company upgrade 1.0.55 → 1.0.56 (owner-approved, done by a remote agent): installer and Knowledge-Base 1.1.1 hashes matched (the first copy of the `.oepapp` was an older 13:01 build and was replaced). Upgrade log 「已升級至 1.0.56。資料比對通過」, exit 0, no UAC prompt; the sidebar was identical before and after (457 entries); the main assistant answered through the company Gateway. Evidence stays on TP401555 in `Downloads\oep-1.0.56-acceptance\`.
+  - PASS: delete freeze (dialog with 設定 open; the refusal stays visible 8 s while a reply runs), terminal copy (Ctrl+C, right-click, 複製全部 checked with Get-Clipboard), project screenshot paste (uploaded, agent described the image), project orchestrators (all 12 under 專案, notice shown once).
+  - PARTIAL: Knowledge-Base top row and fieldset are right, but the 知識庫 list showed only the 文件筆記 template for every type. This matches the 2026-12-09 design (bound knowledge bases of that type plus templates and unbound ones) if TP401555 has no source-bound knowledge bases; not confirmed on the machine.
+  - BLOCKED: Application acceptance. The installed OEP has no plugin SDK (the help says it is a separate source checkout needing `npm ci` and Node 24), so the agent could not run `info`/`validate`/`pack`. Throwaway project `accept156` is archived for a rerun.
+- [ ] Follow-ups from the TP401555 run:
+  - decide how colleagues get the Application SDK on an installed OEP (bundle it, or an install action), since the standing Application acceptance cannot run without it;
+  - `oep_terminal` masked an absolute path in a command as 〔路徑已遮蔽〕, so the agent's first command failed; relative paths worked;
+  - after a refused delete, the earlier 「已刪除會話。」 toast stays under the composer;
+  - the installer's `/?` opens the wizard instead of listing options; setup log has a harmless `gateway preflight worker failed` line.
 
 ## 2026-12-09 · Resizable divider above the composer and terminal
 
