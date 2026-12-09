@@ -38,9 +38,18 @@ const reasons = {
   'bi-source-required': () => message('delegations.event.bi-source-required'),
   'restart-reconciliation': () => message('delegations.event.restart-reconciliation'),
   'subagent-started': () => message('delegations.event.subagent-started'),
-  ...Object.fromEntries(['agent-plugin-agent-unknown', 'agent-plugin-agent-changed', 'subagent-task-invalid', 'subagent-timeout',
-    'subagent-tool-cap', 'subagent-model-cap', 'subagent-cancelled', 'subagent-failed', 'subagent-unavailable', 'subagent-nested',
-    'subagent-service-restarted'].map(code => [code, () => message('subagents.reason.' + code)])),
+  // Sub-agent reason codes (runs/subagents.ts); literal keys so the catalog check sees each one.
+  'agent-plugin-agent-unknown': () => message('subagents.reason.agent-plugin-agent-unknown'),
+  'agent-plugin-agent-changed': () => message('subagents.reason.agent-plugin-agent-changed'),
+  'subagent-task-invalid': () => message('subagents.reason.subagent-task-invalid'),
+  'subagent-timeout': () => message('subagents.reason.subagent-timeout'),
+  'subagent-tool-cap': () => message('subagents.reason.subagent-tool-cap'),
+  'subagent-model-cap': () => message('subagents.reason.subagent-model-cap'),
+  'subagent-cancelled': () => message('subagents.reason.subagent-cancelled'),
+  'subagent-failed': () => message('subagents.reason.subagent-failed'),
+  'subagent-unavailable': () => message('subagents.reason.subagent-unavailable'),
+  'subagent-nested': () => message('subagents.reason.subagent-nested'),
+  'subagent-service-restarted': () => message('subagents.reason.subagent-service-restarted'),
   requests: (metrics) => message('delegations.event.requests', metrics),
   tools: (metrics) => message('delegations.event.tools', metrics),
   'external-owner-confirmed': () => message('externalHelpers.confirm.recorded'),
@@ -287,9 +296,11 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
         .catch((error) => { if (!context.abort.signal.aborted) showError(error); })));
     if (item.reviewRef) actions.append(reviewControl(item, context));
     if (item.unread) actions.append(control(message('delegations.mark-read'), id, 'read', () => void seen(context, id)));
-    const stopLabel = item.subagent ? 'delegations.subagent-stop' : 'delegations.cancel';
-    if (pending(item.status)) actions.append(control(message(stopLabel), id, 'cancel', async (event) => {
-      if (!window.confirm(t(item.subagent ? 'delegations.subagent-confirm-stop' : 'delegations.confirm-cancel', { name: resolveText(name) }))) return;
+    const stopLabel = () => item.subagent ? message('delegations.subagent-stop') : message('delegations.cancel');
+    if (pending(item.status)) actions.append(control(stopLabel(), id, 'cancel', async (event) => {
+      const confirmText = item.subagent ? t('delegations.subagent-confirm-stop', { name: resolveText(name) })
+        : t('delegations.confirm-cancel', { name: resolveText(name) });
+      if (!window.confirm(confirmText)) return;
       const button = event.currentTarget;
       button.disabled = true;
       setText(button, message('delegations.cancelling'));
@@ -300,7 +311,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
         if (!context.abort.signal.aborted) showError(error);
       } finally {
         button.disabled = false;
-        setText(button, message(stopLabel));
+        setText(button, stopLabel());
       }
     }));
     section.append(actions);
