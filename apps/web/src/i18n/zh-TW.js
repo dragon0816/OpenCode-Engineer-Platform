@@ -4421,7 +4421,7 @@ export default {
   "issueReport.rewrite-template": "目前沒有可用的模型，已改用固定範本並保留你的原文。",
   "issueReport.diagnostics-included": "已附上去識別化的診斷摘要。",
   "issueReport.no-diagnostics": "新功能建議不附診斷資料。",
-  "issueReport.masked-note": "路徑、帳號、電腦名稱、網址、IP、電子郵件、密鑰與公司名稱已遮蔽。送出的內容就是上方顯示的文字。",
+  "issueReport.masked-note": "送出前請逐字檢查。OEP 已盡量遮蔽路徑、帳號、電腦名稱、網址、IP、電子郵件與密鑰，但無法保證找出全部。這個儲存庫是公開的：特別注意客戶、產品與專案名稱，以及公司內部的主機名稱，看到就刪掉或改寫。送出的內容就是上方顯示的文字。",
   "issueReport.back": "返回修改",
   "issueReport.send": "送出",
   "issueReport.sending": "正在送出…",
@@ -4432,6 +4432,7 @@ export default {
   "issueReport.no-reports": "尚未從這台電腦回報過問題。",
   "issueReport.github": "GitHub 帳號",
   "issueReport.signed-in": "已登入 GitHub：{login}",
+  "issueReport.signed-in-pending": "已登入 GitHub（帳號名稱稍後顯示）。",
   "issueReport.signed-out": "尚未登入 GitHub。送出前需要用你自己的 GitHub 帳號登入。",
   "issueReport.sign-in": "登入 GitHub",
   "issueReport.sign-out": "登出",
@@ -4455,4 +4456,6 @@ export default {
   "server.issue-report-sign-in-expired": "GitHub 登入代碼已過期。請重新登入。",
   "server.issue-report-sign-in-denied": "你在 GitHub 拒絕了授權，所以尚未登入。",
   "server.issue-report-invalid": "請選擇類型並輸入描述（最多 4000 字）；標題與內容不可空白。",
+  "server.issue-report-diagnostics-blocked": "診斷摘要中出現可能是網址、路徑或密鑰的內容，OEP 為了安全沒有產生預覽。請改選「新功能」只送出描述，或聯絡 OEP 管理者。",
+  "server.doctor-export-blocked": "診斷回報包中出現可能是網址、路徑或密鑰的內容，OEP 為了安全沒有匯出。請聯絡 OEP 管理者。",
 };

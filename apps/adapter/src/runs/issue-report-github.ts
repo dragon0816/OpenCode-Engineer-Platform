@@ -12,7 +12,7 @@ export const issueScope = 'public_repo';
 export type IssueReportCode = 'issue-report-not-configured' | 'issue-report-device-flow-disabled' | 'issue-report-not-signed-in' |
   'issue-report-token-expired' | 'issue-report-issues-disabled' | 'issue-report-rate-limited' | 'issue-report-offline' |
   'issue-report-repository-unavailable' | 'issue-report-github-failed' | 'issue-report-sign-in-expired' |
-  'issue-report-sign-in-denied' | 'issue-report-invalid';
+  'issue-report-sign-in-denied' | 'issue-report-invalid' | 'issue-report-diagnostics-blocked';
 
 /** A GitHub failure as a stable code and the HTTP status OEP answers with. Carries no response text. */
 export class IssueReportError extends Error {

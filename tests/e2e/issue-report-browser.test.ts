@@ -95,10 +95,11 @@ test('回報問題: sign in, form, editable preview and send against a GitHub st
         for (const locale of ['zh-TW', 'en'] as const) {
           const copy = locale === 'zh-TW'
             ? { title: '回報問題', signIn: '登入 GitHub', signedIn: '已登入 GitHub：synthetic-reporter', model: '已用目前設定的模型整理內容',
-              diagnostics: '已附上去識別化的診斷摘要', none: '新功能建議不附診斷資料', sent: '已建立 issue #' }
+              diagnostics: '已附上去識別化的診斷摘要', none: '新功能建議不附診斷資料', sent: '已建立 issue #',
+              review: '送出前請逐字檢查' }
             : { title: 'Report an issue', signIn: 'Sign in to GitHub', signedIn: 'Signed in to GitHub as synthetic-reporter',
               model: 'The configured model rewrote', diagnostics: 'A de-identified diagnostics summary', none: 'Feature requests carry no diagnostics',
-              sent: 'Created issue #' };
+              sent: 'Created issue #', review: 'Check every word before sending' };
           await run(`localStorage.setItem('oep.locale', ${JSON.stringify(locale)}); location.reload();`);
           await browser.ready(`document.querySelector('#menu-issue-report')?.textContent === ${JSON.stringify(copy.title)}`);
           // Entry point: the header ⋯ menu.
@@ -108,6 +109,21 @@ test('回報問題: sign in, form, editable preview and send against a GitHub st
           await browser.ready(`!document.querySelector('#issue-report-sign-in').hidden || !document.querySelector('#issue-report-sign-out').hidden`);
           if (locale === 'zh-TW') {
             assert.equal(await text('#issue-report-sign-in'), copy.signIn);
+            // 取消 while waiting tells OEP to drop the pending device code: a poll afterwards finds nothing pending.
+            await click('#issue-report-sign-in');
+            await browser.ready("!document.querySelector('#issue-report-device').hidden");
+            await click('#issue-report-cancel-sign-in');
+            await browser.ready("document.querySelector('#issue-report-device').hidden && !document.querySelector('#issue-report-sign-in').hidden");
+            assert.equal(await browser.evaluate<string>(`(async () => {
+              const { request } = await import('/api.js');
+              for (let tries = 0; tries < 50; tries++) {
+                const result = await request('/api/issue-report/sign-in/poll', { data: {} });
+                if (result.state === 'idle') return 'idle';
+                await new Promise(done => setTimeout(done, 100));
+              }
+              return 'still pending';
+            })()`), 'idle');
+            assert.equal(credential, undefined);
             await click('#issue-report-sign-in');
             await browser.ready("!document.querySelector('#issue-report-device').hidden");
             assert.equal(await text('#issue-report-user-code'), 'WDJB-MJHT');
@@ -137,6 +153,16 @@ test('回報問題: sign in, form, editable preview and send against a GitHub st
           assert.ok(!body.includes('synthuser'));
           assert.ok((await text('#issue-report-rewrite')).includes(copy.model));
           assert.ok((await text('#issue-report-diagnostics')).includes(copy.diagnostics));
+          // The review note is honest (masking is best effort) and uses the warning tone, not grey help text.
+          assert.ok((await text('#issue-report-masked-note')).includes(copy.review), await text('#issue-report-masked-note'));
+          const note = await browser.evaluate<{ background: string; weight: string; visible: boolean }>(`(() => {
+            const node = document.querySelector('#issue-report-masked-note');
+            const style = getComputedStyle(node);
+            return { background: style.backgroundColor, weight: style.fontWeight, visible: node.getBoundingClientRect().height > 0 };
+          })()`);
+          assert.ok(note.visible);
+          assert.notEqual(note.background, 'rgba(0, 0, 0, 0)');
+          assert.equal(note.weight, '600');
           if (locale === 'zh-TW') await shot('issue-report-preview-zh-TW-1440.png');
           const before = calls.filter(call => call.url.endsWith('/issues')).length;
           assert.equal(before, locale === 'zh-TW' ? 0 : 2, 'nothing is sent before 送出');
@@ -174,8 +200,10 @@ test('回報問題: sign in, form, editable preview and send against a GitHub st
           const sentFeature = JSON.parse(calls.filter(call => call.url.endsWith('/issues')).at(-1)!.body);
           assert.deepEqual(sentFeature.labels, ['enhancement']);
           assert.ok(!sentFeature.body.includes('Diagnostics'));
-          // My reports lists the links filed from this computer.
-          await browser.ready(`document.querySelectorAll('#issue-report-list a').length === ${locale === 'zh-TW' ? 2 : 4}`);
+          // My reports lists the reports filed from this computer. Only an https://github.com/ address becomes a link: the
+          // stub's local address is shown as text.
+          await browser.ready(`document.querySelectorAll('#issue-report-list li').length === ${locale === 'zh-TW' ? 2 : 4}`);
+          assert.equal(await browser.evaluate<number>("document.querySelectorAll('#issue-report-list a').length"), 0);
           await run("document.querySelector('#issue-report').close();");
         }
 

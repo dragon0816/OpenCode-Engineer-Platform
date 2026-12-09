@@ -744,6 +744,8 @@ const messages = {
   "issue-report-sign-in-expired": "GitHub 登入代碼已過期。請重新登入。",
   "issue-report-sign-in-denied": "你在 GitHub 拒絕了授權，所以尚未登入。",
   "issue-report-invalid": "請選擇類型並輸入描述（最多 4000 字）；標題與內容不可空白。",
+  "issue-report-diagnostics-blocked": "診斷摘要中出現可能是網址、路徑或密鑰的內容，OEP 為了安全沒有產生預覽。請改選「新功能」只送出描述，或聯絡 OEP 管理者。",
+  "doctor-export-blocked": "診斷回報包中出現可能是網址、路徑或密鑰的內容，OEP 為了安全沒有匯出。請聯絡 OEP 管理者。",
 };
 
 export type WebMessageCode = keyof typeof messages;

@@ -45,7 +45,7 @@ import { helpGatewayProbe, helpStatus } from './help/status.ts';
 import { OepHelp } from './help/tools.ts';
 import { externalError, externalWorkspaceInput, folderChoices, hashInput, helperAuth, helperAuthPrompt, helperSettings, identifiers, invalidExternal,
   labelInput, snapshotInput, sourceInput } from './http/external-helpers.ts';
-import { maxSelectedModels } from './opencode/gateway.ts';
+import { gatewayCredentialNames, maxSelectedModels, savedRemoteGatewayNames } from './opencode/gateway.ts';
 import { parseAvatar } from './http/avatar.ts';
 import { LocalAuth, header } from './http/auth.ts';
 import { ChatService, knowledgeEditionLabel, publicSession } from './http/chat.ts';
@@ -141,10 +141,11 @@ import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
 import { loadProductDocs } from './runs/product-docs.ts';
 import { Doctor, doctorArea, doctorAreas } from './runs/doctor.ts';
-import { IssueReports, issueReportConfigFile, localIdentity, readIssueReportConfig, windowsIssueCredentials,
+import { IssueReports, issueReportConfigFile, localIdentity, localNames, readIssueReportConfig, windowsIssueCredentials,
   type IssueReportCredentials } from './runs/issue-report.ts';
 import type { GitHubEndpoints } from './runs/issue-report-github.ts';
 import { diagnosticsSummary } from './runs/issue-report-redaction.ts';
+import { editionDomains } from '../../../packages/knowledge/src/portable.ts';
 import { maintenanceReaders, plainPath } from './runs/doctor-maintenance.ts';
 import { webLedgerVersion } from './runs/ledger.ts';
 import { isBusyInputMode } from './runs/turn-routing.ts';
@@ -986,10 +987,25 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { files } = doctor.report(doctorAreas);
       return diagnosticsSummary(files['diagnostics.json'], files['events.json'], store.recentRunErrors(Date.now() - 24 * 60 * 60_000));
     },
-    context: () => {
-      const gateway = URL.parse(pluginOptions?.gatewayCurrent?.url ?? '')?.hostname;
-      return { ...localIdentity(), gatewayHosts: gateway ? [gateway] : [], redact: runtime.redact };
-    },
+    // Names OEP knows locally that may identify the company, a customer, a product or a project (never a secret).
+    context: () => ({ ...localIdentity(), ...localNames({
+      gatewayUrls: () => {
+        const credentials = pluginOptions?.gatewayCredentials;
+        const saved = credentials?.readCredentials([gatewayCredentialNames[0], savedRemoteGatewayNames[0]]) ?? {};
+        return [pluginOptions?.gatewayCurrent?.url, saved[gatewayCredentialNames[0]], saved[savedRemoteGatewayNames[0]]];
+      },
+      companyGatewayHome: builtinGateway?.home,
+      knowledgeNames: () => (runtime.knowledge?.overview() ?? []).slice(0, 64).flatMap(vault => {
+        let domains: string[] = [];
+        try {
+          const snapshot = knowledgeStore?.snapshot(vault.id);
+          if (snapshot) domains = editionDomains(snapshot).map(domain => domain.label);
+        } catch { /* The title still counts. */ }
+        return [vault.title, ...domains];
+      }),
+      projectNames: () => store.agents().flatMap(({ id }) => store.assistantProjects?.get(id)?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? []),
+      agentNames: () => store.agents().filter(agent => !agent.builtin).map(agent => agent.name),
+    }), redact: runtime.redact }),
     // The main assistant's default Gateway model through the same internal completion path as Workflow authoring.
     rewrite: (prompt, input, signal) => runtime.credentialsConfigured && runtime.knowledge
       ? runtime.knowledge.propose(prompt, input, signal, runtime.alias, undefined, 2048) : undefined,
@@ -1484,12 +1500,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       if (!Array.isArray(areas) || areas.length > doctorAreas.length || !areas.every(doctorArea)) throw new HttpError(400, 'invalid-json');
       for (const [id, entry] of doctorReports) if (entry.owner === csrf) doctorReports.delete(id);
-      const report = doctor.report(areas);
+      let report: ReturnType<Doctor['report']>;
+      try { report = doctor.report(areas); }
+      catch (error) {
+        if (error instanceof Error && error.message === 'doctor-export-blocked') throw new HttpError(422, 'doctor-export-blocked');
+        throw error;
+      }
       const id = randomUUID();
       doctorReports.set(id, { owner: csrf, expires: now + 5 * 60_000, report });
       return send(response, 200, { reportId: id, files: report.files });
     }
-    const issueRoute = /^\/api\/issue-report\/(status|sign-in|sign-in\/poll|sign-out|preview|send)$/.exec(path);
+    const issueRoute = /^\/api\/issue-report\/(status|sign-in|sign-in\/poll|sign-in\/cancel|sign-out|preview|send)$/.exec(path);
     if (issueRoute && method === 'POST') {
       const input = await body(request, 96 * 1024);
       const client = new AbortController();

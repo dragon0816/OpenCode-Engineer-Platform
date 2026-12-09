@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { deidentify, diagnosticsMarkdown, diagnosticsSummary, masks } from '../../apps/adapter/src/runs/issue-report-redaction.ts';
-import { IssueReports, issueReportCredentialTarget, readIssueReportConfig, type IssueReportCredentials,
+import { deidentify, diagnosticsMarkdown, diagnosticsSummary, masks, type DiagnosticsSummary } from '../../apps/adapter/src/runs/issue-report-redaction.ts';
+import { domainLabel, IssueReports, issueReportCredentialTarget, localNames, readIssueReportConfig, type IssueReportCredentials,
   type IssueReportOptions } from '../../apps/adapter/src/runs/issue-report.ts';
 
 // Synthetic values only. Secret-looking strings are assembled at run time so the repository holds none.
@@ -358,4 +358,184 @@ test('the token is never in a response, an error, a log line or a file OEP write
       }
     }
   } finally { cleanup(); await github.close(); }
+});
+
+// Review probes (DECISIONS addendum 2026-12-10 "issue report redaction hardening"): each input passed through unchanged before.
+const backslash = String.fromCharCode(92);
+const hex20 = ['0123456789', 'abcdef0123'].join('');
+const shortKey = ['sk', '1234abcd'].join('-');
+const probes: { input: string; expected: string }[] = [
+  { input: 'host FILESRV01 and RFLAB-PC7 and buildbox', expected: 'host [host] and [host] and buildbox' },
+  { input: ['acme', 'jdoe'].join(backslash), expected: ['[host]', '[user]'].join(backslash) },
+  { input: ['ACME', 'jdoe'].join(backslash), expected: ['[host]', '[user]'].join(backslash) },
+  { input: 'intranet:8080/x', expected: '[host]/x' },
+  { input: 'jira.acme:8443', expected: '[host]' },
+  { input: 'nas01.acme.priv', expected: '[host]' },
+  { input: 'db.acme.xyz', expected: '[host]' },
+  { input: 'api.acme.ru', expected: '[host]' },
+  { input: 'key: abcd1234efgh5678', expected: 'key: [secret]' },
+  { input: 'pwd hunter2', expected: 'pwd [secret]' },
+  { input: '密碼是 Hunter2', expected: '密碼是 [secret]' },
+  { input: '金鑰: Abc123xyz', expected: '金鑰: [secret]' },
+  { input: '口令為 opensesame9', expected: '口令為 [secret]' },
+  { input: 'token=abc123', expected: 'token=[secret]' },
+  { input: shortKey, expected: '[secret]' },
+  { input: `key ${hex20}`, expected: 'key [secret]' },
+  { input: `hash ${hex20} end`, expected: 'hash [secret] end' },
+  { input: `Gateway https://${gatewayHost}/v1 and bare ${gatewayHost}`, expected: 'Gateway [url] and bare [gateway]' },
+];
+
+test('review probes: host, account and secret shapes that passed through are masked', () => {
+  for (const { input, expected } of probes) {
+    assert.equal(deidentify(input, { gatewayHosts: [gatewayHost] }), expected, input);
+  }
+});
+
+test('ordinary words, file names, short Git SHAs and technical terms stay readable (accepted over-masking is documented)', () => {
+  const readable = 'e.g. open index.html and main.ts:12 at line:40, commit 1a2b3c4d, UTF-8, SHA-256, IPV6, WIN11, zh-TW, ' +
+    'token expired, the key point, password field, 10:30:45, v1.0.57, Node.js, README.md, store.agentList and buildbox';
+  assert.equal(deidentify(readable), readable);
+  // Accepted over-masking: a lower-case dotted identifier reads like a host name.
+  assert.equal(deidentify('runtime.alias'), '[host]');
+  // A mask is never matched again by a known name.
+  assert.equal(deidentify('[host] at host', { companyNames: ['host'] }), '[host] at [company]');
+});
+
+test('the diagnostics keep only Doctor allow-listed values: computer and account names injected anywhere are dropped', () => {
+  const injected = ['FILESRV01', 'jdoe', 'RFLAB'];
+  const summary = diagnosticsSummary(JSON.stringify({ diagnostics: [
+    { area: 'gateway', status: 'degraded', reasonCodes: ['auth', 'FILESRV01', 'RFLAB'],
+      values: { configured: true, latency: 'FILESRV01', builtinState: 'jdoe', handoffStage: 'RFLAB', host: 'FILESRV01', account: 'jdoe' },
+      items: [{ status: 'degraded', reasonCodes: ['jdoe', 'timeout'] }] },
+    { area: 'helpers', status: 'ok', values: { provider: 'RFLAB', version: 'jdoe', installation: 'detected' } },
+    { area: 'FILESRV01', status: 'ok', values: { configured: true } },
+  ] }), JSON.stringify({ events: [
+    { area: 'mcp', minutesAgo: 1, code: 'jdoe' }, { area: 'maintenance', minutesAgo: 2, code: 'RFLAB' },
+    { area: 'FILESRV01', minutesAgo: 3, code: 'verified' }, { area: 'mcp', minutesAgo: 4, code: 'verified' },
+  ] }), ['jdoe', 'terminal-timeout']);
+  assert.deepEqual(summary.areas, [
+    { area: 'gateway', status: 'degraded', failureClasses: ['auth', 'timeout'], counts: { degradedItems: 1 }, states: { configured: 'true' } },
+    { area: 'helpers', status: 'ok', failureClasses: [], counts: {}, states: { installation: 'detected' } },
+  ]);
+  assert.deepEqual(summary.recentSteps, [{ area: 'mcp', step: 'verified', minutesAgo: 4 }]);
+  // The second layer re-checks a summary that did not come from `diagnosticsSummary`.
+  const forged: DiagnosticsSummary = { schemaVersion: 1, oepVersion: 'jdoe', recentErrorCodes: ['jdoe', 'terminal-timeout'],
+    areas: [{ area: 'gateway', status: 'jdoe', failureClasses: ['FILESRV01', 'auth'], counts: { approved: 2, RFLAB: 3 },
+      states: { latency: 'FILESRV01', configured: 'true', host: 'jdoe' } }, { area: 'RFLAB', status: 'ok', failureClasses: [], counts: {}, states: {} }],
+    recentSteps: [{ area: 'mcp', step: 'jdoe', minutesAgo: 1 }, { area: 'mcp', step: 'verified', minutesAgo: 2 }] };
+  const text = diagnosticsMarkdown(forged, { userNames: ['jdoe'] });
+  for (const value of injected) assert.ok(!text.includes(value), `${value} leaked: ${text}`);
+  assert.match(text, /gateway: unknown; failure classes auth; counts approved=2; states configured=true/);
+  assert.match(text, /mcp\/verified \(2 min ago\)/);
+  assert.match(text, /Recent error codes: terminal-timeout/);
+});
+
+test('company names come from what OEP knows locally; a source that fails is skipped and no key is read', () => {
+  const home = mkdtempSync(join(resolve(process.env.OEP_DATA_DIR!), 'issue-gateway-'));
+  try {
+    writeFileSync(join(home, 'gateway.json'), JSON.stringify({ port: 4000, upstream: 'https://llm.synthcorp.com.tw/v1', secrets_file: 'x' }));
+    const names = localNames({
+      gatewayUrls: () => ['https://gw.fabrikam-labs.com/v1', 'http://127.0.0.1:4000/v1', undefined, 'not a url'],
+      companyGatewayHome: home,
+      knowledgeNames: () => ['Synthetic Radar KB', 'Customer Alpha'],
+      projectNames: () => { throw new Error('unreadable'); },
+      agentNames: () => ['Project Zephyr'],
+      env: { USERDOMAIN: 'SYNTHDOM', COMPUTERNAME: 'SYNTH-PC01', USERDNSDOMAIN: ['SYNTHDOM', 'EXAMPLE'].join('.') },
+    });
+    assert.deepEqual(names.gatewayHosts, ['gw.fabrikam-labs.com', 'llm.synthcorp.com.tw']);
+    assert.deepEqual(names.companyNames, ['fabrikam-labs', 'synthcorp', 'SYNTHDOM', 'Synthetic Radar KB', 'Customer Alpha', 'Project Zephyr']);
+    // A workgroup computer reports its own name as the domain: that is a host name, not a company.
+    assert.deepEqual(localNames({ env: { USERDOMAIN: 'SYNTH-PC01', COMPUTERNAME: 'SYNTH-PC01' } }).companyNames, []);
+    assert.equal(domainLabel('api.openai.com'), undefined);
+    assert.equal(domainLabel(['198', '51', '100', '7'].join('.')), undefined);
+    const output = deidentify('Synthetic Radar KB for customer alpha via synthcorp at SYNTHDOM, 合作專案 Project Zephyr',
+      { ...names, companyNames: [...names.companyNames!, '合作'] });
+    for (const leaked of ['Synthetic Radar', 'alpha', 'synthcorp', 'SYNTHDOM', 'Zephyr', '合作']) assert.ok(!output.includes(leaked), `${leaked}: ${output}`);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a failed /user keeps the live token and asks again later; a rejected token is forgotten', async () => {
+  let user: Reply = { status: 500, body: {} };
+  const github = await stub(call => {
+    if (call.url === '/web/login/device/code') return { status: 200, body: { device_code: 'dc', user_code: 'ABCD-1234', verification_uri: github.endpoints.web + '/login/device', interval: 1 } };
+    if (call.url === '/web/login/oauth/access_token') return { status: 200, body: { access_token: token } };
+    if (call.url === '/api/user') return user;
+    if (call.url === `/api/repos/${repository}/issues`) return { status: 201, body: { number: 7, html_url: `${github.endpoints.web}/${repository}/issues/7` } };
+    return { status: 404, body: {} };
+  });
+  const { reports, credentials, advance, cleanup } = fixture(github.endpoints);
+  try {
+    await reports.handle('sign-in', {}, 'o', signal());
+    advance(1000);
+    assert.deepEqual(await reports.handle('sign-in/poll', {}, 'o', signal()), { state: 'signed-in' });
+    assert.deepEqual(JSON.parse(credentials.value()!), { token, login: '' });
+    assert.deepEqual(await reports.handle('status', {}, 'o', signal()), { configured: true, repository, signedIn: true, reports: [] });
+    // Sending works with the kept token while the login is still unknown.
+    assert.equal((await reports.handle('send', { type: 'bug', title: 'T', body: 'B' }, 'o', signal()) as { number: number }).number, 7);
+    user = { status: 200, body: { login: 'synthetic-login' } };
+    assert.equal((await reports.handle('status', {}, 'o', signal()) as { login?: string }).login, 'synthetic-login');
+    assert.deepEqual(JSON.parse(credentials.value()!), { token, login: 'synthetic-login' });
+
+    // A token GitHub rejects right away is not kept.
+    user = { status: 401, body: {} };
+    await reports.handle('sign-in', {}, 'o', signal());
+    advance(1000);
+    assert.deepEqual(await code(reports.handle('sign-in/poll', {}, 'o', signal())), { code: 'issue-report-token-expired', status: 401 });
+    assert.equal(credentials.value(), undefined);
+  } finally { cleanup(); await github.close(); }
+});
+
+test('cancel drops the pending device code on the server; status re-reads Credential Manager every time', async () => {
+  const github = await stub(call => {
+    if (call.url === '/web/login/device/code') return { status: 200, body: { device_code: 'dc', user_code: 'ABCD-1234', verification_uri: github.endpoints.web + '/login/device', interval: 1 } };
+    if (call.url === '/web/login/oauth/access_token') return { status: 200, body: { access_token: token } };
+    if (call.url === '/api/user') return { status: 200, body: { login: 'synthetic-login' } };
+    return { status: 404, body: {} };
+  });
+  const { reports, credentials, advance, cleanup } = fixture(github.endpoints);
+  try {
+    await reports.handle('sign-in', {}, 'o', signal());
+    assert.deepEqual(await reports.handle('sign-in/cancel', {}, 'o', signal()), { state: 'idle' });
+    advance(1000);
+    const calls = github.calls.length;
+    assert.deepEqual(await reports.handle('sign-in/poll', {}, 'o', signal()), { state: 'idle' });
+    assert.equal(github.calls.length, calls);
+    assert.equal(credentials.value(), undefined);
+
+    assert.equal((await reports.handle('status', {}, 'o', signal()) as { signedIn: boolean }).signedIn, false);
+    credentials.write(JSON.stringify({ token, login: 'synthetic-login' }));
+    assert.equal((await reports.handle('status', {}, 'o', signal()) as { signedIn: boolean }).signedIn, true);
+    credentials.write(null);
+    assert.equal((await reports.handle('status', {}, 'o', signal()) as { signedIn: boolean }).signedIn, false);
+  } finally { cleanup(); await github.close(); }
+});
+
+test('Doctor refusing its export is a coded error; only GitHub issue links of the repository are listed', async () => {
+  const github = await stub(() => ({ status: 404, body: {} }));
+  const blocked = fixture(github.endpoints, { diagnostics: () => { throw new Error('doctor-export-blocked'); } });
+  try {
+    assert.deepEqual(await code(blocked.reports.handle('preview', { type: 'bug', description: 'x', locale: 'en' }, 'o', signal())),
+      { code: 'issue-report-diagnostics-blocked', status: 422 });
+    // A feature request has no diagnostics, so it still works.
+    assert.equal((await blocked.reports.handle('preview', { type: 'feature', description: 'x', locale: 'en' }, 'o', signal()) as { type: string }).type, 'feature');
+    const good = { url: `${github.endpoints.web}/${repository}/issues/3`, number: 3, createdAt: '2026-12-10T02:00:00.000Z' };
+    writeFileSync(join(blocked.root, 'issue-reports.json'), JSON.stringify({ schemaVersion: 1, reports: [
+      good,
+      { url: 'javascript:alert(1)', number: 4, createdAt: good.createdAt },
+      { url: 'https://phishing.example/x/issues/5', number: 5, createdAt: good.createdAt },
+      { url: `${github.endpoints.web}/other/repo/issues/6`, number: 6, createdAt: good.createdAt },
+      { url: `${github.endpoints.web}/${repository}/issues/7/../../x`, number: 7, createdAt: good.createdAt },
+    ] }));
+    assert.deepEqual((await blocked.reports.handle('status', {}, 'o', signal()) as unknown as { reports: unknown[] }).reports, [good]);
+  } finally { blocked.cleanup(); await github.close(); }
+});
+
+test('the production context wires the local name sources', () => {
+  const main = readFileSync(new URL('../../apps/adapter/src/main.ts', import.meta.url), 'utf8');
+  const wiring = main.slice(main.indexOf('const issueReports = new IssueReports('), main.indexOf('let restarting = false;'));
+  for (const source of ['localNames(', 'gatewayUrls', 'companyGatewayHome: builtinGateway?.home', 'knowledgeNames', 'editionDomains',
+    'projectNames', 'agentNames']) assert.ok(wiring.includes(source), source);
+  // Only the address credentials are read for the Gateway hosts, never a key.
+  assert.match(wiring, /readCredentials\(\[gatewayCredentialNames\[0\], savedRemoteGatewayNames\[0\]\]\)/);
+  assert.ok(!/gatewayCredentialNames\[1\]|savedRemoteGatewayNames\[1\]|KEY/.test(wiring));
 });

@@ -37,7 +37,10 @@ export function bindIssueReport() {
   const updateNote = () => { find('issue-report-diagnostics-note').hidden = selectedKind() !== 'bug'; };
   form.addEventListener('change', updateNote);
 
-  function stopPolling() {
+  function stopPolling(notify = true) {
+    // The server drops the pending device code too, so a later approval on GitHub signs nobody in. A new sign-in replaces
+    // the pending code on the server, so it does not notify (a late cancel could drop the new code).
+    if (notify && (polling !== undefined || !device.hidden)) void request(route + 'sign-in/cancel', { data: {} }).catch(() => {});
     generation++;
     clearTimeout(polling);
     polling = undefined;
@@ -48,7 +51,7 @@ export function bindIssueReport() {
   function render(state) {
     signIn.hidden = state.signedIn || !state.configured;
     signOut.hidden = !state.signedIn;
-    setText(account, state.signedIn ? message('issueReport.signed-in', { login: state.login })
+    setText(account, state.signedIn ? state.login ? message('issueReport.signed-in', { login: state.login }) : message('issueReport.signed-in-pending')
       : state.configured ? message('issueReport.signed-out') : message('server.issue-report-not-configured'));
     const list = find('issue-report-list');
     list.replaceChildren();
@@ -59,10 +62,14 @@ export function bindIssueReport() {
     }
     for (const report of state.reports ?? []) {
       const item = document.createElement('li');
-      const link = document.createElement('a');
-      link.href = report.url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
+      // Only a GitHub address becomes a link; anything else in the local file shows as text.
+      const github = typeof report.url === 'string' && report.url.startsWith('https://github.com/');
+      const link = document.createElement(github ? 'a' : 'span');
+      if (github) {
+        link.href = report.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+      }
       link.textContent = '#' + report.number;
       item.append(link, ' ' + new Date(report.createdAt).toLocaleString(getLocale()));
       list.append(item);
@@ -89,7 +96,7 @@ export function bindIssueReport() {
         const result = await request(route + 'sign-in/poll', { data: {} });
         if (active !== generation) return;
         if (result.state === 'pending') return void poll(active, result.interval ?? interval);
-        stopPolling();
+        stopPolling(false);
         if (result.state === 'signed-in') await refresh();
       } catch (error) {
         if (active !== generation) return;
@@ -100,7 +107,7 @@ export function bindIssueReport() {
   }
 
   signIn.addEventListener('click', async () => {
-    stopPolling();
+    stopPolling(false);
     setText(status, '');
     signIn.disabled = true;
     try {
@@ -113,7 +120,7 @@ export function bindIssueReport() {
     } catch (error) { setText(status, failure(error)); }
     finally { signIn.disabled = false; }
   });
-  find('issue-report-cancel-sign-in').addEventListener('click', stopPolling);
+  find('issue-report-cancel-sign-in').addEventListener('click', () => stopPolling());
   find('issue-report-copy').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(find('issue-report-user-code').textContent);
@@ -168,7 +175,7 @@ export function bindIssueReport() {
     }
   });
   find('issue-report-again').addEventListener('click', () => { setText(status, ''); show(form); description.focus(); });
-  dialog.addEventListener('close', stopPolling);
+  dialog.addEventListener('close', () => stopPolling());
 
   for (const opener of document.querySelectorAll('.issue-report-opener')) {
     opener.addEventListener('click', () => {

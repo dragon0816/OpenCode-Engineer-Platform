@@ -4421,7 +4421,7 @@ export default {
   "issueReport.rewrite-template": "No model is available, so OEP used a fixed template and kept your text as written.",
   "issueReport.diagnostics-included": "A de-identified diagnostics summary is attached.",
   "issueReport.no-diagnostics": "Feature requests carry no diagnostics.",
-  "issueReport.masked-note": "Paths, account and computer names, URLs, IPs, emails, secrets and company names are masked. What is sent is exactly the text above.",
+  "issueReport.masked-note": "Check every word before sending. OEP masks the paths, account and computer names, URLs, IPs, emails and secrets it can find, but it cannot promise to find them all. This repository is public: look especially for customer, product and project names and internal host names, and delete or reword them. What is sent is exactly the text above.",
   "issueReport.back": "Back",
   "issueReport.send": "Send",
   "issueReport.sending": "Sending…",
@@ -4432,6 +4432,7 @@ export default {
   "issueReport.no-reports": "No reports from this computer yet.",
   "issueReport.github": "GitHub account",
   "issueReport.signed-in": "Signed in to GitHub as {login}",
+  "issueReport.signed-in-pending": "Signed in to GitHub (the account name appears later).",
   "issueReport.signed-out": "Not signed in to GitHub. You need to sign in with your own GitHub account before sending.",
   "issueReport.sign-in": "Sign in to GitHub",
   "issueReport.sign-out": "Sign out",
@@ -4455,4 +4456,6 @@ export default {
   "server.issue-report-sign-in-expired": "The GitHub sign-in code expired. Start the sign-in again.",
   "server.issue-report-sign-in-denied": "You declined the authorization on GitHub, so you are not signed in.",
   "server.issue-report-invalid": "Choose a type and enter a description (up to 4000 characters); the title and body cannot be empty.",
+  "server.issue-report-diagnostics-blocked": "The diagnostics summary contained something that looks like an address, a path or a secret, so OEP did not prepare a preview. Choose Feature to send only the description, or contact your OEP administrator.",
+  "server.doctor-export-blocked": "The diagnostics report contained something that looks like an address, a path or a secret, so OEP did not export it. Contact your OEP administrator.",
 };
