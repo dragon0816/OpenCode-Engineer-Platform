@@ -2350,6 +2350,7 @@ export default {
   'subagents.reason.subagent-unavailable': "目前無法啟動子智能體。",
   'subagents.reason.subagent-nested': "子智能體不能再啟動子智能體。",
   'subagents.reason.subagent-service-restarted': "OEP 重新啟動，子智能體已停止。",
+  'subagents.reason.subagent-gateway-only': "子智能體只能在 Gateway 模型上執行，已拒絕。",
   'delegations.model': "模型：{model}",
   'delegations.download-source': "下載收件來源",
   'delegations.timeline': "執行與效果時間線",

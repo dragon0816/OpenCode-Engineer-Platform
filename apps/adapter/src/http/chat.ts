@@ -53,7 +53,7 @@ import { turnContext, turnMarker } from '../opencode/turn-limits.ts';
 import { Dispatcher } from '../runs/dispatcher.ts';
 import type { ResolvedOutcome, WorkItem, WorkLease, WorkOutcome, WorkRequest } from '../runs/work-items.ts';
 import type { DelegationService } from '../runs/delegation.ts';
-import { SubagentRunner, subagentReasons } from '../runs/subagents.ts';
+import { SubagentRunner, subagentReasons, SubagentStop } from '../runs/subagents.ts';
 import type { OpenFile } from '../runs/workspace.ts';
 import { DelegationError } from '../runs/delegation-ledger.ts';
 import { verifiedExternalOutput } from '../runs/external-copy.ts';
@@ -1278,6 +1278,8 @@ export class ChatService {
     if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const projectDelegation = lease?.delegation?.project;
     const source = projectDelegation?.provider ?? this.ledger.conversationModel(session, owner.agentID).provider;
+    // A sub-agent's narrowed grants, instructions and limits apply only on Gateway: an external helper would ignore them.
+    if (lease?.delegation?.subagent && source !== 'gateway') throw new SubagentStop('subagent-gateway-only');
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
     if (input.grantPath !== undefined && (source === 'gateway' || !this.pendingPathRequest(session, input.grantPath))) {
       throw new HttpError(409, 'external-path-request-missing');
@@ -1873,6 +1875,12 @@ export class ChatService {
     let reconciling: 'interrupt' | 'outcome' | undefined;
     let lateStop = false;
     const poolStatus = (queued: boolean) => this.markQueued(session, run.id, 'pool', queued);
+    if (run.external && delegation?.subagent) {
+      // Never reached through submit (it refuses this); a sub-agent turn never runs on an external helper.
+      this.store.change(run.id, 'failed', { finishedAt: Date.now(), errors: [...run.errors ?? [], 'subagent-gateway-only'] });
+      this.notify(session.id);
+      return 'failed';
+    }
     const done = (async () => {
       if (run.external) await this.executeExternal(session, run, input, waiting, start, poolStatus, channel, delegation);
       else {

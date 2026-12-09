@@ -1,5 +1,5 @@
 // Run-scoped sub-agents (PROPOSAL_APPLICATIONS_AND_PLUGINS C.5, phase 3b). A sub-agent runs inside one tool call of a web
-// turn of a Gateway agent: OEP opens a hidden delegated-origin conversation of the same agent (no sidebar entry), runs one
+// turn on the parent's Gateway model: OEP opens a hidden delegated-origin conversation of the same agent (no sidebar entry), runs one
 // turn there with the template's instructions and narrowed grants, and returns its reply as the tool result. It belongs to
 // the parent conversation and turn: its card shows there, Stop on the card or on the parent turn ends it, and it never
 // outlives the call. oep_run_plugin_agent is its first user; oep_spawn_subagent is meant to share this runner later.
@@ -35,6 +35,8 @@ export const subagentReasons: Readonly<Record<string, { 'zh-TW': string; en: str
   'subagent-unavailable': { 'zh-TW': '目前無法啟動子智能體。', en: 'The sub-agent could not be started.' },
   'subagent-nested': { 'zh-TW': '子智能體不能再啟動子智能體。', en: 'A sub-agent cannot start sub-agents.' },
   'subagent-service-restarted': { 'zh-TW': 'OEP 重新啟動，子智能體已停止。', en: 'OEP restarted, so the sub-agent stopped.' },
+  'subagent-gateway-only': { 'zh-TW': '子智能體只能在 Gateway 模型上執行，已拒絕。',
+    en: 'A sub-agent runs only on a Gateway model, so it was refused.' },
 };
 
 export type SubagentRequest = {
@@ -47,8 +49,8 @@ export type SubagentRequest = {
   parentGrants: () => { permissions: readonly Permission[]; skills: readonly string[] } | undefined;
 };
 
-/** Why a sub-agent's scope could not be derived; it stops the sub-agent's turn. */
-class SubagentStop extends Error {
+/** Why a sub-agent's scope could not be derived or its turn was refused; it stops the sub-agent's turn. */
+export class SubagentStop extends Error {
   readonly code: string;
   constructor(code: string) {
     super(code);
@@ -115,8 +117,11 @@ export class SubagentRunner {
         signal.throwIfAborted();
       };
       check();
+      // The child runs on the parent turn's Gateway model, never on the agent's default: an agent whose default is an
+      // external helper can have a conversation switched to Gateway, and a helper would ignore the narrowed scope.
       const session = await this.chat.create('inspector', request.parent.project, request.parent.alias, undefined,
-        { agentId: request.agentId, workspaceID: request.workspaceID, origin: 'delegation' }, signal);
+        { agentId: request.agentId, workspaceID: request.workspaceID, origin: 'delegation' }, signal, undefined, undefined,
+        { provider: 'gateway', model: request.parent.alias });
       this.ledger.bindChild(id, session.id);
       this.notify(request.parent.id);
       check();

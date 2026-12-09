@@ -9,7 +9,8 @@ import { test } from 'node:test';
 import type { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { brokerMcpName, readFileTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
-import { ChatService } from '../../apps/adapter/src/http/chat.ts';
+import { ChatService, type DelegatedTurnLease } from '../../apps/adapter/src/http/chat.ts';
+import { SubagentStop } from '../../apps/adapter/src/runs/subagents.ts';
 import { injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
 import type { TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import type { WebSession } from '../../apps/adapter/src/runs/web-store.ts';
@@ -1759,4 +1760,28 @@ test('a Stop whose time the submission used up interrupts the old turn once, bef
   await until(() => store.turns(session.id).some(run => run.id !== slow.id && run.state === 'verified'), 20_000);
   await until(() => store.get(slow.id).errors.length === 0, 20_000);
   assert.equal(order.filter(entry => entry === 'interrupt').length, 1);
+});
+
+test('a sub-agent turn runs only on Gateway: off Gateway it is refused before anything is saved', async t => {
+  const { chat, store, turn } = await harness(t);
+  const workspaceID = store.defaultWorkspace('main')!;
+  const revision = store.agents().find(({ id }) => id === 'main')!.revision;
+  // The agent's default is an external helper; a sub-agent's conversation without a Gateway choice would run on it.
+  store.updateAgent('main', revision, { modelSource: 'claude_code' }, 'available');
+  const owner = { agentId: 'main', workspaceID, origin: 'delegation' as const };
+  const lease = (): DelegatedTurnLease => ({ id: 'subagent:' + randomUUID(), start: () => {}, signal: AbortSignal.timeout(10_000), delegation: {
+    id: randomUUID(), toolCap: 4, beforeTool: () => {}, beforeRequest: () => {}, result: () => {},
+    subagent: { name: 'synthetic-notes:reviewer', description: 'Reviews a synthetic note.',
+      narrow: candidate => ({ ...candidate, instructions: 'Review the synthetic note.' }) } } });
+  const helper = await chat.create('inspector', 'default', undefined, undefined, owner);
+  assert.equal(store.conversationModel(helper, 'main').provider, 'claude_code');
+  const refused = turn('Synthetic sub-agent task off Gateway');
+  await assert.rejects(chat.submit(helper, refused, undefined, undefined, lease()),
+    error => error instanceof SubagentStop && error.code === 'subagent-gateway-only');
+  assert.equal(store.turns(helper.id).length, 0, 'Nothing is saved for a refused sub-agent turn');
+  // The runner creates the child with the parent's Gateway model, so the same agent's sub-agent conversation is on Gateway.
+  const gateway = await chat.create('inspector', 'default', undefined, undefined, owner, undefined, undefined, undefined,
+    { provider: 'gateway', model: helper.alias });
+  assert.equal(store.conversationModel(gateway, 'main').provider, 'gateway');
+  assert.equal(store.sessions(false, gateway.id)[0]?.modelSelection?.provider, 'gateway', 'The choice is saved with the conversation');
 });

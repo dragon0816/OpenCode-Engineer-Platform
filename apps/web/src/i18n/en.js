@@ -2350,6 +2350,7 @@ export default {
   'subagents.reason.subagent-unavailable': "The sub-agent could not be started.",
   'subagents.reason.subagent-nested': "A sub-agent cannot start sub-agents.",
   'subagents.reason.subagent-service-restarted': "OEP restarted, so the sub-agent stopped.",
+  'subagents.reason.subagent-gateway-only': "A sub-agent runs only on a Gateway model, so it was refused.",
   'delegations.model': "Model: {model}",
   'delegations.download-source': "Download intake source",
   'delegations.timeline': "Execution and effects timeline",

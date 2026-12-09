@@ -50,6 +50,7 @@ const reasons = {
   'subagent-unavailable': () => message('subagents.reason.subagent-unavailable'),
   'subagent-nested': () => message('subagents.reason.subagent-nested'),
   'subagent-service-restarted': () => message('subagents.reason.subagent-service-restarted'),
+  'subagent-gateway-only': () => message('subagents.reason.subagent-gateway-only'),
   requests: (metrics) => message('delegations.event.requests', metrics),
   tools: (metrics) => message('delegations.event.tools', metrics),
   'external-owner-confirmed': () => message('externalHelpers.confirm.recorded'),

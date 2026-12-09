@@ -3,10 +3,12 @@
 // the reviewer sub-agent runs with its template instructions and only the file reader (its `tools: Read, Grep`); the card
 // shows under the turn and the reply returns as the tool result; the sub-agent has no sidebar entry. Stop on the card and
 // the parent's Stop end it; the agent without the plugin has no such tool and cannot call it; turning the plugin off
-// mid-run stops it. Synthetic fixtures only.
+// mid-run stops it. An agent whose default is an external helper runs its sub-agent on the Gateway model of a conversation
+// switched to Gateway. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -88,7 +90,7 @@ test('a Gateway agent runs its plugin agent as a run-scoped sub-agent with narro
         held.ended.resolve();
         throw new DOMException('The synthetic sub-agent request was abandoned', 'AbortError');
       }
-      seen.add('subagent');
+      seen.add(user.includes('SUBAGENT-TASK-HELPER') ? 'helper-subagent' : 'subagent');
       return answer('SUBAGENT-REPLY: The note is clear.');
     }
     if (user.includes('SUBAGENT-')) {
@@ -97,10 +99,11 @@ test('a Gateway agent runs its plugin agent as a run-scoped sub-agent with narro
       const definition = (tools as Json[]).find(({ function: fn }) => fn?.name === tool)!.function as Json;
       assert.match(definition.description, /synthetic-notes:reviewer: Reviews a synthetic note for clarity\./);
       assert.deepEqual(definition.parameters.properties.agent.enum, [reviewer]);
-      const key = user.includes('SUBAGENT-RUN') ? 'run' : user.includes('SUBAGENT-CARD') ? 'card' : user.includes('SUBAGENT-PARENT') ? 'parent' : 'disable';
-      if (!step) return run('call_' + key, `SUBAGENT-TASK-${key.toUpperCase()}: Review this note: The sky is blue.`);
-      results.set(key, JSON.stringify(latest?.content));
-      return answer(`Parent finished ${key}`);
+      const scenario = user.includes('SUBAGENT-RUN') ? 'run' : user.includes('SUBAGENT-CARD') ? 'card' : user.includes('SUBAGENT-PARENT') ? 'parent'
+        : user.includes('SUBAGENT-HELPER') ? 'helper' : 'disable';
+      if (!step) return run('call_' + scenario, `SUBAGENT-TASK-${scenario.toUpperCase()}: Review this note: The sky is blue.`);
+      results.set(scenario, JSON.stringify(latest?.content));
+      return answer(`Parent finished ${scenario}`);
     }
     if (user.includes('ABSENT-TOOL')) {
       assert.ok(!names.includes(tool), 'The agent without the plugin has no plugin-agent tool');
@@ -267,6 +270,25 @@ test('a Gateway agent runs its plugin agent as a run-scoped sub-agent with narro
       await setPlugins(writer, ['synthetic-notes']);
       await connected();
       assert.equal((await json(await api.get(sessions(writer)))).length, 1, 'Sub-agents never add sidebar conversations');
+
+      // 6. The writer's default turns to an external helper (Claude Code) while this conversation is switched to Gateway:
+      // the sub-agent runs on the conversation's Gateway model with its narrowed tools (checked by the synthetic model),
+      // not on the helper, which would ignore them.
+      {
+        using db = new DatabaseSync(join(root, 'web.sqlite'));
+        db.prepare(`INSERT INTO agent_model_sources (agent_id, source) VALUES (?, 'claude_code')
+          ON CONFLICT(agent_id) DO UPDATE SET source = excluded.source`).run(writer.id);
+      }
+      assert.equal((await json(await api.get(`${agents}/${writer.id}`))).agent.modelSource, 'claude_code');
+      const helperDefault = await session(writer);
+      await json(await api.post(helperDefault + '/model', { selection: { provider: 'gateway', model: alias } }));
+      const helped = await turn(helperDefault, 'SUBAGENT-HELPER: ask the reviewer', 'Parent finished helper');
+      assert.ok(seen.has('helper-subagent'), results.get('helper'));
+      assert.equal(toolResult('helper').status, 'succeeded', JSON.stringify(toolResult('helper')));
+      const helperCard = helped.state.delegations.find((item: Json) => item.subagent && item.parentRunId === helped.id);
+      assert.equal(helperCard?.status, 'succeeded', JSON.stringify(helped.state.delegations));
+      const helperDetail = await json(await api.get('/api/delegations/' + helperCard.delegationId));
+      assert.equal(helperDetail.run.model, alias, 'The child turn ran on the Gateway model');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });
