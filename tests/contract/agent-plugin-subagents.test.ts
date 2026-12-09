@@ -1,7 +1,8 @@
 // Contract tests for plugin agents run as sub-agents on Gateway agents, phase 3b of PROPOSAL_APPLICATIONS_AND_PLUGINS
 // (C.5): a template only narrows the parent's live grants and never widens them, frontmatter keys OEP does not map are
 // ignored, a sub-agent never gets sub-agent or delegation tools, and an agent lists only its own enabled plugins' agents.
-// Synthetic fixtures only.
+// Without a tools list a sub-agent gets no Workflow runs and no other server's custom MCP tools; browser tools follow
+// their Skills. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,8 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { pluginServerId } from '../../apps/adapter/src/agent-plugins/projection.ts';
 import { ignoredTemplateKeys, narrowSubagentPermissions, type PluginAgentTemplate, subagentExcludedTools, subagentInstructions,
   templateSkills, templateToolGrants } from '../../apps/adapter/src/agent-plugins/subagent-template.ts';
-import { delegateTool, delegationResultTool, listSpecialistsTool, type Permission, readFileTool, runPluginAgentTool, searxngTool,
-  sessionPermissions, webReadTool, webSearchTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { browserTool, delegateTool, delegationResultTool, listSpecialistsTool, type Permission, readFileTool, runPluginAgentTool, searxngTool,
+  sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
 import { projects, WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -82,9 +83,10 @@ test('a template narrows the parent’s grants and never widens them', () => {
   // The plugin's own server tool, by Claude Code's name; another server's tool is never reached through it.
   assert.deepEqual(actions(narrowSubagentPermissions(candidate, parent, template({ tools: ['mcp__plugin_synthetic-notes_echo__say'] }), [])),
     [custom]);
-  // No list: everything the parent holds that the delegated scope also holds; disallowedTools removes.
+  // No list: what the parent holds that the delegated scope also holds, except another server's custom MCP tools;
+  // disallowedTools removes.
   assert.deepEqual(actions(narrowSubagentPermissions(candidate, parent, template({ disallowedTools: ['WebFetch'] }), ['synthetic-notes-summarize'])),
-    [custom, other, readFileTool, 'skill:synthetic-notes-summarize'].sort());
+    [custom, readFileTool, 'skill:synthetic-notes-summarize'].sort());
   // A rule with another resource than the parent's is not the parent's rule.
   assert.deepEqual(actions(narrowSubagentPermissions([deny, allow(readFileTool, 'secret.txt')], parent, template(), [])), []);
   // Randomised: the result is always within both rule sets.
@@ -104,6 +106,7 @@ test('a template narrows the parent’s grants and never widens them', () => {
           `${rule.action}:${rule.resource} was added`);
       }
       assert.ok(!subagentExcludedTools.has(rule.action), `${rule.action} is excluded for sub-agents`);
+      assert.notEqual(rule.action, other, 'Another server’s custom MCP tool is never kept');
     }
     assert.deepEqual(narrowed[0], deny);
   }
@@ -195,4 +198,51 @@ test('an agent lists only the agent templates of its own enabled plugins, read f
   assert.equal(registry.list().find(({ name }) => name === plugin)?.state, 'integrity-failed');
   assert.deepEqual(bindings.pluginAgents('writer'), []);
   assert.ok(!bindings.pluginAgentCurrent('writer', reviewer));
+});
+
+test('without a tools list a sub-agent gets no Workflow runs and no other server’s custom MCP tools', () => {
+  const custom = `oep_custom_${echoId}_say`;
+  const other = `oep_custom_${'b'.repeat(32)}_say`;
+  const parent = [deny, allow(readFileTool), allow(workflowTool), allow(custom), allow(other)];
+  // The default leaves out Workflow runs and the other server; the plugin's own server stays.
+  assert.deepEqual(actions(narrowSubagentPermissions(parent, parent, template(), [])), [custom, readFileTool].sort());
+  // Listed explicitly, Workflow runs stay when the parent holds them, and only then.
+  assert.deepEqual(actions(narrowSubagentPermissions(parent, parent, template({ tools: [workflowTool, 'Read'] }), [])),
+    [readFileTool, workflowTool].sort());
+  assert.deepEqual(actions(narrowSubagentPermissions([deny, allow(readFileTool)], [deny, allow(readFileTool)],
+    template({ tools: [workflowTool] }), [])), []);
+  // Another server's tool is never granted, by its raw name or a wildcard; this plugin's own raw name is.
+  assert.deepEqual(actions(narrowSubagentPermissions(parent, parent, template({ tools: [other, 'oep_custom_*'] }), [])), []);
+  assert.deepEqual(actions(narrowSubagentPermissions(parent, parent, template({ tools: [custom] }), [])), [custom]);
+});
+
+test('a template’s tools list accepts custom MCP tools only from its own plugin’s servers', () => {
+  const reviewer = template();
+  assert.deepEqual(templateToolGrants(`oep_custom_${echoId}_say`, reviewer), [`oep_custom_${echoId}_say`]);
+  for (const name of [`oep_custom_${'b'.repeat(32)}_say`, `oep_custom_${echoId}_`, 'oep_custom_', 'oep_custom_x']) {
+    assert.deepEqual(templateToolGrants(name, reviewer), [], name);
+  }
+  assert.deepEqual(templateToolGrants(`oep_custom_${echoId}_say`, template({ servers: {} })), [], 'A plugin without servers grants none');
+  // OEP's own tool names are still taken as they are.
+  assert.deepEqual(templateToolGrants(webReadTool, reviewer), [webReadTool]);
+});
+
+test('browser and web-test tools follow their Skills', () => {
+  const parent = [deny, allow(readFileTool), allow(browserTool), allow(webTestTool), allow('skill', 'agent-browser'), allow('skill', 'web-test'),
+    allow('skill', 'synthetic-notes-summarize')];
+  const held = ['agent-browser', 'web-test', 'synthetic-notes-summarize'];
+  const run = (fields: Partial<PluginAgentTemplate>) => {
+    const narrowedTemplate = template(fields);
+    return actions(narrowSubagentPermissions(parent, parent, narrowedTemplate, templateSkills(narrowedTemplate, held).allowed));
+  };
+  // No skills list: the parent's Skills and their tools.
+  assert.ok(run({}).includes(browserTool));
+  assert.ok(run({}).includes(webTestTool));
+  // A skills list that leaves out agent-browser and web-test leaves out their tools.
+  assert.deepEqual(run({ skills: ['summarize'] }), [readFileTool, 'skill:synthetic-notes-summarize'].sort());
+  // Listing agent-browser keeps the browser only.
+  const browsing = run({ skills: ['agent-browser'] });
+  assert.ok(browsing.includes(browserTool) && !browsing.includes(webTestTool), browsing.join(', '));
+  // A tools list naming the browser tool does not bring it without its Skill.
+  assert.deepEqual(run({ tools: [browserTool, 'Read'] }), [readFileTool]);
 });

@@ -5,15 +5,21 @@
 //   `hooks`, `permissionMode`, `mcpServers`, `memory` and every other key OEP does not map are ignored.
 // - `tools`, `disallowedTools` and `skills` only narrow what the parent agent holds at that moment: the result is always
 //   a subset of the parent's live rules, compared action and resource exactly. A name OEP does not know grants nothing.
-// - A sub-agent never starts sub-agents and never gets tools that write files, run programs, need the owner's browser
-//   or change OEP itself (see `subagentExcludedTools`).
+// - Without a `tools` list a sub-agent still never gets Workflow runs or another server's custom MCP tools; Workflow runs
+//   only when `tools` names them, and custom MCP tools only from this plugin's own servers (see `templateToolGrants`).
+// - The browser and web-test tools follow their Skills: a sub-agent whose Skills leave out agent-browser (or web-test)
+//   has no browser (or web-test) tool.
+// - A sub-agent never starts sub-agents and never gets OEP's tools that write files, run programs, need the owner's
+//   browser or change OEP itself (see `subagentExcludedTools`). A plugin MCP tool its template allows is that plugin
+//   server's own code, with the server's own file access.
 import { createHash } from 'node:crypto';
 import { parseDocument } from 'yaml';
 import { docsTool, ownerProductTools } from '../opencode/product-tools.ts';
 import { officeToolNames } from '../opencode/office-tools.ts';
 import { terminalTool } from '../opencode/terminal-tools.ts';
-import { builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, type Permission, pythonTool, readFileTool,
-  runPluginAgentTool, searxngTool, webReadTool, webSearchTool, workflowPreviewTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
+import { browserTool, builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, type Permission, pythonTool, readFileTool,
+  runPluginAgentTool, searxngTool, webReadTool, webSearchTool, webTestTool, workflowPreviewTool, workflowTool, writeFileTool,
+  writeWorkbookTool } from '../opencode/permissions.ts';
 import { projectDocumentsTool } from '../runs/project-memory-format.ts';
 import { secretRequestTool } from '../runs/secret-entry.ts';
 import { customMcpName, customMcpTool } from '../runs/custom-mcp.ts';
@@ -48,6 +54,15 @@ export const subagentExcludedTools: ReadonlySet<string> = new Set<string>([
   secretRequestTool, ...officeToolNames, workflowPreviewTool, docsTool, ...ownerProductTools.map(({ name }) => name),
 ]);
 
+/** Tools a sub-agent gets only when its template's `tools` list names them (and the parent holds them). */
+export const subagentListedOnlyTools: ReadonlySet<string> = new Set<string>([workflowTool]);
+/** Tools that come with a Skill: a sub-agent has one only when its Skills include that Skill. */
+export const subagentSkillTools: Readonly<Record<string, string>> = { [browserTool]: 'agent-browser', [webTestTool]: 'web-test' };
+const customPrefix = 'oep_custom_';
+
+/** The custom MCP tool prefixes of this plugin's own servers (`oep_custom_<id>_`). */
+const pluginToolPrefixes = (template: Pick<PluginAgentTemplate, 'servers'>) => Object.values(template.servers).map(id => customMcpName(id) + '_');
+
 /** The keys present in a template's frontmatter text that OEP ignores. */
 export function ignoredTemplateKeys(header: string) {
   if (!header.trim()) return [];
@@ -77,14 +92,18 @@ function mcpToolNames(serverId: string, tool: string) {
 /**
  * The OEP tool names (or `prefix*` patterns) one entry of a template's `tools` list stands for. Claude Code names its
  * plugin MCP tools `mcp__plugin_<plugin>_<server>__<tool>`; a template may also say `mcp__<server>__<tool>`. Only this
- * plugin's own servers are recognised. OEP tool names are taken as they are.
+ * plugin's own servers are recognised. OEP tool names are taken as they are, except custom MCP tools (`oep_custom_*`) of
+ * another server, which grant nothing.
  */
 export function templateToolGrants(entry: string, template: Pick<PluginAgentTemplate, 'plugin' | 'servers'>): string[] {
   const name = entry.trim();
   // `Read(./docs/**)` style rules narrow a tool in Claude Code; OEP keeps the tool and its own resource checks.
   const bare = name.replace(/\(.*\)$/s, '');
   if (claudeTools[bare]) return [...claudeTools[bare]];
-  if (/^oep_[a-z0-9_]+$/.test(bare)) return [bare];
+  if (/^oep_[a-z0-9_]+$/.test(bare)) {
+    if (!bare.startsWith(customPrefix)) return [bare];
+    return pluginToolPrefixes(template).some(prefix => bare.startsWith(prefix) && bare.length > prefix.length) ? [bare] : [];
+  }
   const mcp = /^mcp__(.+?)(?:__(.+))?$/.exec(bare);
   if (!mcp) return [];
   const [, server, tool = '*'] = mcp;
@@ -131,16 +150,23 @@ export function templateSkills(template: Pick<PluginAgentTemplate, 'plugin' | 's
  * The permission rules of a sub-agent step. `candidate` are the rules OEP would give the parent's agent for delegated work
  * now; `parent` are the rules of the parent turn now. The result keeps only rules both hold exactly, that the template's
  * `tools` list names (when it has one), that `disallowedTools` does not name, that are not excluded for sub-agents, and,
- * for Skills, only `allowedSkills`. It can only narrow: it never adds a rule the parent does not hold.
+ * for Skills, only `allowedSkills`. Without a `tools` list it also leaves out Workflow runs, and it never keeps a custom
+ * MCP tool of a server outside this plugin; a Skill's tool (browser, web test) stays only with its Skill in
+ * `allowedSkills`. It can only narrow: it never adds a rule the parent does not hold.
  */
 export function narrowSubagentPermissions(candidate: readonly Permission[], parent: readonly Permission[],
   template: Pick<PluginAgentTemplate, 'plugin' | 'servers' | 'tools' | 'disallowedTools'>, allowedSkills: readonly string[]): Permission[] {
   const listed = template.tools?.flatMap(entry => templateToolGrants(entry, template));
   const denied = template.disallowedTools?.flatMap(entry => templateToolGrants(entry, template)) ?? [];
   const skills = new Set(allowedSkills);
+  const prefixes = pluginToolPrefixes(template);
   const rules: Permission[] = [{ action: '*', resource: '*', effect: 'deny' }];
   for (const rule of candidate) {
     if (rule.effect !== 'allow' || rule.action === '*' || subagentExcludedTools.has(rule.action)) continue;
+    if (!listed && subagentListedOnlyTools.has(rule.action)) continue;
+    if (rule.action.startsWith(customPrefix) && !prefixes.some(prefix => rule.action.startsWith(prefix))) continue;
+    const skill = subagentSkillTools[rule.action];
+    if (skill && !skills.has(skill)) continue;
     if (!parent.some(held => held.effect === 'allow' && held.action === rule.action && held.resource === rule.resource)) continue;
     if (rule.action === 'skill' ? !skills.has(rule.resource) : listed && !matches(listed, rule.action)) continue;
     if (matches(denied, rule.action)) continue;
