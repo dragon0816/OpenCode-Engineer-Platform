@@ -9,6 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { pluginMcpLauncher, type HelperPlugin, type HelperPluginServer } from '../../apps/adapter/src/agent-plugins/claude-helper.ts';
@@ -23,6 +24,9 @@ import { ExternalExecutor, type CliReceipt, type ExternalLauncher } from '../../
 import { ExternalTiming } from '../../apps/adapter/src/runs/external-timing.ts';
 import type { Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
+// The page's own catalogs (zh-TW.js has no type declaration, so both are loaded by URL).
+const catalog = async (name: string) => (await import(new URL(`../../apps/web/src/i18n/${name}.js`, import.meta.url).href)).default as Record<string, string>;
+const [en, zhTW] = [await catalog('en'), await catalog('zh-TW')];
 
 const fixtures = fileURLToPath(new URL('../fixtures/agent-plugins/', import.meta.url));
 const scratch = (t: { after: (run: () => void) => void }) => {
@@ -237,6 +241,26 @@ test('the Codex argument check carries the plugin settings, with agent roles onl
   const [, withHelp] = cliArgumentChecks('codex_cli', '0.174.0', help);
   assert.equal(withHelp.kind, 'config');
   assert.equal(setting(withHelp.args, 'mcp_servers.oep_check='), undefined);
+});
+
+test('the agent settings say when OEP does not know the Codex version yet, in both languages', () => {
+  const source = readFileSync(new URL('../../apps/web/src/agents.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const code = /^function helperPluginNote\(helper\) \{\n[^]*?\n\}\n/m.exec(source)![0];
+  for (const catalog of [en, zhTW]) {
+    const message = (key: string, params: Record<string, string> = {}) => catalog[key].replace(/\{(\w+)\}/g, (_, name) => params[name]);
+    const note = (helper: object) => runInNewContext(`${code}\nhelperPluginNote(helper)`, { message, helper }) as string;
+    for (const helper of [{ provider: 'codex_cli' }, { provider: 'codex_cli', status: {} }, { provider: 'codex_cli', status: { version: '' } },
+      { provider: 'codex_cli', pluginMode: 'skills' }]) {
+      const text = note(helper);
+      assert.equal(text, catalog['agents.plugins-codex-unknown'], JSON.stringify(helper));
+      assert.doesNotMatch(text, /（）|\(\)|undefined/);
+    }
+    assert.equal(note({ provider: 'codex_cli', pluginMode: 'skills', status: { version: '0.150.0' } }),
+      catalog['agents.plugins-codex-skills'].replace('{version}', '0.150.0'));
+    assert.equal(note({ provider: 'codex_cli', pluginMode: 'roles', status: { version: '0.174.0' } }), catalog['agents.plugins-codex-roles']);
+  }
+  assert.match(zhTW['agents.plugins-codex-unknown'], /還不知道.*Codex 版本/);
+  assert.match(en['agents.plugins-codex-unknown'], /does not know the Codex version/);
 });
 
 /**

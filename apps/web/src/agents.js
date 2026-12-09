@@ -486,13 +486,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     // is the decision a turn makes; either way the owner reads here what that means for the plugins' MCP servers. The note
     // shows only while this agent has a plugin checked.
     const helper = snapshot.externalModels?.find(({ provider }) => provider === draft.modelSource);
-    const helperNote = () => {
-      const version = helper.status?.version ?? '';
-      if (helper.provider === 'codex_cli') {
-        return helper.pluginMode === 'roles' ? message('agents.plugins-codex-roles') : message('agents.plugins-codex-skills', { version });
-      }
-      return helper.pluginMode === 'mapped' ? message('agents.plugins-claude-mapped', { version }) : message('agents.plugins-claude-native');
-    };
+    const helperNote = () => helperPluginNote(helper);
     if (['claude_code', 'codex_cli'].includes(draft.modelSource) && helper && (snapshot.plugins ?? []).length) {
       const note = node('p', helperNote(), 'agent-plugins-helper-note');
       note.id = 'agent-plugins-helper-note';
@@ -907,4 +901,15 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     }
     return false;
   } };
+}
+
+/** The agent-settings note on how a Claude Code or Codex agent gets its plugins (pluginMode: the decision a turn makes). */
+function helperPluginNote(helper) {
+  const version = helper.status?.version ?? '';
+  if (helper.provider === 'codex_cli') {
+    // No pluginMode: OEP does not know this Codex's version yet, and a turn gives the templates as Skills until it does.
+    return helper.pluginMode === 'roles' ? message('agents.plugins-codex-roles') : helper.pluginMode === 'skills' && version
+      ? message('agents.plugins-codex-skills', { version }) : message('agents.plugins-codex-unknown');
+  }
+  return helper.pluginMode === 'mapped' ? message('agents.plugins-claude-mapped', { version }) : message('agents.plugins-claude-native');
 }

@@ -2601,6 +2601,7 @@ export default {
   'agents.plugins-claude-native': 'Claude Code 原生載入：這個智能體使用 Claude Code 時，Claude Code 會自己載入勾選外掛的 Skill、指令與智能體範本，並自己啟動外掛的 MCP 伺服器。第一版中，這些 MCP 呼叫不經過 OEP 的 MCP 代理，因此不套用資料夾授權，也不會寫入 OEP 的稽核紀錄。外掛的 Hook 不會執行。',
   'agents.plugins-claude-mapped': '以對應方式提供：這台電腦的 Claude Code（{version}）早於 2.1.295，或不支援 --plugin-dir，無法原生載入外掛。OEP 會把外掛的 Skill 與外掛指令寫進對話內容；MCP 伺服器與智能體範本這次不提供。更新 Claude Code 後即可原生載入。',
   'agents.plugins-codex-roles': '對應到 Codex：這個智能體使用 Codex 時，OEP 會把勾選外掛的 Skill 交給 Codex 當成它自己的 Skill、展開外掛指令，並把智能體範本登記為 Codex 的智能體角色（沿用這次執行的沙箱與資料夾規則）；外掛的 MCP 伺服器由 Codex 透過 OEP 的啟動程式啟動。第一版中，這些 MCP 呼叫不經過 OEP 的 MCP 代理，因此不套用資料夾授權，也不會寫入 OEP 的稽核紀錄。外掛的 Hook 不會執行。',
+  'agents.plugins-codex-unknown': '對應到 Codex：OEP 還不知道這台電腦的 Codex 版本，所以目前先把勾選外掛的智能體範本以 Skill 方式提供，由 Codex 自己照著做；確認是 Codex 0.174.0 或更新版本後，會改登記為 Codex 智能體角色。Skill、外掛指令與 MCP 伺服器兩種情況都能用；這些 MCP 呼叫不經過 OEP 的 MCP 代理，也不會寫入 OEP 的稽核紀錄。外掛的 Hook 不會執行。',
   'agents.plugins-codex-skills': '對應到 Codex：這台電腦的 Codex（{version}）早於 0.174.0，所以勾選外掛的智能體範本會以 Skill 方式提供，由 Codex 自己照著做，而不是另開 Codex 智能體角色。Skill、外掛指令與 MCP 伺服器和新版 Codex 相同；這些 MCP 呼叫不經過 OEP 的 MCP 代理，也不會寫入 OEP 的稽核紀錄。外掛的 Hook 不會執行。',
   'agents.allow-messages': '處理通道傳入的訊息',
   'agents.allow-delegation': '交辦工作給其他智能體',
