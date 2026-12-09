@@ -4,7 +4,9 @@
 //
 // - Skills: written to `.agents/skills/<name>/` in the run's edit area, the only Skill folder Codex reads besides its own
 //   home and the owner's ~/.agents (checked with `codex debug prompt-input` on 0.174.0: a parent folder's .agents/skills
-//   is not read outside a Git repository). The edit area never counts them as helper edits (external-copy.ts).
+//   is not read outside a Git repository). The edit area never counts them as helper edits (external-copy.ts). Only
+//   SKILL.md and plain resources are copied, never Codex's own Skill metadata (codexSkillResource), and every Codex run
+//   keeps `features.skill_mcp_dependency_install=false` (external-cli.ts).
 // - Commands: expanded by OEP from the owner's own text, as for a Claude Code too old for plugins.
 // - MCP servers: one `-c mcp_servers.<name>={…}` per ready server. Codex starts OEP's launcher (the same as phase 4, with
 //   the same program trust by SHA-256 and the plugin's stored copy as working folder); the launcher's settings, secrets
@@ -52,6 +54,21 @@ const resourceLimit = 64 * 1024;
 const resourcesPerSkill = 20;
 const readableResource = (path: string) => /\.(?:md|txt|json|ya?ml|toml|csv|xml|html?|py|m?js|cjs|ts|ps1|sh)$/i.test(path);
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 6);
+
+/**
+ * Whether a file of a plugin Skill, relative to its SKILL.md, is copied next to it in `.agents/skills`. Codex reads more
+ * than SKILL.md there (checked on 0.174.0 with `codex debug prompt-input`): `agents/openai.yaml` can hide the Skill and
+ * declare MCP servers that Codex would install and start outside OEP's program trust, and a nested SKILL.md is listed as a
+ * Skill of its own with its frontmatter unchecked. Only plain text resources are copied: none in a folder named `agents`
+ * or starting with a dot (`.mcp.json`, `.app.json`), no other SKILL.md and no `openai.yaml`. Everything stays readable in
+ * the plugin's stored copy, which the Skill text names.
+ */
+export function codexSkillResource(relative: string) {
+  const parts = relative.split('/');
+  const name = parts.at(-1)!.toLowerCase();
+  return readableResource(relative) && name !== 'skill.md' && !/^openai\.ya?ml$/.test(name) &&
+    !parts.some(part => part.startsWith('.') || part.toLowerCase() === 'agents');
+}
 
 /** A Codex agent role name: `plugin_<plugin>_<agent>` in lower case, letters, digits and underscores, at most 64 characters. */
 export function codexRoleName(plugin: string, agent: string) {
@@ -136,7 +153,8 @@ export function stageCodexPlugins(folder: string, plugins: readonly HelperPlugin
       if (!prefix) continue;
       let count = 0;
       for (const [path, data] of view) {
-        if (!path.startsWith(prefix) || path === main[0] || !readableResource(path) || data.length > resourceLimit) continue;
+        if (!path.startsWith(prefix) || path === main[0] || !codexSkillResource(path.slice(prefix.length)) ||
+          data.length > resourceLimit) continue;
         if (++count > resourcesPerSkill) break;
         stage(folderName, path.slice(prefix.length), data);
       }

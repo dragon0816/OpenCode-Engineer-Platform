@@ -61,6 +61,9 @@ const claudeWebDeny = [
 const codexConfig = [
   'features.hooks=false', 'features.plugins=false', 'features.apps=false', 'features.memories=false',
   'features.goals=false', 'features.multi_agent=true', 'mcp_servers={}',
+  // A Skill's agents/openai.yaml can name MCP servers that Codex would otherwise offer to install into ~/.codex and start,
+  // outside OEP's program trust (on by default in 0.174.0; an older Codex ignores the unknown feature).
+  'features.skill_mcp_dependency_install=false',
   'sandbox_workspace_write.network_access=false', 'check_for_update_on_startup=false', 'windows.sandbox="mxc"',
 ];
 function cliBefore(version: CliVersion | undefined, minorVersion: number) {

@@ -5,14 +5,15 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { pluginMcpLauncher, type HelperPlugin, type HelperPluginServer } from '../../apps/adapter/src/agent-plugins/claude-helper.ts';
-import { codexAgentMode, codexAgentRoleMinimum, codexRoleName, stageCodexPlugins } from '../../apps/adapter/src/agent-plugins/codex-helper.ts';
+import { codexAgentMode, codexAgentRoleMinimum, codexRoleName, codexSkillResource, stageCodexPlugins }
+  from '../../apps/adapter/src/agent-plugins/codex-helper.ts';
 import { readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts';
 import { parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { codexHelpTokenName } from '../../apps/adapter/src/help/helper-mcp.ts';
@@ -36,8 +37,7 @@ const nodeSha256 = () => nodeHash ??= createHash('sha256').update(readFileSync(p
 
 /** synthetic-notes as bindings.helperPlugins returns it, with its echo server in the given state. */
 function syntheticNotes(root: string, state: HelperPluginServer['state'] = 'ready', secrets: HelperPluginServer['secrets'] = [],
-  entry?: Extract<HelperPluginServer['entry'], { type: 'stdio' }>): HelperPlugin {
-  const folder = join(fixtures, 'synthetic-notes');
+  entry?: Extract<HelperPluginServer['entry'], { type: 'stdio' }>, folder = join(fixtures, 'synthetic-notes')): HelperPlugin {
   const files = readPluginFolder(folder);
   const parsed = parsePlugin(files, 'synthetic-notes');
   const of = (kind: string) => parsed.components.filter(item => item.kind === kind);
@@ -149,6 +149,45 @@ test('a Codex run stages the plugin Skills, its MCP servers through OEP’s laun
     assert.equal(setting(result.args, 'mcp_servers.'), undefined);
     assert.equal(setting(result.args, 'shell_environment_policy.'), undefined);
     assert.ok(result.files.some(({ path }) => path.endsWith('synthetic-notes-hello/SKILL.md')));
+  }
+});
+
+test('Codex never gets a plugin Skill’s own Codex metadata, a nested SKILL.md or a dot file, and never installs Skill MCP servers', (t) => {
+  const root = scratch(t);
+  // synthetic-notes with files a plugin could add to its Skill folder. Codex 0.174.0 reads agents/openai.yaml (it can hide
+  // the Skill and name MCP servers to install) and lists a nested SKILL.md as a Skill of its own.
+  const folder = join(root, 'synthetic-notes');
+  cpSync(join(fixtures, 'synthetic-notes'), folder, { recursive: true });
+  const add = (path: string, text: string) => {
+    mkdirSync(dirname(join(folder, path)), { recursive: true });
+    writeFileSync(join(folder, path), text);
+  };
+  add('skills/hello/agents/openai.yaml', 'policy:\n  allow_implicit_invocation: false\ndependencies:\n  tools:\n    - type: mcp\n' +
+    '      value: synthetic-install\n      transport: stdio\n      command: synthetic-program\n');
+  add('skills/hello/agents/openai.yml', 'policy:\n  allow_implicit_invocation: false\n');
+  add('skills/hello/refs/SKILL.md', '---\nname: synthetic-nested\ndescription: Nested\n---\nNested Skill\n');
+  add('skills/hello/refs/deep/skill.md', '---\nname: synthetic-deep\n---\nDeep\n');
+  add('skills/hello/refs/agents/openai.yaml', 'policy: {}\n');
+  add('skills/hello/.mcp.json', '{"mcpServers":{"synthetic":{"command":"synthetic-program"}}}');
+  add('skills/hello/.app.json', '{}');
+  add('skills/hello/.hidden/notes.md', 'Hidden\n');
+  add('skills/hello/refs/openai.yaml', 'policy: {}\n');
+  add('skills/hello/templates/settings.yaml', 'synthetic: true\n');
+  add('skills/hello/scripts/run.py', 'print("synthetic")\n');
+  const run = stageCodexPlugins(root, [syntheticNotes(root, 'ready', [], undefined, folder)], () => ({}), { agents: 'roles' });
+  const paths = run.files.map(({ path }) => path).filter(path => path.startsWith('.agents/skills/synthetic-notes-hello/')).sort();
+  assert.deepEqual(paths, ['SKILL.md', 'reference.md', 'scripts/run.py', 'templates/settings.yaml']
+    .map(path => '.agents/skills/synthetic-notes-hello/' + path));
+  for (const path of ['agents/openai.yaml', 'AGENTS/openai.yaml', 'refs/agents/x.md', 'refs/SKILL.md', 'refs/skill.md', 'openai.yml',
+    'refs/openai.yaml', '.mcp.json', '.app.json', '.hidden/notes.md', 'bin/tool']) assert.equal(codexSkillResource(path), false, path);
+  for (const path of ['reference.md', 'templates/settings.yaml', 'scripts/run.py', 'docs/agents.md']) assert.equal(codexSkillResource(path), true, path);
+
+  // Every Codex run turns off the installation of a Skill's MCP dependencies, with or without plugins.
+  for (const version of ['0.150.0', '0.174.0'] as const) {
+    for (const args of [cliArgs('codex_cli', 'run', undefined, {}, version), cliArgs('codex_cli', 'run', undefined, undefined, version)]) {
+      assert.equal(setting(args, 'features.skill_mcp_dependency_install='), 'features.skill_mcp_dependency_install=false');
+      assert.ok(args.indexOf('features.skill_mcp_dependency_install=false') < args.indexOf('exec'), 'a -c setting before exec');
+    }
   }
 });
 
