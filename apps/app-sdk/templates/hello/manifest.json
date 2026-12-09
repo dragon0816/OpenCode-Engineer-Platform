@@ -1,11 +1,11 @@
 {
-  "format": "oep.plugin/v1",
+  "format": "oep.app/v1",
   "id": "example.hello",
   "version": "1.0.0",
-  "name": { "en": "Hello Plugin", "zh-TW": "外掛範例" },
+  "name": { "en": "Hello Application", "zh-TW": "應用程式範例" },
   "publisher": "Example Publisher",
   "category": "tools",
-  "oepCompatibility": ">=1.0.14 <2.0.0",
+  "oepCompatibility": ">=1.0.55 <2.0.0",
   "events": [{
     "type": "example.hello.greeting",
     "description": { "en": "The greeting is ready", "zh-TW": "問候訊息已準備好" },

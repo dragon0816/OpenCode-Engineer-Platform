@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, extname, isAbsolute, join } from 'node:path';
+import { withAppSdkPath } from '../app-sdk.ts';
 import { HttpError } from '../http/errors.ts';
 import { refusedTerminalCommand, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { blockedExternalText } from './external-sources.ts';
@@ -115,7 +116,8 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   if (!command.folder) throw new HttpError(400, 'terminal-command-unavailable');
   if (refusedTerminalCommand(command.program, command.args)) throw new HttpError(403, 'terminal-command-refused');
   // `extra` carries the plugin variables of a command inside an enabled plugin's copy (CLAUDE_PLUGIN_ROOT and friends).
-  const environment = { ...terminalFolderEnvironment(env), ...extra };
+  // The Application SDK's oep-app command comes first on PATH (DECISIONS 2026-12-09).
+  const environment = withAppSdkPath({ ...terminalFolderEnvironment(env), ...extra });
   signal.throwIfAborted();
   const executable = resolveProgram(command.program, environment);
   if (!executable) throw new HttpError(404, 'terminal-program-not-found');

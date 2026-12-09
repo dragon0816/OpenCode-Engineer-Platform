@@ -4,6 +4,7 @@ import { rmSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { join, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { withAppSdkPath } from '../app-sdk.ts';
 import { HttpError } from './errors.ts';
 import { terminalWrapper, type FolderHold, type ProjectWriterBlocker, type WriterJob } from '../runs/project-writer-jobs.ts';
 import { jobHelperFailed, jobHelperNow } from '../runs/windows-job-helper.ts';
@@ -124,7 +125,8 @@ function shellEnvironment() {
     'USERDOMAIN', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'OS', 'PSModulePath'];
   const env: NodeJS.ProcessEnv = { TERM: 'xterm-256color', COLORTERM: 'truecolor', CHERE_INVOKING: '1' };
   for (const name of names) if (process.env[name] !== undefined) env[name] = process.env[name];
-  return env;
+  // The owner can run the Application SDK's oep-app command here too (DECISIONS 2026-12-09).
+  return withAppSdkPath(env);
 }
 
 // Project secrets never replace a system variable the shell depends on (Windows names are case-insensitive).

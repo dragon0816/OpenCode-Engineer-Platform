@@ -9,6 +9,7 @@ import { decodeText, detect } from '../phase0/secret-scan.mjs';
 import { complianceArtifacts, npmComponent, openCodeComponent, productionPackages, pythonComponents } from './compliance.mjs';
 import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
+import { appSdkFiles, appSdkSource } from './app-sdk.mjs';
 import { bundlePythonData } from './python-data.mjs';
 import { assertTarFriendly, assertTarFriendlyNames } from './zip-check.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
@@ -179,12 +180,16 @@ async function main() {
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
     for (const path of tracked.filter((name) => exact.has(name) ||
       /^(apps|packages|scripts\/windows|plugins\/(?:bi-knowledge|kb-sources))\//.test(name) && !/\.test\.[^/]+$/.test(name) &&
-        !name.startsWith('apps/desktop/') && !name.startsWith('apps/kb-server/') ||
+        !name.startsWith('apps/desktop/') && !name.startsWith('apps/kb-server/') &&
+        !name.startsWith(appSdkSource + 'bin/') && !name.startsWith(appSdkSource + 'templates/') ||
       /^docs\/validation\/(gui|bi-plugin)\//.test(name) && guideImages.has(name))) {
       if (!lstatSync(join(root, path)).isFile()) throw new Error('發行來源必須是一般檔案。');
       files[path] = read(path);
     }
     if (bundled) files['Install OEP.cmd'] = read('scripts/release/Install OEP.cmd');
+    // The Application SDK, its templates and the oep-app command (DECISIONS 2026-12-09). Its templates and command ship
+    // only under sdk/, not a second time under apps/app-sdk/.
+    Object.assign(files, await appSdkFiles(version));
     const bi = packBiPlugin();
     for (const [path, bytes] of bi.payload) {
       if (path.startsWith('payload/')) files['plugins/bi-knowledge/' + path] = bytes;

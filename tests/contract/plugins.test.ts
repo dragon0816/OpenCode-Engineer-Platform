@@ -105,7 +105,7 @@ test('developer packaging produces an unsigned archive that the host accepts', (
 
 test('plugin authoring validator and packer agree on the reproducible Hello archive', () => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'plugin-hello-pack-'));
-  const source = 'templates/oep-plugin-hello';
+  const source = 'apps/app-sdk/templates/hello';
   try {
     const command = ['scripts/plugins/package.mjs'];
     const validation = execFileSync(process.execPath, [...command, '--validate', source], { encoding: 'utf8' });
@@ -131,7 +131,7 @@ test('plugin authoring validator and packer agree on the reproducible Hello arch
 test('plugin authoring validator rejects an invented permission and a dangling action', () => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'plugin-hello-invalid-'));
   try {
-    cpSync('templates/oep-plugin-hello', root, { recursive: true });
+    cpSync('apps/app-sdk/templates/hello', root, { recursive: true });
     const manifest = join(root, 'manifest.json');
     const view = join(root, 'payload/page.json');
     const original = readFileSync(manifest, 'utf8');

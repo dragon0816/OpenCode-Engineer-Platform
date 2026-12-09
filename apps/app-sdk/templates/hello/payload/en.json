@@ -1,0 +1,5 @@
+{
+  "page.title": "Hello Application",
+  "page.instructions": "Run a synthetic greeting to check that the Application worker starts and completes.",
+  "action.run": "Run greeting"
+}

@@ -1,4 +1,4 @@
-> **已搬家：** 應用程式（原本稱為外掛）的開發現在在 [OEP-plugin](https://github.com/dragon0816/OEP-plugin) 進行（開發工具包、範本、開發 Skill 和文件）。本頁保留作參考，內容以 OEP-plugin 為準。
+> **OEP 1.0.57 起：** 應用程式 SDK 已內建於 OEP。在專案的「終端機」分頁執行 `oep-app info`、`oep-app new hello my-app`、`oep-app validate my-app` 與 `oep-app pack my-app` 即可，不需原始碼、`npm ci` 或另外安裝 Node.js；說明見 OEP 說明主題「使用 SDK 開發 OEP 應用程式」。以下保留原始碼環境的作法作參考。
 
 # OEP 應用程式開發指南
 
@@ -6,9 +6,9 @@
 
 ## 先讓 AI 開發工具讀規則
 
-在 OEP 程式碼目錄開啟 Claude Code 或 Codex，請它閱讀 [應用程式開發 Skill](../../skills/oep-plugin-developer/SKILL.md)，再從 [Hello 應用程式範本](../../templates/oep-plugin-hello/README.md) 開始。可以直接交代這段需求：
+在 OEP 程式碼目錄開啟 Claude Code 或 Codex，請它閱讀 [應用程式開發 Skill](../../skills/oep-plugin-developer/SKILL.md)，再從 [Hello 應用程式範本](../../apps/app-sdk/templates/hello/README.md) 開始。可以直接交代這段需求：
 
-> 請先讀 `skills/oep-plugin-developer/SKILL.md`。從 `templates/oep-plugin-hello` 做一個雙語 OEP 1.0.14 應用程式，讓我用按鈕執行一項工作，並在完成後收到信箱通知。請用合成資料測試，列出申請的權限、宣告的事件和測試結果。
+> 請先讀 `skills/oep-plugin-developer/SKILL.md`。從 `apps/app-sdk/templates/hello` 做一個雙語 OEP 1.0.14 應用程式，讓我用按鈕執行一項工作，並在完成後收到信箱通知。請用合成資料測試，列出申請的權限、宣告的事件和測試結果。
 
 也可以請 OEP 智能體幫忙規劃。下載 [應用程式開發 Skill ZIP](../../dist/skills/oep-plugin-developer.zip)，在「能力 → Skill → 從 ZIP 安裝 Skill」選檔，再為要使用的智能體啟用。從程式碼重建 ZIP 時，在專案目錄執行 `npm ci` 及 `npm run skill:pack:plugin-developer`。
 
@@ -19,11 +19,12 @@
 
    ```powershell
    npm ci
-   npm run plugin:validate -- templates/oep-plugin-hello
-   npm run plugin:pack -- templates/oep-plugin-hello
+   npm run oep-app -- new hello my-app
+   npm run oep-app -- validate my-app
+   npm run oep-app -- pack my-app
    ```
 
-3. 在獨立的 Windows 測試環境開啟 OEP 1.0.14。該環境需要 Python 3.12 及 OEP 提供的隔離支援。在「能力 → 應用程式」選擇 `dist/plugins/example.hello-1.0.0-unsigned-dev.oepapp`，核對發行者、版本、權限和事件後確認。到「主功能 → 應用程式範例」按「執行問候範例」，確認出現「工作程序已完成」，並在「事件信箱」查看並處理問候訊息。再切換英文，檢查按鈕、焦點和狀態提示。
+3. 在獨立的 Windows 測試環境開啟 OEP 1.0.14。該環境需要 Python 3.12 及 OEP 提供的隔離支援。在「能力 → 應用程式」選擇 `dist/example.hello-1.0.0-unsigned-dev.oepapp`，核對發行者、版本、權限和事件後確認。到「主功能 → 應用程式範例」按「執行問候範例」，確認出現「工作程序已完成」，並在「事件信箱」查看並處理問候訊息。再切換英文，檢查按鈕、焦點和狀態提示。
 4. 測試只使用虛構資料。用獨立的測試設定與儲存位置，避免使用日常的 OEP 資料。若要更新應用程式，先測試舊版本的合成資料能否繼續使用，再提高版本並重新打包。
 5. 交給 OEP 維護者審查時，附上原始程式、套件、打包指令列印的 SHA-256 檔案指紋、適用版本、權限用途與測試結果。1.0.12 可以由擁有者明確同意安裝本機開發套件，發行者仍為自行填寫。若預定使用的環境要求正式簽章，請等維護者提供該環境接受的版本。
 
