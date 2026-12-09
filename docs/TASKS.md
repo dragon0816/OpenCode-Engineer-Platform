@@ -2142,12 +2142,18 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
   - Other limits:
     - no nesting;
     - reply capped at 12,000 characters;
-    - writes, terminal, Python, delegation and secret entry are never given.
+    - OEP's file-writing tools, terminal, Python, delegation and secret entry are never given (a plugin MCP tool the template allows runs with its own server's file access; corrected 2026-12-09).
   - Reason codes in zh-TW and en.
   - Tests:
     - new `tests/contract/agent-plugin-subagents.test.ts` (6);
     - new `tests/e2e/agent-plugin-subagents.test.ts` (synthetic Gateway: run with narrowed tools and card, card Stop, parent Stop, another agent has no tool, disabling mid-run);
     - `test:e2e:agent-plugins` 58/58, `npm test` 1218/1219 (1 skipped), `test:plugins`, `test:e2e:project-orchestration`, `test:e2e:bi-plugin` 15/15 and `test:e2e:kb-sources` 5/5 pass; `test:e2e:delegation` 3/4, the same Telegram failure as on main (see the delegation item).
+- [x] Phase 3b review follow-up (branch `t3/phase-3b-plugin-subagent-review-fixes`, not pushed, 2026-12-09). See DECISIONS 2026-12-09 「Phase 3b review follow-up」.
+  - Sub-agents run only on the parent's Gateway model; a sub-agent turn off Gateway is refused (`subagent-gateway-only`).
+  - Run view and Stop redact the task and the reply summary.
+  - Without a `tools` list: no Workflow runs, no other server's custom MCP tools; browser and web-test tools follow their Skills. `tools` accepts only the plugin's own custom MCP tools.
+  - Stopped at 70 s (or 6 s before the broker's 79 s budget), result back by 77 s even if the child has not unwound.
+  - Verification: lint, typecheck, scan (0 hits), build pass; `test:e2e:agent-plugins` 68/68, `test:plugins` 29/29, `upgrade-allowlist` 30/30, `npm test` 1229/1230 (1 skipped, 0 failed). `test:e2e:delegation` not rerun (known Telegram failure, see the delegation item).
 - [ ] Phase 3b follow-ups:
   - `oep_spawn_subagent` (general sub-agents) on the same runner (`apps/adapter/src/runs/subagents.ts`);
   - plugin agents in channel (Telegram) turns;
