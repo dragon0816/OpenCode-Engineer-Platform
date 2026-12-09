@@ -1945,7 +1945,11 @@ export class ChatService {
     // A turn that is being reconciled keeps its pending messages until the dispatcher records its outcome.
     if (!channel && !delegation && !task && !reconciling) this.releaseRouted(session, run.id);
     // Delegations that settled while this turn ran may now resume the orchestrator (2026-12-09).
-    if (!channel && !delegation && !task && this.store.runStore === 'web') this.delegations?.wake(session.id);
+    // The check never fails the turn that just ended, also with a narrowed delegation service (helper-only fixtures).
+    if (!channel && !delegation && !task && this.store.runStore === 'web') {
+      try { this.delegations?.wake?.(session.id); }
+      catch { console.error('OEP could not check whether to resume a project orchestrator'); }
+    }
     const state = this.store.get(run.id).state;
     if (state === 'verified') return 'succeeded';
     if (state === 'cancelled' || state === 'indeterminate') return state;
