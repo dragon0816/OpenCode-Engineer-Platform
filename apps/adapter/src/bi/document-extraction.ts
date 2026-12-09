@@ -78,6 +78,8 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   summary?: Counts;
   sourceRemoved?: boolean;
   batchCount?: number;
+  /** The converted files a folder or multi-file build covers, in order; ingest can be limited to some of them. */
+  ingestSources?: { id: string; ref: string }[];
   /** 助理擷取: the helper that receives the text, how many helper runs the document takes and candidates over six per chunk. */
   extractionAssistant?: { label: string; provider: string }; assistantRuns?: number; droppedCandidates?: number;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
@@ -1346,6 +1348,12 @@ export class DocumentExtraction {
         ORDER BY rowid DESC LIMIT 1`).get(status.id, revision?.artifact ?? '');
       if (trial) status.activeTrial = String(trial.id);
     }
+    if (stored.batchSources?.length) {
+      const refs = new Map(this.database().prepare(`SELECT id, json_extract(status,'$.source.ref') AS ref FROM runs
+        WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(stored.batchSources.map(({ id }) => id)))
+        .map(row => [String(row.id), String(row.ref)]));
+      status.ingestSources = stored.batchSources.map(({ id }) => ({ id, ref: refs.get(id) ?? id }));
+    }
     if (status.conversion && (revision || stored.batchSources)) {
       const stale = !this.conversionCurrent(stored) && stored.stage !== 'convert';
       status.conversion = { ...status.conversion, revision: revision?.revision, edited: revision?.markdown != null, stale,
@@ -2130,7 +2138,11 @@ export class DocumentExtraction {
     this.save(status, receipt);
   }
 
-  resume(id: string, options: BuildOptions) {
+  /**
+   * Continues a step-by-step run. `sources` limits ingest to some of the converted files of a folder or multi-file build
+   * (run IDs from `ingestSources`); without it every converted file is ingested, as before.
+   */
+  resume(id: string, options: BuildOptions, sources?: string[]) {
     const status = this.load(id);
     if (status.trial) throw new Error('Adopt the conversion trial before extracting');
     if (status.sourceRemoved && status.stage === 'convert') throw new Error('BI source has been removed');
@@ -2174,6 +2186,12 @@ export class DocumentExtraction {
     if (status.state === 'converted') {
       const scope = this.conversionKey(status);
       if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
+      if (sources) {
+        const known = status.batchSources?.map(({ id }) => id) ?? [status.id];
+        const chosen = known.filter(item => sources.includes(item));
+        if (!chosen.length || sources.some(item => !known.includes(item))) throw new Error('Choose converted files of this build');
+        if (status.batchSources) status.batchSources = status.batchSources.filter(({ id }) => chosen.includes(id));
+      }
       if (status.batchSources) this.setBatchSources(status, status.batchSources.map(({ id }) => id));
       const groups = this.convertedGroups(status);
       this.run(status, options, (signal, worker) => this.ingest(groups.flat(), checkpoint, status, signal, worker, undefined, groups));
