@@ -76,9 +76,40 @@ const rules = {
 // Punctuation that ends a sentence or closes a bracket belongs to the text around the path.
 const trailing = /[.,;!)\]}]+$/;
 
-function maskPaths(text: string, code: boolean, strict = false) {
+/**
+ * Folders whose paths an assistant must be able to use as written: the bound project folders and the Application SDK
+ * that ships inside OEP (field report on 1.0.56). A sub-agent's result or a handoff that named `C:\work\demo\app.py`
+ * reached the orchestrator as 〔路徑已遮蔽〕, and the orchestrator then ran that marker as part of its next command.
+ * Only text an assistant receives keeps these paths (`delegationSummaryText`); what OEP shows (`redactLocalPaths`) does not.
+ */
+let usableRoots: () => readonly string[] = () => [];
+
+/** Registers the folders whose paths stay usable in text an assistant receives. */
+export function setUsablePathRoots(roots: () => readonly string[]) { usableRoots = roots; }
+
+/** A path in a common form for comparison: JSON escapes undone, one backslash between names, lower case, no trailing separator. */
+function comparable(path: string) {
+  return path.replaceAll('\\/', '/').replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase();
+}
+
+// A usable root names at least one folder below a drive (`c:\work`) or a share (`\server\share`): a bare drive never counts.
+const rootShape = /^(?:[a-z]:\\[^\\]|\\[^\\]+\\[^\\]+)/;
+
+/** True when `path` is one of `roots` or lies inside one (whole names, so `C:\work\demo2` is not inside `C:\work\demo`). */
+export function insideUsableRoot(path: string, roots: readonly string[]) {
+  const value = comparable(path);
+  return roots.some(root => {
+    const base = comparable(root);
+    return rootShape.test(base) && (value === base || value.startsWith(base + '\\'));
+  });
+}
+
+function maskPaths(text: string, code: boolean, strict = false, keep: readonly string[] = []) {
   const rule = strict ? (code ? rules.strictCode : rules.strictProse) : code ? rules.code : rules.prose;
-  return text.replace(rule, match => pathMarker + (trailing.exec(match)?.[0] ?? ''));
+  return text.replace(rule, match => {
+    const tail = trailing.exec(match)?.[0] ?? '';
+    return keep.length && insideUsableRoot(tail ? match.slice(0, -tail.length) : match, keep) ? match : pathMarker + tail;
+  });
 }
 
 /**
@@ -159,10 +190,11 @@ const header = /(?<![A-Za-z0-9])((?:x-)?(?:api[-_]?key|auth[-_]?token|access[-_]
 /**
  * A delegated assistant's answer as its orchestrator receives it. `redact` removes the secrets OEP knows. Beyond that,
  * only what must not travel is masked, each as the value it is and never as the rest of its line: a local URL, the
- * credentials in a URL, a credential by its shape or as the value of a named setting or header, and a local path.
- * Public URLs, arithmetic and code stay, because the orchestrator works with them.
+ * credentials in a URL, a credential by its shape or as the value of a named setting or header, and a local path outside
+ * the usable roots (`setUsablePathRoots`). Public URLs, arithmetic, code and paths inside a bound project folder or the
+ * bundled SDK stay, because the orchestrator works with them.
  */
-export function delegationSummaryText(text: string, redact: (text: string) => string) {
+export function delegationSummaryText(text: string, redact: (text: string) => string, keep: readonly string[] = usableRoots()) {
   return mapCode(redact(text), (part, code) => {
     const masked = part
       .replace(fileUrl, urlMarker)
@@ -173,7 +205,7 @@ export function delegationSummaryText(text: string, redact: (text: string) => st
       .replace(quotedStrong, `$1$2${credentialMarker}$2`)
       .replace(quotedWeak, `$1$2${credentialMarker}$2`)
       .replace(header, `$1${credentialMarker}`);
-    return maskPaths(code ? masked.replace(envSetting, `$1${credentialMarker}`) : masked.replace(bare, `$1${credentialMarker}`), code);
+    return maskPaths(code ? masked.replace(envSetting, `$1${credentialMarker}`) : masked.replace(bare, `$1${credentialMarker}`), code, false, keep);
   });
 }
 

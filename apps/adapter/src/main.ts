@@ -150,6 +150,7 @@ import { ProjectSecrets, secretValue, useProjectSecrets, windowsSecretStore, typ
 import { fetchProposalFile, proposalPlan, withProposalArtifact } from './http/chat-proposal-plans.ts';
 import { assetKey } from './share-platform/catalog.ts';
 import { objectRecord } from './opencode/tool-transport.ts';
+import { setUsablePathRoots } from './runs/local-path-redaction.ts';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -355,6 +356,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   prepareBiWorkspace(root);
   const store = new WebStore(join(root, 'web.sqlite'));
+  // Paths inside the bound project folders stay usable in text an assistant receives (1.0.56 field report).
+  setUsablePathRoots(() => [...(store.assistantProjects?.paths() ?? []), ...store.projectFolders().map(({ folder }) => folder)]);
   let testingSearch = false;
   try {
     store.assistantProjects!.recover();

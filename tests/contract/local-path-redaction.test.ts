@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { credentialMarker, delegationReplyLimit, delegationSummaryText, keptDelegationReply, pathMarker, redactLocalPaths, urlMarker } from '../../apps/adapter/src/runs/local-path-redaction.ts';
+import { credentialMarker, delegationReplyLimit, delegationSummaryText, keptDelegationReply, pathMarker, redactLocalPaths, setUsablePathRoots, urlMarker } from '../../apps/adapter/src/runs/local-path-redaction.ts';
 
 const same = (text: string) => assert.equal(redactLocalPaths(text), text, text);
 const summary = (text: string) => delegationSummaryText(text, value => value);
@@ -240,4 +240,34 @@ test('a kept delegation reply is sanitized first and then cut to the helper repl
   assert.equal(keptDelegationReply('Short reply', redact), 'Short reply');
   // A cut through a surrogate pair leaves well-formed text.
   assert.ok(keptDelegationReply('a'.repeat(delegationReplyLimit - 1) + '😀', redact).isWellFormed());
+});
+
+test('paths inside a bound project folder or the bundled SDK stay usable in text an assistant receives', () => {
+  // 1.0.56 field report: a sub-agent's result named a file by its absolute path inside the project. The orchestrator got
+  // 〔路徑已遮蔽〕 and ran that marker in its next oep_terminal command, which failed; relative paths worked.
+  const project = 'C:\\Work\\demo-project';
+  const sdk = 'C:\\Programs\\OEP\\1.0.57\\sdk';
+  const keep = [project, sdk];
+  const identity = (text: string) => text;
+  const kept = (text: string) => assert.equal(delegationSummaryText(text, identity, keep), text, text);
+  kept('Run python C:\\Work\\demo-project\\tools\\check.py, then open C:/Work/demo-project/output/report.md.');
+  kept('The project is C:\\Work\\demo-project.');
+  kept('Use `C:\\Programs\\OEP\\1.0.57\\sdk\\bin\\oep-app.cmd validate my-app`.');
+  kept('{"path":"C:\\\\Work\\\\demo-project\\\\my-app\\\\manifest.json"}');
+  // Case and separators differ on Windows without naming another place.
+  kept('c:/work/DEMO-PROJECT/my-app');
+  // Everything else is masked as before: a sibling folder that only shares the prefix, the profile, another drive.
+  assert.equal(delegationSummaryText('Copied C:\\Work\\demo-project2\\a.py and C:\\Users\\leo\\secret.txt', identity, keep),
+    `Copied ${pathMarker} and ${pathMarker}`);
+  assert.equal(delegationSummaryText('See D:\\Work\\demo-project\\a.py.', identity, keep), `See ${pathMarker}.`);
+  // A bare drive or a share root is never a usable root, so it cannot unmask everything below it.
+  assert.equal(delegationSummaryText('C:\\Users\\leo\\a.txt', identity, ['C:\\', '\\\\server']), pathMarker);
+  // What OEP shows (a tool card) keeps masking every local path, also inside the project.
+  assert.equal(redactLocalPaths('python C:\\Work\\demo-project\\tools\\check.py'), `python ${pathMarker}`);
+  // The registered roots apply when no list is passed (handoffs and delegation results).
+  setUsablePathRoots(() => [project]);
+  try {
+    assert.equal(summary('Open C:\\Work\\demo-project\\a.py'), 'Open C:\\Work\\demo-project\\a.py');
+    assert.equal(summary('Open C:\\Work\\other\\a.py'), `Open ${pathMarker}`);
+  } finally { setUsablePathRoots(() => []); }
 });

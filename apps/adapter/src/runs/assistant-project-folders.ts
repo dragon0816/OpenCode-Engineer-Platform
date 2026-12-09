@@ -606,8 +606,13 @@ export class ProjectFolders {
     return url ? { url, origin: 'existing', credentialRef: null } : null;
   }
 
+  /** Every bound project folder. Paths inside them stay usable in text an assistant receives (local-path-redaction.ts). */
+  paths() {
+    return (this.db.prepare('SELECT path FROM assistant_project_folders').all() as { path: string }[]).map(({ path }) => path);
+  }
+
   get(agent: string) {
-    const binding = this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id=?').get(agent) as Binding | undefined;
+    const binding =this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id=?').get(agent) as Binding | undefined;
     if (binding) return { ...binding, documentRoots: this.documentRoots(binding.identity) };
   }
 
