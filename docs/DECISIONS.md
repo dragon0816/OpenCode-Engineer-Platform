@@ -4399,3 +4399,28 @@ The owner accepted all six recommendations of `docs/design/PROPOSAL_PROJECT_ORCH
 5. No saved sub-agent presets for now; task text and plugin sub-agents first.
 6. Unbinding a project's folder archives the project (restorable); Split remains the way to keep a bot.
 Implementation follows the proposal's phases (§9); phases 1–3 may ship together, Telegram (phase 4) may follow.
+
+## 2026-12-09 · OpenCode busy: a calm status after a minute, not a red error (owner decision)
+
+Field report on 1.0.54: colleagues often saw the red error "目前連不上 OpenCode…" (`turn-opencode-unreachable`) on a
+Gateway turn, and it always cleared by itself. It appeared after three failed checks of an unconfirmed turn; each read
+of OpenCode may take up to 8 s, so a pause of about 25 s in a long conversation was enough.
+
+- **A minute, not three failures.** The turn says that OpenCode is busy only after its checks have had no answer for
+  `opencodeBusyNoticeMs` (60 s) in a row, measured from the start of the first unanswered check. One answer starts the
+  minute again. Shorter pauses show only the usual checking state. The clock is injectable (`ChatService.clock`), so the
+  contract test needs no real minute.
+- **A status, not an error.** The run carries the notice in its own field, `noticeDetail: { code: 'turn-opencode-busy' }`,
+  and keeps its usual `error`/`errorDetail` (`turn-submission-unconfirmed`). The web shows the notice in place of other
+  errors, as before, but in the existing warning tone of pending badges (`--highlight-surface`/`--highlight-text`) with
+  `role="status"`; real errors keep the red style and `role="alert"`. New wording: 「OpenCode 忙碌中，正在等待回應。完成後會自動
+  繼續；也可以按「停止處理」結束這次處理。」 / "OpenCode is busy, so OEP is waiting for its answer. This continues by itself
+  once OpenCode answers, and Stop ends this turn." The code `turn-opencode-unreachable` is removed.
+- **Decisions unchanged.** Checking continues every second, nothing is decided while OpenCode does not answer, Stop
+  always ends the turn, and the notice clears once OpenCode answers (see "Unreachable, said plainly", 1.0.41).
+- **Other readers.** Only the web read the notice. Telegram/channel replies read `errorDetail` of failed turns only;
+  delegation cards and the help/status MCP do not read run errors of unconfirmed turns. None of them changes.
+- **Rejected:** hiding the notice entirely (a turn that waits for minutes with no explanation looks frozen, and the
+  owner wants Stop pointed out); keeping three failures with only a softer style (still shown for every short pause);
+  reusing `errorDetail` with a tone flag (every reader of `error` would still treat a wait as a failure).
+- Open: why OpenCode stops answering for 25 s or more during long conversations (TASKS).
