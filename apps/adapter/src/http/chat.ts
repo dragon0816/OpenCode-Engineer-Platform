@@ -359,6 +359,7 @@ export function publicRun(run: RunRecord) {
     ...(run.external?.plugins && { externalPlugins: run.external.plugins }),
     ...(run.external?.readablePath && { externalReadablePath: run.external.readablePath }),
     ...(run.external?.skipped && { externalSkipped: run.external.skipped }),
+    ...(run.external?.reservedEdits && { externalReservedEdits: run.external.reservedEdits }),
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.external?.handoff && { helperHandoff: run.external.handoff }), ...(run.timing && { timing: run.timing }),
@@ -2243,6 +2244,7 @@ export class ChatService {
           ...(result.notice && { notice: result.notice }),
           ...(result.plugins && { plugins: result.plugins }),
           ...(result.skipped?.length && { skipped: result.skipped.slice(0, 20) }),
+          ...(result.reserved?.length && { reservedEdits: { count: result.reserved.length, paths: result.reserved.slice(0, 10) } }),
           ...(result.session && { helperSession: { id: result.session, scope } }),
           files: changes.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
     } catch (error) {

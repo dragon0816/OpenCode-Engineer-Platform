@@ -161,6 +161,11 @@ export type RunRecord = {
       paused?: { plugin: string; server: string; reason: 'program-changed' | 'refused' | 'variable' | 'unavailable' | 'secret-missing' }[] };
     /** Helper edits OEP left out instead of failing the turn: the project path is a folder, or a file over 20 MiB. */
     skipped?: { path: string; reason: 'folder' | 'large' }[];
+    /**
+     * Codex edits in OEP's reserved `.agents` folder of the edit area, which are not kept: how many paths (up to 256) and
+     * the first ten.
+     */
+    reservedEdits?: { count: number; paths: string[] };
     /** `detail` is the helper CLI's own sanitized error text, when the failure carries one. */
     issue?: { code: string; item?: string; detail?: string;
       /** Kept of a failed helper run: its exit code and sanitized output tails (never the assistant's text). */

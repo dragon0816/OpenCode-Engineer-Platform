@@ -764,6 +764,13 @@ function render(context) {
         note.setAttribute('role', 'status');
         anchor.after(note);
       }
+      if (run.externalReservedEdits?.count) {
+        const { count, paths } = run.externalReservedEdits;
+        const note = node('p', message('chat.helper-edits-reserved', { count: formatNumber(count),
+          paths: paths.join(', ') + (count > paths.length ? ', …' : '') }), 'helper-project-notice');
+        note.setAttribute('role', 'status');
+        anchor.after(note);
+      }
       if (run.externalPathRequest) anchor.after(helperPathCard(context, run, readOnly, priorPathCards.get(run.id)));
     }
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {

@@ -18,7 +18,7 @@ import { readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts'
 import { parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { codexHelpTokenName } from '../../apps/adapter/src/help/helper-mcp.ts';
 import { cliArgs, cliArgumentChecks, type CliVersion } from '../../apps/adapter/src/runs/external-cli.ts';
-import { replaceStagedHelperFiles } from '../../apps/adapter/src/runs/external-copy.ts';
+import { replaceStagedHelperFiles, stagedEntries, stagedRootEdits } from '../../apps/adapter/src/runs/external-copy.ts';
 import { ExternalExecutor, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
 import { ExternalTiming } from '../../apps/adapter/src/runs/external-timing.ts';
 import type { Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
@@ -375,8 +375,9 @@ test('a Codex turn of an agent with plugins stages them, never counts them as ed
   const [variable] = Object.keys(run.environment ?? {});
   assert.match(variable, /^OEP_PLUGIN_MCP_TOKEN_/);
   assert.match(run.prompt, /^\/synthetic-notes:hello Tester[^]*OEP expanded the plugin command[^]*Synthetic expanded hello/);
-  // Only the helper's own edit is proposed: OEP's Skill folder, changed or added to, never is.
+  // Only the helper's own edit is proposed: OEP's Skill folder, changed or added to, never is; the turn names those edits.
   assert.deepEqual(first.changes.map(({ path }) => path), ['notes.txt']);
+  assert.deepEqual(first.reserved, ['.agents/skills/synthetic-notes-hello/SKILL.md', '.agents/skills/synthetic-notes-hello/added.md']);
   // The role files are gone after the run.
   assert.deepEqual(readdirSync(folder).filter(name => /^helper-help-/.test(name)), []);
 
@@ -389,6 +390,17 @@ test('a Codex turn of an agent with plugins stages them, never counts them as ed
   assert.deepEqual(plain.args, cliArgs('codex_cli', 'run', undefined, {}, '0.174.0'));
   assert.equal(plain.environment, undefined);
   assert.doesNotMatch(plain.prompt, /OEP expanded/);
+  // Without plugins, Codex edits under .agents are still left out, and the turn still names them.
+  assert.deepEqual(second.changes.map(({ path }) => path), ['notes.txt']);
+  assert.deepEqual(second.reserved, ['.agents/skills/synthetic-notes-hello/SKILL.md', '.agents/skills/synthetic-notes-hello/added.md']);
+
+  // A Codex turn that leaves .agents alone reports nothing.
+  const quiet = new ExternalExecutor(mkdtempSync(join(root, 'quiet-')), codex('0.174.0').launcher);
+  quiet.usePlugins(source);
+  enabled = true;
+  const calm = await quiet.executeTurn(snapshot('Synthetic calm turn'), AbortSignal.timeout(60_000), () => {}, async () => {},
+    { timing: new ExternalTiming(), publish: () => {}, agent: 'writer' });
+  assert.deepEqual(calm.reserved, []);
 });
 
 test('an older Codex gets the plugin agents as Skills; a delegation stages the plugins and keeps them out of its changes', async (t) => {
@@ -424,6 +436,33 @@ test('an older Codex gets the plugin agents as Skills; a delegation stages the p
     assert.deepEqual(plain.run.args, cliArgs('codex_cli', 'run', undefined, undefined, '0.174.0'));
     assert.equal(plain.run.files.some(name => name.startsWith('.agents/')), false);
   }
+});
+
+test('the edits a helper made in OEP’s staged folder are listed against what OEP staged, without following links', (t) => {
+  const root = scratch(t);
+  const work = join(root, 'work');
+  mkdirSync(work);
+  const files = [{ path: '.agents/skills/kept/SKILL.md', data: Buffer.from('Staged\n') },
+    { path: '.agents/skills/changed/SKILL.md', data: Buffer.from('Staged\n') },
+    { path: '.agents/skills/removed/SKILL.md', data: Buffer.from('Staged\n') }];
+  replaceStagedHelperFiles(work, files, 'codex_cli');
+  const staged = stagedEntries(files);
+  assert.deepEqual(stagedRootEdits(work, staged), []);
+  writeFileSync(join(work, '.agents', 'skills', 'changed', 'SKILL.md'), 'Edited\n');
+  rmSync(join(work, '.agents', 'skills', 'removed'), { recursive: true });
+  writeFileSync(join(work, '.agents', 'new.md'), 'New\n');
+  const outside = join(root, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'secret.md'), 'Outside\n');
+  symlinkSync(outside, join(work, '.agents', 'link'), 'junction');
+  assert.deepEqual(stagedRootEdits(work, staged).sort(),
+    ['.agents/link', '.agents/new.md', '.agents/skills/changed/SKILL.md', '.agents/skills/removed/SKILL.md']);
+  assert.equal(stagedRootEdits(work, staged, 2).length, 2, 'at most the limit');
+  // Nothing staged (a turn without plugins): anything Codex wrote there is listed; nothing there, nothing listed.
+  rmSync(join(work, '.agents', 'link'));
+  assert.equal(stagedRootEdits(work, []).length, 3);
+  rmSync(join(work, '.agents'), { recursive: true });
+  assert.deepEqual(stagedRootEdits(work, []), []);
 });
 
 test('OEP’s staged folder is replaced only when it is a plain folder, never through a link the helper made', (t) => {

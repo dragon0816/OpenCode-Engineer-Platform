@@ -3069,6 +3069,7 @@ export default {
   'chat.helper-path-allowed': "已允許，這段對話內有效。",
   'chat.helper-path-denied': "已拒絕，外部幫手不能讀取這個位置。",
   'chat.helper-path-continue': "已允許讀取 {path}，請繼續。",
+  'chat.helper-edits-reserved': "Codex 修改了 .agents 資料夾裡的 {count} 個檔案；這個資料夾由 OEP 保留給外掛的 Skill 使用，所以這些修改沒有保留：{paths}。",
   'chat.helper-edits-skipped': "OEP 略過了外部幫手的這些修改，其餘修改照常保留：{paths}。",
   'chat.helper-edit-folder': "這是資料夾，不是檔案",
   'chat.helper-edit-large': "專案中的這個檔案超過 20 MiB",

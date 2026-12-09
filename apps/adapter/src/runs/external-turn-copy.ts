@@ -5,7 +5,7 @@ import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { maxUpload, MiB, uuid } from './attachments.ts';
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { checkedCopyPath, createExternalCopy, ensureCopyDirectory, externalCopyInputs, externalInputsFolder, replaceStagedHelperFiles,
-  reservesStagedRoot, stagedRootEntry, type StagedHelperFile } from './external-copy.ts';
+  reservesStagedRoot, stagedEntries, stagedRootEdits, stagedRootEntry, type StagedHelperEntry, type StagedHelperFile } from './external-copy.ts';
 import { recoverGeminiKeyAuth } from './external-gemini-auth.ts';
 import { helpers, type Snapshot } from './external-ledger.ts';
 import { batchWorkspaceChecks, checkDirectory, openWorkspaceFile, sameFileMetadata, scopedPath } from './workspace.ts';
@@ -20,7 +20,9 @@ type FileIndex = Map<string, FileIdentity>;
 /** The bound project folder a helper turn reads in place, and when the turn began (edits are compared against it). */
 type ProjectAccess = { root: string; identity: string; startedAt: number };
 type Staged = { work: OutputDirectory; inputs: OutputDirectory; prompt: string; baseline: FileIndex; pathCount: number; documentRoots?: string[];
-  project?: ProjectAccess; notice?: 'project-index-partial'; pendingDeletions?: string[] };
+  project?: ProjectAccess; notice?: 'project-index-partial'; pendingDeletions?: string[];
+  /** What OEP staged in the reserved `.agents` folder of a Codex edit area (none: the folder was removed). */
+  reserved?: StagedHelperEntry[] };
 /** A helper edit OEP left out instead of failing the turn: the project path is a folder, or a file over 20 MiB. */
 export type SkippedEdit = { path: string; reason: 'folder' | 'large' };
 // The file-name index stays readable for a helper; a larger project is listed in part and says so.
@@ -255,7 +257,8 @@ export async function stageHelperTurn(root: string, snapshot: Snapshot, previous
   return { work, inputs: { root: inputsRoot, inode: existing.inputs ?? String(checkDirectory(inputsRoot).ino) },
     baseline: new Map([...files.keys()].map(path => [path, baseline.get(path)!])), pathCount, prompt, documentRoots: documentRootsOf(snapshot),
     ...(project && { project }), ...(projectIndex && !projectIndex.complete && { notice: 'project-index-partial' as const }),
-    ...(files.has(deletionsFile) && { pendingDeletions: deletions(files.get(deletionsFile)!.data) }) };
+    ...(files.has(deletionsFile) && { pendingDeletions: deletions(files.get(deletionsFile)!.data) }),
+    ...(reservesStagedRoot(snapshot.provider) && { reserved: stagedEntries(staged) }) };
 }
 
 /**
@@ -299,6 +302,8 @@ export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, '
   const seen = new Set<string>();
   const pendingDeleted = new Set((staged.pendingDeletions ?? []).map(path => path.toLowerCase()));
   const skipped: SkippedEdit[] = [];
+  // Edits under OEP's reserved `.agents` folder are not kept (it is staged again at the next turn); the turn lists them.
+  const reserved = staged.reserved ? stagedRootEdits(staged.work.root, staged.reserved) : [];
   for (const path of [...[...project.index.keys()].sort(), ...removed]) {
     check();
     const before = staged.baseline.get(path);
@@ -349,7 +354,7 @@ export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, '
       proposed.push({ path, before: original, after: null });
     }
   }
-  if (!changes.length) return { index: project.index, changes, proposed, skipped };
+  if (!changes.length) return { index: project.index, changes, proposed, skipped, reserved };
   const copy = createExternalCopy(root, snapshot.id, snapshot.provider);
   const outputFolders = new Set(['work', ...directories(outputs.map(({ path }) => path))]);
   const manifest = Buffer.from(JSON.stringify(changes));
@@ -358,6 +363,6 @@ export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, '
     ...outputs,
     { kind: 'write', path: 'changed-files.json', data: manifest },
   ]);
-  return { index: project.index, changes, proposed, skipped, copyDirectory: copy.run.root,
+  return { index: project.index, changes, proposed, skipped, reserved, copyDirectory: copy.run.root,
     manifestSha256: sha256(manifest) };
 }

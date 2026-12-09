@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readdirSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { maxUpload, MiB, uuid } from './attachments.ts';
@@ -140,6 +140,50 @@ export function replaceStagedHelperFiles(work: string, files: readonly StagedHel
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, data, { flag: 'wx' });
   }
+}
+
+/** A file OEP staged in the reserved folder, by its path in the edit area and its SHA-256. */
+export type StagedHelperEntry = { path: string; sha256: string };
+export const stagedEntries = (files: readonly StagedHelperFile[] | undefined): StagedHelperEntry[] =>
+  (files ?? []).map(({ path, data }) => ({ path, sha256: sha256(data) }));
+
+/**
+ * The paths a helper wrote, changed or removed in OEP's reserved folder of a Codex edit area during a turn, compared with
+ * what OEP staged there (`staged`). They are never helper edits and are replaced at the next turn, so the turn says they
+ * were ignored. Links are listed, never followed; the folder is read only up to a bound, and at most `limit` paths return.
+ */
+export function stagedRootEdits(work: string, staged: readonly StagedHelperEntry[], limit = maxFiles) {
+  const expected = new Map(staged.map(entry => [entry.path.toLowerCase(), entry]));
+  const edits: string[] = [];
+  const seen = new Set<string>();
+  let visited = 0;
+  const walk = (folder: string, relative: string, depth: number) => {
+    for (const name of readdirSync(folder).sort()) {
+      if (edits.length >= limit || ++visited > maxFiles * 2) return;
+      const path = `${relative}/${name}`;
+      const full = join(folder, name);
+      const info = lstatSync(full, { throwIfNoEntry: false });
+      if (!info) continue;
+      if (info.isDirectory() && !info.isSymbolicLink()) {
+        if (depth < 16) walk(full, path, depth + 1);
+        else edits.push(path + '/');
+        continue;
+      }
+      const entry = expected.get(path.toLowerCase());
+      if (entry) seen.add(entry.path.toLowerCase());
+      if (!entry || !info.isFile() || info.isSymbolicLink() || info.size > maxUpload || sha256(readFileSync(full)) !== entry.sha256) {
+        edits.push(path);
+      }
+    }
+  };
+  const root = readdirSync(work).find(name => name.toLowerCase() === stagedHelperRoot);
+  const info = root === undefined ? undefined : lstatSync(join(work, root), { throwIfNoEntry: false });
+  if (root !== undefined && info) {
+    if (info.isDirectory() && !info.isSymbolicLink()) walk(join(work, root), root, 1);
+    else edits.push(root);
+  }
+  for (const { path } of staged) if (edits.length < limit && !seen.has(path.toLowerCase())) edits.push(path);
+  return edits;
 }
 
 export function ensureCopyDirectory(parent: string | OutputDirectory, name: string) {

@@ -3069,6 +3069,7 @@ export default {
   'chat.helper-path-allowed': "Allowed for this conversation.",
   'chat.helper-path-denied': "Denied. The helper cannot read this path.",
   'chat.helper-path-continue': "Allowed reading {path}. Please continue.",
+  'chat.helper-edits-reserved': "Codex changed {count} file(s) in the .agents folder, which OEP keeps for plugin Skills. These changes were not kept: {paths}.",
   'chat.helper-edits-skipped': "OEP left these helper edits out and kept the rest: {paths}.",
   'chat.helper-edit-folder': "a folder, not a file",
   'chat.helper-edit-large': "the project file is larger than 20 MiB",
