@@ -2,7 +2,9 @@
 // (C.5): a template only narrows the parent's live grants and never widens them, frontmatter keys OEP does not map are
 // ignored, a sub-agent never gets sub-agent or delegation tools, and an agent lists only its own enabled plugins' agents.
 // Without a tools list a sub-agent gets no Workflow runs and no other server's custom MCP tools; browser tools follow
-// their Skills. Synthetic fixtures only.
+// their Skills. The runner's limits (time, the broker's deadline, reply, tool and model-request caps), its Gateway-only
+// rule and the run view's redaction are checked with fakes and shortened limits; the real limits are checked as numbers.
+// Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,9 +16,13 @@ import { fileURLToPath } from 'node:url';
 import { pluginServerId } from '../../apps/adapter/src/agent-plugins/projection.ts';
 import { ignoredTemplateKeys, narrowSubagentPermissions, type PluginAgentTemplate, subagentExcludedTools, subagentInstructions,
   templateSkills, templateToolGrants } from '../../apps/adapter/src/agent-plugins/subagent-template.ts';
+import type { AgentPluginBindings } from '../../apps/adapter/src/agent-plugins/bindings.ts';
+import { brokerToolBudget } from '../../apps/adapter/src/opencode/broker-mcp.ts';
 import { browserTool, delegateTool, delegationResultTool, listSpecialistsTool, type Permission, readFileTool, runPluginAgentTool, searxngTool,
   sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { migrateSubagentRuns, SubagentLedger } from '../../apps/adapter/src/runs/subagent-ledger.ts';
+import { defaultToolBudgetMs, type SubagentChat, type SubagentLimits, subagentReasons, subagentReplyLimit, subagentReturnMarginMs,
+  SubagentRunner, SubagentStop, subagentStopReserveMs, subagentTimeoutMs } from '../../apps/adapter/src/runs/subagents.ts';
 import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
 import { projects, WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -276,4 +282,130 @@ test('the run view and Stop pass the task and the reply summary through redactio
   assert.equal(ledger.get('two')?.reasonCode, 'subagent-service-restarted');
   assert.equal(ledger.get('one')?.status, 'succeeded');
   db.close();
+});
+
+test('the real limits keep the sub-agent inside the broker’s deadline', () => {
+  assert.equal(subagentTimeoutMs, 70_000);
+  assert.equal(subagentReplyLimit, 12_000);
+  // OpenCode's MCP deadline is at least 80 s; the broker answers 1 s before it.
+  assert.equal(defaultToolBudgetMs, 79_000);
+  assert.equal(brokerToolBudget(80_000), 79_000);
+  assert.equal(brokerToolBudget(125_000), 124_000);
+  // Stopped at 70 s, with 9 s to the broker's answer; the result returns at the latest at 77 s.
+  assert.ok(subagentTimeoutMs <= defaultToolBudgetMs - subagentStopReserveMs);
+  assert.ok(subagentReturnMarginMs > 0 && subagentReturnMarginMs < subagentStopReserveMs);
+});
+
+/** A runner with fake chat, ledger and bindings. `work` plays the child turn; `child` is the child turn's record. */
+function fakeRunner(options: { work?: (lease: Parameters<SubagentChat['submit']>[4] & {}, signal: AbortSignal) => Promise<void>;
+  child?: () => { state: string; delegationReply?: string; errors: string[] } | undefined; limits?: Partial<SubagentLimits>;
+  budget?: { tools: number; requests: number }; template?: Partial<PluginAgentTemplate> }) {
+  const reviewer = template(options.template);
+  const finished: { id: string; status: string; reason?: string; result: Record<string, unknown> }[] = [];
+  const created: unknown[][] = [];
+  const settled: string[] = [];
+  const ledger = {
+    start() {}, bindChild() {},
+    finish(id: string, status: string, reason: string | undefined, result: Record<string, unknown>) { finished.push({ id, status, reason, result }); return true; },
+    inspect(id: string) { return finished.find(item => item.id === id); },
+    openForParent: () => [], openForAgent: () => [],
+  };
+  const chat = {
+    async create(...args: unknown[]) { created.push(args); return { id: 'child-session' }; },
+    async submit(_session: unknown, _input: unknown, _reply: unknown, _channel: unknown, lease: Parameters<SubagentChat['submit']>[4] & {},
+      signal: AbortSignal, _pair: unknown, onAccept: (run: { id: string }) => void) {
+      onAccept({ id: 'child-run' });
+      await options.work?.(lease, signal);
+      return {};
+    },
+    subagentRun: () => options.child?.(),
+    settleSubagentRun(id: string) { settled.push(id); },
+  } as unknown as SubagentChat;
+  const bindings = { pluginAgentTemplate: () => reviewer, pluginAgentCurrent: () => true } as unknown as AgentPluginBindings;
+  const runner = new SubagentRunner({ ledger: ledger as unknown as SubagentLedger, chat, bindings: () => bindings,
+    budget: () => options.budget ?? { tools: 10, requests: 10 }, notify: () => {}, redact: text => text, limits: options.limits });
+  const parent = { id: 'parent', project: 'default', alias: 'synthetic-parent-model', agent: 'inspector', createdAt: 0, upstreamID: 'u' };
+  const run = (budgetMs?: number) => runner.run({ parent: parent as never, parentRunId: 'parent-run', agentId: 'writer', workspaceID: 'w',
+    agent: reviewer.id, task: 'Review the synthetic note.', signal: new AbortController().signal, budgetMs,
+    parentGrants: () => ({ permissions: [deny, allow(readFileTool)], skills: [] }) });
+  return { runner, run, finished, created, settled };
+}
+
+const untilAborted = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+  if (signal.aborted) reject(signal.reason);
+  signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+});
+
+test('a sub-agent that runs past its time limit is stopped and says so (shortened clock)', async () => {
+  const { run, finished } = fakeRunner({ limits: { timeoutMs: 60 }, work: (_lease, signal) => untilAborted(signal) });
+  const started = performance.now();
+  const result = await run();
+  assert.ok(performance.now() - started < 2_000);
+  assert.equal(result.error, 'subagent-timeout');
+  assert.deepEqual(result.reason, subagentReasons['subagent-timeout']);
+  assert.equal(finished[0].status, 'timed_out');
+});
+
+test('a sub-agent is stopped before the broker’s deadline and its result returns in time, even if it does not unwind', async () => {
+  const release = Promise.withResolvers<void>();
+  const { runner, run, finished, settled } = fakeRunner({ limits: { timeoutMs: 60_000, stopReserveMs: 150, returnMarginMs: 50 },
+    work: async () => { await release.promise; } });
+  const started = performance.now();
+  // 300 ms left on the parent's tool call: stop at 150 ms, return at the latest at 250 ms.
+  const result = await run(300);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed >= 200 && elapsed < 300, `returned after ${Math.round(elapsed)} ms`);
+  assert.equal(result.error, 'subagent-timeout');
+  assert.equal(finished[0].status, 'timed_out');
+  // The child is still unwinding: it is still running for Stop, and its turn is closed once it ends.
+  assert.ok(runner.has(finished[0].id));
+  assert.deepEqual(settled, []);
+  release.resolve();
+  await runner.cancel(finished[0].id);
+  assert.ok(!runner.has(finished[0].id));
+  assert.deepEqual(settled, ['child-run']);
+});
+
+test('a sub-agent’s reply is capped at 12,000 characters', async () => {
+  const { run, finished } = fakeRunner({ child: () => ({ state: 'verified', delegationReply: 'a'.repeat(subagentReplyLimit + 500), errors: [] }) });
+  const result = await run();
+  assert.equal(result.status, 'succeeded');
+  assert.equal((result.reply as string).length, subagentReplyLimit);
+  assert.equal(result.truncated, true);
+  assert.equal((finished[0].result.summary as string).length, 2_000);
+  const short = await fakeRunner({ child: () => ({ state: 'verified', delegationReply: 'Clear.', errors: [] }) }).run();
+  assert.equal(short.reply, 'Clear.');
+  assert.equal(short.truncated, undefined);
+});
+
+test('a sub-agent stops at its tool-call and model-request caps', async () => {
+  let tools = 0;
+  const toolCapped = await fakeRunner({ budget: { tools: 3, requests: 10 }, work: async lease => {
+    for (;;) { lease.delegation!.beforeTool(); tools++; }
+  } }).run();
+  assert.equal(tools, 3);
+  assert.equal(toolCapped.error, 'subagent-tool-cap');
+  // A template's maxTurns lowers the owner's model-request budget; it never raises it.
+  let requests = 0;
+  const modelCapped = await fakeRunner({ budget: { tools: 10, requests: 5 }, template: { maxTurns: 2 }, work: async lease => {
+    for (;;) { lease.delegation!.beforeRequest(); requests++; }
+  } }).run();
+  assert.equal(requests, 2);
+  assert.equal(modelCapped.error, 'subagent-model-cap');
+  requests = 0;
+  await fakeRunner({ budget: { tools: 10, requests: 3 }, template: { maxTurns: 50 }, work: async lease => {
+    for (;;) { lease.delegation!.beforeRequest(); requests++; }
+  } }).run();
+  assert.equal(requests, 3);
+});
+
+test('a sub-agent runs on the parent’s Gateway model, and a turn refused off Gateway fails with its reason', async () => {
+  const { run, created, finished } = fakeRunner({ work: async () => { throw new SubagentStop('subagent-gateway-only'); } });
+  const result = await run();
+  assert.deepEqual(created[0][8], { provider: 'gateway', model: 'synthetic-parent-model' });
+  assert.equal(result.error, 'subagent-gateway-only');
+  const reason = result.reason as { en: string; 'zh-TW': string };
+  assert.match(reason.en, /Gateway/);
+  assert.match(reason['zh-TW'], /Gateway/);
+  assert.equal(finished[0].reason, 'subagent-gateway-only');
 });

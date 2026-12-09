@@ -375,6 +375,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
+      /** How long a brokered tool call may take before the broker answers it with a timeout; undefined without a broker. */
+      get toolBudgetMs() { return broker?.toolBudgetMs; },
       onGatewayReply(notify: () => void) { gatewayReplies.add(notify); return () => { gatewayReplies.delete(notify); }; },
       get webSearch() { return credentialsConfigured ? gatewaySearch(settings) : undefined; },
       get voice() { return credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined; },

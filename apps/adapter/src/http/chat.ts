@@ -378,7 +378,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
   Partial<Pick<Runtime, 'credentialsConfigured' | 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
-    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
+    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness' | 'toolBudgetMs'>>;
 type Pairing = { owner: string; current: () => boolean };
 type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) | ReturnType<ChatService['routedResult']>;
 /** Why a turn has not started yet: all turn seats are taken, or another turn is changing the same project folder. */
@@ -3176,6 +3176,7 @@ export class ChatService {
           url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
+        const invokedAt = performance.now();
         if (name === projectDocumentsTool) {
           if (!memory || !projectMemory || !liveScope()) return { isError: true, error: 'project-memory-unavailable' };
           try {
@@ -3560,16 +3561,18 @@ export class ChatService {
             const code = delegation ? 'subagent-nested' : 'subagent-unavailable';
             return { isError: true, status: 'failed', error: code, reason: subagentReasons[code] };
           }
-          // The sub-agent's model requests need a seat of their own; this turn takes its seat back before its next request.
+          // The sub-agent's model requests need a seat of their own. This turn takes its seat back before its next request
+          // (modelReady); waiting for it here could hold the tool result past the broker's deadline, so it only tries now.
           seat.suspend();
           try {
             return await this.subagents.run({ parent: session, parentRunId: run.id, agentId: scope.agentID, workspaceID: scope.workspaceID,
-              agent: args.agent, task: args.task, signal: toolSignal, parentGrants: () => {
+              agent: args.agent, task: args.task, signal: toolSignal, budgetMs: this.runtime.toolBudgetMs === undefined ? undefined : this.runtime.toolBudgetMs - (performance.now() - invokedAt), parentGrants: () => {
                 const live = liveScope();
                 return live && { permissions: live.permissions, skills: live.skills.map(({ name }) => name) };
               } });
           } finally {
-            await seat.resume(signal, waiting => this.markQueued(session, run.id, 'pool', waiting)).catch(() => {});
+            try { seat.tryResume(); }
+            catch { /* The turn has ended; it needs no seat. */ }
           }
         }
         const custom = this.runtime.remoteMcp;

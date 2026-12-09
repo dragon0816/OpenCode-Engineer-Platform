@@ -4,7 +4,9 @@
 // shows under the turn and the reply returns as the tool result; the sub-agent has no sidebar entry. Stop on the card and
 // the parent's Stop end it; the agent without the plugin has no such tool and cannot call it; turning the plugin off
 // mid-run stops it. An agent whose default is an external helper runs its sub-agent on the Gateway model of a conversation
-// switched to Gateway. Synthetic fixtures only.
+// switched to Gateway; the run view and Stop answer with the top-level task (redaction itself is checked in the contract
+// test: the gateway already removes its key in transit); a sub-agent left running when OEP stopped is closed with its
+// child turn at the next start. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -119,8 +121,9 @@ test('a Gateway agent runs its plugin agent as a run-scoped sub-agent with narro
   const runtime = await startRuntime(root, { url: 'http://example.invalid/v1', alias, key: randomUUID(), fetch: synthetic,
     isolatedJob: true, mcpFingerprint: fingerprint }, profile);
   try {
-    const app = await startAdapter(root, runtime, () => {}, true, undefined, undefined, undefined, credentials, undefined,
+    const start = () => startAdapter(root, runtime, () => {}, true, undefined, undefined, undefined, credentials, undefined,
       { agentPluginDailyChecks: false });
+    let app = await start();
     try {
       const api = await webAPI(app.pairURL());
       const agents = '/api/agents';
@@ -292,6 +295,30 @@ test('a Gateway agent runs its plugin agent as a run-scoped sub-agent with narro
       assert.equal(helperCard?.status, 'succeeded', JSON.stringify(helped.state.delegations));
       const helperDetail = await json(await api.get('/api/delegations/' + helperCard.delegationId));
       assert.equal(helperDetail.run.model, alias, 'The child turn ran on the Gateway model');
+
+      // 7. A sub-agent OEP finds running at start (the service stopped mid-call) is closed as cancelled, with its child turn.
+      await app.close();
+      {
+        using db = new DatabaseSync(join(root, 'web.sqlite'));
+        db.prepare(`UPDATE subagent_runs SET status = 'running', reason_code = NULL, result = NULL, finished_at = NULL WHERE id = ?`)
+          .run(helperCard.delegationId);
+        const child = db.prepare('SELECT child_run_id AS id FROM subagent_runs WHERE id = ?').get(helperCard.delegationId) as { id: string };
+        const record = JSON.parse(String((db.prepare('SELECT record FROM runs WHERE id = ?').get(child.id) as Json).record)) as Json;
+        delete record.finishedAt;
+        db.prepare(`UPDATE runs SET state = 'running', record = ? WHERE id = ?`).run(JSON.stringify({ ...record, state: 'running' }), child.id);
+      }
+      app = await start();
+      const restarted = await webAPI(app.pairURL());
+      const closed = await json(await restarted.get('/api/delegations/' + helperCard.delegationId));
+      assert.equal(closed.receipt.status, 'cancelled');
+      assert.equal(closed.result.reasonCode, 'subagent-service-restarted');
+      {
+        using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+        const child = db.prepare('SELECT child_run_id AS id FROM subagent_runs WHERE id = ?').get(helperCard.delegationId) as { id: string };
+        const row = db.prepare('SELECT state, record FROM runs WHERE id = ?').get(child.id) as { state: string; record: string };
+        assert.equal(row.state, 'cancelled', 'The child turn is closed with its sub-agent');
+        assert.match(row.record, /subagent-service-restarted/);
+      }
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });

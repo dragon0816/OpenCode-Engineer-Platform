@@ -55,6 +55,13 @@ export function rejectedToolResult(tool: string, rejected: RejectedCall, inputSc
     message: `OEP did not run ${tool}. ${reason}${shape} Correct the call and try again.` };
 }
 
+/**
+ * How long the broker waits for a tool's result, from the moment it receives the call, before it answers
+ * tool-execution-timeout itself: OpenCode's MCP request deadline (`timeout`, at least 80 s) less up to one second.
+ * Work a tool does after this is lost, so long-running tools (sub-agents) finish inside it.
+ */
+export const brokerToolBudget = (timeout: number) => timeout - Math.min(1_000, Math.floor(timeout / 10));
+
 export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBroker) {
   // Custom MCP tools can change while OEP runs (the owner adds or edits a server); OEP's own tools stay fixed.
   let remote = initial;
@@ -166,7 +173,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
           isError: true };
       }
       // Return a tool result before OpenCode's existing MCP request deadline, including when a tool ignores cancellation.
-      const budget = AbortSignal.timeout(initial.timeout - Math.min(1_000, Math.floor(initial.timeout / 10)));
+      const budget = AbortSignal.timeout(brokerToolBudget(initial.timeout));
       const active = AbortSignal.any([turn, budget]);
       const interrupted = Promise.withResolvers<never>();
       const abort = () => interrupted.reject(active.reason);
@@ -195,6 +202,8 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   });
   return {
     ...server,
+    /** Milliseconds a tool call has before the broker answers it with a timeout (fixed for this broker's lifetime). */
+    toolBudgetMs: brokerToolBudget(initial.timeout),
     /** Serves a newly discovered set of custom MCP tools from the next tools/list on. */
     replace(next: RemoteMcpBroker) {
       tickets.replaceCustom(remote.tools.map(({ name }) => name), next.tools);
