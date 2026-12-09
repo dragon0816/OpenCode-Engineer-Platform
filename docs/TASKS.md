@@ -2418,3 +2418,27 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   - `oep-app pack --help` reports "Workspace file is missing…" (exit 1); give each command `--help`.
   - Event inbox header: the 更新收件狀態 button is stretched tall; the 能力 sidebar label wraps when a badge is shown.
   - Remote acceptance agent printed a local browser-pairing URL with its one-time fragment in its own tool output (session closed afterwards); acceptance briefs should forbid printing pairing URLs.
+
+
+## 2026-12-10 · 「回報問題」 (Report an issue) to GitHub (branch `t3/issue-report`)
+
+- [x] In-app report on `dragon0816/OpenCode-Engineer-Platform` ([decision](DECISIONS.md#2026-12-10--oep-issue-reports-to-github-and-an-issue-fixing-bot-owner-request), design in its addendum).
+  Entry points: header ⋯ menu, 設定 → 關於, and a link in OEP 診斷. Bug / feature request, short description,
+  model rewrite with template fallback, de-identified Doctor summary for bugs only, editable preview, 送出 as the
+  person's own GitHub account (device flow), URL shown with an open-in-browser link, 我的回報 list (URL and time only),
+  登出. Help topic `report-issue` (en, zh-TW). Screenshots are not attached (no image upload in GitHub's issue API).
+- [ ] **Owner: create the GitHub OAuth App** (once): GitHub → Settings → Developer settings → OAuth Apps → New OAuth
+  App (any homepage and callback URL, e.g. the repository URL) → tick **Enable Device Flow** → Register → copy the
+  **Client ID** (public; no client secret needed) into `config/issue-report.json` (`clientId`) and rebuild the release.
+  Until then the dialog shows `issue-report-not-configured`.
+- [ ] Owner live check after that release: sign in with a GitHub account, file one bug and one feature request on the
+  real repository, check the masking in the issue text, then 登出 (and revoke on GitHub → Settings → Applications if wanted).
+- [ ] Follow-up (DECISIONS 2026-12-10, part 2): the issue-fixing bot that acts only on issues labelled `approved`.
+- [x] Redaction hardening after the independent review (branch `t3/issue-report-fixes`, DECISIONS addendum
+  "issue report redaction hardening"): honest warning-style review note; known local names wired (Gateway, built-in
+  gateway upstream, knowledge bases and domains, projects, agents, Windows domain); host/account/secret probes masked;
+  Doctor second layer by Doctor's allow-lists; token kept when `/user` fails; cancel drops the device code; fresh status;
+  `issue-report-diagnostics-blocked`; only GitHub issue links listed. Contract and browser tests cover every probe.
+- [ ] Owner live check (with the item above): file a test bug whose description names a customer, product, project and
+  internal host, and confirm the preview masks what OEP knows and the warning asks to check the rest.
+

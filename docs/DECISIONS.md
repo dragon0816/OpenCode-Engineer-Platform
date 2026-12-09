@@ -4873,3 +4873,91 @@ Owner answers (2026-12-10):
 - **Where the bot runs.** On OpenLab01 as a T3 scheduled task, in this repository with the same Windows test environment. Rejected: a cloud routine (not Windows; the desktop and browser gates cannot run).
 - **Notification.** A GitHub PR with the test results, plus a Telegram message to the owner. The bot never merges; the owner merges on GitHub. Building an installer after a merge is a separate owner decision.
 - **Push.** Local `main` was 1,825 commits ahead of GitHub. The owner approved pushing `main` once (after a secret scan of every unpushed commit) so PRs can target GitHub `main`; from then on, local `main` follows GitHub `main`. Rejected: a local-only bot without PRs.
+
+### Addendum 2026-12-10 · 「回報問題」 design details (branch `t3/issue-report`)
+
+- **Sign-in: GitHub OAuth device flow** (RFC 8628). OEP shows the code, links to `github.com/login/device` and polls
+  `login/oauth/access_token` no faster than GitHub's `interval` (an earlier poll is answered locally; `slow_down` adds
+  five seconds). Scope `public_repo`; the issue is created as the signed-in person through `POST /repos/{repo}/issues`.
+  The OAuth App client ID is public and lives in `config/issue-report.json` (shipped with the release); the shipped
+  value is the placeholder `SET-GITHUB-OAUTH-APP-CLIENT-ID`, which reads as "not configured" (`issue-report-not-configured`).
+  No client secret is used or stored. Only GitHub's own device page is offered (a `verification_uri` on another
+  origin is refused). Rejected: a loopback-redirect web flow (needs a client secret in the app and a local listener);
+  a personal access token pasted by the person (error-prone, broader scopes); a shared bot account (issues would not
+  be the person's own).
+- **Token storage.** Windows Credential Manager through the existing credential helper (`windowsCredentials`), target
+  `OEP/GitHubIssues/<first 16 hex of sha256(data root)>`, per Windows user and data root; the value holds the token and
+  the GitHub login. Never returned, logged or written elsewhere; a 401 from GitHub forgets it
+  (`issue-report-token-expired`). 登出 deletes the entry; revoking on GitHub is the person's step (help topic).
+- **Diagnostics by allow-list, then masking.** A bug carries a summary built from `Doctor.report(all areas)` (already
+  projected to fixed fields) by `diagnosticsSummary`: per area the status, reason codes as failure classes, counts
+  and enumerated states whose values match a fixed shape; Doctor events as recent step names; recent run error codes
+  from `recentHelpError`'s fixed list. No raw logs or free text. The rendered summary, the person's description and
+  the model's rewrite all pass `deidentify`: OEP's known secrets (`runtime.redact`), local paths
+  (`redactLocalPaths`), then tokens/keys/long secrets, Credential Manager names (`OEP/...`, `OEP_*`), emails, URLs,
+  IPv4/IPv6, host names (domain-like names with common TLDs, `DESKTOP-…`, `DOMAIN\user`), legal-form company names,
+  and this computer's account and host names and the Gateway host. A feature request carries no diagnostics.
+- **Rewrite: configured model, template fallback.** The masked description goes to the main assistant's default Gateway
+  model (`runtime.alias`) through `runtime.knowledge.propose`, the path Workflow authoring uses; the prompt treats the
+  report as untrusted data and asks for one JSON object, which OEP renders into fixed sections (bug: summary, steps,
+  expected, actual; feature: problem, proposed behaviour) plus the original description, environment (OEP version,
+  edition from the help bundle, Windows version, app language) and diagnostics. No credentials, no knowledge runtime,
+  a failed call or an unparsable reply → a fixed template with the person's (masked) text as written.
+- **Preview is what is sent.** The title and body are editable; 送出 files exactly that text (no second masking pass,
+  so a deliberate edit is respected). Labels `bug`/`enhancement` are sent; GitHub drops them silently for people
+  without push access.
+- **Screenshots are not attached.** GitHub's REST API has no image upload for issues; OEP says so in the form and
+  uploads nowhere else. The person can drag images into the issue page after sending.
+- **Local record.** `<data root>/issue-reports.json` keeps only URL, number and time (newest 200), shown under 我的回報.
+- **Errors** are stable codes with zh-TW/en text: `issue-report-not-configured`, `-device-flow-disabled`,
+  `-not-signed-in`, `-token-expired`, `-issues-disabled` (410), `-rate-limited` (429, or 403 with
+  `x-ratelimit-remaining: 0`/`retry-after`/"rate limit"), `-offline` (fetch failure or timeout), `-repository-unavailable`
+  (404/403), `-github-failed`, `-sign-in-expired`, `-sign-in-denied`, `-invalid`. No GitHub response text reaches the page.
+- No new approval, permission or classification gate beyond the GitHub sign-in, and no turn or usage limit; network
+  calls keep a 20 s request timeout.
+
+### Addendum 2026-12-10 · issue report redaction hardening (branch `t3/issue-report-fixes`, independent review)
+
+The repository is public, so the masking errs on masking and the page no longer promises that everything is masked.
+- **Honest review note.** The preview note says OEP masks what it can, asks the person to check every word, and names
+  customer, product and project names and internal host names. It uses OEP's warning tone (`--highlight-surface`, bold,
+  as the unsaved-model notice) instead of grey help text. The issue footer says OEP masked what it could detect and the
+  reporter reviewed the text. Help topic `report-issue` says the same.
+- **Known local names (`companyNames`), wired in `main.ts` through `localNames`.** Each source is read on its own and
+  skipped when it fails: Gateway addresses (the active `OEP_LITELLM_BASE_URL` and the saved remote
+  `OEP_SAVED_REMOTE_GATEWAY_URL`; the matching key names are never read), the built-in gateway's `gateway.json`
+  `upstream` (the company chat service from `oep-gateway.json`; only that field), the organisation label of each Gateway
+  host (`llm.acme.com.tw` → `acme`; generic and public-provider labels skipped), knowledge base titles and their domain
+  labels (`editionDomains`), project folder names, names of non-built-in assistants and project agents, `USERDOMAIN`
+  (unless it equals `COMPUTERNAME`, a workgroup computer) and the first label of `USERDNSDOMAIN`. Not available:
+  neither `oep-gateway.json` nor the company help bundle has a display-name field, so the company config contributes
+  its upstream host only. Names are masked case-insensitively with word boundaries; a Chinese name (two or more
+  characters) is masked wherever it appears. Accepted over-masking: an assistant or knowledge base named with an
+  ordinary word masks that word everywhere.
+- **Host and account shapes.** Any top-level label of 2–24 ASCII letters (the TLD allow-list is gone), unless the label
+  is a file extension from a fixed list (`index.html`, `README.md`) or mixes case (`store.agentList`); 1-letter labels
+  (`e.g`) never match. `name:port` without a scheme (`intranet:8080`, `jira.acme:8443`) unless the name ends in a file
+  extension (`main.ts:12`) or is a log word (`line:40`, `error:500`). All-capital NetBIOS-like tokens of 3–15 characters
+  with a digit or a hyphen (`FILESRV01`, `RFLAB-PC7`), except a fixed list of technical terms (`UTF-8`, `SHA-256`,
+  `IPV6`, `WIN11`, `ZH-TW`, …); a lower-case single word (`buildbox`) is left because it cannot be told from an ordinary
+  word. `DOMAIN\user` in any case. Accepted over-masking: a lower-case dotted code identifier (`runtime.alias`) and
+  product model numbers (`CMX500`, wanted anyway) are masked; a relative Windows path (`src\x`) reads as `DOMAIN\user`.
+- **Secrets.** Keywords `key`, `pwd`, `password`, `token`, `secret`, `cookie`, `credential`, `session`, `密碼`, `金鑰`,
+  `密鑰`, `口令`, `令牌`, `權杖`, `通行碼` and others: after `:`/`=`/`：`/是/為 any ASCII value of 3+ characters is masked;
+  after a space only, the value needs a digit or a symbol (`pwd hunter2` masked, `token expired` kept). `sk-` keys from 8
+  characters. Hex runs of 20+ characters with a digit (a 40-character commit SHA is masked too; 7–12-character short SHAs
+  stay). Rejected: masking any word after a keyword (breaks ordinary sentences such as 「密碼錯誤」).
+- **Order.** Emails and URLs are masked first, then the Gateway host names, then the shape rules, then the known
+  names; URLs stop at `[`/`]`. This fixes `[url]]/v1` for the Gateway URL.
+- **Doctor second layer by allow-list.** `diagnosticsSummary` and `diagnosticsMarkdown` keep only Doctor's own areas,
+  statuses, reason codes, event codes and per-field values (`doctorAllowList` exported from `doctor.ts`: booleans,
+  counts, versions, enumerated values); a code-shaped computer or account name in any field is dropped. The rendered
+  text then passes the full `deidentify`. Rejected: a generic "code-shaped" pattern (let `FILESRV01`, `jdoe` through).
+- **Sign-in grant is never dropped.** The token is stored before `/user` is asked; a failed `/user` keeps it with an
+  empty login, and status/send ask `/user` again. A 401 forgets it. GitHub cannot revoke a device-flow grant without the
+  client secret OEP does not have, so revoking from OEP was rejected. 取消 calls `sign-in/cancel`, which drops the
+  pending device code. Status re-reads Credential Manager on every open.
+- **Errors and links.** Doctor's `doctor-export-blocked` is `issue-report-diagnostics-blocked` (422) in the report and
+  `doctor-export-blocked` (422) in the Doctor export, with zh-TW/en text. 我的回報 lists only
+  `<GitHub>/<repository>/issues/<number>` entries; the page links only `https://github.com/` addresses.
+- No new approval, permission or classification gate and no time or turn limit.

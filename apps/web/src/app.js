@@ -24,6 +24,7 @@ import { bindAgentPlugins } from './agent-plugins.js';
 import { attentionTarget, bindAttention } from './attention.js';
 import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
+import { bindIssueReport } from './issue-report.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
 import { bindLlmGateway } from './llm-gateway.js';
@@ -5144,6 +5145,7 @@ const showDoctorTarget = bindDoctor(area => {
     maintenance: 'open-doctor', backups: 'open-doctor', versions: 'about-details' }[area] ?? 'settings-' + section + '-title');
   if (target) { target.tabIndex = -1; target.focus(); }
 }, () => showProductDocs('#oep-doc=1.0.18/operations/upgrade'), externalSettings.install);
+bindIssueReport();
 window.addEventListener('hashchange', () => {
   const hash = location.hash;
   showProductDocs(hash);

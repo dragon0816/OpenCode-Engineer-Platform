@@ -136,6 +136,7 @@
               <button type="button" id="open-diff" aria-controls="chat-files" data-i18n="ui.change-comparison"></button>
               <button type="button" id="open-notes" aria-controls="chat-files" data-i18n="ui.notes"></button>
             </div>
+            <button type="button" id="menu-issue-report" class="issue-report-opener" data-i18n="issueReport.title"></button>
             <label class="locale-picker" for="menu-locale">
               <span data-i18n="ui.language"></span>
               <select id="menu-locale">
@@ -662,6 +663,7 @@
               <article id="product-docs-content"></article>
             </dialog>
             <button id="open-doctor" type="button" data-i18n="doctor.title"></button>
+            <button id="about-issue-report" type="button" class="issue-report-opener" data-i18n="issueReport.title"></button>
             <dialog id="doctor-panel">
               <form method="dialog"><button data-i18n="doctor.close"></button></form>
               <h2 data-i18n="doctor.title"></h2>
@@ -672,6 +674,64 @@
               <button id="doctor-preview" type="button" data-i18n="doctor.preview"></button>
               <button id="doctor-download" type="button" data-i18n="doctor.download" disabled></button>
               <div id="doctor-report-preview"></div>
+              <p class="issue-report-doctor"><span data-i18n="issueReport.doctor-hint"></span>
+                <button id="doctor-issue-report" type="button" class="issue-report-opener" data-i18n="issueReport.title"></button></p>
+            </dialog>
+            <dialog id="issue-report" aria-labelledby="issue-report-title">
+              <form method="dialog"><button data-i18n="doctor.close"></button></form>
+              <h2 id="issue-report-title" data-i18n="issueReport.title"></h2>
+              <section id="issue-report-account" aria-labelledby="issue-report-account-title">
+                <h3 id="issue-report-account-title" data-i18n="issueReport.github"></h3>
+                <p id="issue-report-account-status" role="status"></p>
+                <button id="issue-report-sign-in" type="button" data-i18n="issueReport.sign-in" hidden></button>
+                <button id="issue-report-sign-out" type="button" data-i18n="issueReport.sign-out" hidden></button>
+                <div id="issue-report-device" hidden>
+                  <p data-i18n="issueReport.device-code"></p>
+                  <p><code id="issue-report-user-code" class="issue-report-code"></code>
+                    <button id="issue-report-copy" type="button" data-i18n="issueReport.copy-code"></button></p>
+                  <p><a id="issue-report-device-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer"
+                    data-i18n="issueReport.open-device-page"></a></p>
+                  <p id="issue-report-device-status" role="status" data-i18n="issueReport.waiting"></p>
+                  <button id="issue-report-cancel-sign-in" type="button" data-i18n="issueReport.cancel"></button>
+                </div>
+              </section>
+              <form id="issue-report-form" class="issue-report-step">
+                <p class="settings-help" data-i18n="issueReport.intro"></p>
+                <fieldset>
+                  <legend data-i18n="issueReport.type"></legend>
+                  <label><input type="radio" name="issue-type" value="bug" checked> <span data-i18n="issueReport.type-bug"></span></label>
+                  <label><input type="radio" name="issue-type" value="feature"> <span data-i18n="issueReport.type-feature"></span></label>
+                </fieldset>
+                <label for="issue-report-description" data-i18n="issueReport.description"></label>
+                <textarea id="issue-report-description" rows="6" maxlength="4000" required data-i18n-placeholder="issueReport.description-placeholder"></textarea>
+                <p id="issue-report-diagnostics-note" class="settings-help" data-i18n="issueReport.diagnostics-note"></p>
+                <p class="settings-help" data-i18n="issueReport.screenshots-note"></p>
+                <button id="issue-report-make-preview" type="submit" data-i18n="issueReport.make-preview"></button>
+              </form>
+              <form id="issue-report-preview" class="issue-report-step" hidden>
+                <h3 data-i18n="issueReport.preview"></h3>
+                <p id="issue-report-rewrite" class="settings-help"></p>
+                <p id="issue-report-diagnostics" class="settings-help"></p>
+                <label for="issue-report-issue-title" data-i18n="issueReport.issue-title"></label>
+                <input id="issue-report-issue-title" maxlength="256" required>
+                <label for="issue-report-issue-body" data-i18n="issueReport.issue-body"></label>
+                <textarea id="issue-report-issue-body" rows="12" maxlength="60000" required></textarea>
+                <p id="issue-report-masked-note" class="issue-report-warning" role="note" data-i18n="issueReport.masked-note"></p>
+                <div class="issue-report-actions">
+                  <button id="issue-report-back" type="button" data-i18n="issueReport.back"></button>
+                  <button id="issue-report-send" type="submit" data-i18n="issueReport.send"></button>
+                </div>
+              </form>
+              <section id="issue-report-done" class="issue-report-step" hidden>
+                <p id="issue-report-sent" role="status"></p>
+                <p><a id="issue-report-url" target="_blank" rel="noopener noreferrer" data-i18n="issueReport.open-issue"></a></p>
+                <button id="issue-report-again" type="button" data-i18n="issueReport.new-report"></button>
+              </section>
+              <p id="issue-report-status" role="status"></p>
+              <details id="issue-report-history">
+                <summary data-i18n="issueReport.my-reports"></summary>
+                <ul id="issue-report-list"></ul>
+              </details>
             </dialog>
             <form id="preview-features" class="settings-form">
               <h3 data-i18n="preview.title"></h3>

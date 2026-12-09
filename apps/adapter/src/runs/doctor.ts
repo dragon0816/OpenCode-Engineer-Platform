@@ -97,6 +97,20 @@ function safeReason(area: DoctorArea, reason: unknown) {
   return typeof reason === 'string' && reasons[area].includes(reason) ? reason : undefined;
 }
 
+const eventCodes = [...mcpPhase, 'runtime-ready', 'broker-listening', 'broker-ready', 'verified', 'recovered'];
+
+/**
+ * Doctor's own allow-lists for code that re-reads an exported report (「回報問題」, DECISIONS 2026-12-10): the field values
+ * Doctor would keep for an area, its reason codes and its event codes. Anything else is dropped.
+ */
+export const doctorAllowList = {
+  values: (area: DoctorArea, values: unknown) => values && typeof values === 'object' && !Array.isArray(values)
+    ? project(area, values as Record<string, unknown>) : {},
+  reason: safeReason,
+  event: (area: DoctorArea, code: unknown) => typeof code === 'string' && (eventCodes.includes(code) || Boolean(safeReason(area, code))),
+  status: safeStatus,
+};
+
 function safeStatus(status: unknown): DoctorStatus | undefined {
   return states.find(value => value === status);
 }
@@ -133,8 +147,7 @@ export class Doctor {
   }
 
   event(area: 'mcp' | 'maintenance', code: string) {
-    if (![...mcpPhase, 'runtime-ready', 'broker-listening', 'broker-ready', 'verified', 'recovered'].includes(code) &&
-        !safeReason(area, code)) return;
+    if (!eventCodes.includes(code) && !safeReason(area, code)) return;
     this.events.push({ area, at: this.time(), code });
     if (this.events.length > 200) this.events.shift();
   }

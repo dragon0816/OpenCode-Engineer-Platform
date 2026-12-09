@@ -1,0 +1,5 @@
+{
+  "repository": "dragon0816/OpenCode-Engineer-Platform",
+  "clientId": "SET-GITHUB-OAUTH-APP-CLIENT-ID",
+  "note": "The client ID of a GitHub OAuth App is public, not a secret. Create the app at GitHub > Settings > Developer settings > OAuth Apps > New OAuth App, tick Enable Device Flow, then put its Client ID above (no client secret is needed). OEP asks for the public_repo scope. See docs/help/usage/report-issue.md."
+}
