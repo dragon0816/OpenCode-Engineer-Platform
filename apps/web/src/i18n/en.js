@@ -1487,6 +1487,7 @@ export default {
   'biConvert.continueAcknowledged': 'Acknowledge known issues and continue',
   'server.bi-project-binding': 'Open this domain in OEP to create or reconnect its project.',
   'server.bi-project-stale': 'The BI domain settings or project files changed. Review and resync the project.',
+  'server.bi-ingest-sources-deleted': 'All the chosen files have been deleted. Refresh the file list and choose the files to ingest again.',
   'biBuilder.settingsSaved': "Stage settings saved",
   'biBuilder.runIngest': "Run Ingest",
   'biBuilder.batchSources': "Folder batch ({count} sources)",

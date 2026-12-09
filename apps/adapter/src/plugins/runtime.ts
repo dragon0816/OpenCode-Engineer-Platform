@@ -771,7 +771,7 @@ export class PluginRuntime {
         }
         if (method === 'bi.resume') {
           // An optional selection of converted files to ingest (Knowledge-Base builder); without one, every file is ingested.
-          const sources = params.sources === undefined ? undefined : params.sources;
+          const sources = params.sources;
           requirePlugin(sources === undefined || Array.isArray(sources) && sources.length > 0 && sources.length <= 2000, 'runtime-input');
           return extraction.resume(key, { worker: run, signal }, (sources as unknown[] | undefined)?.map(item => id(item)));
         }

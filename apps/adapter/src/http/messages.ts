@@ -329,6 +329,7 @@ const messages = {
   'plugin-runtime-busy': '應用程式工作已達上限，請在工作結束後再試。',
   'bi-project-binding': '請在 OEP 中開啟此領域，以建立或重新連結專案。',
   'bi-project-stale': 'BI 領域設定或專案檔案已變更。請重新檢視並同步專案。',
+  'bi-ingest-sources-deleted': '選取的檔案都已刪除。請重新整理檔案清單，再選擇要擷取的檔案。',
   'plugin-runtime-failed': 'OEP 無法完成應用程式操作。',
   'external-invalid-input': "請檢查外部幫手輸入。",
   'external-confidential': "機密來源不可交辦給外部幫手。",

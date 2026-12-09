@@ -1487,6 +1487,7 @@ export default {
   'biConvert.continueAcknowledged': '確認已知問題後繼續',
   'server.bi-project-binding': '請在 OEP 中開啟此領域，以建立或重新連結專案。',
   'server.bi-project-stale': 'BI 領域設定或專案檔案已變更。請重新檢視並同步專案。',
+  'server.bi-ingest-sources-deleted': '選取的檔案都已刪除。請重新整理檔案清單，再選擇要擷取的檔案。',
   'biBuilder.settingsSaved': "已儲存此階段設定",
   'biBuilder.runIngest': "執行擷取入庫",
   'biBuilder.batchSources': "資料夾批次（{count} 個來源）",
