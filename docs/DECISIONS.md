@@ -4442,3 +4442,35 @@ of OpenCode may take up to 8 s, so a pause of about 25 s in a long conversation 
   owner wants Stop pointed out); keeping three failures with only a softer style (still shown for every short pause);
   reusing `errorDetail` with a tone flag (every reader of `error` would still treat a wait as a failure).
 - Open: why OpenCode stops answering for 25 s or more during long conversations (TASKS).
+
+## 2026-12-09 · Attachment upload failures in project conversations: diagnose before guessing
+
+Owner report on 1.0.55: pasting an image into a new conversation of a folder-bound assistant (project orchestrator)
+whose model is the Claude Code helper failed with 「OEP 無法存取附件儲存空間」 (`upload-storage-unavailable`). That code is
+a catch-all (`uploadSystemError`): any `WorkspacePathError` (unsafe path, changed file, Windows path-probe timeout,
+missing Python, ACL denial), the errno codes ENOENT/ENOTDIR/EACCES/EPERM/EBUSY/EROFS/EIO and SQLite READONLY/IOERR/
+CANTOPEN all map to it, and the audit line recorded only the code.
+
+- **Investigation.** The upload path does not depend on the model or the project binding: every conversation stores
+  pasted files in `<data>/agents/<agent>/sessions/<session>/attachments` (Main: `<data>/sessions/<session>/...`), created
+  with the conversation. The 1.0.53 edit area, the `.agents` reservation, plugins and the orchestrator work touch other
+  folders. Reproduced with synthetic data through the real HTTP routes and the fake Claude Code CLI: Claude Code project
+  in direct and review mode, as orchestrator, a Gateway model switched to Claude Code, `freezeModel` sessions as the
+  browser creates them, a 3 MiB image, a project path with spaces, Gateway project, no project, Main, and a conversation
+  whose empty folders were dropped. All 11 succeeded, so the owner's failure depends on state of that computer that the
+  code path cannot show. **The root cause is not yet known**; no speculative change was made to the storage path.
+- **Change: say which failure it was.** `AttachmentService.upload` marks the failed step (`folder`: checking or
+  restoring the attachment folder; `write`: staging and renaming; `verify`: reopening the saved file and its Windows
+  probe; `record`: the database row). `uploadFailure` adds the failure class (`probe-timeout`, `probe-python-missing`,
+  `probe-acl-denied`, `unsafe-path`, `changed`, a lower-case errno, `sqlite-*`, or `other`) and whether it was Main or
+  an assistant conversation. These fixed values go to `web-uploads.jsonl`, the service log, and Doctor's settings area
+  (`uploadCode`, `uploadIssue`, `uploadStage`, `uploadScope`, `uploadMinutesAgo`), so a problem report shows them.
+  Never a path, file name or error text. The owner-facing message is unchanged.
+- **Next.** Reproduce once on 1.0.56 and read the Doctor report; fix by class. Leading suspects to rule out first:
+  a Windows path probe that times out on a busy computer (`probe-timeout`; the probes run synchronously, which would
+  also fit the owner's second report that deleting the new conversation froze OEP), and an ACL or lock on the agent's
+  folder (`eperm`/`ebusy` at `write`).
+- **Rejected:** changing the wording only (still no cause); logging the raw error message or path (can reveal private
+  folder names in a bundle the owner shares); raising the probe timeouts or skipping the probe for agent folders
+  without evidence (weakens the reparse-point protection for a cause that is not confirmed).
+

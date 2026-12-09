@@ -10,6 +10,11 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 專案對話貼圖失敗（2026-12-09，分支 `t3/fix-project-attachment-upload`）
+
+- [x] 「OEP 無法存取附件儲存空間」（`upload-storage-unavailable`）不再隱藏真正原因：`web-uploads.jsonl`、服務記錄與 Doctor「設定」區會記下失敗類別（`uploadIssue`，例如 `probe-timeout`、`unsafe-path`、`eperm`、`sqlite-ioerr`）、步驟（`uploadStage`：folder／write／verify／record）與對話種類（`uploadScope`：main／assistant），不含路徑或檔名。新增 `tests/e2e/project-attachment-upload.test.ts`：Claude Code 專案協調者／審閱模式、Gateway 專案、無專案的 Claude Code 與主智能體貼圖都能附加，資料夾路徑含空格。 [決策紀錄](DECISIONS.md#2026-12-09--attachment-upload-failures-in-project-conversations-diagnose-before-guessing)
+- [ ] 找出擁有者 1.0.55 上的實際原因：以合成資料重現 11 種情境都成功，無法重現。請擁有者在 1.0.56 重現一次後提供 Doctor 問題報告（或 `web-uploads.jsonl` 最後一行），依 `uploadIssue`／`uploadStage` 修正。同時追查「刪除新對話時 OEP 卡住」是否同源（同步的 Windows 路徑檢查可能卡住服務）。
+
 ### OpenCode 忙碌提示（2026-12-09，分支 `t3/opencode-busy-notice`）
 
 - [x] 無法確認的 Gateway 回合連續 60 秒得不到 OpenCode 回應時，才顯示「OpenCode 忙碌中，正在等待回應…」，改用警示色（非紅色錯誤）與 `role="status"`；以獨立欄位 `noticeDetail`（`turn-opencode-busy`）傳給網頁，原本的核對與停止邏輯不變。補上可注入時鐘的契約測試與中英文瀏覽器測試。 [決策紀錄](DECISIONS.md#2026-12-09--opencode-busy-a-calm-status-after-a-minute-not-a-red-error-owner-decision)
