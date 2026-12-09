@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ import { ignoredTemplateKeys, narrowSubagentPermissions, type PluginAgentTemplat
   templateSkills, templateToolGrants } from '../../apps/adapter/src/agent-plugins/subagent-template.ts';
 import { browserTool, delegateTool, delegationResultTool, listSpecialistsTool, type Permission, readFileTool, runPluginAgentTool, searxngTool,
   sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { migrateSubagentRuns, SubagentLedger } from '../../apps/adapter/src/runs/subagent-ledger.ts';
 import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
 import { projects, WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -245,4 +247,33 @@ test('browser and web-test tools follow their Skills', () => {
   assert.ok(browsing.includes(browserTool) && !browsing.includes(webTestTool), browsing.join(', '));
   // A tools list naming the browser tool does not bring it without its Skill.
   assert.deepEqual(run({ tools: [browserTool, 'Read'] }), [readFileTool]);
+});
+
+test('the run view and Stop pass the task and the reply summary through redaction', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`PRAGMA foreign_keys = ON; CREATE TABLE web_sessions (id TEXT PRIMARY KEY); CREATE TABLE runs (id TEXT PRIMARY KEY);
+    CREATE TABLE agents (id TEXT PRIMARY KEY); INSERT INTO web_sessions VALUES ('parent'), ('child'); INSERT INTO runs VALUES ('parent-run'), ('child-run');
+    INSERT INTO agents VALUES ('writer');`);
+  migrateSubagentRuns(db);
+  const ledger = new SubagentLedger(db);
+  const secret = 'synthetic-secret-value';
+  const redact = (text: string) => text.replaceAll(secret, '[redacted]');
+  ledger.start({ id: 'one', parentSessionId: 'parent', parentRunId: 'parent-run', agentId: 'writer',
+    template: { plugin: 'synthetic-notes', agent: 'reviewer', digest: 'd' }, task: `Review ${secret}` });
+  ledger.bindChild('one', 'child', 'child-run');
+  ledger.finish('one', 'succeeded', undefined, { summary: `Reviewed ${secret}` });
+  const detail = ledger.inspect('one', redact)!;
+  assert.equal(detail.task, 'Review [redacted]');
+  assert.equal(detail.result?.summary, 'Reviewed [redacted]');
+  assert.ok(!JSON.stringify(detail).includes(secret));
+  // A row left running at start is closed as cancelled, and its child turn is named for the caller to close.
+  ledger.start({ id: 'two', parentSessionId: 'parent', parentRunId: 'parent-run', agentId: 'writer',
+    template: { plugin: 'synthetic-notes', agent: 'reviewer', digest: 'd' }, task: 'Review' });
+  db.exec(`INSERT INTO runs VALUES ('second-child-run')`);
+  ledger.bindChild('two', 'child', 'second-child-run');
+  assert.deepEqual(ledger.closeInterrupted(), ['second-child-run']);
+  assert.equal(ledger.get('two')?.status, 'cancelled');
+  assert.equal(ledger.get('two')?.reasonCode, 'subagent-service-restarted');
+  assert.equal(ledger.get('one')?.status, 'succeeded');
+  db.close();
 });

@@ -67,10 +67,12 @@ export class SubagentRunner {
   private readonly bindings: () => AgentPluginBindings | undefined;
   private readonly budget: () => { tools: number; requests: number };
   private readonly notify: (sessionId: string) => void;
+  private readonly redact: (text: string) => string;
   private readonly running = new Map<string, { stop: (code: string) => void; done: Promise<unknown> }>();
 
   constructor(options: { ledger: SubagentLedger; chat: ChatService; bindings: () => AgentPluginBindings | undefined;
-    budget: () => { tools: number; requests: number }; notify: (sessionId: string) => void }) {
+    budget: () => { tools: number; requests: number }; notify: (sessionId: string) => void; redact: (text: string) => string }) {
+    this.redact = options.redact;
     this.ledger = options.ledger;
     this.chat = options.chat;
     this.bindings = options.bindings;
@@ -193,10 +195,11 @@ export class SubagentRunner {
   /** The card's Stop. Waits until the sub-agent's turn has ended. */
   async cancel(id: string) {
     const active = this.running.get(id);
-    if (!active) return this.ledger.inspect(id);
-    active.stop('subagent-cancelled');
-    await active.done;
-    return this.ledger.inspect(id);
+    if (active) {
+      active.stop('subagent-cancelled');
+      await active.done;
+    }
+    return this.ledger.inspect(id, this.redact);
   }
 
   /** The owner's Stop of a parent turn ends what it started. Never throws. */

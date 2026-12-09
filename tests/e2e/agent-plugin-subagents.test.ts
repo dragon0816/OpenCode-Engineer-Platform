@@ -208,6 +208,8 @@ test('a Gateway agent runs its plugin agent as a run-scoped sub-agent with narro
       const detail = await json(await api.get('/api/delegations/' + done.delegationId));
       assert.equal(detail.receipt.status, 'succeeded');
       assert.match(detail.run.task, /SUBAGENT-TASK-RUN/);
+      assert.match(detail.task, /SUBAGENT-TASK-RUN/);
+      assert.match(detail.result.summary, /SUBAGENT-REPLY/);
       assert.ok(detail.run.messages.some(({ text }: Json) => text?.includes('SUBAGENT-REPLY')), JSON.stringify(detail.run.messages));
       // The sub-agent's conversation is hidden: the agent's sidebar lists only the owner's own conversation.
       assert.equal((await json(await api.get(sessions(writer)))).length, 1);
@@ -221,6 +223,7 @@ test('a Gateway agent runs its plugin agent as a run-scoped sub-agent with narro
       }, 30_000);
       const cancelled = await json(await api.post(`/api/delegations/${running.delegationId}/cancel`, {}));
       assert.equal(cancelled.receipt.status, 'cancelled');
+      assert.match(cancelled.task, /SUBAGENT-TASK-CARD/);
       await holds.card.ended.promise;
       assert.equal((await settled(writing, carded)).state, 'verified');
       const stoppedCard = await card(writing, carded);

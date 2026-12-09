@@ -2030,7 +2030,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           if (!detail) throw new HttpError(404, 'delegation-not-found');
           send(response, 200, detail);
         } else if (method === 'GET' && !action) {
-          const detail = store.subagents.inspect(id)!;
+          const detail = store.subagents.inspect(id, runtime.redact)!;
           const [child] = subagent.childSessionId ? store.sessions(false, subagent.childSessionId) : [];
           const owner = child && store.sessionOwner(child);
           const run = child && subagent.childRunId && owner?.origin === 'delegation' && owner.agentID === subagent.agentId

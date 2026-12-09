@@ -88,16 +88,17 @@ export class SubagentLedger {
       });
   }
 
-  /** What the card's run view reads, in the shape of a delegation's detail. */
-  inspect(id: string) {
+  /** What the card's run view reads, in the shape of a delegation's detail. The task and the reply summary pass `redact`. */
+  inspect(id: string, redact: (text: string) => string) {
     const row = this.get(id);
     if (!row) return;
     const template = JSON.parse(row.template) as SubagentTemplateRef;
-    const result = row.result ? JSON.parse(row.result) as SubagentResult : undefined;
+    const stored = row.result ? JSON.parse(row.result) as SubagentResult : undefined;
+    const result = stored && { ...stored, ...(stored.summary !== undefined && { summary: redact(stored.summary) }) };
     const events = [{ sequence: 1, at: row.createdAt, state: 'running', reasonCode: 'subagent-started' },
       ...row.finishedAt ? [{ sequence: 2, at: row.finishedAt, state: row.status, reasonCode: row.reasonCode ?? row.status }] : []];
     return { receipt: { delegationId: row.id, status: row.status }, result: result && { delegationId: row.id, status: row.status, ...result },
-      events, childSessionId: row.childSessionId, childRunId: row.childRunId, task: row.task, agentId: row.agentId,
+      events, childSessionId: row.childSessionId, childRunId: row.childRunId, task: redact(row.task), agentId: row.agentId,
       subagent: { kind: row.kind, plugin: template.plugin, agent: template.agent } };
   }
 }

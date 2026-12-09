@@ -546,7 +546,7 @@ export class ChatService {
         budget: () => {
           const budget = store.delegations.budgets();
           return { tools: budget.toolCallsPerDelegation, requests: budget.modelRequestsPerDelegation };
-        }, notify: sessionID => this.notify(sessionID) });
+        }, notify: sessionID => this.notify(sessionID), redact: text => this.runtime.redact(text) });
     }
     if (ledger.assistantProjects) {
       // Web and Telegram share the physical writer and recovery notifications.
