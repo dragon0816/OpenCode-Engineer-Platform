@@ -150,7 +150,7 @@ export class DelegationService {
       const check = () => {
         if (performance.now() >= deadline) abort('execution-deadline');
         signal.throwIfAborted();
-        this.ledger.checkTarget(row.targetAgentId, Boolean(project?.provider));
+        this.ledger.checkTarget(row.targetAgentId, Boolean(project?.provider), !project);
         if (project ? !currentProject() : store.agentModelSource(row.targetAgentId) !== 'gateway' ||
             (row.targetAgentId === 'bi' ? undefined : this.central.assistantProjects?.get(row.targetAgentId)?.revision) !== projectRevision) {
           throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
@@ -384,7 +384,7 @@ export class DelegationService {
       }
       const external = channel ? undefined : this.external;
       if (name === listSpecialistsTool && !Object.keys(args).length) {
-        return this.ledger.specialists(Boolean(external)).flatMap<Record<string, unknown>>((item) => {
+        return this.ledger.specialists(Boolean(external), owner.agentID === 'main').flatMap<Record<string, unknown>>((item) => {
           const provider = externalProvider(item.id) ?? this.central.agentModelSource(String(item.id));
           const project = this.central.assistantProjects?.get(String(item.id));
           const shared = !channel && this.projectDelegation(owner.agentID, String(item.id));
@@ -454,7 +454,7 @@ export class DelegationService {
       const hash = this.requestHash(shared ? [args.specialistId, args.task, hashes.sort(), shared] : [args.specialistId, args.task, hashes.sort()]);
       const prior = this.ledger.atomic(() => this.ledger.replay(parent, args.requestKey, hash));
       if (prior) return prior;
-      this.ledger.checkTarget(args.specialistId, Boolean(shared?.provider));
+      this.ledger.checkTarget(args.specialistId, Boolean(shared?.provider), !shared);
       this.ledger.checkBudget(parent, Boolean(shared?.provider));
       const id = randomUUID();
       try {

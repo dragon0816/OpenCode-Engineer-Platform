@@ -259,10 +259,12 @@ test('Main orchestrates by its delegation setting, a project assistant by its or
   // Not accepting delegated work leaves the designation alone, and the other way round.
   f.store.updateAgent('project-lead', revision('project-lead'), { delegationEnabled: false }, 'available', false);
   assert.equal(ledger.activeOrchestrator('project-lead'), true);
-  assert.equal(ledger.specialists().some(({ id }) => id === 'project-lead'), false);
+  // The list inside a project (Main's own list leaves out project orchestrators, owner decision 2026-12-09).
+  assert.equal(ledger.specialists(false, false).some(({ id }) => id === 'project-lead'), false);
   f.store.updateAgent('project-writer', revision('project-writer'), { orchestrationEnabled: true }, 'available', false);
   assert.equal(ledger.activeOrchestrator('project-writer'), true);
-  assert.equal(ledger.specialists().some(({ id }) => id === 'project-writer'), true);
+  assert.equal(ledger.specialists(false, false).some(({ id }) => id === 'project-writer'), true);
+  assert.equal(ledger.specialists().some(({ id }) => id === 'project-writer'), false, 'the folder writer is a project orchestrator');
   // Main keeps orchestrating by its own delegation setting.
   f.store.updateAgent('main', revision('main'), { delegationEnabled: false }, 'available', false);
   assert.equal(ledger.activeOrchestrator('main'), false);

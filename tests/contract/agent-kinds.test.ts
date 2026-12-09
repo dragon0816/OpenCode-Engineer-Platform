@@ -88,4 +88,7 @@ test("Main's delegation list and target check leave out project orchestrators an
   assert.throws(() => store.delegations.checkTarget('synthetic-writer'), { message: 'DELEGATION_TARGET_UNAVAILABLE' });
   assert.doesNotThrow(() => store.delegations.checkTarget('synthetic-reader'));
   assert.doesNotThrow(() => store.delegations.checkTarget('synthetic-bot'));
+  // Delegation inside a project is unchanged in phase 1; phase 2 limits project orchestrators to sub-agents.
+  assert.ok(store.delegations.specialists(false, false).some(({ id }) => id === 'synthetic-writer'));
+  assert.doesNotThrow(() => store.delegations.checkTarget('synthetic-writer', false, false));
 });
