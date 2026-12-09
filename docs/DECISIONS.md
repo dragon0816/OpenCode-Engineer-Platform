@@ -4371,3 +4371,20 @@ An independent review of phase 5 (branch `t3/phase-5-codex-plugins`) found four 
   - Catching the error and treating a missing table as `gateway`: it would hide the wrong-store read and ignore the owner's saved source on Telegram.
   - Adding `agent_model_sources` (or a copy of it) to the Telegram database: two sources of truth for one setting, and a schema change for a read bug.
   - Passing the central store as the turn's `store`: the turn's own runs and sessions live in the channel store, and the ownership checks rely on that.
+
+## 2026-12-09 · Project orchestrators leave the agent list and direct only sub-agents (owner decision)
+
+Owner decision of 2026-12-09, in answer to how OEP's agent kinds should differ. The owner's model has four kinds:
+Main orchestrator (lives as long as OEP, delegates to OEP bots), OEP bots (domain specialists with their own memory,
+Skills and workspace; they do not talk to each other; live as long as OEP), project orchestrators (for code or document
+projects; live as long as the project) and sub-agents (one task for a project orchestrator on a chosen provider, write
+into the orchestrator's workspace, end with the task, never listed as agents).
+
+- **Project orchestrators move out of the agent list.** Today any assistant bound to a project folder orchestrates by
+  default (2026-12-07) and is listed with the OEP bots. The agent list becomes the long-lived bots only; a project
+  orchestrator belongs to its project. **Telegram must still reach a project orchestrator remotely for project work.**
+- **A project orchestrator directs only sub-agents.** It may no longer delegate to named assistants (OEP bots) in the
+  same project; it uses run-scoped sub-agents (external helpers such as Claude Code/Codex, plugin sub-agents).
+- Not yet designed: how existing folder-bound assistants migrate, how Telegram addresses a project orchestrator, and
+  what happens to a project's orchestrator, memory and workspace when the project is deleted. A design proposal comes
+  first; no code changes before the owner reviews it.
