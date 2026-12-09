@@ -2399,3 +2399,18 @@ Branch `t3/kb-stage-pages`, choices in [DECISIONS](DECISIONS.md) 「Knowledge-Ba
 - [x] Stage 3 without the Dashboard preview and 「Dashboard 設定」; test results and the question list stay; 已發布 Dashboard 設定 stays in 審核.
 - [x] Gates (`ELECTRON_RUN_AS_NODE` unset, fresh `OEP_DATA_DIR` under `%TEMP%` per suite): lint (1186 files), typecheck, scan (0 hits in 2108 files), build, both Application builds, `test:e2e:kb-sources` 6/6, `test:e2e:knowledge` 5/5, `test:e2e:bi-plugin` 15/15, `test:plugins` 30/30, `npm test` 1263/1264 (1 skipped, 0 failed).
 - [ ] Owner: check the page in the desktop app after the next OEP build (no Application reinstall needed).
+
+### 2026-12-10 · Review follow-up (branch `t3/kb-stage-pages-fixes`)
+
+Details in the DECISIONS addendum 「review follow-up」 under the entry above. Every change gated on `multiSource`.
+
+- [x] Stage 5 only opens the publish page; publishing stays on its own 「發布」 button (blocking item).
+- [x] `bi.compareconversion` `sourceTruncated`; the raw-data view shows the cut-text note whenever text was cut.
+- [x] BI Knowledge's comparison restored (no 200,000-character cap there; an error replaces the content).
+- [x] Domains and collapsed summary redrawn after creating a knowledge base.
+- [x] ArrowDown / ArrowRight / PageDown / End on the closed domain list stop before 「管理領域…」.
+- [x] Stage 2 rows named by the converted Markdown file with the source below (zh-TW, en); note about 自動執行 and unchecked files.
+- [x] Deleted files left out of `ingestSources`; deleted-only choice refused with `bi-ingest-sources-deleted`.
+- [x] Extras: `sources` refusals tested (unknown, empty, over 2,000), unchecked files give no candidates, runtime ternary removed, panel comment fixed.
+- [x] Gates (`ELECTRON_RUN_AS_NODE` unset, `OEP_DATA_DIR` under `%TEMP%`): lint (1186 files), typecheck, scan (0 hits in 2108 files), build, both Application builds, `test:e2e:kb-sources` 6/6, `test:e2e:knowledge` 5/5, `test:e2e:bi-plugin` 15/15, `test:plugins` 30/30, `npm test` 1264/1266 (1 skipped, 1 failed: `tests/contract/chat-workflow-preview.test.ts` times out in the full run, twice; it passes alone, and fails the same way on the base commit 82d051f, 1262/1264, so it predates this branch).
+- [ ] Owner: check the page in the desktop app after the next OEP build (no Application reinstall needed).

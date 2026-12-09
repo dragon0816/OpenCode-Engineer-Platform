@@ -4940,3 +4940,55 @@ on `multiSource`.
   scroll at 390 px, and BI Knowledge unchanged (「來源」, 審核/發布 buttons, three stages, 管理領域 button, no toggle,
   no manage item, no raw-data or file list, Dashboard preview in its 基準測試, label 知識領域). With
   `OEP_KB_STAGE_SCREENSHOTS` set it saves zh-TW screenshots at 1440 and 390 px.
+
+### Addendum 2026-12-10 · review follow-up (branch `t3/kb-stage-pages-fixes`)
+
+An independent review of `t3/kb-stage-pages` found the issues below. Every change is still gated on `multiSource`, so
+BI Knowledge keeps its behaviour. No approval, permission or classification gate and no time or turn limit was added.
+
+- **Stage 5 no longer publishes at once (blocking).** The stage-bar handler kept BI Knowledge's shortcut
+  `index === 5 && canPublish() → publishCurrentReview()`, so clicking or pressing Enter on 「5 發布」 published with no
+  further step. For the Knowledge-Base Application stage 5 now only opens the publish page; its own 「發布」 button
+  (`#bi-builder-publish-review`) publishes. BI Knowledge's 發布 button still publishes directly, as before.
+- **Cut-text note.** The adapter returns at most `conversionMarkdownLimit` (164,000) bytes of a text original, below
+  the page's 200,000-character cap, so the note never showed. `bi.compareconversion` now returns
+  `sourceTruncated: true` when it cut the original; the raw-data view shows the note when that flag is set or when the
+  page itself cuts at 200,000 characters. The note gives the number of characters actually shown
+  (「檔案很大，只顯示開頭的 {count} 個字元。」). Rejected: comparing against the byte limit in the page (bytes and
+  characters differ, and the page would have to know an adapter constant). A text file over the limit usually fails
+  conversion (`limit`) and is then not listed at all; the note matters for originals that convert to less than they
+  are (for example many blank lines).
+- **BI Knowledge's comparison restored.** The shared `drawOriginal` applies the 200,000-character cap, the notes and
+  the "append the error" behaviour only for the raw-data view (`explain`); the comparison view shows the text as the
+  adapter returns it and replaces its content with the error on failure, as before the branch.
+- **Collapsed summary after creating a knowledge base.** `selectWorkspace` now redraws the domains and the summary
+  right after setting the new choice. The later `clearDocumentSource()` call already redrew them, so the review's
+  stale summary did not reproduce; the explicit call keeps it correct if that order changes. The browser test checks
+  the summary with the top row collapsed.
+- **Keyboard on 「管理領域…」.** With the domain list closed, Windows Chromium changes the choice on ArrowDown,
+  ArrowRight, PageDown and End, which opened the manager while the owner only moved through the domains. A `keydown`
+  guard on the list stops when the next option would be 「管理領域…」; PageDown and End move to the last real domain.
+  Alt/Ctrl/Meta combinations are not touched, so opening the list (mouse, Alt+↓, F4) and choosing the item still
+  opens the manager. The browser test covers the four keys with the list closed; choosing the item from the open
+  popup list cannot be driven in headless Chromium and stays covered by the existing `change` test.
+- **Stage 2 labels.** Each row is named by the converted Markdown file (the source's file name with `.md`, e.g.
+  `alpha-note.md`; a link uses the last part of its path), with 「來源：alpha-note.txt」 below, in zh-TW and en. OEP
+  stores the converted copy under the run, not under a user-facing name, so this derived name is what the owner sees.
+  The checkbox's accessible name gives both names. A note under the heading says that 自動執行 always ingests every
+  file and that unchecked files stay converted but are not added to this build.
+- **Deleted files.** `ingestSources` leaves out a file that was deleted from the working edition (or whose run is
+  gone or removed), so it is neither listed nor opened by 檢視. `bi.resume` with only deleted files returns
+  `bi-ingest-sources-deleted` (409, 「選取的檔案都已刪除。請重新整理檔案清單，再選擇要擷取的檔案。」); a run that is
+  not a file of the build is still refused as before.
+- **Small fixes.** A redundant ternary in the `bi.resume` runtime handler is removed, and the raw-data panel comment
+  now says the first file is shown when the panel opens.
+- **Tests.** Contract (`tests/contract/bi-convert.test.ts`): the cut flag for a synthetic 170 KB text and not for a
+  small one; a three-file build listing its files, refusing an unknown run, then leaving a deleted file out and
+  refusing a deleted-only choice with the new code. Browser (`tests/e2e/kb-sources.test.ts`, stage test): the
+  collapsed summary after creating, the four keys, the Markdown names, source names and note, `sources` refused when
+  empty or over 2,000 entries, no candidate quoting the unchecked file, stage 5 with an approved synthetic review
+  opening the page with no publish request and the review unpublished, the cut-text note on a converted synthetic file,
+  and the shared viewer exercised in the page (BI comparison uncapped and replaced on error; raw-data view capped,
+  noted and keeping its heading on error). Reverting the stage 5 fix or the keyboard guard makes the test fail. `npm test` has one
+  failure that predates this branch (`chat-workflow-preview` times out in the full run; it fails the same way on
+  82d051f and passes alone).
