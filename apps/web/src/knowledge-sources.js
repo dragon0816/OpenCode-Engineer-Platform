@@ -343,13 +343,23 @@ function servicePicker(id, importing, changed) {
   } };
 }
 
-export function sourcePicker(id, choose, { importing = false, changed = () => {} } = {}) {
-  const container = node('fieldset');
-  container.id = id;
-  container.className = 'kb-source-fields';
+/** The 來源類型 select. The builder places it in its top row; the import form keeps it inside its fieldset. */
+export function sourceKindSelect() {
   const kind = node('select');
   kind.name = 'kind';
   kind.append(...Object.entries(kinds).map(([value, caption]) => optionText(caption, value)));
+  return kind;
+}
+
+/**
+ * `kind` is an external 來源類型 select shown elsewhere on the page; the fieldset then has no type select of its own and
+ * its fields follow that select. `kindChanged` runs after the fields were redrawn for a new type.
+ */
+export function sourcePicker(id, choose, { importing = false, changed = () => {}, kind: external, kindChanged = () => {} } = {}) {
+  const container = node('fieldset');
+  container.id = id;
+  container.className = 'kb-source-fields';
+  const kind = external ?? sourceKindSelect();
   const path = input('path');
   const library = input('library', 200);
   const remote = input('remote');
@@ -388,7 +398,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   if (!importing) git.append(label(message('kbSources.git-mode'), mode));
   git.append(label(message('kbSources.remote'), remote), label(message('kbSources.branch'), branch), credentials, sshHelp);
   const service = servicePicker(id, importing, changed);
-  container.append(node('legend', message('kbSources.source')), label(message('kbSources.source-type'), kind), pathFields, git, service.panel, feedback);
+  container.append(node('legend', message('kbSources.source')), ...(external ? [] : [label(message('kbSources.source-type'), kind)]),
+    pathFields, git, service.panel, feedback);
   function draw() {
     pathFields.hidden = !['local', 'sharepoint'].includes(kind.value);
     libraryField.hidden = kind.value !== 'sharepoint';
@@ -396,6 +407,7 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
     git.hidden = kind.value !== 'git';
     service.show(kind.value === 'service');
     changed();
+    kindChanged(kind.value);
   }
   kind.addEventListener('change', draw);
   container.addEventListener('input', changed);
@@ -413,7 +425,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
     kind.value = 'service';
     setTimeout(draw);
   }
-  return { container, usable, read, created: service.created, kind: () => kind.value, clearSecret: () => { secret.value = ''; service.clearSecret(); },
+  return { container, usable, read, created: service.created, kind: () => kind.value,
+    setKind(value) { if (kind.value !== value) { kind.value = value; draw(); } }, clearSecret: () => { secret.value = ''; service.clearSecret(); },
     needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
 }
 
