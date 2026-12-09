@@ -4360,7 +4360,11 @@ async function removeSession(session, opener) {
     renderSessions();
     (sessions.querySelector('[aria-current="true"]') ?? find('session-search')).focus();
     setText(find('command-toast'), message('chat.session-deleted'));
-  } catch (error) { showError(error); }
+  } catch (error) {
+    // A refused delete (for example while a reply is running) must stay on screen; the next refresh would clear it.
+    if (current) current.requestError = true;
+    showError(error);
+  }
 }
 
 /**
