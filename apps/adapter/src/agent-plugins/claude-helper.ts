@@ -39,8 +39,15 @@ export type HelperMcpEntry = { type: 'stdio'; command: string; args: string[]; c
  */
 export type HelperPluginServer = { name: string; state: 'ready' | 'program-changed' | 'refused' | 'variable' | 'unavailable'; entry?: HelperMcpEntry;
   secrets: readonly { name: string; reference: string }[]; deniedTools: readonly string[] };
+/**
+ * One enabled plugin as a helper run gets it. `skills[].projected` is the OEP Skill name the Gateway uses (`<plugin>-<skill>`,
+ * made unique at install); `agents` are its agent templates (file path in the plugin and description), which the Codex
+ * helper registers as agent roles (phase 5).
+ */
 export type HelperPlugin = { name: string; root: string; data: string; files: PluginFiles; manifest?: Record<string, unknown>;
-  settings: Readonly<Record<string, string>>; servers: HelperPluginServer[]; skills: { name: string; path: string; description: string }[] };
+  settings: Readonly<Record<string, string>>; servers: HelperPluginServer[];
+  skills: { name: string; path: string; description: string; projected?: string }[];
+  agents?: { name: string; path: string; description: string }[] };
 export type PausedServer = { plugin: string; server: string; reason: Exclude<HelperPluginServer['state'], 'ready'> | 'secret-missing' };
 
 /** The MCP server name Claude Code gives a plugin server (`plugin:<plugin>:<server>`), as its tools and rules spell it. */
@@ -78,6 +85,29 @@ export type McpLauncher = (spec: Record<string, unknown>) => { type: 'stdio'; co
  * into the view. A server whose secret could not be read stays out.
  */
 export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<string, string | undefined>>, launch: McpLauncher) {
+  const files = pluginTextView(plugin);
+  const servers: Record<string, ReturnType<McpLauncher>> = {};
+  const included: HelperPluginServer[] = [];
+  const { ready, paused } = launcherSpecs(plugin, secrets);
+  for (const { server, spec } of ready) {
+    const line = launch(spec);
+    // OEP's own paths go into the launcher line; one Claude Code would expand keeps the server out rather than run it.
+    if ([line.command, ...line.args, ...Object.values(line.env)].some(claudeExpands)) {
+      paused.push({ plugin: plugin.name, server: server.name, reason: 'variable' });
+      continue;
+    }
+    servers[server.name] = line;
+    included.push(server);
+  }
+  if (included.length) files.set('.mcp.json', Buffer.from(JSON.stringify({ mcpServers: servers }, null, 2) + '\n'));
+  return { files, included, paused };
+}
+
+/**
+ * The helper view of a plugin (helperView) with the owner's plain `${user_config.KEY}` values in its Markdown. A sensitive
+ * value is never put in text the model reads. Shared by the Claude Code and Codex helpers.
+ */
+export function pluginTextView(plugin: HelperPlugin) {
   const files = helperView(plugin.files, { name: plugin.name, manifest: plugin.manifest });
   for (const [path, data] of files) {
     if (!/\.md$/i.test(path)) continue;
@@ -85,8 +115,17 @@ export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<
     const substituted = text.replace(userConfigPattern, (match, key: string) => plugin.settings[key] ?? match);
     if (substituted !== text) files.set(path, Buffer.from(substituted));
   }
-  const servers: Record<string, ReturnType<McpLauncher>> = {};
-  const included: HelperPluginServer[] = [];
+  return files;
+}
+
+/**
+ * What OEP's launcher (scripts/windows/plugin-mcp-launcher.mjs) is given for each ready server of a plugin: the program
+ * trusted at consent, its arguments, the stored copy as working folder, its literal environment and its secrets filled in
+ * from `secrets` (credential name → value); or the remote address and headers. A server that is not ready, or whose secret
+ * could not be read, is listed in `paused` instead. Shared by the Claude Code and Codex helpers.
+ */
+export function launcherSpecs(plugin: HelperPlugin, secrets: Readonly<Record<string, string | undefined>>) {
+  const ready: { server: HelperPluginServer; spec: Record<string, unknown> }[] = [];
   const paused: PausedServer[] = [];
   for (const server of plugin.servers) {
     if (server.state !== 'ready' || !server.entry) {
@@ -100,21 +139,27 @@ export function claudePluginView(plugin: HelperPlugin, secrets: Readonly<Record<
     }
     const filled = Object.fromEntries(values) as Record<string, string>;
     const entry = server.entry;
-    const line = launch(entry.type === 'stdio'
+    ready.push({ server, spec: entry.type === 'stdio'
       ? { server: { transport: 'stdio', command: [entry.command, ...entry.args] }, cwd: entry.cwd, sha256: entry.sha256, env: entry.env,
         secrets: filled }
       : { server: { transport: 'remote', url: entry.url, plainHeaders: entry.headers, localService: entry.localService,
-        timeouts: entry.timeouts }, secrets: filled });
-    // OEP's own paths go into the launcher line; one Claude Code would expand keeps the server out rather than run it.
-    if ([line.command, ...line.args, ...Object.values(line.env)].some(claudeExpands)) {
-      paused.push({ plugin: plugin.name, server: server.name, reason: 'variable' });
-      continue;
-    }
-    servers[server.name] = line;
-    included.push(server);
+        timeouts: entry.timeouts }, secrets: filled } });
   }
-  if (included.length) files.set('.mcp.json', Buffer.from(JSON.stringify({ mcpServers: servers }, null, 2) + '\n'));
-  return { files, included, paused };
+  return { ready, paused };
+}
+
+/** The credential names the ready servers of these plugins use, read once per run. */
+export function pluginSecretReferences(plugins: readonly HelperPlugin[]) {
+  return [...new Set(plugins.flatMap(plugin => plugin.servers.filter(server => server.state === 'ready')
+    .flatMap(server => server.secrets.map(({ reference }) => reference))))];
+}
+
+/** Reads the secrets of a run's plugin servers once; a store that cannot be read leaves those servers out of the run. */
+export function readPluginSecrets(plugins: readonly HelperPlugin[], readSecrets: (names: string[]) => Record<string, string | undefined>) {
+  const references = pluginSecretReferences(plugins);
+  if (!references.length) return {};
+  try { return readSecrets(references); }
+  catch { return {}; }
 }
 
 const inside = (folder: string, target: string) => {
@@ -135,13 +180,8 @@ export const pluginMcpLauncher = () => atRepo('scripts', 'windows', 'plugin-mcp-
  */
 export function stageClaudePlugins(profile: string, plugins: readonly HelperPlugin[],
   readSecrets: (names: string[]) => Record<string, string | undefined>, launcher = pluginMcpLauncher()): ClaudePlugins & { paused: PausedServer[] } {
-  const references = [...new Set(plugins.flatMap(plugin => plugin.servers.filter(server => server.state === 'ready')
-    .flatMap(server => server.secrets.map(({ reference }) => reference))))];
-  let secrets: Record<string, string | undefined> = {};
-  if (references.length) {
-    try { secrets = readSecrets(references); }
-    catch { /* The servers that need them stay out of this run. */ }
-  }
+  // The servers whose secrets cannot be read stay out of this run.
+  const secrets = readPluginSecrets(plugins, readSecrets);
   const folder = join(profile, 'oep-plugins');
   const specs = join(profile, 'oep-plugin-servers');
   // Claude Code runs this line as written; the launcher's own environment carries nothing a plugin chose.
@@ -176,6 +216,10 @@ export function stageClaudePlugins(profile: string, plugins: readonly HelperPlug
   return { dirs, allow, deny, paused };
 }
 
+/** The owner's `/plugin:command`, expanded by OEP, as a section after the owner's message (mapped Claude Code and Codex). */
+export const expandedCommandSection = (command: string) =>
+  `OEP expanded the plugin command at the start of the owner's message. Follow it:\n\n${command}`;
+
 /** How much of the prompt the mapped Skills may take; Skills that do not fit are named. */
 export const mappedSkillBudget = 24_000;
 
@@ -203,7 +247,7 @@ export function mappedPluginPrompt(plugins: readonly HelperPlugin[], command?: s
     }
   }
   const parts: string[] = [];
-  if (command) parts.push(`OEP expanded the plugin command at the start of the owner's message. Follow it:\n\n${command}`);
+  if (command) parts.push(expandedCommandSection(command));
   if (sections.length || skipped.length) {
     parts.push('Plugin Skills (外掛 Skill) of this agent. This Claude Code version cannot load plugins, so OEP gives them as text: ' +
       'follow a Skill when the owner\'s request matches it. Its scripts, MCP servers and agent templates are not available in this turn.\n\n' +

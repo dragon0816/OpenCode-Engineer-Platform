@@ -674,9 +674,13 @@ export class AgentPluginBindings {
           entry: { type: 'remote', url: server.url, headers: { ...server.plainHeaders }, localService: server.localService,
             timeouts: server.timeouts } };
       });
+      const projected = new Map((this.db.prepare('SELECT skill, name FROM agent_plugin_skills WHERE plugin = ?').all(name) as
+        { skill: string; name: string }[]).map(({ skill, name: skillName }) => [skill, skillName]));
       const skills = components.filter(item => item.kind === 'skill').map(item => ({ name: item.name, path: String(item.details.path ?? '.'),
-        description: String(item.details.description ?? '') }));
-      result.push({ name, root, data, files, manifest, settings: this.plainSettings(name), servers, skills });
+        description: String(item.details.description ?? ''), ...(projected.has(item.name) && { projected: projected.get(item.name) }) }));
+      const agents = components.filter(item => item.kind === 'agent' && typeof item.details.path === 'string')
+        .map(item => ({ name: item.name, path: String(item.details.path), description: String(item.details.description ?? '') }));
+      result.push({ name, root, data, files, manifest, settings: this.plainSettings(name), servers, skills, agents });
     }
     return result;
   }
