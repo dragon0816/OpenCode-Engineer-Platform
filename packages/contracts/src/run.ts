@@ -153,9 +153,11 @@ export type RunRecord = {
     notice?: 'project-index-partial';
     /**
      * How a Claude Code turn got its agent's plugins (phase 4): natively with --plugin-dir, or as text on a Claude Code older
-     * than the plugin profile's minimum. `paused` names plugin MCP servers left out of this turn and why.
+     * than the plugin profile's minimum. A Codex turn (phase 5, `helper: 'codex'`) is native and says how it got the agent
+     * templates: as Codex agent roles, or as Skills on an older Codex. `paused` names plugin MCP servers left out of this
+     * turn and why.
      */
-    plugins?: { mode: 'native' | 'mapped';
+    plugins?: { mode: 'native' | 'mapped'; helper?: 'codex'; agents?: 'roles' | 'skills';
       paused?: { plugin: string; server: string; reason: 'program-changed' | 'refused' | 'variable' | 'unavailable' | 'secret-missing' }[] };
     /** Helper edits OEP left out instead of failing the turn: the project path is a folder, or a file over 20 MiB. */
     skipped?: { path: string; reason: 'folder' | 'large' }[];

@@ -9,6 +9,8 @@ import { createHelperHelpDirectory } from './helper-directories.ts';
 
 const serverName = 'oep_help';
 const headerName = 'OEP_HELP_MCP_TOKEN';
+/** The variable that holds the help bridge's token on a Codex run; plugin settings keep it in the shell exclusion. */
+export const codexHelpTokenName = headerName;
 const statusQuery = /\b(?:doctor|gateway|diagnos\w*|troubleshoot\w*)\b|診斷|故障|無法/i;
 
 export function codexHelpArgs(url: string) {

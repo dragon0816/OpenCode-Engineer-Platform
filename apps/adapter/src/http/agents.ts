@@ -7,6 +7,7 @@ import { telegramCredentialRef } from '../channels/accounts.ts';
 import { assistantMcpPaused } from '../runs/custom-mcp.ts';
 import { helpers, isProvider, type Provider } from '../runs/external-ledger.ts';
 import { claudePluginStatusMode, helperReady } from '../runs/external-cli.ts';
+import { codexAgentMode } from '../agent-plugins/codex-helper.ts';
 import { modelSelectionInput, supportsHelperModel } from '../runs/helper-models.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
@@ -227,7 +228,10 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         available: enabled && helperReady(status),
         // How this Claude Code gets an agent's plugins (phase 4): natively with --plugin-dir, or as text when it is older or
         // its help does not list --plugin-dir; the same decision a turn makes (claudePluginStatusMode).
-        ...(provider === 'claude_code' && { pluginMode: claudePluginStatusMode(status) }) };
+        ...(provider === 'claude_code' && { pluginMode: claudePluginStatusMode(status) }),
+        // How this Codex gets an agent's plugin agent templates (phase 5): as Codex agent roles, or as Skills when it is older
+        // than codexAgentRoleMinimum; the same decision a turn makes (codexAgentMode).
+        ...(provider === 'codex_cli' && { pluginMode: codexAgentMode(status.version) }) };
     });
     const library = store.capabilityLibrary();
     const workflowStore = store.workflowStore();

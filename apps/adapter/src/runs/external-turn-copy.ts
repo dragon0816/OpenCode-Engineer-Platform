@@ -142,6 +142,27 @@ function indexText(root: string, index: ProjectIndex) {
   return Buffer.from([...header, ...index.files].join('\n') + '\n');
 }
 
+const secretNamesRule = 'Never open secret-bearing files, even inside the project or the allowed paths: .env files, *.pem, *.pfx and *.key files, ' +
+  'credentials or secrets files and folders, .mcp.json, AGENTS.md, CLAUDE.md, and the .git, .ssh, .claude, .codex and .oep folders.';
+
+/**
+ * The read rules of a helper turn for a sub-agent it starts (a Codex agent role from a plugin, phase 5), which does not see
+ * the parent's prompt: the same folders and allowed paths, never more. It asks its parent, not OEP, for anything else.
+ */
+export function subagentAccessRules(snapshot: Pick<Snapshot, 'manifest'>) {
+  const project = snapshot.manifest.project;
+  const grants = snapshot.manifest.access?.grants ?? [];
+  const lines = ['OEP rules for this sub-agent (the same as for the agent that started you):',
+    'Write files only in your current folder, never anywhere else.'];
+  if (project?.root) lines.push(`Project folder (read it directly; never change files there): ${project.root}`);
+  if (grants.length) lines.push('The owner allowed reading these paths outside the project in this conversation: ' + grants.join('; '));
+  lines.push(secretNamesRule);
+  lines.push(`Read nothing outside ${project?.root ? 'the project folder, ' : ''}your current folder${grants.length ? ', the allowed paths' : ''} ` +
+    'and the plugin files named in your instructions. If you need another path, do not read it: name it in your answer to the agent that ' +
+    'started you.');
+  return lines.join('\n');
+}
+
 /**
  * What a helper turn is told about the project and the paths it may read. The helper reads the bound folder in place
  * and writes its edits in its current folder, which OEP turns into the project's reviewed or applied changes.
@@ -165,8 +186,7 @@ export function projectAccessPrompt(snapshot: Pick<Snapshot, 'manifest'>, index?
     if (project.selected?.length) lines.push('The owner pointed at these project files: ' + project.selected.join(', '));
   }
   if (grants.length) lines.push('The owner allowed reading these paths outside the project in this conversation: ' + grants.join('; '));
-  lines.push('Never open secret-bearing files, even inside the project or the allowed paths: .env files, *.pem, *.pfx and *.key files, ' +
-    'credentials or secrets files and folders, .mcp.json, AGENTS.md, CLAUDE.md, and the .git, .ssh, .claude, .codex and .oep folders.');
+  lines.push(secretNamesRule);
   lines.push(`If you need any other file or folder outside ${project?.root ? 'the project folder, ' : ''}the current folder${grants.length ? ' and the allowed paths' : ''}, ` +
     `do not read it. Reply with one line "${pathRequestLine} <absolute path>" and stop; OEP asks the owner.`);
   // This block is English and longer than most owner messages, so helpers tended to answer a Chinese message in English
