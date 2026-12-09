@@ -2176,9 +2176,17 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Phase 5 follow-ups:
   - narrow a Codex role's tools to its template's `tools` list (today it gets the parent's tools);
   - keep the owner's own `~/.agents/skills` out of Codex runs (Codex loads it today, also without plugins);
-  - add the plugin `-c` keys (`agents.*`, `mcp_servers.*`, `shell_environment_policy`) to the Codex argument check;
+  - ~~add the plugin `-c` keys (`agents.*`, `mcp_servers.*`, `shell_environment_policy`) to the Codex argument check~~ (done in the review follow-up below);
+  - name Codex edits under `.agents` in a delegation's summary too (chat turns do since the review follow-up);
   - show a delegation's plugin report in the delegation view (also open from phase 4);
   - Cursor next: reuse `stageClaudePlugins`, `launcherSpecs`, `readPluginSecrets` and the launcher for its `--plugin-dir` (not the Codex mapping).
+- [x] Phase 5 review follow-up (branch `t3/phase-5-codex-plugins-fixes`, rebased on `main`, not pushed, 2026-12-09). See DECISIONS 2026-12-09 「Phase 5 Codex review follow-up」.
+  - Plugin Skills on Codex no longer carry Codex's own Skill metadata: no `agents/` folder (`agents/openai.yaml` can hide a Skill and make Codex install an MCP server), no dot files, no nested `SKILL.md`, no `openai.yaml`. Every Codex run passes `-c features.skill_mcp_dependency_install=false`.
+  - A Codex chat turn names the edits Codex made under the reserved `.agents` folder (count and first ten paths, zh-TW and en); they are still not kept.
+  - Codex MCP server keys and agent role names that collide get a short hash suffix instead of replacing or dropping one.
+  - The agent settings explain an unknown Codex version instead of 「Codex（）早於 0.174.0」.
+  - The Codex argument check also passes the plugin `-c` settings (server, role from 0.174.0, shell exclusion).
+  - Tests: `tests/contract/codex-helper-plugins.test.ts` 6 → 11. Gates: lint, typecheck, scan (0 hits), build, both Applications pass; `test:e2e:agent-plugins` 68/68, `test:e2e:external-helpers` 44/44 + 9/9, `test:plugins` 29/29, `npm test` 1240/1241 (1 skipped, 0 failed). Checked against codex-cli 0.174.0 offline (scratch `CODEX_HOME`): the new settings load, and `agents/openai.yaml` and nested `SKILL.md` behave as described.
 - [ ] Phase 3 follow-ups: OAuth sign-in for a plugin's remote MCP server (v1 uses headers only); SSE remote servers; plugin variables for sandbox (non-folder) `oep_terminal` commands; plugin commands in the Telegram bot command menu (Telegram names cannot contain `:` or `-`; typing them already works).
 - [ ] Failures that also happen on a clean main `21f4e2f` (checked 2026-12-08 while verifying phase 3): `tests/e2e/custom-mcp.ts` sees undici's 598 s keep-alive timer (the 10-minute workbench keep-alive from 2026-12-04 minus 2 s) as a turn deadline, so `test:e2e:mcp` stops at its first file; `tests/e2e/custom-mcp-probe.ts` reports 「無法確認測試程序已結束。」 instead of the credential error; `test:e2e:capabilities` fails 「imports Skills…」 (the 2026-12-04 guidance names a rejected granted Skill, which the test forbids) and 「generates editable Workflow drafts…」 (`workflow-sop-read`); `test:e2e:prompt-budget` is over budget (main 3,523, branch 3,506 tokens against 2,972).
 - [ ] Live check of phase 3 on a disposable install: install a real plugin with an npx or uvx MCP server, enable it on one Gateway agent, use its Skill, MCP tool and a `/plugin:command`, save a sensitive setting, then turn it off and confirm the next turn lacks it.
