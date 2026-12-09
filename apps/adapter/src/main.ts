@@ -627,6 +627,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     secret: (value) => runtime.redact(value) !== value, localEdition, vaultIdentity: (vault) => knowledgeSources?.binding(vault)?.kbId };
   const knowledgeSources = knowledgeStore && new KnowledgeSources(pluginRoot, knowledgeStore, portableContext, pluginOptions?.knowledgeSourceCredentials);
   if (knowledgeSources) knowledgeSources.attachments = attachmentStore;
+  if (sourceExtraction && knowledgeSources) sourceExtraction.sourceKind = (vault) => knowledgeSources.binding(vault)?.kind;
   let receivingBiDocument = false;
   const externalSources = new ExternalSources(store, chat, root, knowledgeStore);
   const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,

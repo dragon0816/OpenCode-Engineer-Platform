@@ -4470,3 +4470,40 @@ Owner request on 1.0.55: the conversation's 終端機 tab let people select text
 - **複製全部 button** beside 傳送到對話 copies the whole buffer, scrollback included, as plain text: one line per buffer line, rows that xterm wrapped joined back into one line, trailing padding trimmed per line, empty rows below the output left out, no ANSI codes (xterm's buffer holds only characters). The button shows 「已複製」 for two seconds (also announced in the status line); a refused clipboard shows 「無法複製終端機文字…」 in the status line.
 - **Clipboard.** `navigator.clipboard.writeText`, with a hidden-textarea `execCommand('copy')` fallback because the browser version can be opened over plain HTTP from another computer, where the asynchronous clipboard is missing. Copied lines use `\n`.
 - **Test.** New `tests/e2e/terminal-copy-browser.test.ts` (in `test:e2e:browser` and the new `test:e2e:terminal-copy`), synthetic PowerShell output: triple-click selection is drawn, Ctrl+C copies `COPY-GREEN` without colour codes or padding and sends no input, Ctrl+Shift+C keeps the selection, the menu's Copy / Select all / Copy all and Escape, 複製全部 by keyboard (wrapped 270-character line copied whole), a refused clipboard, and Ctrl+C without a selection sending `\x03` and ending a loop. Focus reports (`ESC [ I` / `ESC [ O`, sent by xterm whenever focus enters or leaves the terminal, as with every button before) are the only input allowed while copying.
+
+- Open: why OpenCode stops answering for 25 s or more during long conversations (TASKS).
+
+## 2026-12-09 · Knowledge-Base builder: source type, knowledge base and domain in one top row (owner feedback on 1.0.55)
+
+The owner reviewed OEP 1.0.55 with Knowledge-Base 1.1.0 and marked up the 建立知識庫 page: the source-first view chosen
+on 2026-12-08 (proposal `docs/design/PROPOSAL_KB_SOURCES_OWNER_REQUESTS.md` item 1, option A) was not what was asked. The
+page must start with one row of three controls, in this order: **知識庫來源類型**, **知識庫**, **知識庫領域**, above the
+建立與匯入 / Dashboard / 卡片 tabs. The 來源類型 select inside the 「來源」 fieldset is removed. Branch `t3/kb-top-row-layout`.
+
+- **One type control, at the top.** `sourcePicker` takes an external `kind` select (`sourceKindSelect()`); the builder puts
+  it in `#bi-builder-top-choices` as `#bi-builder-source-kind`. The 「來源」 fieldset (`#kb-build-source`) no longer has a
+  type select; its fields (folder path / package, SharePoint library, Git, Marketplace service) follow the top-row type.
+  The Knowledge page's 「匯入快照或訂閱」 form keeps its own type select: it is a different page and was not marked.
+- **What the type means for existing knowledge bases: it filters the 知識庫 list and drives the create form.** It sits
+  before 知識庫 in the owner's markup, so it reads as "choose the kind first, then the knowledge base". `bi.catalog` and
+  every other builder choice list now carry `sourceKind` for knowledge bases with a source binding (`local`, `git`,
+  `service`; SharePoint only imports). The list shows the knowledge bases bound to the chosen type, plus templates
+  (e.g. 文件筆記) and knowledge bases without a binding, which every type can use. If the selected knowledge base is not
+  listed under a new type, the first listed one opens. A remembered knowledge base of another type switches the top-row
+  type to its own, so reopening the page keeps it selected. Rejected: using the type only for creation (then the type
+  shown at the top could contradict the selected knowledge base, which the owner's order suggests it should not); an
+  extra 「全部」 entry (the create form always needs a concrete type).
+- **Layout.** The three controls are a three-column grid with the label above each select; at 740 px and narrower they
+  stack. The 來源 / 審核 / 發布 and 管理領域 / project buttons share one line under them. 知識庫領域 is the same
+  `#bi-builder-domain-scope` select, relabelled for this Application only.
+- **The 「來源」 button keeps its source-first view** (domain actions, tabs, stage bar and progress hide; the top row
+  stays) and now focuses the top-row type, which is the first control on the page.
+- **BI Knowledge is unchanged.** It has no source types; its builder keeps the 知識庫 row and 知識領域 row (its tests assert
+  that label). The code path is shared and switched by `multiSource`, as before. No BI-Knowledge version bump.
+- **Versions.** Knowledge-Base Application 1.1.0 → 1.1.1, so the owner can tell the fixed package apart; worker 1.6.0 and
+  payload unchanged. The page itself is rendered by OEP core, so the new layout needs an OEP build with this change;
+  an installed 1.1.0 also gets it there. Earlier rule (2026-12-08 attachments entry): no bump when the package does not
+  change; this bump is the owner-visible exception asked for with this fix.
+- **Tests.** `tests/e2e/kb-sources.test.ts` asserts the labels and visible order of the top row at 390 px (stacked, top
+  to bottom) and 1440 px (one line, left to right), that nothing is rendered above the type, that the fieldset has no
+  type select, and that switching the type filters the list (Git and local knowledge bases, the template stays).

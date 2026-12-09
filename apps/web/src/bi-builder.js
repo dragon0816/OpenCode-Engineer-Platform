@@ -1,7 +1,7 @@
 import { errorText, request } from './api.js';
 import { openBrowserLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
-import { bindSourceAuthor, sourcePicker, sourceResult, sourceStop } from './knowledge-sources.js';
+import { bindSourceAuthor, sourceKindSelect, sourcePicker, sourceResult, sourceStop } from './knowledge-sources.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
@@ -297,8 +297,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }));
   const sourceActions = element('div', undefined, 'source-actions');
   sourceActions.className = 'bi-actions';
+  // The Knowledge-Base Application asks for the source type in the page's top row, before 知識庫 and 知識庫領域. It filters the
+  // knowledge-base list and drives the 「來源」 fields, which have no type select of their own.
+  const topKind = multiSource ? sourceKindSelect() : undefined;
+  if (topKind) topKind.id = 'bi-builder-source-kind';
   const location = multiSource ? sourcePicker('kb-build-source', (kind, locale) => api.call('bi.sourcepick', { kind, locale }), {
-    changed: controls,
+    changed: controls, kind: topKind, kindChanged: filterByKind,
   }) : undefined;
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
@@ -312,7 +316,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   if (sourceOperation) sourceActions.append(sourceOperation.button);
   if (!multiSource) sourceActions.append(importWorkspace);
   if (multiSource) sourceActions.append(sourcesDone);
-  const sourceKind = location?.container.querySelector('[name=kind]');
+  const sourceKind = topKind;
   // The hint describes the source type instead of sitting between the button and the field.
   if (sourceKind) sourceKind.setAttribute('aria-describedby', sourceHint.id);
   library.append(...(location ? [location.container, sourceHint, titleField] : []), sourceActions, sourceStatus, ...(sourceAuthor ? [sourceAuthor.panel] : []));
@@ -1182,16 +1186,34 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sharing.append(stageButtons[4], stageButtons[5]);
   const topRow = element('div');
   topRow.className = 'bi-top-row';
-  topRow.append(field(message('biBuilder.knowledgeBase'), schema), stageButtons[0], sharing);
   const domainRow = element('div');
   domainRow.className = 'bi-domain-row';
-  domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject, syncProject);
+  // Knowledge-Base Application: one row of 知識庫來源類型, 知識庫 and 知識庫領域 at the very top; the buttons follow below.
+  const choiceRow = topKind && element('div', undefined, 'top-choices');
+  if (choiceRow) {
+    choiceRow.className = 'bi-choice-row';
+    choiceRow.append(field(message('kbSources.top-kind'), topKind), field(message('biBuilder.knowledgeBase'), schema),
+      field(message('kbSources.top-domain'), domainScope));
+    topRow.append(stageButtons[0], sharing);
+    domainRow.append(manageDomains, projectOpen, applyProject, syncProject);
+  } else {
+    topRow.append(field(message('biBuilder.knowledgeBase'), schema), stageButtons[0], sharing);
+    domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject, syncProject);
+  }
   const buildBar = element('div');
   buildBar.className = 'bi-build-bar';
   buildBar.append(stageNav, auto);
   const commandBar = element('div');
   commandBar.className = 'bi-command-bar';
-  commandBar.append(topRow, domainRow, viewTabs, buildBar, statusRow);
+  let actionRows = [topRow, domainRow];
+  if (choiceRow) {
+    // The buttons of both rows share one line under the choices; the domain actions still hide in the source-first view.
+    const actionRow = element('div');
+    actionRow.className = 'bi-action-row';
+    actionRow.append(topRow, domainRow);
+    actionRows = [actionRow];
+  }
+  commandBar.append(...(choiceRow ? [choiceRow] : []), ...actionRows, viewTabs, buildBar, statusRow);
   const historySection = element('details', undefined, 'history-section');
   historySection.className = 'bi-history';
   historySection.append(element('summary', message('biBuilder.history')), history);
@@ -1208,6 +1230,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let settings;
   let settingsSchema;
   let choices = [];
+  let choosing = false;
   let inboxSchedule, resumableIntakes = [];
   let startedAt;
   let progressTimer;
@@ -1727,14 +1750,37 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       controls();
     }
   }
+  // With the top-row source type, the list shows the knowledge bases bound to that type, plus the templates and the
+  // knowledge bases that have no source binding, which every type can use.
+  function listed(item) { return !topKind || !item.sourceKind || item.sourceKind === topKind.value; }
+
   function choose(items) {
     choices = items;
     const previous = schema.value || draft.schema;
-    schema.replaceChildren(...items.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
+    // A remembered knowledge base bound to another type switches the top-row type to it, so it stays selected.
+    const kept = topKind && items.find(({ id }) => id === previous);
+    if (kept?.sourceKind && kept.sourceKind !== topKind.value) {
+      choosing = true;
+      try { location.setKind(kept.sourceKind); } finally { choosing = false; }
+    }
+    drawChoices(previous);
+  }
+
+  function drawChoices(previous) {
+    const shown = choices.filter(listed);
+    schema.replaceChildren(...shown.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
       message('biDocument.builtin') : item.title, item.id)));
-    if (items.some(({ id }) => id === previous)) schema.value = previous;
+    if (shown.some(({ id }) => id === previous)) schema.value = previous;
     drawDomains();
     drawTemplates();
+  }
+
+  function filterByKind() {
+    if (choosing || !choices.length) return;
+    const previous = schema.value;
+    drawChoices(previous);
+    // The selected knowledge base belongs to another type: open the first one listed for this type instead.
+    if (previous && schema.value !== previous) schema.dispatchEvent(new Event('change'));
   }
 
   function drawDomains() {

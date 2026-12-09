@@ -32,6 +32,8 @@ import { webAPI } from './web-api.ts';
 
 const entry = '[data-plugin-page="oep.kb-sources.build"]';
 const authorPicker = '#kb-build-source';
+// The Knowledge-Base Application asks for the source type in the page's top row, not inside the 「來源」 fieldset.
+const sourceKind = '#bi-builder-source-kind';
 const vaultPrefix = 'kb-src-';
 type Browser = Awaited<ReturnType<typeof chromium>>;
 
@@ -167,6 +169,15 @@ async function uploadFile(browser: Browser, selector: string, file: string) {
   await browser.command('DOM.setFileInputFiles', { nodeId, files: [file] });
 }
 
+// The top row's three controls as the person sees them: label text and on-screen position, in DOM order.
+async function topChoices(browser: Browser) {
+  return browser.evaluate<{ label: string; select: string; left: number; top: number; width: number }[]>(`[...document.querySelector('#bi-builder-top-choices')
+    .querySelectorAll(':scope > label')].map(label => {
+      const box = label.getBoundingClientRect();
+      return { label: label.querySelector('span').innerText.trim(), select: label.querySelector('select').id, left: box.left, top: box.top, width: box.width };
+    })`);
+}
+
 async function openKnowledge(browser: Browser) {
   await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
   if (await browser.evaluate('document.querySelector("#session-sidebar").hidden && !document.querySelector("#open-capabilities")?.checkVisibility()')) {
@@ -214,27 +225,40 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`);
   assert.match(await browser.evaluate<string>(`document.querySelector('${authorPicker}').innerText`), /知識庫來源/);
   assert.equal(await browser.evaluate(`document.querySelector('${authorPicker}').scrollWidth <= document.querySelector('${authorPicker}').clientWidth + 1`), true);
-  // Pressing 「來源」 collapses the other bars and puts the source block right under the knowledge-base row: the source type
-  // is focused, on screen, and only that row is rendered above it. No domain, view, stage or progress control and no heading.
+  // The page starts with one row of 知識庫來源類型, 知識庫 and 知識庫領域, in that order, above the view tabs. On a narrow
+  // screen the three stack, each below the previous one, and nothing is rendered above the first.
+  await browser.ready(`document.querySelector('${sourceKind}')?.checkVisibility()`);
+  const narrow = await topChoices(browser);
+  assert.deepEqual(narrow.map(({ label, select }) => [label, select]),
+    [['知識庫來源類型', 'bi-builder-source-kind'], ['知識庫', 'bi-builder-schema'], ['知識庫領域', 'bi-builder-domain-scope']]);
+  assert.ok(narrow[0].top < narrow[1].top && narrow[1].top < narrow[2].top, JSON.stringify(narrow));
+  assert.ok(narrow[2].top < await browser.evaluate<number>('document.querySelector("#bi-builder-view-build").getBoundingClientRect().top'));
+  assert.deepEqual((await browser.evaluate<{ above: string[] }>(renderedAbove('#bi-builder-form', sourceKind))).above, []);
+  // The 「來源」 fieldset has no type select of its own any more: its fields follow the top-row type.
+  assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=kind]').length`), 0);
+  assert.doesNotMatch(await browser.evaluate<string>(`document.querySelector('${authorPicker}').innerText`), /來源類型/);
+  // Pressing 「來源」 collapses the other bars and puts the source block right under the top rows: the source type is
+  // focused and on screen with nothing above it. No domain action, view, stage or progress control and no heading.
   await press(browser, '#bi-builder-step-sources');
-  await browser.ready(`document.activeElement === document.querySelector('${authorPicker} [name=kind]')`);
-  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', authorPicker + ' [name=kind]', '.bi-top-row')),
+  await browser.ready(`document.activeElement === document.querySelector('${sourceKind}')`);
+  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', sourceKind)),
     { focused: true, inView: true, above: [] });
   assert.equal(await browser.evaluate('document.querySelector("#bi-builder-step-sources").getAttribute("aria-expanded")'), 'true');
-  assert.deepEqual(await browser.evaluate(`['.bi-domain-row', '.bi-view-tabs', '.bi-build-bar', '.bi-progress']
-    .map(row => document.querySelector('#bi-builder-form ' + row).checkVisibility())`), [false, false, false, false]);
+  assert.deepEqual(await browser.evaluate(`['.bi-choice-row', '.bi-domain-row', '.bi-view-tabs', '.bi-build-bar', '.bi-progress']
+    .map(row => document.querySelector('#bi-builder-form ' + row).checkVisibility())`), [true, false, false, false, false]);
   // The name and every other field follow the source type and adapt to it.
-  assert.equal(await browser.evaluate(`Boolean(document.querySelector('${authorPicker} [name=kind]')
+  assert.equal(await browser.evaluate(`Boolean(document.querySelector('${sourceKind}')
     .compareDocumentPosition(document.querySelector('#bi-builder-title')) & Node.DOCUMENT_POSITION_FOLLOWING)`), true);
   // 「返回建置步驟」 brings the bars back; pressing 「來源」 again returns to the source-first view.
   await press(browser, '#bi-builder-sources-done');
   await browser.ready('document.querySelector("#bi-builder-form .bi-build-bar").checkVisibility()');
   assert.equal(await browser.evaluate('document.querySelector("#bi-builder-sources-panel").checkVisibility()'), false);
+  assert.equal(await browser.evaluate(`document.querySelector('${sourceKind}').checkVisibility()`), true);
   await press(browser, '#bi-builder-step-sources');
-  await browser.ready(`document.activeElement === document.querySelector('${authorPicker} [name=kind]')`);
-  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', authorPicker + ' [name=kind]', '.bi-top-row')),
+  await browser.ready(`document.activeElement === document.querySelector('${sourceKind}')`);
+  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', sourceKind)),
     { focused: true, inView: true, above: [] });
-  await fill(browser, authorPicker + ' [name=kind]', 'service');
+  await fill(browser, sourceKind, 'service');
   await browser.ready('document.querySelector("#bi-builder-create-workspace").disabled');
   // Only the server address is asked for: the person signs in with the Marketplace account, with no token or code field.
   assert.deepEqual(await browser.evaluate(`['[name=service-url]', '[name=path]'].map(field =>
@@ -242,7 +266,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   [true, false, false]);
   assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=service-code], ${authorPicker} [name=service-token]').length +
     [...document.querySelectorAll('${authorPicker} input[type=password]')].filter(field => field.checkVisibility()).length`), 0);
-  await fill(browser, authorPicker + ' [name=kind]', 'local');
+  await fill(browser, sourceKind, 'local');
   await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility()');
   await press(browser, authorPicker + ' button:first-child');
   await fill(browser, '#bi-builder-title', 'Synthetic local knowledge');
@@ -253,7 +277,12 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await selectLocale(browser, 'en');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   assert.match(await browser.evaluate<string>(`document.querySelector('${authorPicker}').innerText`), /Knowledge source/);
-  await fill(browser, authorPicker + ' [name=kind]', 'git');
+  // On a desktop-width screen the three controls sit side by side, in the same order, left to right.
+  const wide = await topChoices(browser);
+  assert.deepEqual(wide.map(({ label }) => label), ['Knowledge source type', 'Knowledge base', 'Knowledge-base domain']);
+  assert.ok(wide.every(({ top }) => Math.abs(top - wide[0].top) < 2), JSON.stringify(wide));
+  assert.ok(wide[0].left + wide[0].width <= wide[1].left && wide[1].left + wide[1].width <= wide[2].left, JSON.stringify(wide));
+  await fill(browser, sourceKind, 'git');
   const connected = Promise.withResolvers<void>();
   const disconnected = Promise.withResolvers<void>();
   const remoteWaiting = createServer(socket => {
@@ -316,6 +345,25 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   assert.ok(!vaults(legacyCatalog).includes(gitBinding.vault));
   assert.ok(vaults(multiCatalog).includes(gitBinding.vault));
   assert.ok(!vaults(multiCatalog).includes(legacyReviewed.vault.id));
+  // Each bound knowledge base reports its source type, and the top-row type filters the 知識庫 list by it. Templates
+  // stay listed for every type, so a new knowledge base can still start from one.
+  type Choice = { id: string; vault: string; title: string; sourceKind?: string; working: boolean };
+  const byVault = new Map((multiCatalog.choices as Choice[]).map(choice => [choice.vault, choice]));
+  const localBinding = bindings.find(({ kind }) => kind === 'local')!;
+  assert.equal(byVault.get(gitBinding.vault)?.sourceKind, 'git');
+  assert.equal(byVault.get(localBinding.vault)?.sourceKind, 'local');
+  const listed = () => browser.evaluate<string[]>('[...document.querySelector("#bi-builder-schema").options].map(option => option.textContent)');
+  await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(byVault.get(gitBinding.vault)!.id)}`);
+  assert.ok((await listed()).includes('Synthetic Git knowledge'));
+  assert.ok(!(await listed()).includes('Synthetic local knowledge'));
+  await fill(browser, sourceKind, 'local');
+  await browser.ready(`!document.querySelector('#bi-builder-schema').disabled && document.querySelector('#bi-builder-schema').value !== ${JSON.stringify(byVault.get(gitBinding.vault)!.id)}`);
+  assert.ok((await listed()).includes('Synthetic local knowledge'));
+  assert.ok(!(await listed()).includes('Synthetic Git knowledge'));
+  assert.ok((await listed()).includes('Document note'), JSON.stringify(await listed()));
+  await fill(browser, sourceKind, 'git');
+  await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
+  await fill(browser, '#bi-builder-schema', byVault.get(gitBinding.vault)!.id);
   await press(browser, '#kb-git-refresh');
   await press(browser, '#kb-source-save');
   await fill(browser, '#kb-source-git [name=commit-message]', 'Publish reviewed synthetic knowledge');
@@ -395,9 +443,11 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
   }
 
   async function chooseService(browser: Browser, picker: string) {
-    const kind = JSON.stringify(picker + ' [name=kind]');
+    // The builder's type is the top-row control; the Knowledge page's import form keeps its own type select.
+    const selector = picker === authorPicker ? sourceKind : picker + ' [name=kind]';
+    const kind = JSON.stringify(selector);
     await browser.ready(`document.querySelector(${kind})?.checkVisibility() && !document.querySelector(${kind}).disabled`);
-    await fill(browser, `${picker} [name=kind]`, 'service');
+    await fill(browser, selector, 'service');
     await browser.ready(`document.querySelector('${picker} [name=service-url]')?.checkVisibility() && !document.querySelector('${picker} [name=service-url]').disabled`);
   }
   const text = (picker: string) => `document.querySelector('${picker}').innerText`;
@@ -773,7 +823,7 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
     await click(browser, '#knowledge-tab-build');
     await click(browser, entry);
     await press(browser, '#bi-builder-step-sources');
-    await fill(browser, authorPicker + ' [name=kind]', 'local');
+    await fill(browser, sourceKind, 'local');
     await press(browser, authorPicker + ' button:first-child');
     await fill(browser, '#bi-builder-title', 'Synthetic conversion knowledge');
     await press(browser, '#bi-builder-create-workspace');

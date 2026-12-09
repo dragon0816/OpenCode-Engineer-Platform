@@ -430,6 +430,12 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0;
 }
 .bi-top-row > label, .bi-domain-row > label { flex: 1 1 24rem; min-width: 0; }
+/* Knowledge-Base Application: 知識庫來源類型, 知識庫 and 知識庫領域 side by side at the top; they stack on narrow screens. */
+.bi-choice-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); min-width: 0; }
+.bi-builder > .bi-command-bar > .bi-choice-row > label { display: grid; align-content: start; gap: var(--space-1); min-width: 0; font-weight: 650; }
+.bi-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.bi-choice-row select { inline-size: 100%; }
+@media (max-width: 740px) { .bi-choice-row { grid-template-columns: minmax(0, 1fr); } }
 .bi-build-bar > nav { flex: 1 1 28rem; min-width: 0; }
 .bi-sharing button { display: grid; justify-items: start; }
 .bi-top-row small { color: var(--muted); font-size: var(--text-xs); }

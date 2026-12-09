@@ -1,7 +1,7 @@
 {
   "format": "oep.plugin/v1",
   "id": "oep.kb-sources",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "name": {
     "en": "Knowledge Base (multi-source)",
     "zh-TW": "知識庫（多來源）"
