@@ -534,7 +534,7 @@ function agentPathCard(context, run, assistant, readOnly, previous) {
   card.dataset.decision = decision ?? '';
   const agent = resolveText(agentName(assistant));
   const write = access === 'write';
-  const question = node('p', message(write ? 'chat.agent-path-write' : 'chat.agent-path-read', { agent, path }));
+  const question = node('p', write ? message('chat.agent-path-write', { agent, path }) : message('chat.agent-path-read', { agent, path }));
   question.setAttribute('role', 'status');
   card.append(question);
   if (decision) {
@@ -547,8 +547,9 @@ function agentPathCard(context, run, assistant, readOnly, previous) {
     for (const button of buttons) button.disabled = true;
     try {
       // The turn's text is sent as a string in the owner's language (message() returns a function, which JSON drops).
-      const text = t(allow ? (write ? 'chat.agent-path-continue-write' : 'chat.agent-path-continue-read')
-        : (write ? 'chat.agent-path-refused-write' : 'chat.agent-path-refused-read'), { path });
+      const text = allow
+        ? (write ? t('chat.agent-path-continue-write', { path }) : t('chat.agent-path-continue-read', { path }))
+        : (write ? t('chat.agent-path-refused-write', { path }) : t('chat.agent-path-refused-read', { path }));
       await request(`${context.path}/turns`, { data: { id: crypto.randomUUID(), text, attachments: [], workbook: false,
         ...(allow ? { grantPath: path } : { denyPath: path }) } });
       if (current === context) refresh(context);
