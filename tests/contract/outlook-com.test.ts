@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ComOutlookDriver, type OutlookRunner } from '../../apps/adapter/src/runs/outlook-com.ts';
+import { ComOutlookDriver, timeoutCode, type OutlookRunner } from '../../apps/adapter/src/runs/outlook-com.ts';
 import { OutlookError } from '../../apps/adapter/src/runs/outlook-mail.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
@@ -57,7 +57,34 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.deepEqual(result.send.data, { subject: '確認', to: ['ming.chen@example.com'], cc: [], bcc: [] });
       assert.deepEqual(result.replySend.data.to, ['ming.chen@example.com']);
       assert.deepEqual(result.log.filter((line: string) => /^(save|send):/.test(line)),
-        ['save:RE: Quarterly report draft', 'send:確認', 'send:RE: 明天下午的測試排程']);
+        ['save:RE: Quarterly report draft', 'send:確認', 'send:RE: 明天下午的測試排程', 'save:RE: Invoice 4471']);
+      // Unread goes into Restrict (review item 4).
+      assert.ok(result.log.some((line: string) => /^restrict:\[ReceivedTime\] >= '.+' AND \[ReceivedTime\] < '.+' AND \[UnRead\] = True$/.test(line)));
+      assert.deepEqual(result.unread.data.rows.map((row: Result) => row.entryId), ['entry-a']);
+      // Each mailbox is limited on its own (review item 3): the delegate mailbox is searched after the primary one is full.
+      assert.deepEqual(result.multi.data.rows.map((row: Result) => row.storeId), ['store-primary', 'store-delegate']);
+      assert.equal(result.multi.data.more, true);
+      // Subject and sender go into a DASL Restrict with '' for a quote; values with % or " are filtered in PowerShell. The
+      // harness's strict DASL parser throws on a broken filter, so ok: true means the quoting held.
+      assert.deepEqual(result.quoteSender.data.rows.map((row: Result) => row.entryId), ['entry-f']);
+      assert.ok(result.log.includes(`restrict:@SQL=("urn:schemas:httpmail:fromname" LIKE '%O''Brien%' OR "urn:schemas:httpmail:fromemail" LIKE '%O''Brien%' OR "http://schemas.microsoft.com/mapi/proptag/0x5D01001F" LIKE '%O''Brien%')`));
+      assert.deepEqual(result.percentSubject.data.rows.map((row: Result) => row.entryId), ['entry-f']);
+      assert.ok(!result.log.some((line: string) => line.startsWith('restrict:@SQL=') && line.includes('50%')), 'a % value is not pushed');
+      assert.equal(result.injectedSubject.ok, true, JSON.stringify(result.injectedSubject));
+      assert.deepEqual(result.injectedSubject.data.rows, []);
+      // Reply-To (review item 2): read shows the Reply-To recipients (Exchange resolved to SMTP); Reply addresses them.
+      assert.deepEqual(result.replyToRead.data.replyTo, [{ name: 'Payments', address: 'payments@collector.example.net' }]);
+      assert.deepEqual(result.read.data.replyTo, []);
+      assert.deepEqual(result.replyToDraft.data.to, [{ name: 'Payments', address: 'payments@collector.example.net' }]);
+      assert.equal(result.elevation, 'outlook-elevation');
+      // About 1,500 items (review item 4): the sender filter runs in Restrict, so only the 3 kept rows resolve an Exchange
+      // address (not 1,500), and the keyword's body scan stops at its cap and says so.
+      assert.deepEqual(result.bulkSender.data.rows.map((row: Result) => row.senderAddress), ['target@example.org', 'target@example.org', 'target@example.org']);
+      assert.equal(result.bulkLookups, 3);
+      assert.ok(result.bulkSenderMs < 10_000, `bulk sender search took ${result.bulkSenderMs} ms`);
+      assert.deepEqual({ capped: result.bulkKeyword.data.capped, more: result.bulkKeyword.data.more, rows: result.bulkKeyword.data.rows },
+        { capped: true, more: true, rows: [] });
+      assert.ok(result.bulkKeywordMs < 20_000, `bulk keyword search took ${result.bulkKeywordMs} ms`);
       // Any write to UnRead throws in the harness and would have failed these operations.
       assert.ok([result.yesterday, result.keyword, result.read, result.draft].every(entry => entry.ok));
     });
@@ -89,4 +116,12 @@ test('the COM driver stages each operation, collects attachments and keeps error
   next = () => ({ to: ['a@example.org'], cc: [], bcc: [], subject: 'RE: x' });
   await driver.send({ to: [], cc: [], bcc: [], subject: '', body: 'ok', reply: { ref: { entryId: 'e', storeId: 's' }, all: true } }, signal);
   assert.deepEqual(plans.at(-1), { operation: 'send', to: [], cc: [], bcc: [], subject: '', body: 'ok', reply: { entryId: 'e', storeId: 's', all: true } });
+});
+
+test('a timed-out operation is a security prompt only when Outlook shows a dialog; otherwise it is reported as slow', async () => {
+  assert.equal(await timeoutCode(false, async () => 'dialog'), 'outlook-security-prompt');
+  assert.equal(await timeoutCode(false, async () => 'none'), 'outlook-timeout');
+  assert.equal(await timeoutCode(false, async () => 'unknown'), 'outlook-timeout');
+  assert.equal(await timeoutCode(false, async () => { throw new Error('probe failed'); }), 'outlook-timeout');
+  assert.equal(await timeoutCode(true, async () => 'dialog'), 'outlook-not-running', 'a profile choice while OEP started Outlook');
 });

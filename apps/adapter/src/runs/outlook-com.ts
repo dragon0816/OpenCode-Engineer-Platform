@@ -2,8 +2,10 @@
 // scripts/windows/outlook-mail.ps1 against OUTLOOK.EXE through COM. Windows PowerShell (not PowerShell 7) because it has
 // Marshal.GetActiveObject, which attaches to the Outlook the owner already runs.
 //
-// Each operation has a technical timeout: a COM call that does not return (Object Model Guard prompt, a modal dialog or a
-// profile choice) is reported as outlook-security-prompt, or outlook-not-running when OEP had to start Outlook.
+// Each operation has a technical timeout (not a product time limit). When it passes, OEP looks for a dialog window of
+// OUTLOOK.EXE (scripts/windows/outlook-dialog-probe.ps1): a dialog (the Object Model Guard prompt or another modal one)
+// is reported as outlook-security-prompt, a profile choice while OEP started Outlook as outlook-not-running, and anything
+// else as outlook-timeout (a slow or busy Outlook).
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -20,9 +22,32 @@ export type OutlookRunner = (plan: Plan, stage: string, signal: AbortSignal) => 
 const attachmentLimit = 20 * 1024 * 1024;
 const iso = (at: number) => new Date(at).toISOString();
 const knownCode = (value: unknown): value is OutlookErrorCode => typeof value === 'string' && (outlookErrorCodes as readonly string[]).includes(value);
+/** Whether OUTLOOK.EXE shows a dialog window now: 'dialog', 'none' or 'unknown'. */
+export type DialogProbe = () => Promise<'dialog' | 'none' | 'unknown'>;
+
+/** The code for an operation that passed its technical timeout. */
+export async function timeoutCode(startedOutlook: boolean, probe: DialogProbe): Promise<OutlookErrorCode> {
+  if (startedOutlook) return 'outlook-not-running';
+  let dialog: Awaited<ReturnType<DialogProbe>> = 'unknown';
+  try { dialog = await probe(); } catch { /* Without the probe the timeout is reported as such. */ }
+  return dialog === 'dialog' ? 'outlook-security-prompt' : 'outlook-timeout';
+}
+
+/** Runs scripts/windows/outlook-dialog-probe.ps1 (lists windows only) with a short timeout of its own. */
+export const powershellDialogProbe: DialogProbe = () => new Promise(resolve => {
+  const { SystemRoot } = process.env;
+  if (process.platform !== 'win32' || !SystemRoot) { resolve('unknown'); return; }
+  execFile(join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive',
+    '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/outlook-dialog-probe.ps1')],
+  { windowsHide: true, timeout: 15_000, killSignal: 'SIGKILL', env: { SystemRoot, PATH: join(SystemRoot, 'System32') } },
+  (_error, stdout) => {
+    const answer = String(stdout ?? '').trim();
+    resolve(answer === 'dialog' || answer === 'none' ? answer : 'unknown');
+  });
+});
 
 /** Runs the plan in Windows PowerShell 5.1 with a per-operation timeout. */
-export function powershellRunner(timeoutMs: number): OutlookRunner {
+export function powershellRunner(timeoutMs: number, probe: DialogProbe = powershellDialogProbe): OutlookRunner {
   return async (plan, stage, signal) => {
     const { SystemRoot, USERPROFILE, LOCALAPPDATA, APPDATA, USERNAME, USERDOMAIN } = process.env;
     if (process.platform !== 'win32' || !SystemRoot) throw new OutlookError('outlook-not-installed');
@@ -48,7 +73,7 @@ export function powershellRunner(timeoutMs: number): OutlookRunner {
       });
     } catch {
       signal.throwIfAborted();
-      if (timedOut) throw new OutlookError(existsSync(join(stage, 'starting-outlook')) ? 'outlook-not-running' : 'outlook-security-prompt');
+      if (timedOut) throw new OutlookError(await timeoutCode(existsSync(join(stage, 'starting-outlook')), probe));
       throw new OutlookError('outlook-failed');
     } finally { signal.removeEventListener('abort', cancel); }
     const result = objectRecord(JSON.parse(readFileSync(resultPath, 'utf8').replace(/^﻿/, '')));
@@ -87,7 +112,7 @@ export class ComOutlookDriver implements OutlookDriver {
     return this.call({ operation: 'search', ...query, start: iso(query.start), end: iso(query.end) }, signal, (_stage, data) => {
       const record = objectRecord(data);
       return { rows: (Array.isArray(record?.rows) ? record.rows : []) as Awaited<ReturnType<OutlookDriver['search']>>['rows'],
-        more: record?.more === true };
+        more: record?.more === true, ...(record?.capped === true && { capped: true }) };
     });
   }
 

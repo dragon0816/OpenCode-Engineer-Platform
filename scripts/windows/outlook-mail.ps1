@@ -47,7 +47,9 @@ function Get-FailureCode($failure) {
         if ($hr -in @('80010001', '8001010A', '80010100')) {
             if ($script:StartingOutlook) { return 'outlook-not-running' } else { return 'outlook-security-prompt' }
         }
-        if ($hr -in @('800401E3', '80080005', '800706BA', '800706BE')) { return 'outlook-not-running' }
+        # CO_E_SERVER_EXEC_FAILURE: Outlook runs at another elevation (one side "Run as administrator").
+        if ($hr -ceq '80080005') { return 'outlook-elevation' }
+        if ($hr -in @('800401E3', '800706BA', '800706BE')) { return 'outlook-not-running' }
         $exception = $exception.InnerException
     }
     return 'outlook-failed'
@@ -107,6 +109,19 @@ function Get-People($item, [int]$type) {
     try {
         foreach ($recipient in $item.Recipients) {
             if ($recipient.Type -ne $type) { continue }
+            $address = Get-EntryAddress $recipient.AddressEntry
+            if (!$address) { $address = [string]$recipient.Address }
+            $people.Add(@{ name = [string]$recipient.Name; address = $address })
+        }
+    } catch { }
+    return ,$people.ToArray()
+}
+
+# Reply-To recipients (MailItem.ReplyRecipients): Reply and Reply All address them instead of the sender.
+function Get-ReplyRecipients($item) {
+    $people = [Collections.Generic.List[object]]::new()
+    try {
+        foreach ($recipient in $item.ReplyRecipients) {
             $address = Get-EntryAddress $recipient.AddressEntry
             if (!$address) { $address = [string]$recipient.Address }
             $people.Add(@{ name = [string]$recipient.Name; address = $address })
@@ -179,12 +194,49 @@ function Get-Snippet($item) {
     try { return ((Get-Text $item.Body 600) -replace '\s+', ' ').Trim() } catch { return '' }
 }
 
+# A DASL LIKE literal for a user value: single-quoted with '' for a quote. LIKE has no escape for its wildcards, so a value
+# with %, _, double quotes, brackets, backslashes or control characters is not pushed into the filter; PowerShell filters
+# those rows instead.
+function ConvertTo-DaslLike([string]$value) {
+    if (!$value -or $value -match '[%_"\[\]\\\x00-\x1f]') { return $null }
+    return "'%" + $value.Replace("'", "''") + "%'"
+}
+
+# The subject and sender conditions as one DASL filter (applied to the date-restricted items), where the values allow it.
+function Get-DaslFilter($plan) {
+    $parts = [Collections.Generic.List[string]]::new()
+    if ($plan.PSObject.Properties['subject']) {
+        $literal = ConvertTo-DaslLike ([string]$plan.subject)
+        if ($literal) { $parts.Add('"urn:schemas:httpmail:subject" LIKE ' + $literal) }
+    }
+    if ($plan.PSObject.Properties['sender']) {
+        $literal = ConvertTo-DaslLike ([string]$plan.sender)
+        # fromemail is the X500 address for Exchange senders; 0x5D01001F (PR_SENDER_SMTP_ADDRESS) is their SMTP address.
+        if ($literal) { $parts.Add('("urn:schemas:httpmail:fromname" LIKE ' + $literal + ' OR "urn:schemas:httpmail:fromemail" LIKE ' +
+            $literal + ' OR "http://schemas.microsoft.com/mapi/proptag/0x5D01001F" LIKE ' + $literal + ')') }
+    }
+    if (!$parts.Count) { return $null }
+    return '@SQL=' + ($parts -join ' AND ')
+}
+
+function Test-Contains([string]$text, [string]$part) { return $text.IndexOf($part, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+
+# Each mailbox is searched and limited on its own (up to plan.limit rows each); OEP merges and sorts the rows. Date and
+# unread go into Restrict, subject and sender into a DASL Restrict where possible; SMTP addresses are resolved only for
+# rows that are kept, and the keyword's body scan is capped.
 function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture, [string]$root) {
     $start = ConvertFrom-PlanTime $plan.start
     $end = ConvertFrom-PlanTime $plan.end
     $filter = "[ReceivedTime] >= '" + (Format-OutlookFilterDate $start $culture) + "' AND [ReceivedTime] < '" + (Format-OutlookFilterDate $end $culture) + "'"
+    $wantUnread = $plan.PSObject.Properties['unread'] -and [bool]$plan.unread
+    if ($wantUnread) { $filter += ' AND [UnRead] = True' }
+    $dasl = Get-DaslFilter $plan
+    $sender = $(if ($plan.PSObject.Properties['sender']) { [string]$plan.sender } else { $null })
+    $subjectPart = $(if ($plan.PSObject.Properties['subject']) { [string]$plan.subject } else { $null })
+    $keyword = $(if ($plan.PSObject.Properties['keyword']) { [string]$plan.keyword } else { $null })
     $rows = [Collections.Generic.List[object]]::new()
     $more = $false
+    $capped = $false
     foreach ($storeId in @($plan.stores)) {
         $store = Get-StoreById $session ([string]$storeId)
         $folder = Find-OutlookFolder $store ([string]$plan.folder)
@@ -192,32 +244,40 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
         $items = $folder.Items
         $items.Sort('[ReceivedTime]', $true)
         $found = $items.Restrict($filter)
+        if ($dasl) { $found = $found.Restrict($dasl) }
+        $kept = 0
         $scanned = 0
+        $bodyScans = 0
         foreach ($item in $found) {
             Assert-OutlookActive $root
-            if (++$scanned -gt 1500) { $more = $true; break }
             try {
+                if (++$scanned -gt 1500) { $more = $true; break }
                 $senderName = [string]$item.SenderName
-                $senderAddress = Get-SenderAddress $item
                 $subject = [string]$item.Subject
+                if ($null -ne $subjectPart -and !(Test-Contains $subject $subjectPart)) { continue }
                 $unread = [bool]$item.UnRead
-                if ($plan.PSObject.Properties['sender'] -and ($senderName + ' ' + $senderAddress).IndexOf([string]$plan.sender, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-                if ($plan.PSObject.Properties['subject'] -and $subject.IndexOf([string]$plan.subject, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-                if ($plan.PSObject.Properties['unread'] -and $plan.unread -and !$unread) { continue }
-                if ($plan.PSObject.Properties['keyword']) {
-                    $body = Get-Text $item.Body 200000
-                    if (($subject + "`n" + $body).IndexOf([string]$plan.keyword, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+                if ($wantUnread -and !$unread) { continue }
+                $senderAddress = $null
+                if ($null -ne $sender -and !(Test-Contains $senderName $sender)) {
+                    $senderAddress = Get-SenderAddress $item
+                    if (!(Test-Contains $senderAddress $sender)) { continue }
                 }
-                if ($rows.Count -ge [int]$plan.limit) { $more = $true; break }
+                if ($null -ne $keyword -and !(Test-Contains $subject $keyword)) {
+                    if (++$bodyScans -gt 300) { $more = $true; $capped = $true; break }
+                    if (!(Test-Contains (Get-Text $item.Body 100000) $keyword)) { continue }
+                }
+                if ($kept -ge [int]$plan.limit) { $more = $true; break }
+                if ($null -eq $senderAddress) { $senderAddress = Get-SenderAddress $item }
                 $rows.Add(@{ entryId = [string]$item.EntryID; storeId = [string]$storeId; receivedAt = (ConvertTo-PlanTime $item.ReceivedTime)
                     senderName = $senderName; senderAddress = $senderAddress; subject = $subject; unread = $unread
                     attachments = [int]$item.Attachments.Count; snippet = (Get-Snippet $item); account = [string]$store.DisplayName
                     folder = [string]$folder.Name })
+                $kept++
             } catch { continue }
             finally { Release-OutlookObject $item }
         }
     }
-    return @{ rows = $rows.ToArray(); more = $more }
+    return @{ rows = $rows.ToArray(); more = $more; capped = $capped }
 }
 
 function Get-OutlookItem($session, $plan) {
@@ -242,7 +302,7 @@ function Read-OutlookMail($session, $plan) {
     return @{ entryId = [string]$item.EntryID; storeId = [string]$plan.storeId; receivedAt = (ConvertTo-PlanTime $item.ReceivedTime)
         senderName = [string]$item.SenderName; senderAddress = (Get-SenderAddress $item); subject = [string]$item.Subject
         unread = [bool]$item.UnRead; attachments = $index; snippet = ''; account = [string]$store.DisplayName
-        folder = [string]$item.Parent.Name; to = (Get-People $item 1); cc = (Get-People $item 2)
+        folder = [string]$item.Parent.Name; to = (Get-People $item 1); cc = (Get-People $item 2); replyTo = (Get-ReplyRecipients $item)
         body = (Get-Text $item.Body 60000); attachmentList = $attachments.ToArray() }
 }
 
