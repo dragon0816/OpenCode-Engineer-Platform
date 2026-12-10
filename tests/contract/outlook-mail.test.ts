@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseLocalDate, resolveRange } from '../../apps/adapter/src/runs/outlook-dates.ts';
-import { draftReasons, groupThreads, OutlookError, OutlookMail, outlookMessages, outlookSentLog, ownerWrote, threadFolders, threadTopic,
+import { draftReasons, groupThreads, sendRefusals, OutlookError, OutlookMail, outlookMessages, outlookSentLog, ownerWrote, threadFolders, threadTopic,
   untrustedNotice, type MailRow, type OutlookOrigin, type OutlookTool } from '../../apps/adapter/src/runs/outlook-mail.ts';
 import { mentionsPerson, mentionsSubject, ordinals, sendVerb } from '../../apps/adapter/src/runs/outlook-intent.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -404,7 +404,7 @@ test('a new mail needs a send verb as well as typed addresses; the calendar is n
   const { call, driver } = setup();
   const noVerb = await call('send', { to: ['alice@example.org'], subject: 'Report', body: 'Done' }, 'web', 'alice@example.org 的報告我看完了');
   assert.equal(noVerb.error, 'outlook-send-refused');
-  assert.deepEqual(noVerb.detail, { reason: 'no-send-request' });
+  assert.deepEqual(noVerb.detail, { reason: 'no-send-request', message: sendRefusals.missing });
   assert.equal(driver.sent.length, 0);
   assert.equal((await call('send', { to: ['alice@example.org'], subject: 'Report', body: 'Done' }, 'web', '寄信給 alice@example.org 說看完了')).sent, true);
   for (const folder of ['calendar', 'Calendar', '行事曆']) {
@@ -807,6 +807,104 @@ test('re-check 3: a negation in the clause of the send verb blocks sending, unle
   const reply = await invoke('send', { replyTo: rows[0].id, body: 'ok' }, `先別急著回覆 ${rows[0].from}`);
   assert.deepEqual([reply.sent, reply.status], [false, 'outlook-send-saved-as-draft']);
   assert.deepEqual([driver.sent.length, driver.sentDrafts.length], [0, 0]);
+});
+
+// Third fix round (2026-12-11): the rule became message-level. Any negation, deferral or cancellation word outside the
+// reply's own content blocks sending; each "bypass" row below sent before this round.
+test('round 3: any negation, deferral or cancellation word outside the reply content blocks a send, a reply and a draft', async () => {
+  const cases: [string, boolean][] = [
+    // Bypasses: reply content cut short at a boundary, so the later negation counts.
+    ['把草稿回覆說好，但不要寄出', false],
+    ['回覆說好，但不要寄出給 alice@example.org', false],
+    ["reply to Alice saying OK, but don't send it", false],
+    ['回覆內容先給我看，不要寄', false],
+    ['回信寫完別寄出', false],
+    ['請送出內容給我看，不要寄', false],
+    ['回覆說好 不要寄', false],
+    // Bypasses: a verb only inside quotes is not a send request; a quote before any verb keeps its negation.
+    ['Don\'t "send" it', false],
+    ['先不要「寄出」', false],
+    ['不要「回覆」這封信', false],
+    ['請「不要寄出」', false],
+    ['"Don\'t" send it', false],
+    ['「不要」寄出', false],
+    // Bypasses: follow-up refusals.
+    ['寄給 alice@example.org？先不要吧', false],
+    ['send this draft? not yet', false],
+    ['send it? nah', false],
+    ["send it? please don't", false],
+    ['寄出？不用了', false],
+    ['這封寄了嗎？還沒', false],
+    ['reply? 先不要', false],
+    // Bypasses: words the clause rule did not know.
+    ['晚點再寄給 alice@example.org', false],
+    ['改天再寄', false],
+    ['等我確認再寄', false],
+    ['無須寄出', false],
+    ['取消寄出', false],
+    ['cancel reply to alice@example.org', false],
+    ['shouldnt send', false],
+    ['neither send nor reply', false],
+    // The reviewer's earlier lists.
+    ['Please hold—don\'t send', false],
+    ['不急，先不用寄', false],
+    ['還不要寄', false],
+    ['暫時先存草稿就好，別寄', false],
+    ['send? nope', false],
+    ["nah don't send", false],
+    ["never mind, don't send it", false],
+    ["先 save draft, don't 寄", false],
+    ['我說不要寄出', false],
+    // Known over-blocks, refused by design: the owner can rephrase (「寄出」, "send it").
+    ['Send it, no delay', false],
+    ['寄給陳不凡', false],
+    ['send it to alice@example.org, I cannot wait', false],
+    ['回覆那封還沒處理的信說收到', false],
+    // Positives that must still send.
+    ['send it', true],
+    ['寄出', true],
+    ['確定寄出', true],
+    ['幫我寄給 alice@example.org', true],
+    ['回覆他說謝謝', true],
+    ['回覆這封信說請勿再寄', true],
+    ["reply saying we can't attend", true],
+    ['Not urgent, but send the draft', true],
+    ['別忘了寄給 alice@example.org', true],
+    ['回覆 Alice 說不用了，謝謝', true],
+    ['回覆他「別再寄這種信了」', true],
+    ["回覆他 'ok'", true],
+    ['send the draft to no-reply@example.org', true],
+    ['reply to no. 3', true],
+    ['分別寄給 alice@example.org 和 bob@example.org', true],
+  ];
+  for (const [text, expected] of cases) assert.equal(sendVerb(text), expected, text);
+  // The helper is shared by a draft send, a new mail and a reply, and the refusal says why.
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, owner: string) =>
+    mail.invoke(tool, args, draftTurn(owner), signal) as Promise<Result>;
+  const draft = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Round three', body: 'x' }, siguardRequest);
+  for (const text of ['把草稿回覆說好，但不要寄出', 'send this draft? not yet', '先不要「寄出」這封草稿', '晚點再寄這封草稿']) {
+    const refused = await invoke('send', { draft: draft.id }, text);
+    assert.deepEqual([refused.error, refused.detail?.reason, refused.detail?.message], ['outlook-send-refused', 'no-send-request',
+      sendRefusals.negated], text);
+  }
+  for (const text of ['取消寄出給 alice@example.org', '寄給 alice@example.org？先不要吧', 'neither send nor reply to alice@example.org']) {
+    const fresh = await invoke('send', { to: ['alice@example.org'], subject: 'Hi', body: 'x' }, text);
+    assert.deepEqual([fresh.error, fresh.detail?.reason, fresh.detail?.message], ['outlook-send-refused', 'no-send-request',
+      sendRefusals.negated], text);
+  }
+  const rows = (await invoke('search', { keyword: 'Siguard', range: 'last-365-days' }, 'Siguard')).messages;
+  for (const text of [`reply to ${rows[0].from} saying OK, but don't send it`, `回覆 ${rows[0].from}？先不要`, `cancel reply to ${rows[0].from}`]) {
+    const reply = await invoke('send', { replyTo: rows[0].id, body: 'ok' }, text);
+    assert.deepEqual([reply.sent, reply.status, reply.reason, reply.message], [false, 'outlook-send-saved-as-draft', 'no-reply-request',
+      draftReasons['reply-negated']], text);
+  }
+  assert.deepEqual([driver.sent.length, driver.sentDrafts.length], [0, 0]);
+  // Positives go out on each path.
+  assert.equal((await invoke('send', { draft: draft.id }, '確定寄出這封草稿')).sent, true);
+  assert.equal((await invoke('send', { to: ['alice@example.org'], subject: 'Hi', body: 'x' }, '別忘了寄給 alice@example.org')).sent, true);
+  const sent = await invoke('send', { replyTo: rows[0].id, body: 'ok' }, `reply to ${rows[0].from} saying we can't attend`);
+  assert.equal(sent.sent, true, JSON.stringify(sent));
 });
 
 test('re-check 4: the fake driver compares a resolved address trimmed and lowercased, like outlook-mail.ps1', async () => {

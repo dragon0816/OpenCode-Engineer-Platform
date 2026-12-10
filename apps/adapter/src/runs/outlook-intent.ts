@@ -8,59 +8,75 @@
 // do not mean replying (回答, 回顧, 回來, 回報 ...) do not count.
 const zhVerb = /回覆|回信|回(?![答顧來去家憶收報饋傳頭到溯升歸合想味音])|(?<!誰)寄(?![件來的過]|給我|信給我)|發信|發送|轉寄/;
 const enVerb = /\b(?:send|reply|respond)\b/i;
+const allVerbs = new RegExp(`${zhVerb.source}|${enVerb.source}`, 'gi');
 
-// A negated send or reply verb (re-check fix 2026-12-11, replacing the narrow word windows of the first review fix).
-// Conservative and clause-level: the text is split into clauses on 。！？.!? and line breaks; a clause with a send or
-// reply verb that also holds any negation does not ask to send, and then the whole text does not either. English
-// negations: no, not, never, nothing, without, later, wait, hold off, stop, cannot and any n't form (don't, dont, won't);
-// Chinese: 不, 別/别, 勿, 沒/没, 未, 暫/暂, 等等, 稍後/稍后 (先別 and 先不 contain them). A clause that is only "no" or
-// 「不」/「不要」 after a clause with a send verb ("send this draft later? no") blocks too.
-// Not negations: quoted text (「」『』“”"" ‘’), the reply's own content after the verb (說/寫/內容/表示, "saying", "say",
-// "that says": 「回覆這封信說請勿再寄」 replies with 「請勿再寄」), e-mail addresses (no-reply@...), "no. 3", and fixed
-// phrases where the negation does not touch the action: 別忘了 ("don't forget"), 分別/特別/個別... (compound words), 不過
-// ("but"), 沒問題, "not urgent", "no problem".
-const zhAnyVerb = new RegExp(zhVerb.source + '|送出|傳送');
-const contentMarker = /說|说|寫|写|內容|内容|表示|\bsaying\b|\bthat says\b|\bsay\b/i;
-const quoted = /「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"|‘[^’]*’/g;
-const harmless = new RegExp([
-  /[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+/, /\bno\.?\s?#?\d/, /\bnot (?:urgent|important)\b/, /\bno (?:problem|worries)\b/,
-  /[別别](?:忘|漏)|不要忘/, /(?:分|特|區|区|個|个|告|離|离|派|差|級|级|識|识|鑑|鉴|類|类|辨|性)[別别]|[別别](?:人|的|處|处)/,
-  /不過|不过|不錯|不错|不好意思|不客氣|不客气|不同/, /沒問題|没问题|沒關係|没关系|未讀|未读/,
-].map(part => part.source).join('|'), 'gi');
-const enNegation = /\b(?:no|not|never|nothing|without|later|wait|stop|cannot|hold\s+off|dont|wont|cant)\b|\b\w+n['’]t\b/i;
-const zhNegation = /[不別别勿沒没未暫暂]|等等|稍後|稍后/;
-const bareNo = /^(?:no|nope|不|不要|不用|別|别|算了)[\s,，、~～]*$/i;
+// Message-level send rule (third fix round, 2026-12-11; replaces the clause rule, which every review round found new holes
+// in). A message asks to send only when, outside the reply's own content, it has an explicit send or reply verb AND holds
+// no negation, deferral or cancellation token ANYWHERE. Over-blocking is accepted: the owner can say 「寄出」 or "send it".
+// - Reply content is exempt: text in quotes after a verb, and text after a content marker (說/寫/內容/表示, "saying", "that says") that
+//   follows a send or reply verb in the same clause, up to the next boundary (，,；;。.!?！？, a line break, 但/不過/可是,
+//   but/except/however, or a space next to a Chinese character). What follows the boundary is checked again.
+// - Verbs are read with the quotes and reply content removed: a verb only inside quotes is not a send request. Quotes are
+//   reply content only after a send or reply verb; a quote before any verb still counts for the negation check.
+// - A small list of harmless phrases is removed first: e-mail addresses, "no. 3", "no problem", "not urgent", 沒問題,
+//   別忘了, 分別, 特別, 未讀. 不過 ("but") is a boundary, never a negation.
+// - Known over-blocks (by design): any negation word elsewhere in the message ("Send it, no delay"), names with 不
+//   (「寄給陳不凡」), and content after 說 written without punctuation runs to the boundary (「回覆說好不要寄」 sends 「好不要寄」).
+const quoted = /「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu;
+const address = /[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+/g;
+const harmless = /\bno\.?\s?#?\d|\bnot (?:urgent|important)\b|\bno problem\b|沒問題|没问题|[別别](?:忘|漏)|分[別别]|特[別别]|未[讀读]/gi;
+const boundary = /[，,；;。.!?！？\n]|但|不過|不过|可是|\bbut\b|\bexcept\b|\bhowever\b/i;
+const contentMarker = /說|说|寫(?![完好信])|写(?![完好信])|內容|内容|表示|\bsaying\b|\bthat says\b/i;
+const zhBlock = new RegExp(['[不別别勿沒没未莫免]', '無[須需]', '无[须需]', '毋[須须]', '暫', '暂', '晚[點点]', '改天', '待[會会]', '等[會会]',
+  '等下', '等一下', '之[後后]再', '稍[後后]', '延[後后]', '擱置', '搁置', '取消', '停止', '等我', '等[確确][認认]', '[還还][沒没]', '算了',
+  '再[說说]', '等等', '明[天早](?:再|[寄回發发])'].join('|'));
+const enBlock = new RegExp(String.raw`\b(?:` + ['no', 'nope', 'nah', 'not', 'never', 'nothing', 'none', 'without', 'later', 'wait',
+  'hold', 'cancel', 'avoid', 'postpone', 'defer', 'refrain', 'skip', 'pause', 'stop', 'until', 'tomorrow', 'neither', 'nor', 'cannot',
+  'dont', 'doesnt', 'didnt', 'cant', 'wont', 'wouldnt', 'shouldnt', 'couldnt', 'mustnt', 'isnt', 'arent', 'wasnt', 'werent', 'havent',
+  'hasnt', 'neednt'].join('|') + String.raw`)\b|\w+n['’]t\b`, 'i');
 
-/** The command part of a clause: quotes and the reply content after the first send verb removed. */
-function commandPart(clause: string) {
-  const text = clause.replace(quoted, ' ');
-  const verb = zhAnyVerb.exec(text)?.index ?? -1;
-  const en = enVerb.exec(text)?.index ?? -1;
-  const first = [verb, en].filter(at => at >= 0).sort((a, b) => a - b)[0];
-  if (first === undefined) return { text, verb: false };
-  const marker = contentMarker.exec(text.slice(first + 1));
-  return { text: marker ? text.slice(0, first + 1 + marker.index) : text, verb: true };
+/** One clause without its reply content: the command part, then the part after a content boundary checked again. */
+function commandOf(clause: string): string {
+  const verb = [zhVerb.exec(clause)?.index, enVerb.exec(clause)?.index].filter((at): at is number => at !== undefined)
+    .sort((a, b) => a - b)[0];
+  if (verb === undefined) return clause;
+  const marker = contentMarker.exec(clause.slice(verb + 1));
+  if (!marker) return clause;
+  const start = verb + 1 + marker.index;
+  const after = clause.slice(start + marker[0].length);
+  const lead = after.length - after.trimStart().length;
+  // A space next to a Chinese character ends the content too (「回覆說好 不要寄」).
+  const end = /\s(?=\p{Script=Han})|(?<=\p{Script=Han})\s/u.exec(after.slice(lead));
+  return clause.slice(0, start) + ' ' + (end ? commandOf(after.slice(lead + end.index)) : '');
 }
 
-/** Whether the owner's text negates sending or replying (zh-TW, zh-CN or English). */
+/** The owner's message as the send rule reads it: quotes, reply content and harmless phrases removed. */
+function commandText(text: string) {
+  const bare = text.normalize('NFKC').replace(address, ' ');
+  // A quote after a send or reply verb is reply content and is dropped. Any other quote keeps its words for the negation
+  // check but loses its verbs (「先不要「寄出」」 neither sends nor hides the 不).
+  const plain = bare.replace(quoted, (match: string, at: number) => {
+    const before = bare.slice(0, at).replace(quoted, ' ');
+    return zhVerb.test(before) || enVerb.test(before) ? ' ' : ' ' + match.replace(allVerbs, ' ') + ' ';
+  }).replace(harmless, ' ');
+  return plain.split(boundary).map(commandOf).join(' | ');
+}
+
+/** How the owner's text reads as a send request: `verb` (an explicit send or reply verb) and `blocked` (a negation token). */
+export function sendIntent(text: string) {
+  const command = commandText(text);
+  return { verb: zhVerb.test(command) || enVerb.test(command), blocked: zhBlock.test(command) || enBlock.test(command) };
+}
+
+/** Whether the owner's text negates, defers or cancels anything (outside quotes and reply content). */
 export function sendNegated(text: string) {
-  // Addresses, "no. 3" and the fixed phrases go first, so their dots neither split a clause nor read as a negation.
-  const clauses = text.normalize('NFKC').replace(harmless, ' ').split(/[。！？!?\n]|\.(?=\s|$)/);
-  let verbBefore = false;
-  for (const clause of clauses) {
-    if (verbBefore && bareNo.test(clause.trim())) return true;
-    const part = commandPart(clause);
-    if (!part.verb) continue;
-    verbBefore = true;
-    if (enNegation.test(part.text) || zhNegation.test(part.text)) return true;
-  }
-  return false;
+  return sendIntent(text).blocked;
 }
 
-/** Whether the owner's text asks to send or reply (an explicit verb, zh-TW or English, not negated). */
+/** Whether the owner's text asks to send or reply: an explicit verb and no negation, deferral or cancellation word. */
 export function sendVerb(text: string) {
-  const normalized = text.normalize('NFKC');
-  return (zhVerb.test(normalized) || enVerb.test(normalized)) && !sendNegated(normalized);
+  const { verb, blocked } = sendIntent(text);
+  return verb && !blocked;
 }
 
 const zhDigits: Record<string, number> = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };

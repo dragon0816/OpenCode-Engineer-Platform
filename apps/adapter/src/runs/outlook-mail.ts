@@ -10,7 +10,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { localTime, resolveRange, systemTimeZone, type OutlookRange } from './outlook-dates.ts';
-import { deictic, mentionsPerson, mentionsSubject, ordinals, sendVerb } from './outlook-intent.ts';
+import { deictic, mentionsPerson, mentionsSubject, ordinals, sendIntent, sendVerb } from './outlook-intent.ts';
 
 export type Address = { name: string; address: string };
 export type MailRef = { entryId: string; storeId: string };
@@ -119,12 +119,29 @@ export type OutlookTurn = { origin: OutlookOrigin; ownerText: () => string; conv
   previousText?: () => string; caller?: string };
 /** Why a sent reply was saved as a draft instead (outlook-send-saved-as-draft). */
 export type DraftReason = 'no-reply-request' | 'reply-to-differs';
-export const draftReasons: Record<DraftReason, { en: string; 'zh-TW': string }> = {
+export const draftReasons: Record<DraftReason | 'reply-negated', { en: string; 'zh-TW': string }> = {
+  // The no-reply-request text when the owner's message holds a negation, deferral or cancellation word.
+  'reply-negated': { en: 'Not sent: your message contains a word such as "don’t", "later" or "cancel" (不要／晚點／取消), so OEP does not read it as a request to reply. The reply was saved in Outlook Drafts instead; say a clear "reply to Alice" or 「回覆」 to send it.',
+    'zh-TW': '沒有寄出：你的訊息裡有「不要／晚點／取消」或 don’t、later 這類字，OEP 不會把它當成回覆的要求，所以回覆已存到 Outlook「草稿」。若要寄出，請明確說「回覆 Alice」或「回覆」。' },
   'no-reply-request': { en: 'Not sent: your message did not ask to reply to this mail (say "reply to Alice" or "回第二封"). The reply was saved in Outlook Drafts instead.',
     'zh-TW': '沒有寄出：你的訊息沒有要求回覆這封信（例如「回覆 Alice」或「回第二封」），所以回覆已存到 Outlook「草稿」。' },
   'reply-to-differs': { en: 'Not sent: this mail asks for replies to go to a different address (Reply-To) than its sender, and you did not write that address. The reply was saved in Outlook Drafts instead.',
     'zh-TW': '沒有寄出：這封信指定回覆到與寄件者不同的地址（Reply-To），而你沒有寫出該地址，所以回覆已存到 Outlook「草稿」。' },
 };
+/**
+ * Why the owner's message was not read as a send request (`no-send-request`), for the model to relay: a negation, deferral
+ * or cancellation word anywhere outside the reply text, or no explicit send verb (DECISIONS 2026-12-10, third fix round).
+ */
+export const sendRefusals = {
+  negated: { en: 'Not sent: your message contains a word such as "don’t", "later", "wait" or "cancel" (不要／晚點／取消), so OEP does not read it as a request to send. If you do want it sent, reply with a clear "send it" or 「寄出」.',
+    'zh-TW': '沒有寄出：你的訊息裡有「不要／晚點／取消」或 don’t、later 這類字，OEP 不會把它當成寄出的要求。如果確定要寄，請只回覆明確的「寄出」或 "send it"。' },
+  missing: { en: 'Not sent: your message did not clearly ask to send (no word such as "send", "reply" or 寄出). If you do want it sent, reply with a clear "send it" or 「寄出」.',
+    'zh-TW': '沒有寄出：你的訊息沒有明確要求寄出（沒有「寄出」、「回覆」或 send 這類字）。如果確定要寄，請回覆明確的「寄出」或 "send it"。' },
+};
+/** The `no-send-request` refusal detail for the owner's text. */
+export function noSendRequest(ownerText: string) {
+  return { reason: 'no-send-request', message: sendRefusals[sendIntent(ownerText).blocked ? 'negated' : 'missing'] };
+}
 export type OutlookModes = { read: boolean; calendar: boolean; send: boolean };
 export const outlookModeDefaults: OutlookModes = { read: true, calendar: true, send: true };
 export type OutlookTool = 'search' | 'read' | 'calendar' | 'reply-draft' | 'send' | 'threads' | 'draft';
@@ -548,7 +565,7 @@ export class OutlookMail {
     }
     const unknown = named.filter(address => !ownerWrote(ownerText, address) && !original.has(address.toLowerCase()));
     if (unknown.length) throw new OutlookError('outlook-send-refused', { reason: 'recipient-not-from-owner', recipients: unknown });
-    if (!message && !sendVerb(ownerText)) throw new OutlookError('outlook-send-refused', { reason: 'no-send-request' });
+    if (!message && !sendVerb(ownerText)) throw new OutlookError('outlook-send-refused', noSendRequest(ownerText));
     if (ref && message) {
       // A reply goes out only when the owner asked to reply to this message, and only to a Reply-To address the owner
       // wrote when Reply-To differs from the sender. Otherwise it is saved as a draft (DECISIONS 2026-12-10 addendum).
@@ -557,7 +574,8 @@ export class OutlookMail {
         : hidden.some(person => !ownerWrote(ownerText, person.address)) ? 'reply-to-differs' : undefined;
       if (reason) {
         const draft = await this.driver.replyDraft(ref, all, body, signal);
-        return { sent: false, saved: true, status: 'outlook-send-saved-as-draft', reason, message: draftReasons[reason],
+        return { sent: false, saved: true, status: 'outlook-send-saved-as-draft', reason,
+          message: reason === 'no-reply-request' && sendIntent(ownerText).blocked ? draftReasons['reply-negated'] : draftReasons[reason],
           id: replyTo, to: draft.to.map(person => who(person.name, person.address)),
           ...(draft.cc.length && { cc: draft.cc.map(person => who(person.name, person.address)) }), subject: draft.subject,
           ...(hidden.length && { replyTo: hidden.map(person => who(person.name, person.address)) }),
@@ -610,7 +628,7 @@ export class OutlookMail {
     }
     if (!sendVerb(ownerText) || !(/草稿|draft/i.test(ownerText.normalize('NFKC')) || mentionsSubject(ownerText, message.subject) ||
         deictic(ownerText))) {
-      throw new OutlookError('outlook-send-refused', { reason: 'no-send-request' });
+      throw new OutlookError('outlook-send-refused', noSendRequest(ownerText));
     }
     let sent: Awaited<ReturnType<OutlookDriver['sendDraft']>>;
     try { sent = await this.driver.sendDraft(ref, [...new Set(named.map(address => address.toLowerCase()))], signal); }
