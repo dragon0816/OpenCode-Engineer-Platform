@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { Stats } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { checkDirectory, scopedPath } from './workspace.ts';
 
@@ -41,7 +41,9 @@ function writeHelper(folder: string, bytes: Buffer) {
   const target = join(folder, outlookDraftHelper);
   const existing = entry(target);
   if (existing && plainFile(target, existing) && readFileSync(target).equals(bytes)) return;
-  if (existing && !plainFile(target, existing)) {
+  // A plain but outdated or changed helper is unlinked first: rename cannot replace a read-only file on Windows.
+  if (existing && plainFile(target, existing)) unlinkSync(target);
+  else if (existing) {
     // A link, junction or second name of another file: drop this name only, never write through it.
     if (existing.isSymbolicLink()) removeLink(target, existing);
     else if (existing.isDirectory()) throw new Error('helper name is a folder');
@@ -54,11 +56,27 @@ function writeHelper(folder: string, bytes: Buffer) {
   catch (error) { rmSync(staging, { force: true }); throw error; }
 }
 
+/**
+ * Makes the conversation workspace one folder at a time below its deepest existing ancestor, which is checked first, so a
+ * junction further up (the sessions folder) never gets a folder made through it. Every ancestor ends up checked.
+ */
+function makeWorkspace(workspace: string) {
+  const missing: string[] = [];
+  let at = workspace;
+  while (!entry(at)) {
+    missing.unshift(at);
+    const up = dirname(at);
+    if (up === at) throw new Error('no existing ancestor');
+    at = up;
+  }
+  checkDirectory(at);
+  for (const part of missing) { mkdirSync(part); checkDirectory(part); }
+  if (!missing.length) checkDirectory(workspace);
+}
+
 /** Makes the work folder of a conversation workspace if needed, refreshes the helper in it, and returns its path. */
 export function prepareTerminalWorkFolder(workspace: string, helper = atRepo('scripts', 'windows', outlookDraftHelper)) {
-  mkdirSync(workspace, { recursive: true });
-  // The conversation workspace and every ancestor are plain folders, so nothing below lands outside OEP's data.
-  checkDirectory(workspace);
+  makeWorkspace(workspace);
   const folder = scopedPath(workspace, workFolderName);
   const current = entry(folder);
   if (current?.isSymbolicLink()) removeLink(folder, current);

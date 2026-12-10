@@ -2,7 +2,7 @@
 // 2026-12-11): the agent runs as the owner and can replace the helper, the work folder or the conversation workspace with
 // a hard link, a symbolic link or a junction to a file or folder outside OEP's data. Synthetic temporary folders only.
 import assert from 'node:assert/strict';
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { outlookDraftHelper, prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../../apps/adapter/src/runs/terminal-work-folder.ts';
@@ -73,6 +73,27 @@ test('preparing the work folder through a junction in place of the conversation 
   junctionWorkspace(workspace, victim);
   assert.throws(() => prepareTerminalWorkFolder(workspace));
   assert.equal(existsSync(join(victim, 'terminal')), false, 'no folder is made outside');
+});
+
+test('preparing a new workspace through a junction further up (the sessions folder) makes no folder outside', t => {
+  const { workspace, victim } = fixture(t);
+  const sessions = join(workspace, '..');
+  renameSync(sessions, sessions + '-moved');
+  const target = join(victim, 'sessions-target');
+  mkdirSync(target);
+  symlinkSync(target, sessions, 'junction');
+  const fresh = join(sessions, '00000000-0000-4000-8000-000000000002');
+  assert.throws(() => prepareTerminalWorkFolder(fresh));
+  assert.equal(existsSync(join(target, '00000000-0000-4000-8000-000000000002')), false, 'no folder is made outside');
+});
+
+test('a read-only, changed helper is replaced with the current one', t => {
+  const { folder } = fixture(t);
+  const copy = join(folder, outlookDraftHelper);
+  writeFileSync(copy, 'changed');
+  chmodSync(copy, 0o444);
+  prepareTerminalWorkFolder(join(folder, '..'));
+  assert.ok(readFileSync(copy).equals(readFileSync(helper)), 'the helper is current');
 });
 
 test('removing the work folder through a junction in place of the conversation workspace deletes nothing outside', t => {

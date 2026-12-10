@@ -5482,3 +5482,10 @@ about OEP's own file operations in the work folder, which the agent's commands c
 - **Rejected:** a lock or handle-based walk to close the remaining race between the check and the use (the agent could
   swap a folder in that window). The window is milliseconds, the agent already acts as the owner, and the attachments
   cleanup accepts the same window.
+- **Re-check fixes (2026-12-11).** A second independent check closed the cleanup finding and found two more:
+  `prepareTerminalWorkFolder` made a missing `sessions\<id>` with a recursive mkdir before checking its ancestors, so a
+  junction at `sessions` got an empty folder made outside; the workspace is now made one folder at a time below its
+  deepest existing ancestor, which is checked first. A plain but changed helper marked read-only was left in place
+  (rename cannot replace a read-only file on Windows); it is now unlinked before the new copy is renamed in. The reviewer
+  agreed the remaining check-to-use window is acceptable for an agent that already acts as the owner; the handle-pinned
+  `OBJ_DONT_REPARSE` writer in `workers/files/windows_write.py` is the way to close it later if needed.
