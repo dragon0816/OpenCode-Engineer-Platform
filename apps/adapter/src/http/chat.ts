@@ -92,7 +92,8 @@ import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.t
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { conversationPathGrants, coveringGrant, excludedOutsidePath, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathTarget,
-  type PathAccess, plainWindowsPath, projectRelative, readOutsidePath, writeOutsidePath } from '../runs/outside-paths.ts';
+  type PathAccess, pathKey, pinnedGrantLocation, plainWindowsPath, projectRelative, readOutsidePath, samePath, withRealRoots,
+  writeOutsidePath } from '../runs/outside-paths.ts';
 import { keptDelegationReply, redactLocalPaths, usablePathRoots } from '../runs/local-path-redaction.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
@@ -329,6 +330,11 @@ export const outsideUnavailableNote = 'Paths outside the project need the owner\
 const outsideInvalidNote = 'Pass an absolute drive or network path, without control characters.';
 const projectWriteNote = 'This path is in the project folder. Use the terminal or a project change for project files.';
 const outsideDeniedNote = 'The owner refused this path in this conversation. Do not ask again; continue without it.';
+const projectReadNote = 'This path is in a project folder. Read project files with projectPath in your own project.';
+/** A path the outside route never uses because it lies in a project folder (also under another spelling, found at use). */
+const outsideInProject = (access: PathAccess) => access === 'write'
+  ? { isError: true, error: 'project-write-unavailable', message: projectWriteNote }
+  : { isError: true, error: 'outside-path-project', message: projectReadNote };
 const outsideOneRequestNote = 'This turn already asked the owner about another path. End your turn now; ask about the next path after the answer.';
 const outsideErrorNotes: Record<string, string> = {
   'outside-path-refused': outsideRefusedNote,
@@ -1394,6 +1400,9 @@ export class ChatService {
     const requestedModel = channelModel || pendingModel && (pendingModel.alias ?? this.runtime.alias);
     const selectedModel = requestedModel && this.runtime.aliases.includes(requestedModel) ? requestedModel : undefined;
     const modelFallback = !selectedModel && !this.runtime.aliases.includes(session.alias) ? this.runtime.alias : undefined;
+    // Allow pins the granted path's real location now, after consent, so a folder that becomes a junction later does not
+    // carry the grant elsewhere (independent review 2026-12-10).
+    const pinned = input.grantPath !== undefined ? await pinnedGrantLocation(input.grantPath) : undefined;
     const accept = () => {
       signal.throwIfAborted();
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
@@ -1406,7 +1415,7 @@ export class ChatService {
       const accepted = answer ? (run: RunRecord) => {
         const { request, decision } = answer;
         this.store.decideOutsidePath(request.id, request.path, decision, true);
-        if (decision === 'allowed') run.pathGrant = { path: request.path, access: request.access };
+        if (decision === 'allowed') run.pathGrant = { path: request.path, access: request.access, ...(pinned && { real: pinned }) };
         else run.pathDenied = { path: request.path, access: request.access };
         onAccept?.(run);
       } : onAccept;
@@ -1467,6 +1476,13 @@ export class ChatService {
       return this.routedResult(again);
     }
     if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
+    // A second answer to the same outside-path card while the first still waits in the queue is refused now, instead of
+    // being accepted (202) and failing when the queue reaches it.
+    const answered = input.grantPath ?? input.denyPath;
+    if (gateway && answered !== undefined && routed.forSession(session.id).some(record =>
+      (record.state === 'pending' || record.state === 'follow-up') && [record.input.grantPath, record.input.denyPath].includes(answered))) {
+      throw new HttpError(409, 'outside-path-request-missing');
+    }
     const current = this.runningTurn(session);
     const target = current ?? this.store.turns(session.id).at(-1) ?? running;
     let decision = mode === 'interrupt' ? 'queue' as const : mode;
@@ -3385,8 +3401,21 @@ export class ChatService {
       // the conversation. Scheduled, delegated and sub-agent turns keep refusing, because nobody is there to answer.
       const outsideRoots = [this.root, installRoot];
       let askedOutside: string | undefined;
+      // Project folders the outside route never enters, as given and resolved: for a write every bound project (project
+      // files change through the terminal or a project change); for a read this assistant's own project (read with
+      // projectPath) and any 機密專案.
+      const outsideProjects = async (access: PathAccess) => {
+        const folders = this.ledger.assistantProjects;
+        const own = folders?.get(scope.agentID)?.path;
+        const bound = folders?.boundPaths() ?? [];
+        return withRealRoots(access === 'write' ? bound : [...own ? [own] : [],
+          ...bound.filter(path => folders?.classificationForPath(path) === 'confidential')]);
+      };
       const outside = async (access: PathAccess, path: string, content?: string) => {
-        if (excludedOutsidePath(path, outsideRoots)) return { isError: true, error: 'outside-path-refused', message: outsideRefusedNote };
+        if (excludedOutsidePath(path, await withRealRoots(outsideRoots))) {
+          return { isError: true, error: 'outside-path-refused', message: outsideRefusedNote };
+        }
+        if ((await outsideProjects(access)).some(project => insidePath(path, project))) return outsideInProject(access);
         // A scheduled instruction runs without a task policy but with its schedule's `current` check.
         if (!outsidePathAskable({ origin: scope.origin, task: Boolean(task || current), delegated: Boolean(delegation) })) {
           return { isError: true, error: 'outside-path-unavailable', message: outsideUnavailableNote };
@@ -3397,27 +3426,28 @@ export class ChatService {
         }
         const turns = this.store.turns(session.id);
         try {
-          const covered = await coveringGrant(path, access, conversationPathGrants(turns, run.id), outsideRoots);
+          const covered = await coveringGrant(path, access, conversationPathGrants(turns, run.id), outsideRoots, await outsideProjects(access));
           if (covered) {
             if (!liveScope()) return { isError: true, error: 'project-folder-invalid' };
             return access === 'read' ? await readOutsidePath(path, covered.real, outsideRoots)
               : await writeOutsidePath(path, covered.real, content ?? '');
           }
         } catch (error) {
+          if (error instanceof OutsidePathError && error.code === 'outside-path-project') return outsideInProject(access);
           if (error instanceof OutsidePathError) return { isError: true, error: error.code, message: outsideErrorNotes[error.code] };
           return { isError: true, error: 'outside-path-failed', message: outsideErrorNotes['outside-path-failed'] };
         }
-        if (turns.some(turn => turn.pathDenied?.path === path && turn.pathDenied.access === access)) {
+        if (turns.some(turn => turn.pathDenied?.access === access && samePath(turn.pathDenied.path, path))) {
           return { isError: true, error: 'outside-path-denied', message: outsideDeniedNote };
         }
         // One card per path and kind: a card of an earlier turn that still waits is not shown twice.
-        const asking = access + ':' + path.toLowerCase();
+        const asking = access + ':' + pathKey(path);
         if (askedOutside !== undefined && askedOutside !== asking) {
           return { isError: true, error: 'outside-path-one-request', message: outsideOneRequestNote };
         }
         askedOutside = asking;
         const waiting = turns.some(turn => turn.id !== run.id && turn.pathRequest && !turn.pathRequest.decision &&
-          turn.pathRequest.access === access && turn.pathRequest.path.toLowerCase() === path.toLowerCase());
+          turn.pathRequest.access === access && samePath(turn.pathRequest.path, path));
         if (!waiting && !this.store.askOutsidePath(run.id, path, access)) {
           return { isError: true, error: 'outside-path-one-request', message: outsideOneRequestNote };
         }

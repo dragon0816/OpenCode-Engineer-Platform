@@ -1215,6 +1215,11 @@ export class ProjectFolders {
         current.classification !== expected.classification) throw conflict();
   }
 
+  /** Every bound project folder, of any assistant: the outside-path route never reads or writes inside one. */
+  boundPaths() {
+    return this.db.prepare('SELECT path FROM assistant_project_folders').all().map(({ path }) => String(path));
+  }
+
   classificationForPath(path: string): Classification | undefined {
     const key = pathKey(resolve(path));
     const labels = this.db.prepare('SELECT path_key, classification FROM assistant_project_folders')

@@ -4,8 +4,9 @@
 // secret-bearing names and device forms are never asked and never granted. Nothing here touches the file system before
 // the owner allowed the path, so a network path is not contacted before consent.
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { basename, dirname, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunRecord } from '../../../../packages/contracts/src/run.ts';
@@ -82,7 +83,11 @@ export function plainWindowsPath(raw: string) {
   return win32.resolve(path);
 }
 
-const key = (value: string) => value.normalize('NFC').toLowerCase().replace(/[\\/]+$/, '');
+/** One comparison key for a Windows path: NFC, lower case, no trailing separator (Windows names ignore case). */
+export const pathKey = (value: string) => value.normalize('NFC').toLowerCase().replace(/[\\/]+$/, '');
+const key = pathKey;
+/** Whether two spellings name the same path for the grant, denial and waiting-card checks. */
+export const samePath = (left: string, right: string) => key(left) === key(right);
 /** Whether `path` is `parent` or lies under it (case-insensitive, either separator). */
 export const insidePath = (path: string, parent: string) => key(path) === key(parent) || key(path).startsWith(key(parent) + '\\');
 
@@ -131,11 +136,35 @@ export function conversationPathGrants(turns: readonly Pick<RunRecord, 'id' | 'p
 }
 
 export class OutsidePathError extends Error {
-  readonly code: 'outside-path-refused' | 'outside-path-missing' | 'outside-path-too-large' | 'outside-path-not-file';
+  readonly code: 'outside-path-refused' | 'outside-path-missing' | 'outside-path-too-large' | 'outside-path-not-file' | 'outside-path-project';
   constructor(code: OutsidePathError['code']) {
     super(code);
     this.code = code;
   }
+}
+
+const realOrSelf = (path: string) => realpath(path).then(value => win32.resolve(value), () => path);
+
+/**
+ * The folders as given and as their real location (junctions and 8.3 names resolved), so a check holds for both
+ * spellings. Only OEP's own folders and bound project folders are passed here, never a path an assistant named.
+ */
+export async function withRealRoots(roots: readonly string[]) {
+  const real = await Promise.all(roots.map(realOrSelf));
+  return [...new Set([...roots, ...real])];
+}
+
+/**
+ * The real location of a granted path when the owner allows it, pinned on the grant: a folder that is, or later becomes,
+ * a junction or link elsewhere does not move the grant with it. Undefined when the path cannot be resolved in time (it
+ * does not exist yet and neither does its folder, or a network path is slow); the grant is then checked at use as before.
+ */
+export async function pinnedGrantLocation(path: string, timeoutMs = 5_000) {
+  const stop = new AbortController();
+  const timeout = delay(timeoutMs, undefined, { signal: stop.signal }).catch(() => undefined);
+  try {
+    return await Promise.race([realLocation(path, true).then(real => plainWindowsPath(real) && real, () => undefined), timeout]);
+  } finally { stop.abort(); }
 }
 
 /** The real location of `path`, or of its parent folder plus its name when the path does not exist yet (a new file). */
@@ -151,15 +180,22 @@ async function realLocation(path: string, mayBeNew: boolean) {
 
 /**
  * The granted folder or file that covers `path` for `access`, checked again on the real location: a junction or link
- * inside a granted folder that points elsewhere is not covered by that grant.
+ * inside a granted folder that points elsewhere is not covered by that grant, and a folder grant holds only inside the
+ * real location pinned when it was allowed. The real location must still be a plain path (no stream, short name or
+ * share to this computer), outside OEP's folders (`roots`, as given and resolved) and outside every bound project
+ * (`projects`): a project file is never read or written through this route, even under another spelling.
  */
-export async function coveringGrant(path: string, access: PathAccess, grants: readonly OutsidePathGrant[], roots: readonly string[]) {
+export async function coveringGrant(path: string, access: PathAccess, grants: readonly OutsidePathGrant[], roots: readonly string[],
+  projects: readonly string[] = []) {
+  if (plainWindowsPath(path) === undefined) throw new OutsidePathError('outside-path-refused');
   const candidates = grants.filter(grant => grant.access === access && insidePath(path, grant.path));
   if (!candidates.length) return;
   const real = await realLocation(path, access === 'write');
-  if (excludedOutsidePath(real, roots)) throw new OutsidePathError('outside-path-refused');
+  if (plainWindowsPath(real) === undefined) throw new OutsidePathError('outside-path-refused');
+  if (excludedOutsidePath(real, await withRealRoots(roots))) throw new OutsidePathError('outside-path-refused');
+  if ((await withRealRoots(projects)).some(project => insidePath(real, project))) throw new OutsidePathError('outside-path-project');
   for (const grant of candidates) {
-    const parent = await realpath(grant.path).then(value => win32.resolve(value), () => grant.path);
+    const parent = grant.real ?? await realOrSelf(grant.path);
     if (insidePath(real, parent)) return { grant, real };
   }
 }
@@ -168,8 +204,9 @@ export async function coveringGrant(path: string, access: PathAccess, grants: re
 export async function readOutsidePath(path: string, real: string, roots: readonly string[]) {
   const info = await stat(real);
   if (info.isDirectory()) {
+    const excluded = await withRealRoots(roots);
     const entries = await readdir(real, { withFileTypes: true });
-    const kept = entries.filter(entry => !blockedExternalName.test(entry.name) && !excludedOutsidePath(win32.join(real, entry.name), roots))
+    const kept = entries.filter(entry => !blockedExternalName.test(entry.name) && !excludedOutsidePath(win32.join(real, entry.name), excluded))
       .map(entry => entry.name + (entry.isDirectory() ? '/' : ''))
       .sort((left, right) => left.localeCompare(right));
     return { path, kind: 'folder' as const, entries: kept.slice(0, outsideFolderEntries),
@@ -187,15 +224,35 @@ export async function readOutsidePath(path: string, real: string, roots: readonl
   return { path, kind: 'file' as const, sha256, bytes: data.length, ...(text !== undefined ? { text } : { base64: data.toString('base64') }) };
 }
 
-/** Writes UTF-8 text to one granted file: a new file in an existing folder, or a regular file that is replaced. */
+const presentEntry = (path: string) => lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === 'ENOENT') return undefined;
+  throw error;
+});
+
+/**
+ * Writes UTF-8 text to one granted file: a new file in an existing folder, or a regular file that is replaced. The window
+ * between the check and the write is kept small: a new file is created exclusively (`wx`, which fails on anything already
+ * there, a link included); an existing file is opened without truncating, and only written after the opened file is
+ * shown to be the same single-link regular file at `real` (no link, no hard link to another name) and `real` still
+ * resolves to itself. Windows has no "do not follow" flag for folders on the way, so a folder swapped for a junction in
+ * the instant between the last check and the open remains possible; a new file created there is left empty and refused.
+ */
 export async function writeOutsidePath(path: string, real: string, content: string) {
-  const existing = await lstat(real).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new OutsidePathError('outside-path-not-file');
+  const existing = await presentEntry(real);
+  if (existing && (!existing.isFile() || existing.isSymbolicLink() || existing.nlink > 1n)) throw new OutsidePathError('outside-path-not-file');
   const data = Buffer.from(content, 'utf8');
-  await writeFile(real, data);
+  const handle = await open(real, existing ? 'r+' : 'wx').catch((error: NodeJS.ErrnoException) => {
+    throw error.code === 'EEXIST' ? new OutsidePathError('outside-path-not-file') : error;
+  });
+  try {
+    const opened = await handle.stat({ bigint: true });
+    const now = await presentEntry(real);
+    if (!now || !now.isFile() || now.isSymbolicLink() || opened.nlink > 1n || now.ino !== opened.ino || now.dev !== opened.dev ||
+      existing && existing.ino !== opened.ino) throw new OutsidePathError('outside-path-not-file');
+    if (!insidePath(await realOrSelf(real), real) || !insidePath(real, await realOrSelf(real))) throw new OutsidePathError('outside-path-refused');
+    await handle.truncate(0);
+    await handle.write(data, 0, data.length, 0);
+  } finally { await handle.close(); }
   return { path, written: true as const, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'),
     ...(existing && { replaced: true as const }) };
 }
