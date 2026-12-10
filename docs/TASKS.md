@@ -2652,3 +2652,29 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   [Decision](DECISIONS.md#2026-12-11--outlook-tools-in-the-owners-telegram-chats-owner-decision-branch-t3telegram-outlook)
 - [ ] Owner live check (classic Outlook open, build with this branch): in your private Telegram chat with the bot ask
   「昨天誰寄信給我」, then the Siguard thread/draft request; check the draft in Outlook Drafts and that nothing was sent.
+
+## 2026-12-11 · Microsoft Teams read-only tools (owner decision, branch `t3/teams-readonly-tools`)
+
+Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, read-only」.
+
+- [x] Dedicated Teams Edge profile (`teams-edge\profile`) on the existing `WebEdge`; WebEdge options `handoffDoneProbe`,
+  `byteLimit`, `workers`; maintenance script covers the new profile.
+- [x] Page module `teams-page.ts` (all selectors, self-check, `teams-layout-unrecognized`), driver `teams-edge.ts`,
+  service `teams-web.ts` with masking, scoped chat ids, untrusted-data notice and zh-TW/en errors.
+- [x] Tools `oep_teams_chats`, `oep_teams_read`, `oep_teams_search`, `oep_teams_meetings`; permissions, broker,
+  sub-agent exclusion and `executionScope` mirror Outlook read; Telegram owner chat wired (`useTeams`).
+- [x] Settings 「讀取 Teams」 switch (default on) and "Sign in to Teams" button, `/api/settings/teams`, i18n en/zh-TW.
+- [x] Routing group `teams`; prompt budget: plain turn unchanged, Teams turn +547 tool tokens (+620 total).
+- [x] Help topic `docs/help/usage/teams.md`.
+- [x] Tests on a synthetic fake Teams page (`tests/fixtures/teams/`): `tests/contract/teams-web.test.ts`,
+  `tests/e2e/teams-edge.test.ts`, `tests/e2e/teams-chat.test.ts`, `tests/e2e/teams-settings-browser.test.ts`
+  (`npm run test:e2e:teams`).
+- [ ] **Owner live check on TP401555 (build with this branch, nothing is sent):** 1) Settings → 本機工作台 → Microsoft
+  Teams（唯讀）→ 「登入 Teams」, sign in with the work account in the Edge window, wait until it closes by itself;
+  2) in desktop chat ask 「我最近的 Teams 聊天有哪些」, then 「<同事> 昨天在 Teams 跟我說了什麼」 and 「找 Teams 上有關
+  <關鍵字> 的討論」, and 「我今天有哪些 Teams 會議」; 3) in your private Telegram chat with the bot ask one of the same
+  questions. Check that answers match Teams, addresses are masked, nothing was sent. If any answer is
+  `teams-layout-unrecognized`, `teams-web-blocked` or `teams-slow`, report it with 「回報問題」 (selectors live only in
+  `apps/adapter/src/runs/teams-page.ts`).
+- [ ] Owner decides: full sender addresses in Teams results (today all masked); a Teams calendar-page source for
+  meetings instead of the Outlook calendar.

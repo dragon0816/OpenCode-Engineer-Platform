@@ -5671,3 +5671,65 @@ An independent review found these gaps; each fix has a regression test that fail
   no full bodies beyond `oep_outlook_read`), plus the existing "answer in a few short lines" hint.
 - **Rejected.** A second `OutlookMail` for Telegram: it would work, but two drivers could run two Outlook scripts at
   once and keep two sent logs; the shared instance already separates scopes.
+
+## 2026-12-11 · Microsoft Teams on the web, read-only (owner decision, branch `t3/teams-readonly-tools`)
+
+- **Owner decisions.** Assistants read and search the owner's Teams messages ("what did Alice tell me on Teams
+  yesterday", "find Teams discussions about Project X", summarise a chat) and list meetings and read meeting chats.
+  READ-ONLY: no sending, replying, reacting or marking read beyond what opening a view does. Access only through Teams
+  on the web in Edge with the owner's own signed-in session: no Graph API, no IT app registration; the owner signs in
+  once interactively; OEP never asks for a password in chat and never extracts, stores, logs or forwards tokens or
+  cookies; it drives the page (DOM roles, labels, data attributes) only.
+- **Profile (chosen: a dedicated Teams-only Edge profile).** `EdgeTeamsDriver` (`apps/adapter/src/runs/teams-edge.ts`)
+  reuses the launcher's `WebEdge` (same Edge binary lookup, loopback policy proxy, sign-in hand-off window, kept tab,
+  idle shutdown, `Browser.close` to flush cookies) with its own user-data folder `<data root>\teams-edge\profile`, a
+  sibling of `web-edge\profile`. Sign-in persists the way Edge persists it in that folder (Microsoft's own cookies,
+  never read by OEP). Rejected: (a) the agents' browsing profile `web-edge` — the agents browse public sites with it
+  and a page there could reach the Teams session; the Teams sign-in must not ride along with general browsing;
+  (b) the owner's normal Edge profile — profile lock conflicts while Edge is open, and it would expose every personal
+  sign-in to automation; (c) the browser-operate company profile — same exposure and lock problem.
+  `OEP-Maintenance.ps1` treats `teams-edge\profile` like `web-edge\profile` when it stops Edge processes.
+- **Sign-in flow.** Only from Settings → Local workbench → Teams → "Sign in to Teams" (a real, trusted click; the
+  endpoint checks the pairing token). It opens the WebEdge hand-off window on the Teams start page; the window closes
+  when a probe sees the Teams app shell on a Teams host (`handoffDoneProbe`, so multi-step Microsoft sign-in with phone
+  approval is not cut short). Tool calls never open a window: a signed-out page answers `teams-not-signed-in` with the
+  steps. Seamless SSO is not used (`--auth-server-allowlist` stays empty), so the owner signs in interactively.
+- **WebEdge options added** (defaults unchanged for existing callers): `handoffDoneProbe` (custom done check),
+  `byteLimit` (Teams pulls more than the 32 MB per-lease proxy budget; Teams uses 256 MB), `workers` (keep service and
+  shared workers that Teams needs instead of closing non-page targets). The Teams lease uses the `open` network policy
+  for its own tab only; between calls the proxy refuses traffic as before.
+- **Page knowledge in one module.** `apps/adapter/src/runs/teams-page.ts` holds every address, selector (ordered
+  candidates: `data-tid`, roles, aria labels, en and zh-TW words; no CSS class names) and the in-page program (probe,
+  chats, open-chat, messages, scroll-up, search, results). Every operation reports the missing landmark. Self-check:
+  the driver throws `teams-layout-unrecognized` when the app shell, chat list or message pane is missing, when the
+  opened pane title is not the requested chat, or when fewer than half of the message rows have a parsable time and a
+  body — it returns nothing rather than wrong data. Timeouts: 30 s for the shell, 12 s per step, search 18 s, all within
+  the broker's tool limit; a page still showing its loading screen at the deadline is `teams-slow`; Microsoft's
+  conditional-access / "not allowed on the web" pages are `teams-web-blocked`.
+  **Not verified against the live Teams page** (the repo is public and real Teams must not be opened here); the
+  selectors follow Teams v2's known `data-tid` attributes and are tested on a synthetic fake page. The owner's first
+  live check confirms them or shows what to change in teams-page.ts only.
+- **Rejected in-page path.** Reading Teams' IndexedDB cache would avoid the UI but has an undocumented schema, holds a
+  partial cache and sits next to tokens; driving the visible page is the conservative choice.
+- **Tools.** `oep_teams_chats` (recent chats, kind filter, ≤50), `oep_teams_read` (chat id or exact name, range preset
+  or from/to, person filter, ≤100 messages, 1500 characters per message, default last 7 days), `oep_teams_search`
+  (keyword and/or person and dates, default last 30 days; person only → reads that person's chat), `oep_teams_meetings`
+  (Outlook calendar events whose location says Teams through `outlookMail.invoke('calendar')`, so the Outlook calendar
+  switch applies; fallback: meeting chats without times; a Teams error is attached as a note when Outlook still
+  answers). All `readOnly`; chat ids are hashes scoped to (conversation, origin, caller). Every string in results is
+  address-masked like `outlook-smoke.ps1` (`a***@***.com`) and then passed through the same `runtime.redact` step as
+  Outlook results; each result carries a notice that Teams text is untrusted data and that the tools cannot send.
+- **Callers mirror Outlook read.** `executionScope` gives `teams` under the Outlook condition: owner turns of the main
+  assistant and Gateway assistants (project assistants included) in desktop chat (paired turn) and the owner's private
+  Telegram chat; schedules, agent tasks, delegation children and sub-agents get nothing (`permissions.ts` rule
+  excludes sub-agents; `subagentExcludedTools` lists the four names). Telegram's `ChatService` receives the same
+  `TeamsWeb` (`useTeams`) and shares the store ledger, so the switch is the same.
+- **Switch.** Settings → Local workbench → 「讀取 Teams」 / "Read Teams", default on like Outlook read, stored as
+  `teams-settings:` rows in `web_settings_audit`. On/off only; no approval gate or time limit.
+- **Routing and prompt budget.** Tool group `teams` with `teamsTriggers` (Teams with chat/message/meeting/channel
+  words, on/in/via Teams, meeting chat, group chat, chat history, zh-TW 聊天紀錄/會議聊天/群組聊天/頻道訊息/Teams 上…).
+  Plain turns: 0 Teams tools. Teams turn (estimated with `promptParts`): tools 2195 → 2742 (+547), total 5832 → 6452
+  (+620 including one guidance line). Range enum trimmed to 7 presets to stay under ~550 tokens.
+- **Open owner questions.** Masking applies to all addresses in Teams text (stricter than Outlook read, which shows the
+  sender address); loosen if the owner wants full addresses. Meetings come from the Outlook calendar, not the Teams
+  calendar page (Teams' calendar view was not driven to keep the selector surface small).
