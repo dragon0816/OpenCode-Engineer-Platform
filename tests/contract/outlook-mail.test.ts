@@ -26,8 +26,9 @@ function setup(options: { modes?: { read: boolean; calendar: boolean; send: bool
   const driver = new FakeOutlookDriver();
   const mail = new OutlookMail(driver, root, { now: () => syntheticNow, timeZone, modes: options.modes && (() => options.modes!),
     extract: async (_name, data) => data.toString('utf8') });
+  // Every chat.ts caller passes the conversation and the assistant (re-check fix 2026-12-11).
   const turn = (origin: OutlookOrigin, text = '', at?: { turn: string; previous?: string }) => ({ origin, ownerText: () => text,
-    ...(at && { conversation: 'conversation-1', turn: at.turn, previousText: () => at.previous ?? '' }) });
+    conversation: 'conversation-1', caller: 'main', ...(at && { turn: at.turn, previousText: () => at.previous ?? '' }) });
   const call = (tool: OutlookTool, args: Record<string, unknown>, origin: OutlookOrigin = 'web', text = '',
     at?: { turn: string; previous?: string }) => mail.invoke(tool, args, turn(origin, text, at), signal) as Promise<Result>;
   return { root, driver, mail, call };
@@ -424,7 +425,7 @@ function siguardSetup(text = siguardRequest) {
   const driver = new FakeOutlookDriver({ siguard: true });
   const mail = new OutlookMail(driver, root, { now: () => syntheticNow, timeZone });
   const turn = (origin: OutlookOrigin = 'web', owner = text, at = 'turn-1', previous = '') => ({ origin, ownerText: () => owner,
-    conversation: 'conversation-siguard', turn: at, previousText: () => previous });
+    conversation: 'conversation-siguard', turn: at, previousText: () => previous, caller: 'main' });
   const call = (tool: OutlookTool, args: Record<string, unknown>, origin: OutlookOrigin = 'web', owner = text, at = 'turn-1', previous = '') =>
     mail.invoke(tool, args, turn(origin, owner, at, previous), signal) as Promise<Result>;
   return { root, driver, mail, call };
@@ -727,4 +728,30 @@ test('review 5: a draft display name with a semicolon or backslash is refused; o
   const named = await call('draft', { to: ["Dan O'Brien <alice@example.org>"], body: 'x' });
   assert.equal(named.saved, true, JSON.stringify(named));
   assert.deepEqual(driver.newDrafts.map(saved => saved.to[0].name), ['Chen, Ming', "Dan O'Brien"]);
+});
+
+// Re-check fixes (2026-12-11, second round): each test below failed before its fix.
+test('re-check 2: a saved draft is scoped by origin too, and a turn without a conversation or assistant shares nothing', async () => {
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, scope: Parameters<typeof draftTurn>[1] = {}, owner = siguardRequest) =>
+    mail.invoke(tool, args, draftTurn(owner, scope), signal) as Promise<Result>;
+  // Saved from the desktop chat: the same conversation and assistant on Telegram does not inherit its checked recipients.
+  const draft = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Scoped origin', body: 'x' });
+  const telegram = await invoke('send', { draft: draft.id }, { origin: 'channel' }, '把剛剛的草稿寄出去');
+  assert.deepEqual([telegram.error, telegram.detail?.reason], ['outlook-send-refused', 'recipient-not-from-owner']);
+  // A turn with an empty conversation or assistant never matches another such turn: no send, no continuation.
+  for (const scope of [{ conversation: '' }, { caller: '' }, { conversation: '', caller: '' }]) {
+    const saved = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'No scope', body: 'x' }, scope);
+    assert.equal(saved.saved, true, JSON.stringify(saved));
+    const refused = await invoke('send', { draft: saved.id }, scope, '把剛剛的草稿寄出去');
+    assert.deepEqual([refused.error, refused.detail?.reason], ['outlook-send-refused', 'no-send-request'], JSON.stringify(scope));
+    driver.partialAfter = 1;
+    const first = await invoke('search', { keyword: 'Siguard', range: 'last-365-days' }, scope);
+    driver.partialAfter = undefined;
+    assert.match(first.continuation, /^c[a-f\d]{12}$/);
+    const resumed = await invoke('search', { continuation: first.continuation }, scope);
+    assert.deepEqual([resumed.error, resumed.detail], ['outlook-input-invalid', { reason: 'continuation-expired' }], JSON.stringify(scope));
+  }
+  assert.equal(driver.sentDrafts.length, 0);
+  assert.equal((await invoke('send', { draft: draft.id }, {}, '把剛剛的草稿寄出去')).sent, true);
 });

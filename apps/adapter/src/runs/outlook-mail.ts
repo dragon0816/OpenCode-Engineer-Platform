@@ -162,10 +162,18 @@ type Continuation = { kind: 'search' | 'threads'; query: SearchQuery; range: { s
 /** Who may use a continuation: the conversation, origin and assistant of the call that received it (review fix 2026-12-11). */
 type Scope = { conversation?: string; origin: OutlookOrigin; caller?: string };
 const scopeOf = (turn: OutlookTurn): Scope => ({ conversation: turn.conversation, origin: turn.origin, caller: turn.caller });
-const sameScope = (left: Scope, right: Scope) => left.conversation === right.conversation && left.origin === right.origin &&
-  left.caller === right.caller;
-/** The key of a saved draft's recipient set: one conversation and assistant only. */
-const draftKey = (turn: OutlookTurn, id: string) => JSON.stringify([turn.conversation ?? '', turn.caller ?? '', id]);
+/**
+ * The key of a turn's scope (conversation, origin and assistant), or undefined when the turn has no conversation or no
+ * caller: such a turn never shares a continuation, a saved draft or a search list with another (re-check fix 2026-12-11).
+ */
+const scopeKey = (scope: Scope) => scope.conversation && scope.caller
+  ? JSON.stringify([scope.conversation, scope.origin, scope.caller]) : undefined;
+const sameScope = (left: Scope, right: Scope) => scopeKey(left) !== undefined && scopeKey(left) === scopeKey(right);
+/** The key of a saved draft's recipient set: one conversation, origin and assistant only (undefined without a full scope). */
+const draftKey = (turn: OutlookTurn, id: string) => {
+  const scope = scopeKey(scopeOf(turn));
+  return scope === undefined ? undefined : JSON.stringify([scope, id]);
+};
 
 /** What the model is told when a search stopped early: the rows are real, and one call continues it. */
 const partialNote = (tool: string, token: string) => 'Outlook stopped this search early to stay within its time limit; the ' +
@@ -262,11 +270,12 @@ export class OutlookMail {
   }
 
   private conversation(turn: OutlookTurn) {
-    if (!turn.conversation) return undefined;
-    let state = this.conversations.get(turn.conversation);
+    const key = scopeKey(scopeOf(turn));
+    if (key === undefined) return undefined;
+    let state = this.conversations.get(key);
     if (!state) {
       state = { lists: [] };
-      this.conversations.set(turn.conversation, state);
+      this.conversations.set(key, state);
       if (this.conversations.size > 500) this.conversations.delete(this.conversations.keys().next().value!);
     }
     return state;
@@ -461,9 +470,12 @@ export class OutlookMail {
     const list = (entries: Address[]) => entries.map(person => who(person.name, person.address));
     const changed = [...saved.to, ...saved.cc, ...saved.bcc]
       .filter(person => !person.address || !validated.has(person.address.toLowerCase()));
-    this.drafts.delete(draftKey(turn, id));
-    this.drafts.set(draftKey(turn, id), validated);
-    if (this.drafts.size > 500) this.drafts.delete(this.drafts.keys().next().value!);
+    const key = draftKey(turn, id);
+    if (key !== undefined) {
+      this.drafts.delete(key);
+      this.drafts.set(key, validated);
+      if (this.drafts.size > 500) this.drafts.delete(this.drafts.keys().next().value!);
+    }
     return { saved: true, sent: false, id, to: list(saved.to), ...(saved.cc.length && { cc: list(saved.cc) }),
       ...(saved.bcc.length && { bcc: list(saved.bcc) }), subject: saved.subject,
       recipients: saved.to.length + saved.cc.length + saved.bcc.length, attachments: saved.attachments.length,
@@ -575,9 +587,12 @@ export class OutlookMail {
     if (!allowed(args, ['draft'])) throw invalid();
     const ref = this.ref(args.draft);
     this.ownerTurn(turn);
+    // A turn without a conversation or an assistant cannot be matched to the draft's scope: refused before reading it.
+    const key = draftKey(turn, args.draft as string);
+    if (key === undefined) throw new OutlookError('outlook-send-refused', { reason: 'no-send-request' });
     const message = await this.driver.read(ref, signal);
     const ownerText = turn.ownerText();
-    const known = this.drafts.get(draftKey(turn, args.draft as string)) ?? new Set<string>();
+    const known = this.drafts.get(key) ?? new Set<string>();
     // A recipient whose address could not be read, is empty (an unresolved name) or is not an SMTP address (X.500) cannot
     // be checked against what the owner wrote: Outlook would resolve it through the address book when sending, so the
     // draft is not sent (review fix 2026-12-11).
@@ -604,7 +619,7 @@ export class OutlookMail {
       if (error instanceof OutlookError && error.code !== 'outlook-failed') throw error;
       throw new OutlookError('outlook-send-failed');
     }
-    this.drafts.delete(draftKey(turn, args.draft as string));
+    this.drafts.delete(key);
     const at = this.now();
     this.logSent(at, sent);
     return { sent: true, time: localTime(at, this.timeZone), to: sent.to, ...(sent.cc.length && { cc: sent.cc }),
@@ -619,7 +634,8 @@ export class OutlookMail {
   private replyRequested(id: string, message: MailMessage, current: string, turn: OutlookTurn) {
     if (!sendVerb(current)) return false;
     if (mentionsPerson(current, message.senderName, message.senderAddress, ownerWrote)) return true;
-    const state = turn.conversation ? this.conversations.get(turn.conversation) : undefined;
+    const scope = scopeKey(scopeOf(turn));
+    const state = scope === undefined ? undefined : this.conversations.get(scope);
     for (const text of [current, turn.previousText?.() ?? '']) {
       if (!text) continue;
       if (mentionsSubject(text, message.subject)) return true;
