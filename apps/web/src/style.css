@@ -1316,10 +1316,11 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 #preview-features { margin-block-start: var(--space-4); }
 #preview-features h3, #preview-features p { margin: 0; }
 #preview-features button { justify-self: start; }
-#outlook-modes { display: grid; gap: var(--space-2); min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: var(--space-3); margin-block: var(--space-3); }
-#outlook-modes legend { font-weight: 600; padding-inline: var(--space-1); }
-#outlook-modes p { margin: 0; }
-#outlook-modes label { display: flex; gap: var(--space-2); align-items: center; }
+#outlook-modes, #teams-modes { display: grid; gap: var(--space-2); min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: var(--space-3); margin-block: var(--space-3); }
+#outlook-modes legend, #teams-modes legend { font-weight: 600; padding-inline: var(--space-1); }
+#outlook-modes p, #teams-modes p { margin: 0; }
+#outlook-modes label, #teams-modes label { display: flex; gap: var(--space-2); align-items: center; }
+#teams-modes button { justify-self: start; }
 .external-agents-hidden .external-classification { display: none; }
 .settings-dialog h2 { margin-block-start: 0; }
 .settings-dialog form > div + div { margin-block-start: var(--space-3); }

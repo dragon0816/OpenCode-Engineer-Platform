@@ -93,7 +93,7 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
   const mcp = /^#(?:settings-mcp|mcp-editor|capability-mcp-panel)(?:\s|$)/.test(scope)
     ? localized.replace(/\b(?:OAuth|Token|API key|ID|Use-Case-Name|Streamable HTTP)\b/g, '') : localized;
   const capability = /(?:#capability-(?:skills|workflows)|#share-kind)$/.test(scope) ? mcp.replace(/\b(?:Skill|Workflow)\b/g, '') : mcp;
-  const settings = /^#settings-host-grants(?:\s|$)/.test(scope) ? capability.replace(/\bOutlook\b/g, '') : capability;
+  const settings = /^#settings-host-grants(?:\s|$)/.test(scope) ? capability.replace(/\b(?:Outlook|Teams|Gateway)\b/g, '') : capability;
   // These provider section names use the owner's requested spelling.
   const provider = / h2#settings-model-title$| p#model-minimum$| h4#model-gateway-title$| h3#provider-gateway-title$| button#detect-gateway$| button#gateway-detect$/.test(scope)
     ? settings.replace(/\bGateway\b/g, '') :
