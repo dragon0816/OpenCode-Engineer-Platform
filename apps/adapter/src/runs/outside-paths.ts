@@ -5,6 +5,7 @@
 // the owner allowed the path, so a network path is not contacted before consent.
 import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { basename, dirname, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RunRecord } from '../../../../packages/contracts/src/run.ts';
@@ -21,17 +22,63 @@ export const outsideFolderEntries = 500;
 export const installRoot = win32.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
 
 /**
+ * Whether a UNC host names this computer: `localhost`, the computer name (also as the first label of a longer name,
+ * which covers its domain name without a lookup), any loopback or unspecified IPv4 address in a spelling Windows accepts
+ * (`127.1`, `0x7f.0.0.1`, `2130706433`), and IPv6 literal names. Such a path reaches OEP's own folders past the
+ * drive-path exclusions, so it is refused rather than mapped back to a drive.
+ */
+export function localUncHost(raw: string) {
+  const host = raw.toLowerCase().replace(/@.*$/, '').replace(/\.$/, '');
+  if (!host || host.endsWith('.ipv6-literal.net')) return true;
+  const names = new Set(['localhost', hostname().toLowerCase(), (process.env.COMPUTERNAME ?? '').toLowerCase()].filter(Boolean));
+  if (names.has(host) || names.has(host.split('.')[0])) return true;
+  const value = ipv4Value(host);
+  return value !== undefined && (Math.floor(value / 2 ** 24) === 127 || value === 0);
+}
+
+/** The 32-bit value of an IPv4 address in the forms `inet_aton` accepts (1 to 4 decimal, octal or hex parts). */
+function ipv4Value(host: string) {
+  const parts = host.split('.');
+  if (parts.length > 4 || parts.some(part => !/^(?:0x[0-9a-f]*|\d+)$/i.test(part))) return;
+  const numbers = parts.map(part => /^0x/i.test(part) ? parseInt(part.slice(2) || '0', 16) : /^0\d/.test(part) ? parseInt(part, 8) : Number(part));
+  if (numbers.some(number => !Number.isFinite(number))) return;
+  const last = numbers.pop()!;
+  if (numbers.some(number => number > 255) || last >= 256 ** (4 - numbers.length)) return;
+  return numbers.reduce((value, number, index) => value + number * 256 ** (3 - index), 0) + last;
+}
+
+/** Administrative shares (`c$`, `ADMIN$`, `IPC$`) reach a whole drive or the system folder past any per-folder rule. */
+const adminShare = (share: string) => /^(?:[a-z]\$|admin\$|ipc\$)$/i.test(share);
+
+/**
+ * A path part Windows may read as another name than the one shown: an 8.3 short name (`ENV~1`, `OEP-AD~1`) that can
+ * stand for a secret-bearing or excluded long name, or a trailing dot or space that Windows drops (`.env.` is `.env`).
+ */
+function ambiguousPart(part: string) {
+  if (part === '.' || part === '..') return false;
+  if (/[. ]$/.test(part)) return true;
+  const short = /^([^.]*)(?:\.([^.]*))?$/.exec(part);
+  return /~\d/.test(part) && short !== null && short[1].length <= 8 && (short[2] ?? '').length <= 3;
+}
+
+/**
  * One spelling for a requested Windows path, so that the checks against OEP's data folder and the readable paths hold:
- * `\\?\C:\x` and `\\.\C:\x` become `C:\x`, `\\?\UNC\server\share` becomes `\\server\share`, and this computer's
- * administrative share (`\\localhost\c$\x`) becomes `c:\x`. Anything else that is not a drive or UNC path is refused.
+ * `\\?\C:\x` and `\\.\C:\x` become `C:\x`, `\\?\UNC\server\share` becomes `\\server\share`. Refused (undefined): anything
+ * that is not a drive or UNC path; a `:` after the drive or in a UNC path (an NTFS alternate data stream such as
+ * `.env::$DATA`, which Windows opens as `.env`); a UNC path to this computer under any name, and administrative shares
+ * (`c$`, `ADMIN$`, `IPC$`) on every host; 8.3 short names and parts with a trailing dot or space. Shared by the external
+ * helper's path card and the Gateway outside-path card, and checked again at use.
  */
 export function plainWindowsPath(raw: string) {
   let path = raw.replaceAll('/', '\\');
   const device = /^\\\\[?.]\\(.*)$/.exec(path);
   if (device) path = /^unc\\/i.test(device[1]) ? '\\\\' + device[1].slice(4) : device[1];
-  const local = /^\\\\(?:localhost|127\.0\.0\.1|\[::1\]|::1)\\([a-z])\$(?:\\(.*))?$/i.exec(path);
-  if (local) path = local[1] + ':\\' + (local[2] ?? '');
   if (!/^(?:[a-z]:\\|\\\\[^\\?.])/i.test(path)) return;
+  if (path.slice(2).includes(':')) return;
+  const unc = path.startsWith('\\\\');
+  const parts = path.slice(unc ? 2 : 3).split('\\').filter(Boolean);
+  if (unc && (parts.length < 2 || localUncHost(parts[0]) || adminShare(parts[1]))) return;
+  if (parts.slice(unc ? 2 : 0).some(ambiguousPart)) return;
   return win32.resolve(path);
 }
 

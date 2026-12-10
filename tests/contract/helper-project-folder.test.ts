@@ -261,16 +261,22 @@ test('a helper request to read outside the project becomes one consent card, and
   assert.equal(plainWindowsPath('\\\\?\\E:\\Drawings'), 'E:\\Drawings');
   assert.equal(plainWindowsPath('\\\\.\\E:\\Drawings'), 'E:\\Drawings');
   assert.equal(plainWindowsPath('\\\\?\\UNC\\server\\share\\x'), '\\\\server\\share\\x');
-  assert.equal(plainWindowsPath('\\\\localhost\\e$\\Drawings'), 'e:\\Drawings');
-  assert.equal(plainWindowsPath('//127.0.0.1/e$/Drawings'), 'e:\\Drawings');
+  // This computer's administrative shares are refused instead of mapped back to a drive (independent review 2026-12-10):
+  // a UNC path to this computer under any name, and `c$`/`ADMIN$`/`IPC$` on every host, can reach OEP's own folders.
+  assert.equal(plainWindowsPath('\\\\localhost\\e$\\Drawings'), undefined);
+  assert.equal(plainWindowsPath('//127.0.0.1/e$/Drawings'), undefined);
   assert.equal(plainWindowsPath('\\\\.\\pipe\\synthetic'), undefined);
   assert.equal(plainWindowsPath('\\\\?\\GLOBALROOT\\Device'), undefined);
   for (const reply of ['OEP-REQUEST-PATH: \\\\?\\C:\\OEPData\\web.sqlite', 'OEP-REQUEST-PATH: \\\\.\\C:\\OEPData',
     'OEP-REQUEST-PATH: \\\\localhost\\c$\\OEPData\\keys', 'OEP-REQUEST-PATH: E:\\Draw\u202eings',
-    'OEP-REQUEST-PATH: E:\\Drawings\u2066\\x', 'OEP-REQUEST-PATH: \\\\.\\pipe\\synthetic']) {
+    'OEP-REQUEST-PATH: E:\\Drawings\u2066\\x', 'OEP-REQUEST-PATH: \\\\.\\pipe\\synthetic',
+    // The same review's bypasses, which the helper card shares: a stream, an admin share, an 8.3 short name.
+    'OEP-REQUEST-PATH: \\\\127.0.0.1\\d$\\Shared\\Specs\\a.pdf', 'OEP-REQUEST-PATH: E:\\Drawings\\.env::$DATA',
+    'OEP-REQUEST-PATH: E:\\Drawings\\notes.txt:hidden', 'OEP-REQUEST-PATH: E:\\OEP-AD~1\\ENV~1',
+    'OEP-REQUEST-PATH: \\\\server\\ADMIN$\\System32']) {
     assert.equal(helperPathRequest(reply, 'C:\\OEPData', snapshot), undefined, reply);
   }
-  for (const reply of ['OEP-REQUEST-PATH: \\\\?\\C:\\Projects\\Synthetic\\3_gamma', 'OEP-REQUEST-PATH: \\\\127.0.0.1\\d$\\Shared\\Specs\\a.pdf']) {
+  for (const reply of ['OEP-REQUEST-PATH: \\\\?\\C:\\Projects\\Synthetic\\3_gamma', 'OEP-REQUEST-PATH: d:\\Shared\\Specs\\a.pdf']) {
     assert.equal(helperPathRequest(reply, 'C:\\OEPData', snapshot)?.readable, true, reply);
   }
   assert.equal(helperPathRequest('OEP-REQUEST-PATH: \\\\?\\E:\\Drawings', 'C:\\OEPData', snapshot)?.path, 'E:\\Drawings');
