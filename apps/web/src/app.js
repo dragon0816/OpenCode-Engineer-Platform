@@ -532,7 +532,8 @@ function agentPathCard(context, run, assistant, readOnly, previous) {
   const card = node('section', undefined, 'helper-project-notice');
   card.dataset.agentPathRequest = run.id;
   card.dataset.decision = decision ?? '';
-  const agent = resolveText(agentName(assistant));
+  // Kept as a message (not resolved here) so the card's text follows a language switch like the other cards.
+  const agent = agentName(assistant);
   const write = access === 'write';
   const question = node('p', write ? message('chat.agent-path-write', { agent, path }) : message('chat.agent-path-read', { agent, path }));
   question.setAttribute('role', 'status');

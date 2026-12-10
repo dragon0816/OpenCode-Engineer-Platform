@@ -108,6 +108,14 @@ test('the outside-path card allows or denies in both languages', { timeout: 300_
       const buttons = await page.evaluate<string[]>(`[...document.querySelectorAll('${card} button')].map(button => button.textContent)`);
       assert.deepEqual(buttons, en ? ['Allow', 'Deny'] : ['允許', '拒絕']);
       await screenshot(`${locale}-read-before`);
+      // A language switch without reloading changes the whole card, the assistant's name included (review 2026-12-10).
+      if (!en) {
+        const live = (value: string) => page.evaluate(`import('/i18n.js').then(({ setLocale }) => setLocale(${JSON.stringify(value)}))`);
+        await live('en');
+        await page.ready(`document.querySelector('${card}').innerText.startsWith('Main assistant wants to read')`, 10_000);
+        await live('zh-TW');
+        await page.ready(`document.querySelector('${card}').innerText.startsWith('主智能體 要讀取')`, 10_000);
+      }
 
       // Allow: the turn that carries the answer runs and the card shows it.
       await press(`${card} button:first-of-type`);

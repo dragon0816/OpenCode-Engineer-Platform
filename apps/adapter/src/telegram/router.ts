@@ -293,7 +293,9 @@ export class TelegramRouter {
         ...(allow ? { grantPath: request.path } : { denyPath: request.path }) }, undefined, owner,
         lease && { ...lease, onWorkflowProgress: lines => progress?.workflow(lines) });
     } catch (error) {
-      if (error instanceof HttpError && error.detail.code === 'outside-path-request-missing') return answered;
+      // A stale button: the request was answered, or the assistant moved to an external helper since it asked.
+      if (error instanceof HttpError && (error.detail.code === 'outside-path-request-missing' ||
+        error.detail.code === 'external-path-request-missing')) return answered;
       throw error;
     }
     return this.turnReply(session, id, owner, signal);
