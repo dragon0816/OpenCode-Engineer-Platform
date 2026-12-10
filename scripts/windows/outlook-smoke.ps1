@@ -39,16 +39,16 @@ try {
     $start = $todayLocal.AddDays(-1).ToUniversalTime()
     $end = $todayLocal.ToUniversalTime()
     Write-Output ("Filter: [ReceivedTime] >= '{0}' AND [ReceivedTime] < '{1}'" -f (Format-OutlookFilterDate $start $culture), (Format-OutlookFilterDate $end $culture))
-    $plan = [pscustomobject]@{ operation = 'search'; stores = @($chosen[0].storeId); folder = 'inbox'
+    $smokePlan = [pscustomobject]@{ operation = 'search'; stores = @($chosen[0].storeId); folder = 'inbox'
         start = $start.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
         end = $end.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture); limit = 200 }
-    $result = Search-OutlookMail $session $plan $culture ''
-    $rows = @($result.rows)
-    $unread = @($rows | Where-Object { $_.unread }).Count
-    $exchange = @($rows | Where-Object { $_.senderAddress -and $_.senderAddress -notmatch '^/O=' }).Count
-    Write-Output ("Yesterday's Inbox: {0} messages ({1} unread, {2} with an SMTP sender address){3}" -f $rows.Count, $unread, $exchange,
-        $(if ($result.more) { ', more not listed' } else { '' }))
-    foreach ($row in ($rows | Select-Object -First $Rows)) {
+    $smokeResult = Search-OutlookMail $session $smokePlan $culture ''
+    $smokeRows = @($smokeResult.rows)
+    $unread = @($smokeRows | Where-Object { $_.unread }).Count
+    $exchange = @($smokeRows | Where-Object { $_.senderAddress -and $_.senderAddress -notmatch '^/O=' }).Count
+    Write-Output ("Yesterday's Inbox: {0} messages ({1} unread, {2} with an SMTP sender address){3}" -f $smokeRows.Count, $unread, $exchange,
+        $(if ($smokeResult.more) { ', more not listed' } else { '' }))
+    foreach ($row in ($smokeRows | Select-Object -First $Rows)) {
         $local = ([datetime]::Parse($row.receivedAt, [Globalization.CultureInfo]::InvariantCulture)).ToLocalTime()
         Write-Output ("  {0:HH:mm}  from {1}  subject {2} ({3} chars)  attachments {4}" -f $local, (Hide-Address $row.senderAddress),
             (Hide-Text $row.subject 2), $row.subject.Length, $row.attachments)
