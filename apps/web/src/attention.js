@@ -88,6 +88,7 @@ const kindText = {
   'workflow-checkpoint': (values) => message('attention.kind.workflow-checkpoint', values),
   'chat-proposal': () => message('chatProposal.review_required'),
   'helper-path-request': () => message('attention.kind.helper-path-request'),
+  'agent-path-request': () => message('attention.kind.agent-path-request'),
   'plugin-event': (values) => message('attention.kind.plugin-event', values),
   'plugin-important': (values) => message('attention.kind.plugin-important', values),
   'plugin-failed': (values) => message('attention.kind.plugin-failed', values),

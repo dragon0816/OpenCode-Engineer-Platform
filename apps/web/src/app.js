@@ -521,6 +521,47 @@ function helperPathCard(context, run, readOnly, previous) {
   return card;
 }
 
+/**
+ * A Gateway assistant (Main or a company agent) asked to read or write a path outside the project with OEP's file tools:
+ * one consent card per path and kind (owner decision 2026-12-10). Allow and Deny each send a short turn, so the assistant
+ * continues with the file or is told it was refused. An allowed path holds for the rest of the conversation.
+ */
+function agentPathCard(context, run, assistant, readOnly, previous) {
+  const { path, access, decision } = run.agentPathRequest;
+  if (previous && previous.dataset.decision === (decision ?? '')) return previous;
+  const card = node('section', undefined, 'helper-project-notice');
+  card.dataset.agentPathRequest = run.id;
+  card.dataset.decision = decision ?? '';
+  const agent = resolveText(agentName(assistant));
+  const write = access === 'write';
+  const question = node('p', message(write ? 'chat.agent-path-write' : 'chat.agent-path-read', { agent, path }));
+  question.setAttribute('role', 'status');
+  card.append(question);
+  if (decision) {
+    card.append(node('p', decision === 'allowed' ? message('chat.helper-path-allowed') : message('chat.agent-path-denied')));
+    return card;
+  }
+  if (readOnly) return card;
+  const buttons = [];
+  const answer = async (allow) => {
+    for (const button of buttons) button.disabled = true;
+    try {
+      // The turn's text is sent as a string in the owner's language (message() returns a function, which JSON drops).
+      const text = t(allow ? (write ? 'chat.agent-path-continue-write' : 'chat.agent-path-continue-read')
+        : (write ? 'chat.agent-path-refused-write' : 'chat.agent-path-refused-read'), { path });
+      await request(`${context.path}/turns`, { data: { id: crypto.randomUUID(), text, attachments: [], workbook: false,
+        ...(allow ? { grantPath: path } : { denyPath: path }) } });
+      if (current === context) refresh(context);
+    } catch (error) {
+      if (current === context) { showError(error); refresh(context); }
+    } finally { for (const button of buttons) button.disabled = false; }
+  };
+  buttons.push(action(message('chat.helper-path-allow'), () => void answer(true)),
+    action(message('chat.helper-path-deny'), () => void answer(false)));
+  card.append(...buttons);
+  return card;
+}
+
 function helperTimingDetails(timing, runId, previous, handoff) {
   if (previous) return previous;
   const details = node('details', undefined, 'helper-turn-timing');
@@ -591,6 +632,7 @@ function render(context) {
     const priorProposals = new Map([...messages.querySelectorAll('[data-proposal]')].map(card => [card.dataset.proposal, card]));
     const priorChanges = new Map([...messages.querySelectorAll('[data-helper-project-change]')].map(card => [card.dataset.helperProjectChange, card]));
     const priorPathCards = new Map([...messages.querySelectorAll('[data-helper-path-request]')].map(card => [card.dataset.helperPathRequest, card]));
+    const priorAgentPathCards = new Map([...messages.querySelectorAll('[data-agent-path-request]')].map(card => [card.dataset.agentPathRequest, card]));
     const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
     const priorTurnTimings = new Map([...messages.querySelectorAll('.turn-timing')].map(card => [card.dataset.timing, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
@@ -795,6 +837,7 @@ function render(context) {
         anchor.after(note);
       }
       if (run.externalPathRequest) anchor.after(helperPathCard(context, run, readOnly, priorPathCards.get(run.id)));
+      if (run.agentPathRequest) anchor.after(agentPathCard(context, run, assistant, readOnly, priorAgentPathCards.get(run.id)));
     }
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
       const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));
