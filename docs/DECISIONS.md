@@ -5396,3 +5396,78 @@ in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths in a temp fol
 - **Rejected:** checking `nlink` with `stat` before `readFile` (a swap between check and read stays possible);
   resolving each folder entry for the listing (a junction is listed under its own name, its target is checked when read;
   up to 500 extra file-system calls per listing); a DNS lookup of this PC's names (network access before consent).
+
+## 2026-12-10 · Outlook mail threads, new drafts and resumable keyword search (field report TP401555, branch `t3/outlook-thread-drafts`)
+
+- **Field report (OEP 1.0.58, main assistant, desktop).** 「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread
+  的最後一封信件attached到草稿，並且填好收件人 …」. `oep_outlook_search` with keyword, `account: all` and `limit: 50` ran
+  51.3 s and failed as `outlook-security-prompt`, although that PC never shows the guard prompt. The keyword scan opened
+  up to 300 messages per mailbox, passed the 45 s technical timeout, and the dialog probe called any `#32770` window of
+  OUTLOOK.EXE (most likely Reminders or Send/Receive progress) a security prompt. A pywin32 script without a time limit
+  did the job: 17 hits in Inbox, Sent Items, Drafts and Deleted Items, 6 threads by normalised subject, the newest of
+  each saved as .msg and attached to one new draft with the To filled in, read back (6 attachments).
+- **Owner decision (option A):** OEP's Outlook tools do this in one go. No new permission gate, approval or product
+  time limit; the 45 s per-call technical timeout stays and partial results replace failure.
+- **Dialog classification.** `outlook-dialog-probe.ps1` reads each OUTLOOK.EXE dialog's title and control texts through
+  UI Automation and prints only a class: `security-prompt` when the English wording ("A program is trying to access/
+  send…") or the Chinese wording (程式…嘗試/試圖…存取/傳送, Traditional and Simplified) matches, or when the layout does
+  (a check box, a minutes list, Allow and Deny buttons, Outlook named); `other-dialog`, `none` or `unknown` otherwise.
+  Only `security-prompt` maps to `outlook-security-prompt`; everything else is `outlook-timeout`, whose text now names
+  Reminders and Send/Receive windows and suggests a narrower search. No window text is printed or logged. The script
+  stays ASCII (Windows PowerShell 5.1 reads a script without BOM in the ANSI code page), so the Chinese words are regex
+  escapes.
+- **Keyword search without opening messages.** Per folder, the first mode the store accepts: `index` (the store has
+  Instant Search and the keyword has no CJK characters): `ci_startswith` on `urn:schemas:httpmail:textdescription` OR'ed
+  with `LIKE '%…%'` on subject, `fromname`, `fromemail`, `PR_SENDER_SMTP_ADDRESS`, `displayto` and `displaycc`;
+  `like`: the same with a store-side `LIKE` on the body; `scan`: the old per-row check (now also sender address and the
+  To and Cc names from `PR_DISPLAY_TO`/`PR_DISPLAY_CC` columns) and then Body, at most 300 bodies per mailbox per call.
+  A filter the store refuses (error) moves to the next mode; the content index is skipped for CJK keywords because it
+  matches words, not substrings (the reason `ci_phrasematch` was rejected for subject and sender earlier). DASL quoting,
+  the PowerShell fallback for values with wildcards, per-mailbox limits, `more` and the read-only guarantees are unchanged.
+- **Resumable searches.** The driver sends `budgetMs` = 30 s (a slice of the 45 s technical timeout; PowerShell start and
+  Outlook connect take part of the rest). The script stops at the slice or at the body cap and returns its rows with
+  `partial: true` and a cursor (mailbox and folder positions, the time of the last row read and the ids read at that
+  time, so new mail does not shift it). The tool result has a one-time `continuation` token (in memory, like message
+  ids) and a note telling the model to call again with only that token. The script also writes `progress.json` at each
+  folder start and at most every 2 s while keeping rows; when the technical timeout kills it anyway and the probe says
+  `outlook-timeout`, OEP returns that progress as a partial result (a folder whose first step hung is skipped and named
+  in `skipped`). A search never returns an error with no rows because of slowness alone.
+- **`oep_outlook_threads`.** Keyword and/or sender/subject, date range (default `last-365-days`, a new range), account
+  (`all` allowed) and folders (default Inbox, Sent Items, Drafts, Deleted Items; subfolders only when named, because
+  walking the folder tree costs one Table per folder). One search with up to 300 matching messages per mailbox, with the
+  conversation id (`PR_CONVERSATION_ID`, hex), topic and To/Cc names; Drafts are filtered and dated by
+  `LastModificationTime` (they have no received time). Rows group by conversation id; rows without one group by the
+  normalised subject (leading RE:/FW:/FWD:/AW:/WG:/SV:/VS:/ANTW:/TR:/回覆:/轉寄:/[External]/*EXT*/[外部] removed
+  repeatedly, NFKC, whitespace collapsed, lower case) and join the one conversation with that subject if there is exactly
+  one. One row per thread, newest first, with limit: key, topic, message count, first/last time, participants (senders
+  as `Name <address>`, then To/Cc names), folders, and the latest message's id (the same id `oep_outlook_read` takes).
+  **GetConversation is not used:** it opens every message of a conversation (one COM call each, the slow path again) and
+  can reach other mailboxes; the reference result counted matching messages only.
+- **`oep_outlook_draft`.** A new mail saved in Drafts and never sent: to/cc/bcc as `Name <address>` or bare addresses
+  (validated), subject, plain or HTML body, and `attach` (message ids). Attached messages are saved as .msg
+  (`SaveAs(path, olMSGUnicode)`) in the operation's stage folder and attached by value, the method the script on the
+  owner's PC already used; if SaveAs fails for one, it is attached as an embedded item (`Attachments.Add(item,
+  olEmbeddeditem)`). The .msg folder is deleted after `Save()` and the stage is removed by OEP. The draft is read back:
+  recipient count, attachment count and names, and its id. Like reply drafts it needs the owner's own turn, and every
+  address must appear in the owner's message of this or the previous turn (`outlook-send-refused`,
+  `recipient-not-from-owner` otherwise), so mail text cannot choose where a later send goes. It follows the read switch
+  (like reply drafts); no new switch.
+- **Sending a draft.** `oep_outlook_send` takes `draft` (an id, alone) and sends that unsent draft as it is, only in the
+  owner's turn, only with a send verb plus 草稿/draft, the draft's subject words or 這封/"this", and only when every
+  recipient was typed by the owner now or was on the draft when OEP saved it. A sent item is refused
+  (`outlook-input-invalid`). The send switch applies; the sent log gets time, recipients and subject only.
+- **Routing and descriptions.** The outlook tool group also engages on 信件串, 郵件串, 討論串, 附到/附加到草稿, 草稿,
+  "mail/e-mail thread(s)", "Outlook/mail draft" and "to/into drafts". The search description points to
+  `oep_outlook_threads`; the threads description says to pass `latestId`s to `oep_outlook_draft`; the draft description
+  asks the model to report the counts. Telegram and Gateway assistants get the two tools through the same Outlook
+  permissions (read switch); sub-agents, delegated, scheduled turns and external helpers still get none.
+- **Local file attachments are not included.** OEP's outside-path route reads text up to 1 MiB, which does not fit
+  binary attachments; a binary read through the consent card is a follow-up.
+- **Rejected:** `Application.AdvancedSearch` (asynchronous, needs a SearchComplete event loop in Windows PowerShell and
+  creates a search folder in the store); `ci_phrasematch` for the body (misses words that only start with the keyword,
+  e.g. "SiguardPro"); the content index for CJK keywords (word matching misses substrings); raising the 45 s timeout
+  (hides the cost); expanding threads with GetConversation (above); embedded items as the first attach method (the .msg
+  route is the one proven on TP401555); a new settings switch for drafts.
+- **Not verified here (no company Outlook on this PC):** that the owner's stores accept `ci_startswith` in
+  `Table.Restrict` and the body `LIKE`; the real time per mode; `PR_CONVERSATION_ID` from the delegate mailbox; SaveAs
+  and `Attachments.Add` on the owner's Outlook build; the zh-TW guard prompt's exact wording.

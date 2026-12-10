@@ -2572,3 +2572,27 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
     `%TEMP%` is the likely difference. Environment-specific; decide later whether the stage should live outside `%TEMP%`.
 - [ ] Optional: a confidential-project or schedule/delegation turn writing inside its OWN project gets
   `project-write-unavailable` instead of the uniform gate code (no cross-project leak; Gemini informational note).
+
+## 2026-12-10 · Outlook mail threads and new drafts (field report TP401555, branch `t3/outlook-thread-drafts`)
+
+- [x] Dialog probe: only the Object Model Guard prompt (English or Chinese wording, or its Allow/Deny layout) is
+  `outlook-security-prompt`; Reminders, Send/Receive progress and other dialogs are `outlook-timeout`. Tests with
+  synthetic window texts. [Decision](DECISIONS.md#2026-12-10--outlook-mail-threads-new-drafts-and-resumable-keyword-search-field-report-tp401555-branch-t3outlook-thread-drafts)
+- [x] Keyword search through the content index (`ci_startswith`) or a store-side `LIKE`, Body scan only when the store
+  refuses both; keyword also matches sender address and To/Cc names; searches stop within a 30 s slice or at the
+  300-body cap and return rows with a one-time `continuation`; a search killed by the technical timeout returns its
+  progress.
+- [x] `oep_outlook_threads` (grouped by conversation id or normalised subject, latest message id per thread) and
+  `oep_outlook_draft` (new draft, recipients the owner wrote, messages attached as .msg or embedded, never sent);
+  `oep_outlook_send` with `draft` sends a saved draft only on the owner's request. Routing for 信件串/附到草稿/草稿/mail
+  thread. Tests: synthetic Siguard mailbox (17 hits → 6 threads → 1 draft with 6 attachments, never sent) at contract
+  and adapter e2e level, resumable scan (3 calls of at most 300 bodies), dialog classification, routing.
+- [ ] **Owner live check on TP401555 (classic Outlook open, build with this branch):** in desktop chat repeat
+  「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，並且填好收件人 <name> <address>」
+  and compare with the other agent's result: 17 messages, 6 threads, one draft in Drafts with To filled in and 6
+  attachments (open each .msg), nothing sent. Note the time of the thread search, whether a `continuation` was needed,
+  and whether any thread count differs (OEP groups by Outlook's conversation id first; the other agent grouped by
+  subject only). Also: with a Reminders window open, a slow search must report `outlook-timeout` or partial rows, never
+  `outlook-security-prompt`; then ask 「把剛剛的草稿寄出去」 only if you want the test draft sent.
+- [ ] Follow-ups: local file attachments for `oep_outlook_draft` (needs a binary read through the outside-path card);
+  the Office Skill's Outlook section could mention threads and drafts (bundled refresh marker).
