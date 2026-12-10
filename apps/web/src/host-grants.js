@@ -42,9 +42,34 @@ export function bindHostGrants() {
     }));
   }
 
+  // Outlook modes (owner decision 2026-12-10): switches saved at once, all on unless the owner turns one off.
+  const outlookStatus = find('outlook-status');
+  const outlookSwitches = [...document.querySelectorAll('[data-outlook-mode]')];
+  const showOutlook = modes => {
+    for (const input of outlookSwitches) input.checked = modes?.[input.dataset.outlookMode] !== false;
+  };
+  for (const input of outlookSwitches) {
+    input.addEventListener('change', async event => {
+      if (!event.isTrusted) return;
+      for (const item of outlookSwitches) item.disabled = true;
+      try {
+        const { outlook } = await request('/api/settings/outlook', { data: { mode: input.dataset.outlookMode, enabled: input.checked } });
+        showOutlook(outlook);
+        setText(outlookStatus, message('outlook.saved'));
+      } catch (error) {
+        input.checked = !input.checked;
+        setText(outlookStatus, errorText(error));
+      } finally {
+        for (const item of outlookSwitches) item.disabled = false;
+      }
+    });
+  }
+
   async function load() {
     try {
-      ({ grants } = await request(path));
+      const [{ grants: current }, { outlook }] = await Promise.all([request(path), request('/api/settings/outlook')]);
+      grants = current;
+      showOutlook(outlook);
       render();
     } catch (error) { setText(status, errorText(error)); }
   }

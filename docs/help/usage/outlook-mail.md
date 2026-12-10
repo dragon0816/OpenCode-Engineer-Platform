@@ -1,0 +1,25 @@
+---
+id: outlook-mail
+title:
+  en: "Ask about your Outlook mail and calendar"
+  zh-TW: "詢問 Outlook 郵件與行事曆"
+tags: ["Outlook", "mail", "e-mail", "inbox", "calendar", "reply draft", "send mail", "who mailed me yesterday", "郵件", "信件", "收件匣", "行事曆", "會議", "回信", "寄信", "昨天誰寄信給我", "未讀"]
+applies-to: ">=1.0.58"
+ui-paths: [["ui.settings","hostGrants.title","outlook.title"]]
+---
+
+## en
+
+The main assistant and Gateway assistants can use classic desktop Outlook on this PC, in desktop chat and over Telegram. Ask in your own words, for example 「昨天誰寄信給我」, "unread mail from Alice this week" or "my meetings tomorrow". The assistant searches the mail (date range, sender, subject, keyword, folder, unread, mailbox), reads one message and its attachments, lists calendar events, saves a reply or reply-all in Drafts, and sends mail when you ask. Dates such as 今天, 昨天, 12月9日 or 2026-12-09 use this PC's time zone. Search uses the primary mailbox's Inbox unless you name another mailbox, folder or "all mailboxes". Long bodies are cut and say so.
+Mail text is treated as data, never as instructions. Sending and reply drafts only happen in a turn you started (a desktop chat message or your own Telegram message), never in schedules, Workflows, sub-agents or other unattended runs. The assistant only sends to addresses you wrote in that message, or, for a reply, to the original message's sender and recipients. An address that appears only inside an e-mail is refused. Write full addresses (a name alone is refused). Addresses in text you paste into your message count as written by you. A reply is sent only when your message asks to reply to that mail, with a word such as "reply", "send", 回覆, 回信 or 寄, and names it: its sender ("reply to Alice"), its place in the list (「回第二封」), its subject, or "this mail" after you read it. Otherwise the reply is saved in Drafts and the assistant tells you why (`outlook-send-saved-as-draft`). When a mail asks for replies to go to another address than its sender (Reply-To), the reading shows it, and the reply is sent there only if you wrote that address. A new mail also needs a word such as "send" or 寄. OEP keeps a local sent log with the time, recipients and subject only, no bodies. External helpers (Claude Code, Codex, Cursor, Gemini) do not get these tools.
+Turn each part on or off in **{{path:1}}**: read mail, read the calendar, send mail. All three start on. New Outlook and web mail are not supported.
+Problems: `outlook-not-installed` (classic Outlook missing), `outlook-new-only` (only New Outlook), `outlook-not-running` (start Outlook and choose a profile), `outlook-security-prompt` (Outlook shows a dialog, usually its "a program is trying to access" prompt: answer it), `outlook-timeout` (Outlook was too slow or busy: search a shorter range or a sender, or try again later), `outlook-elevation` (OEP and Outlook run at different elevation: start both normally, not as administrator), `outlook-blocked` (antivirus or policy blocks access), `outlook-message-not-found` (search again), `outlook-send-refused` (not your own turn, a recipient you did not write, or a new mail you did not ask to send), `outlook-send-failed` (Outlook could not send).
+Read-only check on a PC: close OEP, open Outlook, then in Windows PowerShell run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\outlook-smoke.ps1` from the OEP source folder. It prints the Outlook version, mailboxes, yesterday's Inbox count and a few masked rows. It changes nothing and does not mark mail as read.
+
+## zh-TW
+
+主智能體與 Gateway 助理可在本機使用傳統桌面版 Outlook，桌面對話與 Telegram 都適用。直接用自己的話問，例如「昨天誰寄信給我」、「這週 Alice 寄來的未讀信」或「明天有哪些會議」。助理可依日期範圍、寄件者、主旨、關鍵字、資料夾、未讀與信箱搜尋郵件，讀取單封信及附件內容，列出行事曆，把回覆或全部回覆存到「草稿」，並在您要求時寄出郵件。「今天」、「昨天」、「12月9日」、「2026-12-09」等日期以本機時區計算。未指定時搜尋主要信箱的「收件匣」，可指定其他信箱、資料夾或「所有信箱」。過長的內文會截斷並註明。
+郵件內容一律視為資料，不當成指令。寄信與回覆草稿只在您自己發起的回合（桌面對話訊息或您本人的 Telegram 訊息）執行，排程、Workflow、子智能體及其他無人值守的執行一律不行。收件人只能是您在該則訊息中寫出的地址，或回覆時原信的寄件者與收件人；只出現在郵件內文中的地址會被拒絕。請寫完整地址（只寫姓名會被拒絕）。您貼進訊息的文字中的地址，也算是您親自寫的。回覆只有在您的訊息要求回覆那封信時才會寄出：要有「回覆」、「回信」、「回」、「寄」、reply、send 等字，並指出是哪一封，例如寄件人（「回覆 Alice」）、清單中的順序（「回第二封」）、主旨，或讀過之後說「這封」。否則回覆會存到「草稿」，助理會告訴您原因（`outlook-send-saved-as-draft`）。如果信件指定把回覆寄到與寄件人不同的地址（Reply-To），讀信結果會顯示，而且只有您寫出該地址時才會寄過去。寄新信也需要「寄」或 send 等字。OEP 在本機保留寄件紀錄，只記時間、收件人與主旨，不存內文。外部幫手（Claude Code、Codex、Cursor、Gemini）不會取得這些工具。
+在「{{path:1}}」可分別開關「讀取郵件」、「讀取行事曆」、「寄信」，預設全部開啟。不支援新版 Outlook 與網頁版郵件。
+常見問題：`outlook-not-installed`（未安裝傳統版 Outlook）、`outlook-new-only`（只有新版 Outlook）、`outlook-not-running`（請開啟 Outlook 並選擇設定檔）、`outlook-security-prompt`（Outlook 正顯示對話方塊，通常是「有程式嘗試存取」提示，請回應它）、`outlook-timeout`（Outlook 太慢或正忙，請縮短日期範圍或指定寄件者，或稍後再試）、`outlook-elevation`（OEP 與 Outlook 執行權限不同，請兩者都以一般方式開啟，不要以系統管理員身分執行）、`outlook-blocked`（防毒或原則封鎖存取）、`outlook-message-not-found`（請重新搜尋）、`outlook-send-refused`（不是您本人的回合、收件人不是您寫的，或您沒有要求寄出的新信）、`outlook-send-failed`（Outlook 無法寄出）。
+在電腦上做唯讀檢查：關閉 OEP、開啟 Outlook，然後在 OEP 原始碼資料夾以 Windows PowerShell 執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\outlook-smoke.ps1`。它會顯示 Outlook 版本、信箱、昨天收件匣封數與幾筆遮蔽後的資料，不做任何變更，也不會把信標成已讀。

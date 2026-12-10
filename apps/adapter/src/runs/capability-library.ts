@@ -255,6 +255,14 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': '192ee7a8fe07242f34733df8d1ca088a7a05dcd299474ac34722fbeca59f125e',
   },
+}, {
+  // The release after 1.0.57 teaches the Outlook mail and calendar tools (owner decisions 2026-12-10). Only the untouched
+  // copy shipped by 1.0.23 to 1.0.57 is refreshed.
+  marker: 'oep-office-automation-outlook-mail-v1', name: 'oep-office-automation', source: 'OEP · Office automation',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': 'e15b0f64c8b7e16149adebf011ec1f8dff64a1f243805f9be24a2844ecee0fc6',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {
