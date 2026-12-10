@@ -5287,3 +5287,50 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
   conversations); storing the request under the helper `external` fields (different lifecycle and grant scope); asking
   again after Deny (repeat prompts in one conversation); checking the path's existence or type before consent (leaks
   information about the PC); a card for `oep_terminal` (cannot be enforced).
+
+### Addendum 2026-12-10 · outside-path review follow-up (branch `t3/outside-path-fixes`, independent review)
+
+An independent review proved bypasses with an end-to-end adversarial test against `startAdapter`. All are fixed, each
+with a regression test in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths under a temp folder).
+
+- **Path spellings refused before any card (`outside-path-invalid`), in `plainWindowsPath`.** The external helper's path
+  card shares this function and had the same holes, so it is fixed there too.
+  - A `:` after the drive or anywhere in a UNC path: NTFS alternate data streams (`.env::$DATA` opens `.env`,
+    `notes.txt:ads` is a hidden stream) passed the name exclusions and could create or read the excluded file.
+  - UNC paths to this computer under any name: `localhost`, the computer name (also as the first label of a longer
+    name, which covers its domain name without a DNS lookup), any loopback or unspecified IPv4 address in every spelling
+    Windows accepts (`127.0.0.2`, `127.1`, `0x7f000001`, `2130706433`, `0.0.0.0`), `@port` WebDAV forms and IPv6 literal
+    names. They reached the install and data folders and bound projects past the drive-path checks.
+  - Administrative shares (`<drive>$`, `ADMIN$`, `IPC$`) on every host. **Changed behaviour:** `\localhost\c$\x` was
+    mapped back to `c:\x` and is now refused (refusal rather than normalisation, as the review asked; the owner can name
+    the drive path). Ordinary hidden shares such as `share$` stay allowed. Two helper-card assertions changed accordingly.
+  - 8.3 short names (a part with `~<digit>` whose name is ≤8 and extension ≤3 characters, e.g. `OEP-AD~1\ENV~1`) and parts
+    ending in a dot or space (Windows drops them: `.env.` is `.env`). `Report~2024.docx` is not a short name and stays.
+- **Checked again at use on the real location.** `coveringGrant` re-validates the requested and the resolved path, checks
+  the resolved path against OEP's folders as given **and** as resolved (junctions, short names), and refuses a resolved path
+  inside a bound project: for a write every bound project of any assistant (`project-write-unavailable` stays the answer:
+  project files change through the terminal or a project change), for a read the assistant's own project
+  (`outside-path-project`: read it with `projectPath`) and any 機密專案. The same project check also runs before the card on
+  the requested path. Resolving OEP's and the projects' own folders is not "touching the requested path", so the
+  no-filesystem-access-before-consent rule holds.
+- **Denied path compared case-insensitively.** `NOTES.TXT` after `notes.txt` was denied raised a second card; the deny,
+  waiting-card and one-request checks now share one key (`pathKey`/`samePath`: NFC, lower case, no trailing separator).
+- **Folder grants pinned.** Allow records the granted path's real location on the grant (`pathGrant.real`, computed after
+  consent, 5 s limit so a slow network path does not hold the answer); at use the target's real location must lie inside
+  it, so a folder that is or becomes a junction elsewhere does not carry the grant. Grants recorded before this change (no
+  `real`) keep the old check (the grant's current real location).
+- **Write window narrowed.** A new file is created with `wx` (fails on anything already there, a link included); an existing
+  file is opened without truncating and written only after the opened handle is shown to be the same single-link regular
+  file as `real` (same dev/ino, not a link) and `real` still resolves to itself. Files with more than one hard link are
+  refused (a hard link could make a write land in another name, e.g. OEP data). **Remaining:** Windows has no
+  "do not follow" flag for folders on the way, so a parent folder swapped for a junction in the instant between the last
+  check and the open is still possible; a new file created that way is left empty and the write is refused.
+- **Second answer while the asking turn runs.** A grant/deny for a path whose answer already waits in the queue
+  (`pending`/`follow-up`) now returns 409 `outside-path-request-missing` at once instead of 202 and a failure at drain.
+- **Telegram stale buttons.** `external-path-request-missing` (the assistant moved to an external helper after asking) is
+  answered like an already-handled request.
+- **Locale.** The desktop card keeps the assistant's name as a message, so its whole text follows a language switch without
+  a reload (browser test checks en ↔ zh-TW).
+- **Rejected:** normalising `\<this PC>\c$` to a drive path (needs every local name to be known; refusal fails closed);
+  refusing every `~` in a name (blocks ordinary names); DNS lookups to find this computer's FQDN before consent (network
+  access before consent, slow); `O_NOFOLLOW` (not available on Windows in Node).

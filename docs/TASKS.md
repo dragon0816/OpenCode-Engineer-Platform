@@ -2517,3 +2517,15 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
 - [ ] Owner confirms: Telegram buttons, write scope (create/replace ≤64 KiB), no re-ask after Deny, folder grants cover
   children, UNC network paths allowed with consent, no card for `oep_terminal`.
 - [ ] Open: Codex and Cursor outside-path behaviour; an end-to-end delegation refusal test (now pure-function only).
+
+### Review follow-up (branch `t3/outside-path-fixes`)
+
+- [x] Refuse NTFS streams, UNC paths to this PC, admin shares on any host, 8.3 short names and trailing dot/space parts
+  before any card (shared with the external helper's card).
+- [x] At use: re-check the resolved path against OEP's folders and bound projects (as given and resolved); pin folder
+  grants to their real location; narrow the write window (exclusive create, same-file check, no hard links).
+- [x] Case-insensitive Deny check; 409 for a second queued answer; Telegram stale button after a provider change; the
+  desktop card follows a live language switch.
+- [ ] Owner confirms: `\localhost\c$\...` and other admin-share paths are now refused (use the drive path instead).
+- [ ] Remaining (documented): a parent-folder junction swap in the instant before the write's open; no end-to-end test
+  of the Telegram stale-button case (the code path is a one-line error mapping).
