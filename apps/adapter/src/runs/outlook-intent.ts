@@ -9,10 +9,26 @@
 const zhVerb = /回覆|回信|回(?![答顧來去家憶收報饋傳頭到溯升歸合想味音])|(?<!誰)寄(?![件來的過]|給我|信給我)|發信|發送|轉寄/;
 const enVerb = /\b(?:send|reply|respond)\b/i;
 
-/** Whether the owner's text asks to send or reply (an explicit verb, zh-TW or English). */
+// A negated send or reply verb (review fix 2026-12-11): "don't send this draft", 「不要寄這封草稿」, 「先不寄」. Deliberately
+// broad: a sentence that negates sending anywhere does not count as a request to send, even if it also says "send".
+// Multi-character negations may be a few words before the verb (「不要把這封草稿寄出去」, "do not ever send"); a bare 不,
+// 別 or 勿 must stand right before it (別人寄來 and 分別寄 are not negations), with at most 先/要 between. 「請勿再寄」 or
+// 「別再寄」 ("not again") usually is the text of the reply itself (「回覆他說請勿再寄」), so it is not read as a negation.
+const zhAction = '(?:寄|回覆|回信|回(?![答顧來去家憶收報饋傳頭到溯升歸合想味音])|發信|發送|送出|傳送|轉寄)';
+const zhNegated = new RegExp(`(?:不要|不用|不必|不需要|不需|先不|暫時不|暂时不|暫不|还不要|還不要|沒有要|没有要)[^，。,.!?！？；;:：\\n]{0,8}?${zhAction}` +
+  `|(?:不|(?<![分特區区個个告離离派差級级識识鑑鉴類类辨性])[別别]|勿)(?:先|要)?${zhAction}`);
+const enNegated = /\b(?:don['’]?t|do\s+not|never|not|no\s+need\s+to|without|won['’]?t|shouldn['’]?t|can['’]?t|cannot|stop)\b[\s\w'’-]{0,24}?\b(?:send(?:ing)?|sent|reply(?:ing)?|respond(?:ing)?)\b/i;
+
+/** Whether the owner's text negates sending or replying (zh-TW, zh-CN or English). */
+export function sendNegated(text: string) {
+  const normalized = text.normalize('NFKC');
+  return zhNegated.test(normalized) || enNegated.test(normalized);
+}
+
+/** Whether the owner's text asks to send or reply (an explicit verb, zh-TW or English, not negated). */
 export function sendVerb(text: string) {
   const normalized = text.normalize('NFKC');
-  return zhVerb.test(normalized) || enVerb.test(normalized);
+  return (zhVerb.test(normalized) || enVerb.test(normalized)) && !sendNegated(normalized);
 }
 
 const zhDigits: Record<string, number> = { 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };

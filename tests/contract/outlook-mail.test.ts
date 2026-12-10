@@ -604,3 +604,36 @@ test('mail thread and draft requests bring the Outlook tools', () => {
   assert.match(describe('oep_outlook_draft'), /counts/);
   assert.match(describe('oep_outlook_search'), /oep_outlook_threads/);
 });
+
+// Review fixes (2026-12-11): each test below failed before its fix.
+const draftTurn = (owner: string, scope: { conversation?: string; origin?: OutlookOrigin; caller?: string } = {}) => ({
+  origin: scope.origin ?? 'web', ownerText: () => owner, conversation: scope.conversation ?? 'conversation-siguard', turn: 'turn-x',
+  previousText: () => '', caller: scope.caller ?? 'main' }) as const;
+
+test('review 4: a negated send verb never sends a draft, a new mail or a reply', async () => {
+  for (const text of ["don't send this draft", 'do not send it yet', 'never send this draft', 'no need to send the draft', 'save it without sending',
+    'please don’t send', 'I do not want to send this draft', '不要寄這封草稿', '別寄', '先不寄', '暫時不寄', '不用寄出去', '勿寄', '不寄了',
+    '草稿不要送出', '不要把這封草稿寄出去', '先別寄這封', '这封草稿不要寄']) {
+    assert.equal(sendVerb(text), false, text);
+  }
+  for (const text of ['把剛剛的草稿寄出去', 'send this draft', '回覆 Alice 說收到', '幫我回第二封說好', '別忘了寄給 alice@example.org',
+    '分別寄給 alice@example.org 和 bob@example.org', 'Not urgent, but send the draft', '寄出 Firmware sync 那封草稿']) {
+    assert.equal(sendVerb(text), true, text);
+  }
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, owner: string) =>
+    mail.invoke(tool, args, draftTurn(owner), signal) as Promise<Result>;
+  const draft = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Negation', body: 'x' }, siguardRequest);
+  for (const text of ["don't send this draft", '不要寄這封草稿', '先不寄這封草稿', '這封草稿暫時不寄']) {
+    const refused = await invoke('send', { draft: draft.id }, text + ' recipient@example.com');
+    assert.deepEqual([refused.error, refused.detail?.reason], ['outlook-send-refused', 'no-send-request'], text);
+  }
+  assert.equal(driver.sentDrafts.length, 0);
+  // oep_outlook_send shares the helper: a new mail is refused, a reply is saved as a draft instead of sent.
+  const fresh = await invoke('send', { to: ['alice@example.org'], subject: 'Hi', body: 'x' }, '不要寄信給 alice@example.org');
+  assert.deepEqual([fresh.error, fresh.detail?.reason], ['outlook-send-refused', 'no-send-request']);
+  const rows = (await invoke('search', { keyword: 'Siguard', range: 'last-365-days' }, 'Siguard')).messages;
+  const reply = await invoke('send', { replyTo: rows[0].id, body: 'ok' }, `don't reply to ${rows[0].from} yet`);
+  assert.deepEqual([reply.sent, reply.status, reply.reason], [false, 'outlook-send-saved-as-draft', 'no-reply-request']);
+  assert.equal(driver.sent.length, 0);
+});
