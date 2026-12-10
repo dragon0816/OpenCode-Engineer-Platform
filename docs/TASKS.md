@@ -2644,3 +2644,11 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   取消, not yet, nah, cancel …) anywhere; refusals ask for a clear 「寄出」. Table test "round 3" covers every proved
   bypass, the positives and the accepted over-blocks.
   [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
+- [x] Outlook tools in the owner's Telegram chats (owner decision 2026-12-11, branch `t3/telegram-outlook`): the Telegram
+  chat service never received the Outlook driver, so Telegram turns had no `oep_outlook_*` tools. main.ts now shares
+  the one `OutlookMail` with it. `tests/e2e/outlook-telegram.test.ts` (failed before the fix) covers search with a
+  continuation → threads → draft → explicit send over a synthetic bot, the negation rule, a desktop draft refused from
+  Telegram, Outlook closed, non-owner/group/bot updates, the three switches and a second Gateway assistant.
+  [Decision](DECISIONS.md#2026-12-11--outlook-tools-in-the-owners-telegram-chats-owner-decision-branch-t3telegram-outlook)
+- [ ] Owner live check (classic Outlook open, build with this branch): in your private Telegram chat with the bot ask
+  「昨天誰寄信給我」, then the Siguard thread/draft request; check the draft in Outlook Drafts and that nothing was sent.

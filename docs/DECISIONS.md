@@ -5646,3 +5646,28 @@ An independent review found these gaps; each fix has a regression test that fail
   reply content runs to the boundary (「回覆說好不要寄」 sends the text 「好不要寄」). Rejected: another round of clause
   patches — each round showed the clause model itself leaks; a confirmation question — the tools never ask the owner.
   Tests: `tests/contract/outlook-mail.test.ts` "round 3".
+
+## 2026-12-11 · Outlook tools in the owner's Telegram chats (owner decision, branch `t3/telegram-outlook`)
+
+- **Owner decision.** The `oep_outlook_*` tools (search, read, threads, draft, reply draft, calendar, send) must work in
+  the owner's Telegram chats, under the same Settings switches (read, calendar, send) as desktop chat. This confirms the
+  2026-12-10 entry, which already said Telegram turns get them.
+- **What was wrong.** Telegram turns never got the tools. `startTelegram` (telegram/service.ts) builds its own
+  `ChatService` over `telegram-chat.sqlite`, and main.ts called `useOutlook` only on the desktop `ChatService`. In the
+  Telegram one `this.outlook` was undefined, so `executionScope` granted no Outlook permission and a model call was
+  refused. Proof: `tests/e2e/outlook-telegram.test.ts` without the fix fails at the first mail question with
+  "Outlook tools offered: []" and the reply "OEP did not run the requested tool". The help page and the re-check
+  addendum above ("chat.ts … always passes session.id and scope.agentID … Telegram") described code that Telegram
+  turns could not reach.
+- **Fix.** main.ts creates one `OutlookMail` and passes it to both chat services (`telegram.useOutlook`). One instance
+  means one COM driver and one sent log; saved drafts, search lists and continuations stay apart through the existing
+  scope key (conversation, origin `channel` vs `web`, caller). Telegram turns pass the Telegram session id and the bound
+  assistant as caller, as the test records. No new gate, card or time limit; the Telegram COM calls run in the same
+  adapter process (the owner's interactive session) as desktop ones.
+- **Unchanged.** Who qualifies follows desktop: owner turns of the main assistant and of Gateway assistants (project
+  assistants included, `executionScope` has no project condition), only from the owner's private chat (inbox.ts owner
+  check); scheduled, plugin-event, delegated and sub-agent turns get no Outlook tools, and the tool-level origin rule
+  still refuses sending for them. Telegram replies carry what the tools already return to the model (masked rows,
+  no full bodies beyond `oep_outlook_read`), plus the existing "answer in a few short lines" hint.
+- **Rejected.** A second `OutlookMail` for Telegram: it would work, but two drivers could run two Outlook scripts at
+  once and keep two sent logs; the shared instance already separates scopes.
