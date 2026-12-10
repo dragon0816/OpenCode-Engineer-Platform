@@ -174,7 +174,7 @@ for (const [culture, filterDate, pattern] of cultures) {
       // A time slice that has passed stops before the first folder with no rows: partial, never an error.
       assert.equal(result.budgetStop.ok, true);
       assert.deepEqual([result.budgetStop.data.partial, result.budgetStop.data.rows, result.budgetStop.data.cursor],
-        [true, [], { store: 0, folder: 0, before: null, seen: [] }]);
+        [true, [], { store: 0, folder: 0, before: null, seen: [], kept: 0 }]);
       // A new draft: To with a display name, six messages attached (five as .msg files, siguard-12 embedded because SaveAs
       // failed), saved in Drafts, read back, never sent, and its .msg folder removed. Only send-draft sends it; a message
       // that was already sent is refused.
@@ -201,6 +201,15 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.equal(result.read.data.recipientsIncomplete, false);
       // Review fix 5: the display name loses its semicolon, backslash and tab, so it cannot add a recipient.
       assert.deepEqual(result.oddName.data.to, [{ name: 'Evil xyz', address: 'recipient@example.com' }]);
+      // Review fix 7a: a localized default Drafts folder is dated by the last change, like 'drafts'.
+      assert.equal(result.localizedDrafts.ok, true, JSON.stringify(result.localizedDrafts));
+      assert.deepEqual(result.localizedDrafts.data.rows.map((row: Result) => row.entryId).sort(), [...result.localizedDraftIds].sort());
+      assert.ok(result.localizedDraftIds.length > 0);
+      // Review fix 7b: the per-mailbox row limit carries over the continuation (limit 1: bulk-900 is not a second row).
+      const limited = result.limitedCalls as Result[];
+      assert.deepEqual(limited.map(call => [call.ok, call.rows, call.partial]), [[true, [], true], [true, ['bulk-1150'], true], [true, [], false]]);
+      assert.equal(limited[1].cursor.kept, 1);
+      assert.equal(limited[2].more, true);
       // Any write to UnRead throws in the harness and would have failed these operations.
       assert.ok([result.yesterday, result.keyword, result.read, result.draft].every(entry => entry.ok));
     });
@@ -262,7 +271,10 @@ test('a search that the technical timeout stopped returns its progress with a co
   // Stopped at a folder's first step (a hung Restrict): that folder is skipped and named, the next one continues.
   writeFileSync(join(stage, 'progress.json'), JSON.stringify({ rows: [row], more: false, cursor: { store: 0, folder: 1, before: null, seen: [] } }));
   assert.deepEqual(recoverSearchProgress(stage, plan), { rows: [row], more: false, partial: true, timedOut: true,
-    cursor: { store: 1, folder: 0, before: null, seen: [] }, skipped: [{ store: 0, folder: 1 }] });
+    cursor: { store: 1, folder: 0, before: null, seen: [], kept: 0 }, skipped: [{ store: 0, folder: 1 }] });
+  // The next folder of the same mailbox keeps that mailbox's kept-row count, so a continuation does not reset its cap.
+  writeFileSync(join(stage, 'progress.json'), JSON.stringify({ rows: [row], more: false, cursor: { store: 0, folder: 0, before: null, seen: [], kept: 7 } }));
+  assert.deepEqual(recoverSearchProgress(stage, plan)?.cursor, { store: 0, folder: 1, before: null, seen: [], kept: 7 });
   // The last folder of the last mailbox: nothing left to continue.
   writeFileSync(join(stage, 'progress.json'), JSON.stringify({ rows: [], more: false, cursor: { store: 1, folder: 1, before: null, seen: [] } }));
   assert.deepEqual(recoverSearchProgress(stage, plan), { rows: [], more: false, timedOut: true, skipped: [{ store: 1, folder: 1 }] });

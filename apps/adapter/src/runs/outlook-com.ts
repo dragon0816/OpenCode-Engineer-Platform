@@ -72,8 +72,9 @@ export function recoverSearchProgress(stage: string, plan: Plan) {
   if (!cursor.before) {
     const store = Number(cursor.store), folder = Number(cursor.folder);
     skipped.push({ store, folder });
-    next = folder + 1 < folders ? { store, folder: folder + 1, before: null, seen: [] }
-      : store + 1 < stores ? { store: store + 1, folder: 0, before: null, seen: [] } : undefined;
+    // The next folder of the same mailbox keeps the mailbox's kept-row count (its per-mailbox cap); a new mailbox starts at 0.
+    next = folder + 1 < folders ? { store, folder: folder + 1, before: null, seen: [], ...(typeof cursor.kept === 'number' && { kept: cursor.kept }) }
+      : store + 1 < stores ? { store: store + 1, folder: 0, before: null, seen: [], kept: 0 } : undefined;
   }
   return { rows: progress.rows, more: progress.more === true, ...(Array.isArray(progress.modes) && { modes: progress.modes }),
     ...(next ? { partial: true, cursor: next } : {}), ...(skipped.length && { skipped }), timedOut: true };

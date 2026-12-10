@@ -674,6 +674,33 @@ $results.readBroken = (Invoke-Fake @{ operation = 'read'; entryId = 'entry-broke
 # Display names lose quotes, angle brackets, semicolons, backslashes and control characters before Recipients.Add.
 $results.oddName = (Invoke-Fake @{ operation = 'draft'; subject = 'Odd name'; body = 'x'; html = $false
     to = @(@{ name = "Evil; x\y`tz"; address = 'recipient@example.com' }); cc = @(); bcc = @(); messages = @() })
+# A zh-TW mailbox whose default Drafts folder has a localized name (CAO-GAO): found by the default folder's EntryID, so
+# its drafts are dated by their last change (their ReceivedTime is far in the future).
+$zhName = [string][char]0x8349 + [string][char]0x7A3F
+$zhDrafts = New-Folder $zhName @($siguardJson.messages | Where-Object { $_.folder -ceq 'Drafts' } | ForEach-Object { New-SiguardMail $_ })
+$zhDrafts | Add-Member NoteProperty EntryID 'folder-zh-drafts'
+$zhStore = New-Store 'store-zh' 'Synthetic zh mailbox' 0 '' @{ 16 = $zhDrafts } $false
+[void]$zhStore.Root.Folders.Add($zhDrafts)
+$session.Stores = @($stores) + @($zhStore)
+$results.localizedDrafts = (& $search @{ stores = @('store-zh'); folder = $zhName; start = '2025-12-10T16:00:00.000Z'; end = '2026-12-10T16:00:00.000Z'; limit = 50 })
+$results.localizedDraftIds = @($siguardJson.messages | Where-Object { $_.folder -ceq 'Drafts' } | ForEach-Object { $_.id })
+# The per-mailbox row cap carries over a continuation: with limit 1, the third call of the resumable scan finds the row
+# limit already reached (bulk-1150 was kept by the second call) and reports more instead of returning bulk-900.
+$limitedCalls = [Collections.Generic.List[object]]::new()
+$cursor = $null
+for ($call = 0; $call -lt 6; $call++) {
+    $scanStep = @{} + $scanPlan
+    $scanStep.limit = 1
+    if ($null -ne $cursor) { $scanStep.cursor = $cursor }
+    $answer = & $search $scanStep
+    if (!$answer.ok) { $limitedCalls.Add(@{ ok = $false; error = $answer.error; text = $answer.text }); break }
+    $data = $answer.data
+    $limitedCalls.Add(@{ ok = $true; rows = @($data['rows'] | ForEach-Object { $_.entryId }); partial = [bool]$data['partial']
+        more = [bool]$data['more']; cursor = $data['cursor'] })
+    if (!$data['partial']) { break }
+    $cursor = $data['cursor']
+}
+$results.limitedCalls = $limitedCalls.ToArray()
 $results.draftHtml = $script:replies[0].HTMLBody
 $results.log = $log.ToArray()
 ConvertTo-Json -InputObject $results -Depth 10 -Compress

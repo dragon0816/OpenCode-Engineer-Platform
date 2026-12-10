@@ -420,7 +420,12 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
         $store = Get-StoreById $session $storeId
         $account = [string]$store.DisplayName
         $indexed = Test-InstantSearch $store
+        # The default Drafts folder of this mailbox, whatever its localized name (zh-TW Outlook names it in Chinese).
+        $draftsId = ''
+        try { $draftsId = [string]$store.GetDefaultFolder(16).EntryID } catch { }
+        # Rows kept for this mailbox so far, also by the earlier calls of a continued search (the per-mailbox cap).
         $kept = 0
+        if ($resume -and $storeIndex -eq [int]$resume.store -and $resume.PSObject.Properties['kept']) { $kept = [int]$resume.kept }
         $bodyScans = 0
         $firstFolder = $(if ($resume -and $storeIndex -eq [int]$resume.store) { [int]$resume.folder } else { 0 })
         for ($folderIndex = $firstFolder; $folderIndex -lt $folders.Count -and !$partial; $folderIndex++) {
@@ -432,14 +437,17 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                 $skipBefore = ConvertFrom-PlanTime ([string]$resume.before)
                 $skipSeen = @($resume.seen)
             }
-            $state.cursor = @{ store = $storeIndex; folder = $folderIndex; before = $null; seen = @() }
+            $state.cursor = @{ store = $storeIndex; folder = $folderIndex; before = $null; seen = @(); kept = $kept }
             if ($skipBefore) { $state.cursor.before = [string]$resume.before; $state.cursor.seen = $skipSeen }
             Write-SearchProgress $root $state
             if ($budget -gt 0 -and $watch.ElapsedMilliseconds -ge $budget) { $partial = $true; break }
             $folderName = [string]$folders[$folderIndex]
             $folder = Find-OutlookFolder $store $folderName
             if ($null -eq $folder) { continue }
-            $timeName = $(if ($folderName -ieq 'drafts') { 'LastModificationTime' } else { 'ReceivedTime' })
+            # Drafts have no received time: the default Drafts folder (by EntryID, so a localized name works) uses the last change.
+            $isDrafts = $folderName -ieq 'drafts'
+            if (!$isDrafts -and $draftsId) { try { $isDrafts = [string]$folder.EntryID -ceq $draftsId } catch { } }
+            $timeName = $(if ($isDrafts) { 'LastModificationTime' } else { 'ReceivedTime' })
             $filter = "[$timeName] >= '$from' AND [$timeName] < '$to'"
             if ($wantUnread) { $filter += ' AND [UnRead] = True' }
             # The content index matches words, so a keyword with CJK characters (no spaces between words) skips it and
@@ -524,6 +532,7 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                         }
                         $state.rows.Add($entry)
                         $kept++
+                        $state.cursor.kept = $kept
                     } catch {
                         if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
                         continue
