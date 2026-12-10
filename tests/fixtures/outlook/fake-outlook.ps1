@@ -31,6 +31,7 @@ class FakeItems : System.Collections.IEnumerable {
 
 $culture = [Globalization.CultureInfo]::GetCultureInfo($Culture)
 $script:exchangeLookups = 0
+$script:bodyReads = 0
 $log = [Collections.Generic.List[string]]::new()
 
 function New-Collection($values, [scriptblock]$factory) {
@@ -58,13 +59,15 @@ function New-Mail([string]$id, [datetime]$utc, [string]$name, [string]$smtp, [bo
     $replyTo = @()) {
     $item = [pscustomobject]@{ EntryID = $id; ReceivedTime = $utc.ToLocalTime(); SenderName = $name
         ReplyRecipients = (New-Collection @($replyTo) $null)
-        SenderEmailType = $(if ($exchange) { 'EX' } else { 'SMTP' }); Subject = $subject; Body = $body
+        SenderEmailType = $(if ($exchange) { 'EX' } else { 'SMTP' }); Subject = $subject; BodyText = $body; Preview = $body
         Sender = (New-Entry $name $smtp $exchange)
         Recipients = (New-Collection @((New-Recipient 'Owner Example' 'owner@example.com' 1 $true), (New-Recipient 'Bob Synthetic' 'bob@example.org' 2 $false)) $null)
         Attachments = (New-Collection @([pscustomobject]@{ FileName = 'notes.txt'; Size = 12 }) $null)
         BodyFormat = 2; HTMLBody = '<html><body class="x"><p>original</p></body></html>'; Parent = $null }
     $item | Add-Member NoteProperty SenderEmailAddress $(if ($exchange) { $item.Sender.Address } else { $smtp })
     $item | Add-Member NoteProperty ReadState $unread
+    # Search must not read Body (it is the slow part on a real mailbox); the harness counts every read.
+    $item | Add-Member ScriptProperty Body { $script:bodyReads++; $this.BodyText }
     # Reading UnRead is fine; setting it is a failure (OEP never changes the read state).
     $item | Add-Member ScriptProperty UnRead { $this.ReadState } { throw 'UnRead must never be set' }
     $item | Add-Member ScriptMethod ReplyAll { New-Reply $this $true }
@@ -110,14 +113,74 @@ function New-Items($entries, [string]$kind) {
             $cursor | Add-Member ScriptMethod GetNext { $this.Index++; if ($this.Index -lt $this.Found.Count) { $this.Found[$this.Index] } else { $null } }
             return $cursor
         }
-        $from = Read-FilterTime $filter 'ReceivedTime' '>='
-        $to = Read-FilterTime $filter 'ReceivedTime' '<'
-        $unreadOnly = $filter.EndsWith(' AND [UnRead] = True')
-        $found = @($this.Entries | Where-Object { $_.ReceivedTime -ge $from -and $_.ReceivedTime -lt $to -and (!$unreadOnly -or $_.ReadState) } |
-            Sort-Object ReceivedTime -Descending)
-        return ,(New-Restricted $found)
+        throw 'Mail search must use Folder.GetTable, not Items.Restrict'
     }
     return $items
+}
+
+function Select-JetMail($entries, [string]$filter) {
+    $from = Read-FilterTime $filter 'ReceivedTime' '>='
+    $to = Read-FilterTime $filter 'ReceivedTime' '<'
+    $unreadOnly = $filter.EndsWith(' AND [UnRead] = True')
+    return ,@($entries | Where-Object { $_.ReceivedTime -ge $from -and $_.ReceivedTime -lt $to -and (!$unreadOnly -or $_.ReadState) })
+}
+
+# Folder.GetTable: rows in no particular order until Sort, the columns the script adds (a folder can refuse some, as a
+# store without a property does), Restrict for the DASL filter, and GetNextRow/GetValues. It never touches Body or UnRead.
+function New-Table($entries, [string[]]$unsupported) {
+    $table = [pscustomobject]@{ Entries = @($entries); Names = [Collections.Generic.List[string]]::new(); Unsupported = @($unsupported)
+        Sorted = $false; Index = 0 }
+    $columns = [pscustomobject]@{ Table = $table }
+    $columns | Add-Member ScriptMethod RemoveAll { $this.Table.Names.Clear() }
+    $columns | Add-Member ScriptMethod Add {
+        param($name)
+        if ($this.Table.Unsupported -contains $name) { throw [Runtime.InteropServices.COMException]::new('Unsupported column', -2147352567) }
+        $this.Table.Names.Add($name)
+        return $name
+    }
+    $table | Add-Member NoteProperty Columns $columns
+    $table | Add-Member ScriptProperty EndOfTable { $this.Index -ge $this.Entries.Count }
+    $table | Add-Member ScriptMethod Sort {
+        param($property, $descending)
+        if ($property -ne '[ReceivedTime]') { throw "Unexpected sort: $property" }
+        $script:log.Add("tablesort:$property")
+        $this.Entries = @($this.Entries | Sort-Object ReceivedTime -Descending:([bool]$descending))
+        $this.Sorted = $true
+    }
+    $table | Add-Member ScriptMethod Restrict {
+        param($filter)
+        $script:log.Add("restrict:$filter")
+        return (New-Table (Select-DaslMail $this.Entries $filter) $this.Unsupported)
+    }
+    $table | Add-Member ScriptMethod GetNextRow {
+        if (!$this.Sorted) { throw 'Sort the table before reading rows' }
+        if ($this.Index -ge $this.Entries.Count) { return $null }
+        $entry = $this.Entries[$this.Index]
+        $this.Index++
+        $row = [pscustomobject]@{ Entry = $entry; Names = $this.Names.ToArray() }
+        $row | Add-Member ScriptMethod GetValues { ,@($this.Names | ForEach-Object { Get-ColumnValue $this.Entry $_ }) }
+        return $row
+    }
+    return $table
+}
+
+function Get-ColumnValue($entry, [string]$name) {
+    switch -CaseSensitive ($name) {
+        'EntryID' { return $entry.EntryID }
+        'Subject' { return $entry.Subject }
+        'ReceivedTime' { return $entry.ReceivedTime }
+        'UnRead' { return $entry.ReadState }
+        'SenderName' { return $entry.SenderName }
+        'SenderEmailAddress' { return $entry.SenderEmailAddress }
+        'SenderEmailType' { return $entry.SenderEmailType }
+        'http://schemas.microsoft.com/mapi/proptag/0x5D01001F' {
+            if ($entry.PSObject.Properties['SmtpColumn']) { return $entry.SmtpColumn }
+            return $entry.Sender.Smtp
+        }
+        'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B' { return [bool]$entry.Attachments.Count }
+        'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F' { if ($entry.PSObject.Properties['Preview']) { return $entry.Preview } return [DBNull]::Value }
+        default { throw "Unknown column: $name" }
+    }
 }
 
 function New-Restricted($entries) {
@@ -133,6 +196,10 @@ function New-Restricted($entries) {
 # a user value that breaks the quoting fails the operation.
 function Invoke-DaslRestrict($entries, [string]$filter) {
     $script:log.Add("restrict:$filter")
+    return ,(New-Restricted (Select-DaslMail $entries $filter))
+}
+
+function Select-DaslMail($entries, [string]$filter) {
     if (!$filter.StartsWith('@SQL=')) { throw "Not a DASL filter: $filter" }
     $rest = $filter.Substring(5)
     $literal = "'(?:[^']|'')*'"
@@ -172,18 +239,25 @@ function Invoke-DaslRestrict($entries, [string]$filter) {
         }
         return $true
     })
-    return ,(New-Restricted $found)
+    return ,$found
 }
 
-function New-Folder([string]$name, $entries) {
-    $folder = [pscustomobject]@{ Name = $name; Items = (New-Items $entries $name); Folders = (New-Collection @() $null) }
+function New-Folder([string]$name, $entries, [string[]]$unsupported = @()) {
+    $folder = [pscustomobject]@{ Name = $name; Items = (New-Items $entries $name); Folders = (New-Collection @() $null); Unsupported = $unsupported }
+    $folder | Add-Member ScriptMethod GetTable {
+        param($filter, $contents)
+        $script:log.Add("gettable:$filter")
+        if ($contents -ne 0) { throw 'Expected olUserItems' }
+        return (New-Table (Select-JetMail $this.Items.Entries $filter) $this.Unsupported)
+    }
     foreach ($entry in @($entries)) { if ($entry.PSObject.Properties['Parent']) { $entry.Parent = $folder } }
     return $folder
 }
 
 $utc = { param($text) [datetime]::Parse($text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal) }
 $inboxMail = @(
-    (New-Mail 'entry-a' (& $utc '2026-12-08T16:05:00Z') '陳小明' 'ming.chen@example.com' $true '明天下午的測試排程' '您好，明天下午兩點在三號實驗室進行合成測試。' $true),
+    (New-Mail 'entry-a' (& $utc '2026-12-08T16:05:00Z') '陳小明' 'ming.chen@example.com' $true '明天下午的測試排程' '您好，明天下午兩點在三號實驗室進行合成測試。' $true |
+        Add-Member NoteProperty SmtpColumn '' -PassThru),
     (New-Mail 'entry-b' (& $utc '2026-12-09T02:00:00Z') 'Alice Synthetic' 'alice@example.org' $false 'Quarterly report draft' 'Please review the budget table.' $false),
     (New-Mail 'entry-c' (& $utc '2026-12-08T15:59:00Z') 'Early Bird' 'early@example.org' $false 'Before midnight' 'Too early.' $false),
     (New-Mail 'entry-d' (& $utc '2026-12-09T17:00:00Z') 'Night Owl' 'night@example.org' $false 'After midnight' 'Already today.' $false),
@@ -204,8 +278,11 @@ $bulkMail = foreach ($index in 1..1500) {
     $name = $(if ($wanted) { 'Target Person' } else { "Bulk Sender $index" })
     $smtp = $(if ($wanted) { 'target@example.org' } else { "bulk$index@example.org" })
     $item = [pscustomobject]@{ EntryID = "bulk-$index"; ReceivedTime = (& $utc '2026-12-09T00:00:00Z').AddSeconds($index).ToLocalTime()
-        SenderName = $name; SenderEmailType = 'EX'; Subject = "Bulk notice $index"; Body = "Routine notice number $index."
-        Sender = (New-Entry $name $smtp $true); Attachments = $shared; ReadState = $false; Parent = $null }
+        SenderName = $name; SenderEmailType = 'EX'; Subject = "Bulk notice $index"; BodyText = "Routine notice number $index."
+        Preview = "Routine notice`r`n  number $index."; Sender = (New-Entry $name $smtp $true); Attachments = $shared; ReadState = $false; Parent = $null }
+    # The wanted sender's messages have no PR_SENDER_SMTP_ADDRESS, so they resolve through GetExchangeUser (once, cached).
+    if ($wanted) { $item | Add-Member NoteProperty SmtpColumn '' }
+    $item | Add-Member ScriptProperty Body { $script:bodyReads++; $this.BodyText }
     $item | Add-Member NoteProperty SenderEmailAddress $item.Sender.Address
     $item | Add-Member ScriptProperty UnRead { $this.ReadState } { throw 'UnRead must never be set' }
     $item
@@ -229,14 +306,16 @@ function New-Store([string]$id, [string]$name, [int]$type, [string]$path, $folde
 $primaryStore = New-Store 'store-primary' 'owner@example.com' 0 '' @{ 6 = $inbox; 9 = $calendar }
 [void]$primaryStore.Root.Folders.Add($bulk)
 foreach ($mail in $inboxMail) { $inbox | Out-Null; $mail.Parent | Add-Member NoteProperty Store $primaryStore -Force }
-$delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail) }
+# The delegate mailbox's Table has no SenderEmailType, preview or attachment flag: the search still works without them.
+$delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail @('SenderEmailType',
+    'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F', 'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B')) }
 $stores = @($primaryStore, $delegateStore,
     (New-Store 'store-archive' 'Archive 2025' 3 'C:\Synthetic\archive.pst' @{}))
 $session = [pscustomobject]@{ DefaultStore = $primaryStore; Stores = $stores
     Accounts = @([pscustomobject]@{ SmtpAddress = 'owner@example.com'; DeliveryStore = $primaryStore }) }
 $session | Add-Member ScriptMethod GetItemFromID {
     param($entryId, $storeId)
-    $found = @($inboxMail | Where-Object { $_.EntryID -ceq $entryId })
+    $found = @(@($inboxMail) + @($delegateMail) + @($bulkMail) | Where-Object { $_.EntryID -ceq $entryId })
     if (!$found.Count) { throw [Runtime.InteropServices.COMException]::new('The operation failed.', -2147221233) }
     return $found[0]
 }
@@ -281,6 +360,10 @@ $search = {
 }
 $results.unread = (& $search @{ unread = $true })
 $results.multi = (& $search @{ stores = @('store-primary', 'store-delegate'); limit = 1 })
+$results.delegate = (& $search @{ stores = @('store-delegate') })
+$reads = $script:bodyReads
+$results.plain = (& $search @{ stores = @('store-primary', 'store-delegate') })
+$results.plainBodyReads = $script:bodyReads - $reads
 $results.quoteSender = (& $search @{ sender = "O'Brien" })
 $results.percentSubject = (& $search @{ subject = '50% "final"' })
 $results.injectedSubject = (& $search @{ subject = "x' OR '1'='1" })
@@ -288,7 +371,14 @@ $results.replyToRead = (Invoke-Fake @{ operation = 'read'; entryId = 'entry-e'; 
 $results.replyToDraft = (Invoke-Fake @{ operation = 'reply-draft'; entryId = 'entry-e'; storeId = 'store-primary'; all = $false; body = 'ok' })
 try { throw [Runtime.InteropServices.COMException]::new('Server execution failed', -2146959355) } catch { $results.elevation = Get-FailureCode $_ }
 $lookups = $script:exchangeLookups
+$reads = $script:bodyReads
 $watch = [Diagnostics.Stopwatch]::StartNew()
+$results.bulkLimit = (& $search @{ folder = 'Bulk'; limit = 50; start = '2026-12-02T16:00:00.000Z' })
+$results.bulkLimitMs = $watch.ElapsedMilliseconds
+$results.bulkLimitLookups = $script:exchangeLookups - $lookups
+$results.bulkLimitBodyReads = $script:bodyReads - $reads
+$lookups = $script:exchangeLookups
+$watch.Restart()
 $results.bulkSender = (& $search @{ folder = 'Bulk'; sender = 'Target Person' })
 $results.bulkSenderMs = $watch.ElapsedMilliseconds
 $results.bulkLookups = $script:exchangeLookups - $lookups

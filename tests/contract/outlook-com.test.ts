@@ -30,7 +30,7 @@ for (const [culture, filterDate, pattern] of cultures) {
       // harness's Restrict parses it with the same culture and the machine's time zone, as Outlook does.
       assert.match(result.filterDate, pattern);
       if (Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Taipei') assert.equal(result.filterDate, filterDate);
-      assert.ok(result.log.some((line: string) => /^restrict:\[ReceivedTime\] >= '.+' AND \[ReceivedTime\] < '.+'$/.test(line)));
+      assert.ok(result.log.some((line: string) => /^gettable:\[ReceivedTime\] >= '.+' AND \[ReceivedTime\] < '.+'$/.test(line)));
       assert.deepEqual(result.stores.data.stores.map((store: Result) => [store.name, store.kind, store.primary, store.address]), [
         ['owner@example.com', 'primary', true, 'owner@example.com'], ['Team Desk', 'delegate', false, ''], ['Archive 2025', 'pst', false, '']]);
       // Yesterday in the machine's zone may differ from Asia/Taipei, so the boundary rows are checked by instant.
@@ -42,6 +42,12 @@ for (const [culture, filterDate, pattern] of cultures) {
       const ming = [...rows, ...result.keyword.data.rows].find((row: Result) => row.subject === '明天下午的測試排程');
       assert.equal(ming.senderAddress, 'ming.chen@example.com', 'Exchange sender resolved to SMTP, not X500');
       assert.equal(ming.unread, true);
+      // The snippet comes from the preview column, never from Body (the harness counts Body reads).
+      assert.equal(ming.snippet, '您好，明天下午兩點在三號實驗室進行合成測試。');
+      assert.equal(result.plain.ok, true, JSON.stringify(result.plain));
+      assert.equal(result.plainBodyReads, 0, 'a search without a keyword reads no message body');
+      assert.deepEqual(result.plain.data.rows.filter((row: Result) => row.storeId === 'store-primary').map((row: Result) => row.attachments),
+        [1, 1, 1, 1], 'the attachment flag column');
       assert.deepEqual(result.keyword.data.rows.map((row: Result) => row.subject), ['明天下午的測試排程']);
       assert.deepEqual(result.read.data.to, [{ name: 'Owner Example', address: 'owner@example.com' }], 'Exchange recipient resolved to SMTP');
       assert.deepEqual(result.read.data.cc, [{ name: 'Bob Synthetic', address: 'bob@example.org' }]);
@@ -58,12 +64,17 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.deepEqual(result.replySend.data.to, ['ming.chen@example.com']);
       assert.deepEqual(result.log.filter((line: string) => /^(save|send):/.test(line)),
         ['save:RE: Quarterly report draft', 'send:確認', 'send:RE: 明天下午的測試排程', 'save:RE: Invoice 4471']);
-      // Unread goes into Restrict (review item 4).
-      assert.ok(result.log.some((line: string) => /^restrict:\[ReceivedTime\] >= '.+' AND \[ReceivedTime\] < '.+' AND \[UnRead\] = True$/.test(line)));
+      // Unread goes into the Table filter (review item 4).
+      assert.ok(result.log.some((line: string) => /^gettable:\[ReceivedTime\] >= '.+' AND \[ReceivedTime\] < '.+' AND \[UnRead\] = True$/.test(line)));
       assert.deepEqual(result.unread.data.rows.map((row: Result) => row.entryId), ['entry-a']);
       // Each mailbox is limited on its own (review item 3): the delegate mailbox is searched after the primary one is full.
       assert.deepEqual(result.multi.data.rows.map((row: Result) => row.storeId), ['store-primary', 'store-delegate']);
       assert.equal(result.multi.data.more, true);
+      // The Table is sorted newest first (the harness refuses rows before Sort), so a limit keeps the latest message.
+      assert.deepEqual(result.multi.data.rows.map((row: Result) => row.entryId), ['entry-f', 'entry-h']);
+      // A store whose Table lacks the optional columns (sender type, preview, attachment flag) still searches.
+      assert.deepEqual(result.delegate.data.rows.map((row: Result) => [row.entryId, row.senderAddress, row.snippet, row.attachments]),
+        [['entry-h', 'customer@example.org', '', 0], ['entry-g', 'customer@example.org', '', 0]]);
       // Subject and sender go into a DASL Restrict with '' for a quote; values with % or " are filtered in PowerShell. The
       // harness's strict DASL parser throws on a broken filter, so ok: true means the quoting held.
       assert.deepEqual(result.quoteSender.data.rows.map((row: Result) => row.entryId), ['entry-f']);
@@ -77,10 +88,18 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.deepEqual(result.read.data.replyTo, []);
       assert.deepEqual(result.replyToDraft.data.to, [{ name: 'Payments', address: 'payments@collector.example.net' }]);
       assert.equal(result.elevation, 'outlook-elevation');
-      // About 1,500 items (review item 4): the sender filter runs in Restrict, so only the 3 kept rows resolve an Exchange
-      // address (not 1,500), and the keyword's body scan stops at its cap and says so.
+      // About 1,500 items (review item 4): the sender filter runs in Restrict; the 3 kept rows lack the SMTP column and share
+      // one X500 address, which resolves once (cached in the call), and the keyword's body scan stops at its cap and says so.
       assert.deepEqual(result.bulkSender.data.rows.map((row: Result) => row.senderAddress), ['target@example.org', 'target@example.org', 'target@example.org']);
-      assert.equal(result.bulkLookups, 3);
+      assert.equal(result.bulkLookups, 1);
+      // Limit 50 on the large folder: 50 newest rows, no Body read, and only the one row without an SMTP column resolves.
+      assert.equal(result.bulkLimit.data.rows.length, 50);
+      assert.equal(result.bulkLimit.data.more, true);
+      assert.deepEqual(result.bulkLimit.data.rows.slice(0, 2).map((row: Result) => [row.entryId, row.senderAddress, row.snippet]),
+        [['bulk-1500', 'target@example.org', 'Routine notice number 1500.'], ['bulk-1499', 'bulk1499@example.org', 'Routine notice number 1499.']]);
+      assert.equal(result.bulkLimitBodyReads, 0);
+      assert.equal(result.bulkLimitLookups, 1);
+      assert.ok(result.bulkLimitMs < 10_000, `bulk limit-50 search took ${result.bulkLimitMs} ms`);
       assert.ok(result.bulkSenderMs < 10_000, `bulk sender search took ${result.bulkSenderMs} ms`);
       assert.deepEqual({ capped: result.bulkKeyword.data.capped, more: result.bulkKeyword.data.more, rows: result.bulkKeyword.data.rows },
         { capped: true, more: true, rows: [] });
