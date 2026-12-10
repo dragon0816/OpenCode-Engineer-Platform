@@ -53,6 +53,20 @@ try {
         Write-Output ("  {0:HH:mm}  from {1}  subject {2} ({3} chars)  attachments {4}" -f $local, (Hide-Address $row.senderAddress),
             (Hide-Text $row.subject 2), $row.subject.Length, $row.attachments)
     }
+    # Timing of the heaviest common search: every mailbox except PST files ("all"), the last 7 days, limit 50. OEP's
+    # technical timeout per operation is 45 s. Only the count and the time are printed.
+    $timedStores = @($stores | Where-Object { $_.kind -ne 'pst' } | ForEach-Object { $_.storeId })
+    $nowUtc = [datetime]::UtcNow
+    $timedPlan = [pscustomobject]@{ operation = 'search'; stores = $timedStores; folder = 'inbox'
+        start = $nowUtc.AddDays(-7).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+        end = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture); limit = 50 }
+    $timedWatch = [Diagnostics.Stopwatch]::StartNew()
+    $timedResult = Search-OutlookMail $session $timedPlan $culture ''
+    $timedRows = @($timedResult.rows)
+    $withSnippet = @($timedRows | Where-Object { $_.snippet }).Count
+    Write-Output ("All mailboxes, last 7 days, limit 50: {0} rows from {1} stores ({2} with a snippet){3} in {4:N1} s (timeout 45 s)" -f
+        $timedRows.Count, $timedStores.Count, $withSnippet, $(if ($timedResult.more) { ', more not listed' } else { '' }),
+        $timedWatch.Elapsed.TotalSeconds)
     Write-Output ("Done in {0:N1} s. Nothing was changed." -f ((Get-Date) - $started).TotalSeconds)
 } catch {
     Write-Output ("Failed: {0} ({1})" -f (Get-FailureCode $_), $_.Exception.Message)
