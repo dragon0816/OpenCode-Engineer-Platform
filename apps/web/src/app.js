@@ -507,7 +507,7 @@ function helperPathCard(context, run, readOnly, previous) {
     for (const button of buttons) button.disabled = true;
     try {
       if (allow) {
-        await request(`${context.path}/turns`, { data: { id: crypto.randomUUID(), text: message('chat.helper-path-continue', { path }),
+        await request(`${context.path}/turns`, { data: { id: crypto.randomUUID(), text: t('chat.helper-path-continue', { path }),
           attachments: [], workbook: false, grantPath: path } });
       } else await request(`${context.path}/path-requests/${run.id}`, { data: { decision: 'deny' } });
       if (current === context) refresh(context);
