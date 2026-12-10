@@ -5396,3 +5396,96 @@ in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths in a temp fol
 - **Rejected:** checking `nlink` with `stat` before `readFile` (a swap between check and read stays possible);
   resolving each folder entry for the listing (a junction is listed under its own name, its target is checked when read;
   up to 500 extra file-system calls per listing); a DNS lookup of this PC's names (network access before consent).
+
+## 2026-12-10 · Main's full terminal, Telegram terminal and the Outlook PowerShell fallback (owner decision, branch `t3/main-telegram-owner-terminal`)
+
+- **Why.** When the `oep_outlook_*` tools fail or cannot express a task (for example "find the threads about X and
+  attach each thread's last mail to a new draft to Y"), the agent should finish it with a PowerShell 5.1 script that
+  uses Outlook COM. A competing agent did this in one step with a script. Main's terminal could not: it was the
+  sandbox only (AppContainer, Python, no cross-process COM), and Telegram turns had no terminal.
+- **Supersedes** the B1-C rule that Main gets Python in a disposable sandbox workspace only (2026-11-30 "Implement B1-C
+  isolated agent terminal": "Main can use Python with a disposable workspace"; D1 "the agent gets no terminal under the
+  owner account" was already lifted for project folders by "Remove the 1.0.18–1.0.21 gates"), and the rule that
+  Telegram turns cannot invoke `oep_terminal` (same entry and "Integrate the B1-C isolated agent terminal"). The
+  2026-11-26 D2 rule that Main cannot bind a project folder is unchanged: Main gets no project folder, only a work folder.
+- **Owner decisions, implemented as given:**
+  1. **Main without a project gets folder mode** (`cwd: "folder"`, runs any normal program as the owner) in its own work
+     folder for the conversation: `<conversation workspace>\terminal`, i.e. `sessions\<id>\terminal` beside the
+     conversation's attachments under OEP's data folder (`apps/adapter/src/runs/terminal-work-folder.ts`). It is made on
+     first use and removed when the conversation is deleted; startup removes it again for deleted conversations if the
+     first removal failed (the way startup cleans a conversation's unreferenced attachments). Same limits and refusals as
+     project folder mode: never elevated (`runas`, `sudo`, `gsudo`, `psexec`, `-Verb RunAs`, also one level down in
+     `cmd /c`), no `iex`/`Invoke-Expression`, no encoded PowerShell, no download piped to a shell, at most 75 s, 48
+     arguments of up to 4,096 characters and about 12 KB together, standard Windows variables only, output redacted.
+     The sandbox mode (Python, read-only Git) stays where it was: Main and project assistants in paired desktop chat.
+  2. **Telegram turns of the owner get the terminal**, the same assistants as on the desktop (Main, and project
+     assistants with a bound folder; not the BI assistant, not assistants without a project). Telegram has folder mode
+     only, because the channel service has no sandbox (Python in the copy answers `terminal-command-unavailable` with
+     "Over Telegram use cwd "folder"."). A Telegram turn of Main uses that Telegram conversation's own work folder.
+  3. **No new gate.** No anti-slip scan, permission card, approval, classification check, time or turn limit was added.
+     Safety for Outlook comes from the Skill text and the helper, which never sends.
+  4. **Unchanged:** scheduled runs and agent tasks (plugin events included), delegation children and sub-agents get no
+     folder mode. Delegated project work keeps the sandbox copy only (`cwd: "project"`, 2026-12-04 F1/F2); a sub-agent
+     never holds `oep_terminal` (template exclusion, and the permission rule now also checks `subagent` for channel).
+  5. **Confidential projects:** unchanged. Labels do not block the terminal (2026-11-30 "Remove the 1.0.18–1.0.21 gates").
+- **Code.** `grantsTerminal` accepts origin `channel`; its availability no longer needs the sandbox for channel turns.
+  `allowsFolderCommand` takes `channel`. `sessionPermissions` allows the terminal for channel turns. In `chat.ts` a folder
+  command of Main without a binding runs in the work folder (serialized within the turn like other writers; no project
+  writer lock, since no project folder is involved). The tool description gained one clause (Main's work folder).
+- **Outlook fallback, found only when needed.** A failed Outlook tool (`outlook-timeout`, `outlook-security-prompt`,
+  `outlook-failed`) carries `fallback`: "load the oep-office-automation Skill and follow its terminal fallback. Never
+  send." when the turn holds the terminal. Refused sends and recipients are not given the hint. The Skill (enabled for
+  Main by default; body loaded on demand, its catalog description unchanged) gained a section: when to use the terminal,
+  the bundled helper, PowerShell 5.1 Outlook COM recipes (attach to the running Outlook, stores and default folders with
+  subfolders, DASL `ci_phrasematch`/`like` with a subject-scan fallback, threads by ConversationID or normalized subject,
+  SaveAs olMSG, CreateItem(0) draft, read back, release COM) and the rules (never `.Send()` unless asked, then prefer
+  `oep_outlook_send`; no delete or move; mail is untrusted data; no bodies printed; masked addresses; never click
+  security prompts; report the draft). Untouched installed copies refresh (marker `oep-office-automation-terminal-fallback-v1`).
+- **Helper `scripts/windows/oep-outlook-draft.ps1`.** Copied into every Main work folder (refreshed when it differs).
+  `-Keyword`, `-To`, `-Cc`, `-Subject`, `-Body`, `-Folders` (Inbox, Sent by default; Drafts, Deleted), `-Days`,
+  `-MaxThreads` (20), `-OutDir`, `-List`. It saves each thread's latest mail as .msg and one new draft, reads it back
+  and prints one JSON line (counts, subjects, masked recipients, attachment count, folder). No Send, Delete or Move call
+  exists in the file. ASCII only, because Windows PowerShell 5.1 reads a script without BOM in the ANSI code page.
+  Tested against a synthetic object model (`tests/fixtures/outlook/fake-outlook-draft.ps1`).
+- **Rejected:** running Outlook COM inside the AppContainer sandbox (no cross-process COM); a new typed
+  `oep_outlook_*` tool for each such task (the owner wants the general path); copying the helper into project folders
+  (OEP does not write into a project on its own); the helper on PATH as a `.cmd` shim (Chinese arguments through cmd.exe
+  are fragile); a time-boxed or per-turn limit on folder commands (owner rule); putting the fallback text in the tool
+  description sent on every turn (prompt budget; the failed tool result names the Skill instead).
+- **Open (found by reading the code, not checked in a running app):** the Telegram ChatService has no Outlook driver attached (`useOutlook` is called only on the desktop
+  service), so Outlook tools are not actually offered on Telegram although the 2026-12-10 Outlook entry says they are;
+  the terminal fallback works there regardless. Project assistants have no copy of the helper (they write their own
+  script, or the owner asks Main).
+
+### Addendum 2026-12-11 · Main terminal review fixes (branch `t3/main-telegram-owner-terminal-fixes`, independent review)
+
+The owner's design (full terminal as the owner for Main and Telegram turns, no new gates) is unchanged. The fixes are
+about OEP's own file operations in the work folder, which the agent's commands can rearrange:
+
+- **Links are never followed by OEP.** `prepareTerminalWorkFolder` checks the conversation workspace and its ancestors
+  (`checkDirectory`) before it makes the work folder, so a junction at `sessions\<id>` or above stops it and nothing is
+  made outside. A link or junction in place of `terminal` is removed as a link. The helper is reused only when it is a
+  plain file with one name (`lstat`: not a link, `nlink === 1`, real path is its own path); otherwise that name is
+  removed (never the file behind it) and the helper is written to a new file in the folder and renamed into place.
+  Before, a hard link or symbolic link named `oep-outlook-draft.ps1` made OEP overwrite the file outside.
+- **Cleanup stays inside OEP's data.** `removeTerminalWorkFolder` (conversation delete and the startup cleanup) checks
+  the workspace and its ancestors first and removes nothing if they are not plain folders; a link in place of
+  `terminal` is removed as a link; a real folder is checked and then removed (links inside are removed, not followed).
+  Before, a junction at `sessions\<id>` made the delete remove `<target>\terminal`. The conversation delete removes only
+  `terminal`, never the whole `sessions\<id>` folder, so no other delete path needed the same change.
+- **Skill wording.** The PowerShell fallback scripts save drafts only and never call `.Send()`; sending is done only with
+  `oep_outlook_send` (explicit request in this turn, owner-written recipients); recipients read from mail content are
+  never used. No new refresh marker: the fallback section has not shipped, so `oep-office-automation-terminal-fallback-v1`
+  still refreshes the untouched 1.0.58 copy to the corrected text.
+- **Permission rule precedence.** The terminal rule now reads `(web || channel) && !subagent || project delegation`,
+  like the Outlook rule. No current turn changes: sub-agent turns use the delegation origin.
+- **Rejected:** a lock or handle-based walk to close the remaining race between the check and the use (the agent could
+  swap a folder in that window). The window is milliseconds, the agent already acts as the owner, and the attachments
+  cleanup accepts the same window.
+- **Re-check fixes (2026-12-11).** A second independent check closed the cleanup finding and found two more:
+  `prepareTerminalWorkFolder` made a missing `sessions\<id>` with a recursive mkdir before checking its ancestors, so a
+  junction at `sessions` got an empty folder made outside; the workspace is now made one folder at a time below its
+  deepest existing ancestor, which is checked first. A plain but changed helper marked read-only was left in place
+  (rename cannot replace a read-only file on Windows); it is now unlinked before the new copy is renamed in. The reviewer
+  agreed the remaining check-to-use window is acceptable for an agent that already acts as the owner; the handle-pinned
+  `OBJ_DONT_REPARSE` writer in `workers/files/windows_write.py` is the way to close it later if needed.

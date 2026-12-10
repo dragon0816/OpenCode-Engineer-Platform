@@ -21,8 +21,9 @@ const revision = /^(?:HEAD|@|[\w][\w./-]*)(?:[~^]\d{0,3})?(?:\.\.\.?[\w][\w./-]*
 /**
  * `cwd: 'project'` (the default) runs Python or read-only Git in the isolated copy; Python edits become project
  * changes. `cwd: 'folder'` runs any normal program directly in the bound project folder as the owner, without a
- * shell, never elevated (DECISIONS 2026-11-30 "Remove the 1.0.18-1.0.21 gates"). Only the owner's own paired turn
- * may use it; delegated work is refused in chat.ts (`allowsFolderCommand`, DECISIONS 2026-12-04).
+ * shell, never elevated (DECISIONS 2026-11-30 "Remove the 1.0.18-1.0.21 gates"). Main without a project runs it in
+ * its own work folder for the conversation (DECISIONS 2026-12-10). Only the owner's own paired desktop turn or Telegram
+ * message may use it; delegated work is refused in chat.ts (`allowsFolderCommand`, DECISIONS 2026-12-04).
  */
 export type TerminalCommand = {
   program: string; args: string[]; files: string[]; timeoutSeconds?: number; highRisk: boolean; folder: boolean;
@@ -136,7 +137,7 @@ export function parseTerminalCommand(value: unknown): TerminalCommand | undefine
 export const terminalToolDefinition = {
   name: terminalTool, readOnly: false, required: ['program', 'args'],
   description: 'Run a command for the owner. With cwd "folder", run any normal program (for example npm, node, dotnet, py, ' +
-    'pytest or git) directly in the bound project folder; the argument array goes to the program without a shell, and ' +
+    'pytest or git) directly in the bound project folder (Main without a project: its own work folder for this conversation); the argument array goes to the program without a shell, and ' +
     'elevated or download-and-run commands are refused; delegated work cannot use it. Without cwd, or with cwd "project", run Python or read-only Git in an ' +
     'isolated copy of the project: Python accepts --version, -c with Python source, -m unittest, or a project .py file; list ' +
     'other project files to copy in files and use output/ for files the owner can download. Project edits from the copy follow ' +

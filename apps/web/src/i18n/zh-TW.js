@@ -4144,7 +4144,7 @@ export default {
   'server.workflow-web-unavailable': "目前無法使用 OEP 專用的 Edge。",
   'server.workflow-web-blocked': "網站步驟失敗（{reason}）。",
   'server.workflow-web-handoff': "網站要求登入或驗證。OEP 已開啟專用的 Edge 視窗，請在那裡完成後再執行一次。",
-  'server.terminal-command-unavailable': '這個對話目前無法執行專案指令。',
+  'server.terminal-command-unavailable': '這個對話目前無法執行指令。',
   'server.terminal-project-unavailable': '找不到可供這次指令使用的專案檔案。',
   'server.terminal-git-unavailable': '這台電腦或此專案目前無法執行 Git 指令。',
   'server.terminal-program-not-found': '這台電腦找不到這個程式。請確認已安裝，並在 PATH 中。',

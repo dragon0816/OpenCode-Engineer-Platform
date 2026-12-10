@@ -263,6 +263,14 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': 'e15b0f64c8b7e16149adebf011ec1f8dff64a1f243805f9be24a2844ecee0fc6',
   },
+}, {
+  // The release after 1.0.58 adds the PowerShell fallback for failed Outlook tools (owner decision 2026-12-10, Main's
+  // full terminal). Only the untouched copy shipped with the Outlook mail section is refreshed.
+  marker: 'oep-office-automation-terminal-fallback-v1', name: 'oep-office-automation', source: 'OEP · Office automation',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': 'd77dca7433da0103d27d6c33349a52a51bdfceea3b57a7b6f73d7ed4514f7668',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {

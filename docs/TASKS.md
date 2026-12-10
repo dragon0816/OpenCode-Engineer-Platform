@@ -2572,3 +2572,35 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
     `%TEMP%` is the likely difference. Environment-specific; decide later whether the stage should live outside `%TEMP%`.
 - [ ] Optional: a confidential-project or schedule/delegation turn writing inside its OWN project gets
   `project-write-unavailable` instead of the uniform gate code (no cross-project leak; Gemini informational note).
+
+## 2026-12-10 · Main's full terminal, Telegram terminal and the Outlook PowerShell fallback (branch `t3/main-telegram-owner-terminal`)
+
+Owner decisions and choices in [DECISIONS](DECISIONS.md) 「Main's full terminal, Telegram terminal and the Outlook
+PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Telegram").
+
+- [x] Main without a project: `oep_terminal` `cwd: "folder"` as the owner in `sessions\<id>\terminal`, made on first use,
+  removed on delete and again at startup; existing refusals and limits unchanged.
+- [x] Owner's Telegram turns of Main and project assistants get the terminal (folder mode only; sandbox answers with a hint).
+- [x] Schedules, agent tasks, delegation children and sub-agents unchanged (contract tests).
+- [x] No-send helper `scripts/windows/oep-outlook-draft.ps1`, copied into Main's work folder; tested on a synthetic
+  object model (`tests/contract/outlook-draft-helper.test.ts`).
+- [x] `oep-office-automation` Skill: terminal fallback section (refresh marker for untouched copies); failed Outlook tools
+  point at it (`fallback` field) when the turn holds the terminal.
+- [x] Help topic 「讓助理在本機執行指令」 (`agent-commands`), Outlook topic pointer, zh-TW unavailable-command text.
+- [x] End-to-end: `tests/e2e/main-terminal.test.ts` (desktop Main, Telegram Main, refusals, delete and restart cleanup),
+  added to `test:e2e:builder`.
+- [x] Gates (`ELECTRON_RUN_AS_NODE` unset, fresh `OEP_DATA_DIR` under `%TEMP%`): typecheck, lint (1216 files), scan (0 hits
+  in 2156 files); `npm test` 1318/1321 with 1 skipped and 2 failures, both explained: the flaky "folder terminal releases
+  the writer only after its detached child is gone" (passes alone) and the origin test that encoded "terminal on desktop
+  only" (changed on purpose, commit `a7e24bd`). `test:e2e:builder` 16/16, `test:e2e:outlook` 25/25, `test:e2e:help`
+  1/1, `test:e2e:project-orchestration` 2/2, `test:e2e:agent-plugins` 68/68, `agent-terminal-browser` 1/1.
+  Prompt budget still fails on `system` 3460 > 2972 as on main; tools 2087 (2070 before: +17 for the work-folder clause).
+- [x] Review fixes (branch `t3/main-telegram-owner-terminal-fixes`, DECISIONS addendum 2026-12-11): the work-folder
+  helper and cleanup never follow a hard link, symbolic link or junction (`tests/contract/terminal-work-folder.test.ts`,
+  junction case in `tests/e2e/main-terminal.test.ts`); Skill says fallback scripts save drafts only; terminal permission
+  rule groups web and channel before the sub-agent check.
+- [ ] Owner: on a PC with classic Outlook, ask Main in desktop chat "find the threads about <keyword> and attach each
+  thread's last mail to a new draft to <address>" after an Outlook tool fails, and check the draft in Drafts. Nothing
+  is sent. Not done here: this PC's Outlook was not used (real mail must not be touched).
+- [ ] Owner decides: wire the Outlook driver into the Telegram service (the Outlook tools are not offered on Telegram
+  today, see DECISIONS "Open"); give project assistants a copy of the helper (today Main only).

@@ -32,11 +32,17 @@ test('terminal accepts only bounded argv for allowed Python and read-only Git co
   }
 });
 
-test('terminal is available only to paired interactive Main and project turns', () => {
+test("terminal is available only to the owner's own Main and project turns, on the desktop and over Telegram", () => {
+  // Owner decision 2026-12-10 changed two rows of this table on purpose: the owner's Telegram turn of Main or a project
+  // assistant now gets the terminal (it was refused before). Schedules, agent tasks, delegated work outside a project
+  // delegation, unpaired desktop turns, the BI assistant and assistants without a project stay without it.
   const paired = { origin: 'web', task: false, delegated: false, paired: true, available: true, projectBound: false, agent: 'main' } as const;
   for (const [context, allowed] of [[paired, true], [{ ...paired, agent: 'project', projectBound: true }, true],
     [{ ...paired, agent: 'specialist' }, false], [{ ...paired, agent: 'bi', projectBound: true }, false],
-    [{ ...paired, origin: 'channel' }, false], [{ ...paired, origin: 'delegation', delegated: true }, false],
+    [{ ...paired, origin: 'channel', paired: false }, true], [{ ...paired, origin: 'channel', paired: false, agent: 'project', projectBound: true }, true],
+    [{ ...paired, origin: 'channel', agent: 'specialist' }, false], [{ ...paired, origin: 'channel', agent: 'bi', projectBound: true }, false],
+    [{ ...paired, origin: 'channel', task: true }, false], [{ ...paired, origin: 'channel', delegated: true }, false],
+    [{ ...paired, origin: 'delegation', delegated: true }, false],
     [{ ...paired, origin: 'schedule' }, false], [{ ...paired, task: true }, false], [{ ...paired, paired: false }, false],
     [{ ...paired, available: false }, false]] as const) {
     const scope = sessionPermissions({ agentID: context.agent, origin: context.origin, terminal: grantsTerminal(context) });
@@ -44,10 +50,16 @@ test('terminal is available only to paired interactive Main and project turns', 
   }
   for (const origin of ['channel', 'delegation', 'schedule'] as const) {
     const scope = sessionPermissions({ origin, agentID: 'main', terminal: true, office: true, builder: true, python: true });
-    for (const tool of [terminalTool, ...officeToolNames, ...builderToolNames]) {
+    for (const tool of [...officeToolNames, ...builderToolNames]) {
       assert.equal(allowedModelTool(scope, tool), false, origin + '/' + tool);
     }
+    // A Telegram turn holds the terminal when it was granted; delegated work only inside a project delegation.
+    assert.equal(allowedModelTool(scope, terminalTool), origin === 'channel', origin + '/' + terminalTool);
     assert.equal(allowedModelTool(scope, pythonTool), origin === 'channel', origin + '/' + pythonTool);
+  }
+  // A sub-agent never holds the terminal, whatever its origin says.
+  for (const origin of ['web', 'channel'] as const) {
+    assert.equal(allowedModelTool(sessionPermissions({ origin, agentID: 'main', terminal: true, subagent: true }), terminalTool), false, origin);
   }
 });
 

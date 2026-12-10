@@ -149,6 +149,9 @@ test('delegated work never runs a folder command, and a paired owner turn still 
   assert.equal(allowsFolderCommand({ delegated: true, paired: true }), false);
   assert.equal(allowsFolderCommand({ delegated: false, paired: false }), false);
   assert.equal(allowsFolderCommand({ delegated: false, paired: true }), true);
+  // The owner's Telegram message runs folder commands too (owner decision 2026-12-10); delegated work still never does.
+  assert.equal(allowsFolderCommand({ delegated: false, paired: false, channel: true }), true);
+  assert.equal(allowsFolderCommand({ delegated: true, paired: false, channel: true }), false);
 });
 
 test('result reads return project paths, full replies and failure reasons only to their conversation', async () => {
