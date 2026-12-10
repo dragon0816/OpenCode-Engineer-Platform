@@ -97,7 +97,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
     if (scope.outlook.send) allow(outlookSendTool);
   }
   // The owner's own desktop and Telegram turns (owner decision 2026-12-10), and project delegations in the sandbox copy.
-  if (scope.terminal && (scope.origin === 'web' || scope.origin === 'channel' && !scope.subagent ||
+  if (scope.terminal && ((scope.origin === 'web' || scope.origin === 'channel') && !scope.subagent ||
       scope.origin === 'delegation' && scope.projectDelegation)) allow(terminalTool);
   if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
   // Secret entry shows a masked dialog in the paired browser that sent the turn, so only paired web turns get it.

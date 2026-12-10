@@ -58,7 +58,9 @@ test("terminal is available only to the owner's own Main and project turns, on t
     assert.equal(allowedModelTool(scope, pythonTool), origin === 'channel', origin + '/' + pythonTool);
   }
   // A sub-agent never holds the terminal, whatever its origin says.
-  assert.equal(allowedModelTool(sessionPermissions({ origin: 'channel', agentID: 'main', terminal: true, subagent: true }), terminalTool), false);
+  for (const origin of ['web', 'channel'] as const) {
+    assert.equal(allowedModelTool(sessionPermissions({ origin, agentID: 'main', terminal: true, subagent: true }), terminalTool), false, origin);
+  }
 });
 
 test('terminal runs normal programs in the project folder without a code, but never elevated or download-and-run', () => {
