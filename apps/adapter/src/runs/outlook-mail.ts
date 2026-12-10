@@ -713,7 +713,8 @@ function people(value: unknown): Address[] | undefined {
   const parsed: Address[] = [];
   for (const entry of value) {
     if (typeof entry !== 'string' || entry.length > 360 || controls.test(entry) || /[\r\n]/.test(entry)) return undefined;
-    const match = /^\s*(?:"?([^"<>]{1,100}?)"?\s*<([^<>\s]+)>|<?([^<>\s]+)>?)\s*$/.exec(entry.normalize('NFKC'));
+    // A display name has no quotes, angle brackets, semicolons (Outlook's recipient separator) or backslashes.
+    const match = /^\s*(?:"?([^"<>;\\]{1,100}?)"?\s*<([^<>\s]+)>|<?([^<>\s]+)>?)\s*$/.exec(entry.normalize('NFKC'));
     const address = (match?.[2] ?? match?.[3] ?? '').trim();
     if (!match || address.length > 254 || !emailPattern.test(address)) return undefined;
     parsed.push({ name: (match[1] ?? '').trim(), address });

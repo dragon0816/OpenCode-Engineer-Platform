@@ -671,6 +671,9 @@ $broken.Recipients = [FakeBrokenCollection]::new()
 $broken.Parent = $inbox
 $script:created.Add($broken)
 $results.readBroken = (Invoke-Fake @{ operation = 'read'; entryId = 'entry-broken-recipients'; storeId = 'store-primary' })
+# Display names lose quotes, angle brackets, semicolons, backslashes and control characters before Recipients.Add.
+$results.oddName = (Invoke-Fake @{ operation = 'draft'; subject = 'Odd name'; body = 'x'; html = $false
+    to = @(@{ name = "Evil; x\y`tz"; address = 'recipient@example.com' }); cc = @(); bcc = @(); messages = @() })
 $results.draftHtml = $script:replies[0].HTMLBody
 $results.log = $log.ToArray()
 ConvertTo-Json -InputObject $results -Depth 10 -Compress

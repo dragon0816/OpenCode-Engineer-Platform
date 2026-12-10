@@ -691,8 +691,10 @@ function Get-MessageFileName([string]$subject, [hashtable]$used) {
 }
 
 # A recipient as Outlook resolves it without the address book: '"Name" <address>' (a one-off SMTP entry), or the address.
+# Quotes, angle brackets, semicolons (Outlook's recipient separator), backslashes and control characters are removed from
+# the name, so a name cannot add a second recipient or break out of the quotes.
 function Format-DraftRecipient($person) {
-    $name = ([string]$person.name) -replace '["<>]', ''
+    $name = ([string]$person.name) -replace '["<>;\\\x00-\x1f\x7f]', ''
     if ($name.Trim()) { return '"' + $name.Trim() + '" <' + [string]$person.address + '>' }
     return [string]$person.address
 }

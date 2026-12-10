@@ -72,7 +72,9 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.deepEqual(result.log.filter((line: string) => /^(save|send):/.test(line)),
         ['save:RE: Quarterly report draft', 'send:確認', 'send:RE: 明天下午的測試排程', 'save:RE: Invoice 4471',
           // The new drafts are saved, and only the explicit send-draft operation sends one.
-          'save:Siguard mail threads', 'save:Embedded', 'send:Siguard mail threads']);
+          'save:Siguard mail threads', 'save:Embedded', 'send:Siguard mail threads',
+          // Review fixes: the unresolved draft is refused (never sent); the odd display name is saved.
+          'save:Odd name']);
       // Unread goes into the Table filter (review item 4).
       assert.ok(result.log.some((line: string) => /^gettable:\[ReceivedTime\] >= '.+' AND \[ReceivedTime\] < '.+' AND \[UnRead\] = True$/.test(line)));
       assert.deepEqual(result.unread.data.rows.map((row: Result) => row.entryId), ['entry-a']);
@@ -197,6 +199,8 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.equal(result.readBroken.ok, true, JSON.stringify(result.readBroken));
       assert.deepEqual([result.readBroken.data.recipientsIncomplete, result.readBroken.data.to], [true, []]);
       assert.equal(result.read.data.recipientsIncomplete, false);
+      // Review fix 5: the display name loses its semicolon, backslash and tab, so it cannot add a recipient.
+      assert.deepEqual(result.oddName.data.to, [{ name: 'Evil xyz', address: 'recipient@example.com' }]);
       // Any write to UnRead throws in the harness and would have failed these operations.
       assert.ok([result.yesterday, result.keyword, result.read, result.draft].every(entry => entry.ok));
     });

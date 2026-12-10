@@ -716,3 +716,15 @@ test('review 4: a negated send verb never sends a draft, a new mail or a reply',
   assert.deepEqual([reply.sent, reply.status, reply.reason], [false, 'outlook-send-saved-as-draft', 'no-reply-request']);
   assert.equal(driver.sent.length, 0);
 });
+
+test('review 5: a draft display name with a semicolon or backslash is refused; ordinary names still work', async () => {
+  const { driver, call } = siguardSetup('收件人 alice@example.org');
+  for (const to of [['Mallory; evil <alice@example.org>'], ['"Back\\slash" <alice@example.org>']]) {
+    assert.equal((await call('draft', { to, body: 'x' })).error, 'outlook-input-invalid', JSON.stringify(to));
+  }
+  const ok = await call('draft', { to: ['"Chen, Ming" <alice@example.org>'], cc: [], body: 'x' });
+  assert.equal(ok.saved, true, JSON.stringify(ok));
+  const named = await call('draft', { to: ["Dan O'Brien <alice@example.org>"], body: 'x' });
+  assert.equal(named.saved, true, JSON.stringify(named));
+  assert.deepEqual(driver.newDrafts.map(saved => saved.to[0].name), ['Chen, Ming', "Dan O'Brien"]);
+});
