@@ -2603,3 +2603,8 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   dialog-probe Chinese patterns cross line breaks; localized Drafts folders use the last change time; the per-mailbox row
   limit survives continuations; the Outlook settings browser test waits for the loaded marker. Each with a regression
   test. [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
+- [x] Re-check fixes (2026-12-11, branch `t3/outlook-thread-drafts-fixes2`): a resumed search whose first row is
+  filtered out no longer fails; drafts and search lists are scoped by origin too, and a turn without a conversation or
+  assistant shares nothing; a clause-level rule blocks any negated send verb (「先別急著寄出」, "send this draft later?
+  no") while reply content after 說/saying still sends; the fake driver trims addresses. Each with a regression test.
+  [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)

@@ -5514,3 +5514,24 @@ An independent review found these gaps; each fix has a regression test that fail
   at most 300 bodies per call).
 - **Settings test.** `load()` in host-grants.js sets `data-loaded` on `#outlook-modes`; the browser test waits for it
   after a reload before reading the switches (they start unchecked until the saved modes arrive).
+- **Re-check fixes (added 2026-12-11, branch `t3/outlook-thread-drafts-fixes2`).** An independent re-check proved four
+  more gaps; each has a regression test that failed before its fix (`tests/contract/outlook-mail.test.ts` "re-check
+  2"–"re-check 4", `tests/contract/outlook-com.test.ts` `resumed` harness key).
+  - *Resumed search crash.* The cursor bookkeeping asked "was a row kept?" with the per-mailbox `$kept`, which a
+    continuation restores while this call's `$state.rows` is still empty, so a filtered-out first row indexed
+    `rows[-1]` and the search failed (`outlook-failed`). A per-row `$keptRow` flag replaces that test; no other code
+    reads `$state.rows` by position.
+  - *Scope keys.* Saved drafts and the per-conversation search lists are keyed by conversation, origin and assistant
+    (a draft saved on the desktop lends nothing to a Telegram turn of the same conversation). A turn without a
+    conversation or an assistant has no scope: its continuations expire, its drafts are not remembered and sending a
+    saved draft is refused (`no-send-request`) before the draft is read. chat.ts, the only caller, always passes
+    `session.id` and `scope.agentID` (main desktop, projects, Telegram and Gateway assistants alike).
+  - *Negated send verbs, clause rule.* Replaces the word windows above: the owner's text is split into clauses on
+    。！？!? , line breaks and a dot before a space; a clause with a send or reply verb and any negation (English no, not,
+    never, nothing, without, later, wait, hold off, stop, cannot, n't; Chinese 不 別 勿 沒 未 暫 等等 稍後) blocks the
+    whole text, as does a bare no/不/不要 clause after a send verb. Not negations: quoted text, the reply's own content
+    after the first verb (說/寫/內容/表示, "saying", "say", "that says"), addresses, "no. 3" and fixed phrases
+    (別忘了, 分別/特別/個別…, 不過, 沒問題, "not urgent", "no problem"). This deliberately reverses the earlier
+    「請勿再寄」/「別再寄」 exception outside reply content: 「這封草稿別再寄出去了」 no longer sends. Rejected: a
+    parser of sentence structure — more coverage, but harder to keep conservative.
+  - *Fake driver.* `FakeOutlookDriver.sendDraft` compares `address.trim().toLowerCase()`, as outlook-mail.ps1 does.
