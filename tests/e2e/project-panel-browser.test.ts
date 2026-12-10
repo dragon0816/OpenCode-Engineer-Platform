@@ -58,12 +58,44 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
         await t.test(`${locale} ${width} px`, async () => {
           await page.evaluate(`import('/i18n.js').then(module => module.setLocale(${JSON.stringify(locale)}))`);
           await viewport(width);
+          // The toggle sits in the conversation title row, just left of the folder button and styled like it.
+          assert.deepEqual(await page.evaluate(`(() => {
+            const toggle = ${query('#project-panel-toggle')};
+            const folder = ${query('#toggle-project-files')};
+            const a = toggle.getBoundingClientRect(), b = folder.getBoundingClientRect();
+            const style = element => ['border-top-color', 'background-color', 'border-radius', 'padding-left']
+              .map(name => getComputedStyle(element).getPropertyValue(name));
+            return { parent: toggle.parentElement.matches('#chat-view > .page-header'), next: toggle.nextElementSibling.id,
+              header: toggle.closest('header.top') === null, size: [a.width, a.height].join('x') === [b.width, b.height].join('x'),
+              style: JSON.stringify(style(toggle)) === JSON.stringify(style(folder)), left: a.right <= b.left, top: a.top === b.top };
+          })()`), { parent: true, next: 'toggle-project-files', header: true, size: true, style: true, left: true, top: true });
+          // A long title wraps and the buttons stay on screen; without the folder button the toggle ends the row.
+          assert.equal(await page.evaluate(`(() => {
+            const title = ${query('#session-title')}, toggle = ${query('#project-panel-toggle')}, folder = ${query('#toggle-project-files')};
+            const saved = title.textContent;
+            title.textContent = 'Synthetic long first prompt '.repeat(12) + 'x'.repeat(120);
+            const fits = [toggle, folder].every(button => button.getBoundingClientRect().right <= ${width}
+              && button.getBoundingClientRect().left >= title.getBoundingClientRect().right);
+            folder.hidden = true;
+            const header = toggle.parentElement.getBoundingClientRect();
+            const padding = parseFloat(getComputedStyle(toggle.parentElement).paddingRight);
+            const end = Math.abs(header.right - padding - toggle.getBoundingClientRect().right) < 1;
+            folder.hidden = false;
+            title.textContent = saved;
+            return fits && end && document.documentElement.scrollWidth <= ${width};
+          })()`), true);
           await page.evaluate(query('#project-panel-toggle') + '.focus()');
           assert.equal(await page.evaluate('document.activeElement.id'), 'project-panel-toggle');
           await press('Enter', 13);
           assert.equal(await page.evaluate(query('#project-panel') + '.open'), true);
           assert.equal(await page.evaluate('document.activeElement.id'), 'project-panel-close');
-          assert.equal(await page.evaluate(query('#attention') + '.nextElementSibling.id'), 'project-panel-toggle');
+          // The panel opens under its button, right edges aligned when the window has room.
+          assert.equal(await page.evaluate(`(() => {
+            const panel = ${query('#project-panel')}.getBoundingClientRect();
+            const button = ${query('#project-panel-toggle')}.getBoundingClientRect();
+            return panel.top >= button.bottom && panel.top - button.bottom <= 12 && panel.bottom <= innerHeight
+              && (${width} < 600 || Math.abs(panel.right - button.right) < 1);
+          })()`), true);
           await wait('#project-panel-host strong');
           await wait('#project-panel-git select');
           await wait('#project-panel-lineage details summary');
