@@ -5535,3 +5535,22 @@ An independent review found these gaps; each fix has a regression test that fail
     「請勿再寄」/「別再寄」 exception outside reply content: 「這封草稿別再寄出去了」 no longer sends. Rejected: a
     parser of sentence structure — more coverage, but harder to keep conservative.
   - *Fake driver.* `FakeOutlookDriver.sendDraft` compares `address.trim().toLowerCase()`, as outlook-mail.ps1 does.
+- **Third fix round: a message-level send rule (added 2026-12-11, branch `t3/outlook-thread-drafts-fixes3`).** Each
+  review round found new holes in the clause rule (reply content that hid a later 「但不要寄出」, verbs inside quotes,
+  follow-ups such as "send it? nah" or 「寄出？不用了」, and missing words such as 晚點, 改天, 取消, cancel, neither). So
+  the rule stopped patching clauses: `sendVerb` is true only when the owner's message has an explicit send or reply verb
+  and NO negation, deferral or cancellation token anywhere (Chinese 不 別 勿 沒 未 莫 免 無須 暫 晚點 改天 待會 等會 等下
+  之後再 稍後 延後 擱置 取消 停止 等我 等確認 還沒 算了 再說 等等 明天再; English no, nope, nah, not, never, nothing,
+  none, without, later, wait, hold, cancel, avoid, postpone, defer, refrain, skip, pause, stop, until, tomorrow,
+  neither, nor, cannot, any n't form and dont/shouldnt/… without the apostrophe). The only exemption is reply content:
+  a quote after a send verb, and text after 說/寫/內容/表示/"saying"/"that says" that follows a verb in the same clause,
+  up to the next boundary (，,；;。.!?！？, line break, 但/不過/可是, but/except/however, or a space next to a Chinese
+  character); what follows is checked again. Verbs are read with quotes and reply content removed; a quote before any
+  verb keeps its words for the negation check but loses its verbs (「先不要「寄出」」 does not send). Harmless phrases,
+  kept small: addresses, "no. 3", "no problem", "not urgent", 沒問題, 別忘了, 分別, 特別, 未讀; 不過 is a boundary only.
+  The refusal (`no-send-request`) and the saved reply (`no-reply-request`) now carry a message that asks the owner for
+  a clear 「寄出」 / "send it". Accepted over-blocks: any negation word elsewhere ("Send it, no delay", "I cannot
+  wait"), names with 不 (「寄給陳不凡」), 還沒 in a description (「回覆那封還沒處理的信說收到」). Known limit: unpunctuated
+  reply content runs to the boundary (「回覆說好不要寄」 sends the text 「好不要寄」). Rejected: another round of clause
+  patches — each round showed the clause model itself leaks; a confirmation question — the tools never ask the owner.
+  Tests: `tests/contract/outlook-mail.test.ts` "round 3".

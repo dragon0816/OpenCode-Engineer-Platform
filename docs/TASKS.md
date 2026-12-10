@@ -2608,3 +2608,8 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   assistant shares nothing; a clause-level rule blocks any negated send verb (「先別急著寄出」, "send this draft later?
   no") while reply content after 說/saying still sends; the fake driver trims addresses. Each with a regression test.
   [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
+- [x] Third fix round (2026-12-11, branch `t3/outlook-thread-drafts-fixes3`): the send-intent rule became message-level
+  — an explicit send verb outside quotes and reply content, and no negation, deferral or cancellation word (不要, 晚點,
+  取消, not yet, nah, cancel …) anywhere; refusals ask for a clear 「寄出」. Table test "round 3" covers every proved
+  bypass, the positives and the accepted over-blocks.
+  [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
