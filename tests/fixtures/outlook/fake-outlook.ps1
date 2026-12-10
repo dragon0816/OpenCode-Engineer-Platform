@@ -127,6 +127,8 @@ function Select-JetMail($entries, [string]$filter) {
 
 # Folder.GetTable: rows in no particular order until Sort, the columns the script adds (a folder can refuse some, as a
 # store without a property does), Restrict for the DASL filter, and GetNextRow/GetValues. It never touches Body or UnRead.
+# An entry with a Fault makes GetValues throw: 'denied' (E_ACCESSDENIED), 'prompt' (the object model guard's busy reply) or
+# any other value (a generic failure of that one row).
 function New-Table($entries, [string[]]$unsupported) {
     $table = [pscustomobject]@{ Entries = @($entries); Names = [Collections.Generic.List[string]]::new(); Unsupported = @($unsupported)
         Sorted = $false; Index = 0 }
@@ -158,7 +160,17 @@ function New-Table($entries, [string[]]$unsupported) {
         $entry = $this.Entries[$this.Index]
         $this.Index++
         $row = [pscustomobject]@{ Entry = $entry; Names = $this.Names.ToArray() }
-        $row | Add-Member ScriptMethod GetValues { ,@($this.Names | ForEach-Object { Get-ColumnValue $this.Entry $_ }) }
+        $row | Add-Member ScriptMethod GetValues {
+            if ($this.Entry.PSObject.Properties['Fault']) {
+                switch ($this.Entry.Fault) {
+                    'denied' { throw [Runtime.InteropServices.COMException]::new('Access is denied.', -2147024891) } # 0x80070005
+                    'prompt' { throw [Runtime.InteropServices.COMException]::new('Call was rejected by callee.', -2147418111) } # 0x80010001
+                    default { throw [InvalidOperationException]::new('The row could not be read.') }
+                }
+            }
+            ,@($this.Names | ForEach-Object { Get-ColumnValue $this.Entry $_ })
+        }
+
         return $row
     }
     return $table
@@ -287,6 +299,11 @@ $bulkMail = foreach ($index in 1..1500) {
     $item | Add-Member ScriptProperty UnRead { $this.ReadState } { throw 'UnRead must never be set' }
     $item
 }
+# Rows Outlook refuses: access denied, and the object model guard's busy reply while it shows a security prompt.
+$lockedMail = @((New-Mail 'locked-1' (& $utc '2026-12-09T09:00:00Z') 'Locked Sender' 'locked@example.org' $false 'Locked' 'Hidden.' $false |
+    Add-Member NoteProperty Fault 'denied' -PassThru))
+$promptMail = @((New-Mail 'prompt-1' (& $utc '2026-12-09T09:00:00Z') 'Prompt Sender' 'prompt@example.org' $false 'Prompt' 'Hidden.' $false |
+    Add-Member NoteProperty Fault 'prompt' -PassThru))
 $events = @(
     [pscustomobject]@{ Subject = '專案週會'; Start = (& $utc '2026-12-10T01:00:00Z').ToLocalTime(); End = (& $utc '2026-12-10T02:00:00Z').ToLocalTime()
         AllDayEvent = $false; Location = '會議室 A'; Organizer = '陳小明'; IsRecurring = $true; BusyStatus = 2; Body = '議程' },
@@ -305,6 +322,7 @@ function New-Store([string]$id, [string]$name, [int]$type, [string]$path, $folde
 }
 $primaryStore = New-Store 'store-primary' 'owner@example.com' 0 '' @{ 6 = $inbox; 9 = $calendar }
 [void]$primaryStore.Root.Folders.Add($bulk)
+foreach ($extra in @((New-Folder 'Locked' $lockedMail), (New-Folder 'Prompt' $promptMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
 foreach ($mail in $inboxMail) { $inbox | Out-Null; $mail.Parent | Add-Member NoteProperty Store $primaryStore -Force }
 # The delegate mailbox's Table has no SenderEmailType, preview or attachment flag: the search still works without them.
 $delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail @('SenderEmailType',
@@ -364,6 +382,8 @@ $results.delegate = (& $search @{ stores = @('store-delegate') })
 $reads = $script:bodyReads
 $results.plain = (& $search @{ stores = @('store-primary', 'store-delegate') })
 $results.plainBodyReads = $script:bodyReads - $reads
+$results.locked = (& $search @{ folder = 'Locked' })
+$results.prompt = (& $search @{ folder = 'Prompt' })
 $results.quoteSender = (& $search @{ sender = "O'Brien" })
 $results.percentSubject = (& $search @{ subject = '50% "final"' })
 $results.injectedSubject = (& $search @{ subject = "x' OR '1'='1" })

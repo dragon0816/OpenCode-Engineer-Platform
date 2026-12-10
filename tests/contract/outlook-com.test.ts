@@ -75,6 +75,9 @@ for (const [culture, filterDate, pattern] of cultures) {
       // A store whose Table lacks the optional columns (sender type, preview, attachment flag) still searches.
       assert.deepEqual(result.delegate.data.rows.map((row: Result) => [row.entryId, row.senderAddress, row.snippet, row.attachments]),
         [['entry-h', 'customer@example.org', '', 0], ['entry-g', 'customer@example.org', '', 0]]);
+      // Outlook refusing access or showing a security prompt fails the search instead of returning no mail.
+      assert.deepEqual([result.locked.ok, result.locked.error], [false, 'outlook-blocked']);
+      assert.deepEqual([result.prompt.ok, result.prompt.error], [false, 'outlook-security-prompt']);
       // Subject and sender go into a DASL Restrict with '' for a quote; values with % or " are filtered in PowerShell. The
       // harness's strict DASL parser throws on a broken filter, so ok: true means the quoting held.
       assert.deepEqual(result.quoteSender.data.rows.map((row: Result) => row.entryId), ['entry-f']);

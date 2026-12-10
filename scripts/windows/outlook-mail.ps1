@@ -293,6 +293,8 @@ function Resolve-OutlookRowSender($session, $record, [string]$storeId, [hashtabl
 # Each mailbox is searched and limited on its own (up to plan.limit rows each); OEP merges and sorts the rows. Date and
 # unread go into the Table filter, subject and sender into a DASL Restrict where possible. The snippet is the preview
 # column, SMTP addresses are resolved only for rows that are kept, and only the keyword's body scan (capped) opens messages.
+# A row that fails to read is skipped, except when Outlook refuses access or shows a security prompt: that fails the
+# search instead of reporting no mail.
 function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture, [string]$root) {
     $start = ConvertFrom-PlanTime $plan.start
     $end = ConvertFrom-PlanTime $plan.end
@@ -353,7 +355,10 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                         attachments = $(if ([bool]$record['hasAttachments']) { 1 } else { 0 })
                         snippet = ((Get-Text $record['preview'] 600) -replace '\s+', ' ').Trim(); account = $account; folder = $folderName })
                     $kept++
-                } catch { continue }
+                } catch {
+                    if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
+                    continue
+                }
                 finally { Release-OutlookObject $row }
             }
         } finally { Release-OutlookObject $table }
