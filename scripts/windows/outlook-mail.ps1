@@ -253,6 +253,7 @@ function Open-OutlookMailTable($folder, [string]$filter, $dasl) {
     foreach ($column in $script:MailTableColumns) {
         try { [void]$columns.Add($column.name); $keys.Add($column.key) } catch { if ($column.required) { throw } }
     }
+    # Some stores refuse the bracketed name in Table.Sort; the bare property name is the documented alternative.
     try { $table.Sort('[ReceivedTime]', $true) } catch { $table.Sort('ReceivedTime', $true) }
     return @{ table = $table; keys = $keys.ToArray() }
 }

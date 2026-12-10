@@ -127,11 +127,12 @@ function Select-JetMail($entries, [string]$filter) {
 
 # Folder.GetTable: rows in no particular order until Sort, the columns the script adds (a folder can refuse some, as a
 # store without a property does), Restrict for the DASL filter, and GetNextRow/GetValues. It never touches Body or UnRead.
-# An entry with a Fault makes GetValues throw: 'denied' (E_ACCESSDENIED), 'prompt' (the object model guard's busy reply) or
-# any other value (a generic failure of that one row).
-function New-Table($entries, [string[]]$unsupported) {
+# $sortName is the one spelling of ReceivedTime the store's Sort accepts (some stores refuse the bracketed name). An entry
+# with a Fault makes GetValues throw: 'denied' (E_ACCESSDENIED), 'prompt' (the object model guard's busy reply) or any other
+# value (a generic failure of that one row).
+function New-Table($entries, [string[]]$unsupported, [string]$sortName = '[ReceivedTime]') {
     $table = [pscustomobject]@{ Entries = @($entries); Names = [Collections.Generic.List[string]]::new(); Unsupported = @($unsupported)
-        Sorted = $false; Index = 0 }
+        Sorted = $false; Index = 0; SortName = $sortName }
     $columns = [pscustomobject]@{ Table = $table }
     $columns | Add-Member ScriptMethod RemoveAll { $this.Table.Names.Clear() }
     $columns | Add-Member ScriptMethod Add {
@@ -144,7 +145,10 @@ function New-Table($entries, [string[]]$unsupported) {
     $table | Add-Member ScriptProperty EndOfTable { $this.Index -ge $this.Entries.Count }
     $table | Add-Member ScriptMethod Sort {
         param($property, $descending)
-        if ($property -ne '[ReceivedTime]') { throw "Unexpected sort: $property" }
+        if ($property -cne $this.SortName) {
+            $script:log.Add("tablesort-refused:$property")
+            throw [Runtime.InteropServices.COMException]::new('The property is unknown.', -2147352567)
+        }
         $script:log.Add("tablesort:$property")
         $this.Entries = @($this.Entries | Sort-Object ReceivedTime -Descending:([bool]$descending))
         $this.Sorted = $true
@@ -152,7 +156,7 @@ function New-Table($entries, [string[]]$unsupported) {
     $table | Add-Member ScriptMethod Restrict {
         param($filter)
         $script:log.Add("restrict:$filter")
-        return (New-Table (Select-DaslMail $this.Entries $filter) $this.Unsupported)
+        return (New-Table (Select-DaslMail $this.Entries $filter) $this.Unsupported $this.SortName)
     }
     $table | Add-Member ScriptMethod GetNextRow {
         if (!$this.Sorted) { throw 'Sort the table before reading rows' }
@@ -254,13 +258,14 @@ function Select-DaslMail($entries, [string]$filter) {
     return ,$found
 }
 
-function New-Folder([string]$name, $entries, [string[]]$unsupported = @()) {
-    $folder = [pscustomobject]@{ Name = $name; Items = (New-Items $entries $name); Folders = (New-Collection @() $null); Unsupported = $unsupported }
+function New-Folder([string]$name, $entries, [string[]]$unsupported = @(), [string]$sortName = '[ReceivedTime]') {
+    $folder = [pscustomobject]@{ Name = $name; Items = (New-Items $entries $name); Folders = (New-Collection @() $null); Unsupported = $unsupported
+        SortName = $sortName }
     $folder | Add-Member ScriptMethod GetTable {
         param($filter, $contents)
         $script:log.Add("gettable:$filter")
         if ($contents -ne 0) { throw 'Expected olUserItems' }
-        return (New-Table (Select-JetMail $this.Items.Entries $filter) $this.Unsupported)
+        return (New-Table (Select-JetMail $this.Items.Entries $filter) $this.Unsupported $this.SortName)
     }
     foreach ($entry in @($entries)) { if ($entry.PSObject.Properties['Parent']) { $entry.Parent = $folder } }
     return $folder
@@ -339,9 +344,10 @@ $primaryStore = New-Store 'store-primary' 'owner@example.com' 0 '' @{ 6 = $inbox
 [void]$primaryStore.Root.Folders.Add($bulk)
 foreach ($extra in @((New-Folder 'Locked' $lockedMail), (New-Folder 'Prompt' $promptMail), (New-Folder 'Flaky' $flakyMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
 foreach ($mail in $inboxMail) { $inbox | Out-Null; $mail.Parent | Add-Member NoteProperty Store $primaryStore -Force }
-# The delegate mailbox's Table has no SenderEmailType, preview or attachment flag: the search still works without them.
+# The delegate mailbox's Table has no SenderEmailType, preview or attachment flag, and its Sort refuses the bracketed
+# [ReceivedTime]: the search still works.
 $delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail @('SenderEmailType',
-    'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F', 'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B')) }
+    'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F', 'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B') 'ReceivedTime') }
 $stores = @($primaryStore, $delegateStore,
     (New-Store 'store-archive' 'Archive 2025' 3 'C:\Synthetic\archive.pst' @{}))
 $session = [pscustomobject]@{ DefaultStore = $primaryStore; Stores = $stores
