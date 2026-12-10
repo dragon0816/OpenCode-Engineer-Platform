@@ -4,7 +4,7 @@
 // still apply; Telegram has folder commands only. Synthetic model, synthetic Telegram bot, nothing real is touched.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +16,7 @@ import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from './test-data.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
 
@@ -77,6 +78,11 @@ const telegramCommands = [
 
 test('Main runs folder commands as the owner in its own conversation folder, on the desktop and over Telegram', { timeout: 300_000 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'main-terminal-'));
+  // A folder outside OEP's data that a second conversation's workspace is turned into a junction to (review fixes
+  // 2026-12-11): deleting that conversation and the next start's cleanup must leave it alone.
+  const victim = guardedFixtureDirectory('oep-main-terminal-victim-');
+  mkdirSync(join(victim, 'terminal'));
+  writeFileSync(join(victim, 'terminal', 'keep.txt'), 'synthetic outside file');
   const results: Record<'desktop' | 'telegram', Json[]> = { desktop: [], telegram: [] };
   const toolLists: Record<'desktop' | 'telegram', string[][]> = { desktop: [], telegram: [] };
   const synthetic: typeof fetch = async (target, init) => {
@@ -156,11 +162,25 @@ test('Main runs folder commands as the owner in its own conversation folder, on 
       // A folder left behind (a program kept a file open at delete time) is removed at the next start.
       mkdirSync(folder, { recursive: true });
       writeFileSync(join(folder, 'left.txt'), 'synthetic');
+
+      // The agent runs as the owner, so it can turn a conversation workspace into a junction to a folder outside OEP's
+      // data. Deleting that conversation removes nothing there.
+      const linked = (await json(await api.post('/api/sessions', {}), 201)).id;
+      const linkedWorkspace = join(runtime.root, 'sessions', linked);
+      if (existsSync(linkedWorkspace)) renameSync(linkedWorkspace, linkedWorkspace + '-moved');
+      symlinkSync(victim, linkedWorkspace, 'junction');
+      await json(await api.post('/api/sessions/' + linked + '/remove', { decision: 'accept' }));
+      assert.equal(readFileSync(join(victim, 'terminal', 'keep.txt'), 'utf8'), 'synthetic outside file');
     } finally { await app.close(); }
     const again = await startAdapter(root, runtime, () => {});
     try {
       assert.equal(existsSync(folder), false);
       assert.equal(existsSync(join(runtime.root, 'sessions', session)), true);
+      // Startup cleanup of the deleted conversation behind the junction leaves the outside folder alone too.
+      assert.equal(readFileSync(join(victim, 'terminal', 'keep.txt'), 'utf8'), 'synthetic outside file');
     } finally { await again.close(); }
-  } finally { await runtime.stop(); }
+  } finally {
+    await runtime.stop();
+    rmSync(victim, { recursive: true, force: true });
+  }
 });

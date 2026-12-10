@@ -3,7 +3,14 @@
 // in its project folder. The folder lives in the conversation's workspace under OEP's data folder, next to its
 // attachments, and is made on first use. It is removed at startup once its conversation was deleted, the way startup
 // cleans a conversation's unreferenced attachment files.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+//
+// The agent's commands can change anything in this folder, including the folder itself, so OEP's own writes and deletes
+// here never follow a link: the workspace and its ancestors are checked first, a link or junction in place of the
+// folder or the helper is removed as a link, and the helper is written to a new file and renamed into place (review
+// fixes 2026-12-11).
+import { randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { checkDirectory, scopedPath } from './workspace.ts';
@@ -12,20 +19,69 @@ import { checkDirectory, scopedPath } from './workspace.ts';
 export const outlookDraftHelper = 'oep-outlook-draft.ps1';
 const workFolderName = 'terminal';
 
+const entry = (path: string) => {
+  try { return lstatSync(path); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
+};
+
+/** Removes a symbolic link or junction itself; its target is never touched. */
+function removeLink(path: string, stats: Stats) {
+  if (!stats.isSymbolicLink()) throw new Error('not a link');
+  // Windows keeps directory links and junctions as directories, which unlink may refuse.
+  try { unlinkSync(path); } catch { rmdirSync(path); }
+}
+
+/** A plain file with one name, reached by its own path: not a link, a junction, another reparse point or a hard link. */
+function plainFile(path: string, stats: Stats) {
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) return false;
+  try { return realpathSync.native(path).toLowerCase() === path.toLowerCase(); } catch { return false; }
+}
+
+function writeHelper(folder: string, bytes: Buffer) {
+  const target = join(folder, outlookDraftHelper);
+  const existing = entry(target);
+  if (existing && plainFile(target, existing) && readFileSync(target).equals(bytes)) return;
+  if (existing && !plainFile(target, existing)) {
+    // A link, junction or second name of another file: drop this name only, never write through it.
+    if (existing.isSymbolicLink()) removeLink(target, existing);
+    else if (existing.isDirectory()) throw new Error('helper name is a folder');
+    else unlinkSync(target);
+  }
+  // A new file renamed into place replaces the name, never the contents of whatever the name pointed to.
+  const staging = join(folder, `.${outlookDraftHelper}.${randomUUID()}.tmp`);
+  writeFileSync(staging, bytes, { flag: 'wx' });
+  try { renameSync(staging, target); }
+  catch (error) { rmSync(staging, { force: true }); throw error; }
+}
+
 /** Makes the work folder of a conversation workspace if needed, refreshes the helper in it, and returns its path. */
 export function prepareTerminalWorkFolder(workspace: string, helper = atRepo('scripts', 'windows', outlookDraftHelper)) {
+  mkdirSync(workspace, { recursive: true });
+  // The conversation workspace and every ancestor are plain folders, so nothing below lands outside OEP's data.
+  checkDirectory(workspace);
   const folder = scopedPath(workspace, workFolderName);
-  mkdirSync(folder, { recursive: true });
+  const current = entry(folder);
+  if (current?.isSymbolicLink()) removeLink(folder, current);
+  if (!current || current.isSymbolicLink()) mkdirSync(folder);
   checkDirectory(folder);
-  try {
-    const bytes = readFileSync(helper);
-    const target = join(folder, outlookDraftHelper);
-    if (!existsSync(target) || !readFileSync(target).equals(bytes)) writeFileSync(target, bytes);
-  } catch { /* The folder works without the helper; the Skill then writes its own script. */ }
+  try { writeHelper(folder, readFileSync(helper)); }
+  catch { /* The folder works without the helper; the Skill then writes its own script. */ }
   return folder;
 }
 
-/** Removes the work folder of a deleted conversation. Links inside it are removed, never followed. */
+/**
+ * Removes the work folder of a deleted conversation. The workspace and its ancestors must be plain folders, or nothing
+ * is removed; a link or junction in place of the work folder is removed as a link, and links inside it are removed,
+ * never followed.
+ */
 export function removeTerminalWorkFolder(workspace: string) {
-  rmSync(scopedPath(workspace, workFolderName), { recursive: true, force: true });
+  if (!entry(workspace)) return;
+  checkDirectory(workspace);
+  const folder = scopedPath(workspace, workFolderName);
+  const current = entry(folder);
+  if (!current) return;
+  if (current.isSymbolicLink()) return removeLink(folder, current);
+  if (!current.isDirectory()) return unlinkSync(folder);
+  checkDirectory(folder);
+  rmSync(folder, { recursive: true, force: true });
 }
