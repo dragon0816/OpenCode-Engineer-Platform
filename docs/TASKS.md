@@ -10,6 +10,10 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
+
+- [x] 開啟「專案面板」的 ⋯ 按鈕從上方深色列移到對話標題列，緊鄰資料夾按鈕左側，外觀與大小相同；面板改在按鈕正下方開啟、右緣對齊，視窗太矮時退回右上角，不超出視窗。沒有資料夾按鈕時仍在標題列最右側，長標題換行不會擠掉按鈕。更新 `tests/e2e/project-panel-browser.test.ts`（390／1440 像素、中英文）與使用說明。
+
 ### 專案對話貼圖失敗（2026-12-09，分支 `t3/fix-project-attachment-upload`）
 
 - [x] 「OEP 無法存取附件儲存空間」（`upload-storage-unavailable`）不再隱藏真正原因：`web-uploads.jsonl`、服務記錄與 Doctor「設定」區會記下失敗類別（`uploadIssue`，例如 `probe-timeout`、`unsafe-path`、`eperm`、`sqlite-ioerr`）、步驟（`uploadStage`：folder／write／verify／record）與對話種類（`uploadScope`：main／assistant），不含路徑或檔名。新增 `tests/e2e/project-attachment-upload.test.ts`：Claude Code 專案協調者／審閱模式、Gateway 專案、無專案的 Claude Code 與主智能體貼圖都能附加，資料夾路徑含空格。 [決策紀錄](DECISIONS.md#2026-12-09--attachment-upload-failures-in-project-conversations-diagnose-before-guessing)

@@ -5245,3 +5245,9 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
   (the old search showed posts).
 - **Still not verified (no company Outlook on this PC):** real timing with the Body fallback on the owner's stores, and
   which store classes lack `PR_PREVIEW` in practice.
+
+## 2026-12-10 · Project panel button in the conversation title row (owner request, branch `t3/move-project-panel-button`)
+
+- **Decision:** the ⋯ button that opens 專案面板 (`#project-panel-toggle`) lives in the chat title row (`#chat-view > .page-header`), immediately before the folder button, and shares its look through `.title-icon-button`. The dark top bar keeps 新訊息 and the workbench ⋯ menu. The title (`#session-title`) takes the free space with `min-inline-size: 0`, so a long first prompt wraps and the buttons stay at the row's end, including when the folder button is hidden.
+- **Panel anchoring:** the panel stays a modal `<dialog>` (focus trap, Escape and focus return unchanged). `project-panel.js` sets `--project-panel-top`/`--project-panel-end` on open and on window resize so it opens 8 px under the button with right edges aligned, clamped inside the window. When less than `min(320 px, half the window)` remains below the button, it falls back to the stylesheet's top-right placement.
+- **Rejected:** a non-modal popover (would change the focus and Escape behaviour the browser test pins); CSS anchor positioning (not needed for one button and harder to clamp on narrow windows).
