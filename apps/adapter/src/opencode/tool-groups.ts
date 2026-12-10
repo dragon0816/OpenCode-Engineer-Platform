@@ -1,6 +1,7 @@
 import { officeSkill } from '../runs/office-input.ts';
 import { officeToolNames } from './office-tools.ts';
 import { outlookToolNames } from './outlook-tools.ts';
+import { teamsToolNames } from './teams-tools.ts';
 import { builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, pythonTool } from './permissions.ts';
 import { proposalStatusTool, proposalTools } from './product-tools.ts';
 import { objectRecord } from './tool-transport.ts';
@@ -24,6 +25,16 @@ const outlookTriggers = new RegExp([
   /會議(?![紀記]錄)[^。\n]{0,6}(?:幾點|在哪|有哪些|什麼時候)/,
 ].map(pattern => pattern.source).join('|'), 'i');
 
+// Microsoft Teams words (DECISIONS 2026-12-11). Bare "teams" is an ordinary English word ("how many teams work on 5G"),
+// and bare 聊天 or 頻道 are too ("跟你聊天", a TV channel), so Teams needs a Teams context: Microsoft/MS Teams, "on/in
+// Teams", Teams chats/messages/meetings/channels, Teams上/裡/的…, 聊天紀錄, 會議聊天, 群組聊天, 頻道訊息 and similar.
+export const teamsTriggers = new RegExp([
+  /\b(?:ms|microsoft)\s*teams\b|\bteams\s+(?:chats?|messages?|meetings?|channels?|calls?|conversations?|discussions?|threads?|posts?)\b/,
+  /\b(?:on|in|via|from|over|through|into)\s+teams\b|\bmeeting chats?\b|\bgroup chats?\b|\bmy chats?\s+with\b|\bchat history\b/,
+  /teams\s*(?:上|裡|裏|的|中|訊息|聊天|會議|頻道|群組|討論|對話)|(?:在|用|從|到)\s*teams/,
+  /聊天(?:紀錄|記錄|室|訊息|內容|清單|列表)|的聊天|會議聊天|群組聊天|頻道(?:訊息|裡|裏|上|中|討論|貼文)/,
+].map(pattern => pattern.source).join('|'), 'i');
+
 /**
  * Tool groups that are offered to the model only when the conversation needs them, so an ordinary turn does not send
  * their definitions (the builder group alone is about 3,000 tokens). This is not a permission: a granted group is offered
@@ -40,6 +51,9 @@ export const toolGroups = [
   // The owner's own mail and calendar (about 700 tokens): offered when the owner's message is about mail, the inbox or the
   // calendar, and kept once used. No Skill and no withheld-tools line, so other turns pay nothing (DECISIONS 2026-12-10).
   { name: 'outlook', skills: [], tools: outlookToolNames, triggers: outlookTriggers },
+  // The owner's Teams chats and meetings, read-only (about 550 tokens): offered on Teams turns and kept once used, like
+  // Outlook. No Skill and no withheld-tools line (DECISIONS 2026-12-11).
+  { name: 'teams', skills: [], tools: teamsToolNames, triggers: teamsTriggers },
   // Listing specialists and delegating (about 300 tokens): offered when the owner's message is about delegation or work
   // with other agents, or while the conversation has delegations. Main always keeps them (kept by the chat service).
   { name: 'delegation', skills: [], tools: [listSpecialistsTool, delegateTool],

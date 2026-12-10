@@ -43,6 +43,7 @@ import type { CustomMcp } from './custom-mcp.ts';
 import { HttpError } from '../http/errors.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { outlookModeDefaults, type OutlookModes } from './outlook-mail.ts';
+import { teamsModeDefaults, type TeamsModes } from './teams-web.ts';
 import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../plugins/schema.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
 import { IntakeStore } from '../plugins/intake-store.ts';
@@ -82,6 +83,7 @@ const defaultPreviewFeatures = ['externalAgents', 'workflows'] as const;
 const workbenchDefaults = { sidebarExpanded: true, sidebarOverlayOpen: false, markdownPreview: true, htmlPreview: false, wrapCommands: false };
 const workbenchSettingsPrefix = 'workbench-settings:';
 const outlookSettingsPrefix = 'outlook-settings:';
+const teamsSettingsPrefix = 'teams-settings:';
 // Tool groups each conversation engaged (tool-groups.ts), kept offered after their calls leave the history window and
 // after OEP restarts: one `tool-group:<session>:<group>` row in web_settings_audit, which the web and the Telegram ledger
 // both have, so no schema version step is needed.
@@ -1256,6 +1258,25 @@ export class WebStore extends Ledger {
     return this.transaction(() => {
       const settings = { ...this.outlookSettings(), [mode]: enabled };
       this.auditSettings(outlookSettingsPrefix + JSON.stringify(settings));
+      return settings;
+    });
+  }
+
+  /** The owner's Teams switch (Settings → Local workbench); on unless the owner turned it off (DECISIONS 2026-12-11). */
+  teamsSettings(): TeamsModes {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'teams-settings:%' ORDER BY id DESC LIMIT 1").get();
+    const saved = row ? objectRecord(JSON.parse(String(row.section).slice(teamsSettingsPrefix.length))) : undefined;
+    return Object.fromEntries(Object.entries(teamsModeDefaults).map(([mode, value]) =>
+      [mode, typeof saved?.[mode] === 'boolean' ? saved[mode] : value])) as TeamsModes;
+  }
+
+  saveTeamsSetting(input: Record<string, unknown>) {
+    const { mode, enabled, ...extra } = input;
+    if (typeof mode !== 'string' || !Object.hasOwn(teamsModeDefaults, mode) || typeof enabled !== 'boolean' ||
+        Object.keys(extra).length) throw new HttpError(400, 'invalid-json');
+    return this.transaction(() => {
+      const settings = { ...this.teamsSettings(), [mode]: enabled };
+      this.auditSettings(teamsSettingsPrefix + JSON.stringify(settings));
       return settings;
     });
   }
