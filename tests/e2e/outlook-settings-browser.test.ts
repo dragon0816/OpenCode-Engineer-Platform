@@ -74,7 +74,9 @@ test('Outlook switches in Settings start on, save per switch and survive a reloa
           await run('window.oepBeforeReload = true; location.reload();');
           await page.ready("!window.oepBeforeReload && location.hash === '' && !document.querySelector('#open-capabilities').disabled");
           await openSection();
-          await page.ready("document.querySelector('[data-outlook-mode=send]').checked === false");
+          // The switches start unchecked until load() has the saved modes: wait for its marker, not just send === false.
+          await page.ready("document.querySelector('#outlook-modes').dataset.loaded === 'true' && " +
+            "document.querySelector('[data-outlook-mode=send]').checked === false");
           assert.deepEqual(await switches(), { read: true, calendar: true, send: false });
           if (shots && locale === 'zh-TW') {
             await run("document.querySelector('#outlook-modes').scrollIntoView({ block: 'center' });");

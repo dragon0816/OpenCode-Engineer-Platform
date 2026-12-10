@@ -70,6 +70,9 @@ export function bindHostGrants() {
       const [{ grants: current }, { outlook }] = await Promise.all([request(path), request('/api/settings/outlook')]);
       grants = current;
       showOutlook(outlook);
+      // Tests wait for this marker before reading the switches (they start unchecked until the saved modes arrive).
+      const modes = document.querySelector('#outlook-modes');
+      if (modes) modes.dataset.loaded = 'true';
       render();
     } catch (error) { setText(status, errorText(error)); }
   }
