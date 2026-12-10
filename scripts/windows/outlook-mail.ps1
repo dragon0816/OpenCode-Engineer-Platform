@@ -480,6 +480,9 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                     if ($budget -gt 0 -and $watch.ElapsedMilliseconds -ge $budget) { $partial = $true; break }
                     $row = $table.GetNextRow()
                     if ($null -eq $row) { break }
+                    # Whether this call kept this row: $kept also counts rows of earlier calls (a continuation), whose rows
+                    # are not in $state.rows, so it never says which row was just added.
+                    $keptRow = $false
                     try {
                         $record = Read-OutlookMailRow $row $opened.keys
                         $entryId = [string]$record['entryId']
@@ -531,6 +534,7 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                             $entry.displayCc = Get-Text $record['displayCc'] 1000
                         }
                         $state.rows.Add($entry)
+                        $keptRow = $true
                         $kept++
                         $state.cursor.kept = $kept
                     } catch {
@@ -541,8 +545,7 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                         if ($null -ne $timeText -and $timeText -and !$skipBefore -and !$partial) {
                             if ($state.cursor.before -ceq $timeText) { $state.cursor.seen = @($state.cursor.seen) + @($entryId) }
                             else { $state.cursor.before = $timeText; $state.cursor.seen = @($entryId) }
-                            if ($kept -and $state.rows[$state.rows.Count - 1].entryId -ceq $entryId -and
-                                $watch.ElapsedMilliseconds - $state.written -ge 2000) { Write-SearchProgress $root $state }
+                            if ($keptRow -and $watch.ElapsedMilliseconds - $state.written -ge 2000) { Write-SearchProgress $root $state }
                         }
                         $timeText = $null
                         Release-OutlookObject $row

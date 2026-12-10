@@ -686,21 +686,36 @@ $results.localizedDrafts = (& $search @{ stores = @('store-zh'); folder = $zhNam
 $results.localizedDraftIds = @($siguardJson.messages | Where-Object { $_.folder -ceq 'Drafts' } | ForEach-Object { $_.id })
 # The per-mailbox row cap carries over a continuation: with limit 1, the third call of the resumable scan finds the row
 # limit already reached (bulk-1150 was kept by the second call) and reports more instead of returning bulk-900.
-$limitedCalls = [Collections.Generic.List[object]]::new()
-$cursor = $null
-for ($call = 0; $call -lt 6; $call++) {
-    $scanStep = @{} + $scanPlan
-    $scanStep.limit = 1
-    if ($null -ne $cursor) { $scanStep.cursor = $cursor }
-    $answer = & $search $scanStep
-    if (!$answer.ok) { $limitedCalls.Add(@{ ok = $false; error = $answer.error; text = $answer.text }); break }
-    $data = $answer.data
-    $limitedCalls.Add(@{ ok = $true; rows = @($data['rows'] | ForEach-Object { $_.entryId }); partial = [bool]$data['partial']
-        more = [bool]$data['more']; cursor = $data['cursor'] })
-    if (!$data['partial']) { break }
-    $cursor = $data['cursor']
+function Invoke-LimitedScan([int]$limit) {
+    $calls = [Collections.Generic.List[object]]::new()
+    $cursor = $null
+    for ($call = 0; $call -lt 6; $call++) {
+        $scanStep = @{} + $scanPlan
+        $scanStep.limit = $limit
+        if ($null -ne $cursor) { $scanStep.cursor = $cursor }
+        $answer = & $search $scanStep
+        if (!$answer.ok) { $calls.Add(@{ ok = $false; error = $answer.error; text = $answer.text }); break }
+        $data = $answer.data
+        $calls.Add(@{ ok = $true; rows = @($data['rows'] | ForEach-Object { $_.entryId }); partial = [bool]$data['partial']
+            more = [bool]$data['more']; cursor = $data['cursor'] })
+        if (!$data['partial']) { break }
+        $cursor = $data['cursor']
+    }
+    return , $calls.ToArray()
 }
-$results.limitedCalls = $limitedCalls.ToArray()
+$results.limitedCalls = Invoke-LimitedScan 1
+# Re-check fix 1: a continuation that resumes with kept = 1 (a row kept by an earlier call) and no rows of its own, whose
+# first row is filtered out (bulk-1200: the keyword is not in its body). Its cursor bookkeeping must not index the empty
+# row list of this call.
+$resumedStep = @{} + $scanPlan
+$resumedStep.limit = 2
+$resumedCursor = $results.limitedCalls[0].cursor
+$resumedStep.cursor = [pscustomobject]@{ store = $resumedCursor.store; folder = $resumedCursor.folder; before = $resumedCursor.before
+    seen = $resumedCursor.seen; kept = 1 }
+$resumedAnswer = & $search $resumedStep
+$results.resumed = @{ ok = $resumedAnswer.ok; error = $resumedAnswer['error']
+    rows = @($(if ($resumedAnswer.ok) { $resumedAnswer.data['rows'] | ForEach-Object { $_.entryId } }))
+    partial = $(if ($resumedAnswer.ok) { [bool]$resumedAnswer.data['partial'] } else { $false }) }
 $results.draftHtml = $script:replies[0].HTMLBody
 $results.log = $log.ToArray()
 ConvertTo-Json -InputObject $results -Depth 10 -Compress

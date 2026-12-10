@@ -210,6 +210,10 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.deepEqual(limited.map(call => [call.ok, call.rows, call.partial]), [[true, [], true], [true, ['bulk-1150'], true], [true, [], false]]);
       assert.equal(limited[1].cursor.kept, 1);
       assert.equal(limited[2].more, true);
+      // Re-check fix 1: a continuation that starts with kept = 1 and an empty row list, whose first row is filtered out,
+      // still finishes and keeps the next match (limit 2: bulk-1150, the second row of this mailbox).
+      assert.deepEqual([result.resumed.ok, result.resumed.error, result.resumed.rows, result.resumed.partial],
+        [true, null, ['bulk-1150'], true], JSON.stringify(result.resumed));
       // Any write to UnRead throws in the harness and would have failed these operations.
       assert.ok([result.yesterday, result.keyword, result.read, result.draft].every(entry => entry.ok));
     });
