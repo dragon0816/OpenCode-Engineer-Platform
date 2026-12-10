@@ -379,7 +379,9 @@ function contextLines(manifest) {
       : message('chat.context-history', { count: call.history });
     lines.push(joinText([
       history,
-      call.droppedMessages && message(call.cap === 'bytes' ? 'chat.context-dropped-bytes' : 'chat.context-dropped-messages', { count: call.droppedMessages }),
+      call.droppedMessages && (call.cap === 'bytes'
+        ? message('chat.context-dropped-bytes', { count: call.droppedMessages })
+        : message('chat.context-dropped-messages', { count: call.droppedMessages })),
       message('chat.context-tools', { count: call.toolMessages }),
       message('chat.context-merged', { count: call.merged }),
       message('chat.context-helpers', { count: call.helperTurns }),
