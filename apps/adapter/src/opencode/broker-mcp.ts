@@ -96,7 +96,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
     })), {
       name: localName(readFileTool),
-      description: 'Read a session attachment, artifact, current output or Skill resource. In a bound project, pass projectPath to read a relative file. Under the project document root, use history to list archives, a listed path to read an archive, or historyQuery to search. Use historyAfter with the returned next offset to continue. For local references pass reference and optional byte offset and length. Folder references accept list:true and optional path and after cursor. For PDF extraction use page (1-based).',
+      description: 'Read a session attachment, artifact, current output or Skill resource. In a bound project, pass projectPath to read a relative file. Under the project document root, use history to list archives, a listed path to read an archive, or historyQuery to search. Use historyAfter with the returned next offset to continue. For local references pass reference and optional byte offset and length. Folder references accept list:true and optional path and after cursor. For PDF extraction use page (1-based). To read a file or list a folder outside the project, pass path with its absolute path: OEP asks the owner once per path.',
       inputSchema: schema({ attachment: { type: 'string' }, artifact: { type: 'string' }, name: { type: 'string' },
         skill: { type: 'string', maxLength: 64 }, resource: { type: 'string', maxLength: 200 },
         projectPath: { type: 'string', maxLength: 240 }, historyQuery: { type: 'string', maxLength: 200 },
@@ -110,9 +110,9 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
         title: { type: 'string' }, decision: { type: 'string' }, reason: { type: 'string' }, alternatives: { type: 'string' },
         section: { type: 'string' }, field: { type: 'string', enum: handoffFields }, markdown: { type: 'string' } }, ['action', 'revision']),
     }, {
-      name: localName(writeFileTool), description: 'Create a new UTF-8 file in the current run output.',
-      inputSchema: schema({ name: { type: 'string', maxLength: 96 }, content: { type: 'string', maxLength: fileWriteLimit } },
-        ['name', 'content']),
+      name: localName(writeFileTool), description: 'Create a new UTF-8 file in the current run output with name. To write a file outside the project instead, pass path with its absolute path: OEP asks the owner once per path.',
+      inputSchema: schema({ name: { type: 'string', maxLength: 96 }, path: { type: 'string', maxLength: 1024 },
+        content: { type: 'string', maxLength: fileWriteLimit } }, ['content']),
       annotations: { readOnlyHint: false, destructiveHint: false },
     }, {
       name: localName(writeWorkbookTool),

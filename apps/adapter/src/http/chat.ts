@@ -91,6 +91,8 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
+import { conversationPathGrants, coveringGrant, excludedOutsidePath, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathTarget,
+  type PathAccess, plainWindowsPath, projectRelative, readOutsidePath, writeOutsidePath } from '../runs/outside-paths.ts';
 import { keptDelegationReply, redactLocalPaths, usablePathRoots } from '../runs/local-path-redaction.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
@@ -138,6 +140,11 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
   projectFiles?: string[];
   /** The path an external helper asked to read outside the project, which the owner allowed with this turn. */
   grantPath?: string;
+  /**
+   * The path a Gateway assistant asked to use outside the project, which the owner refused with this turn: the model is
+   * told and continues without it (owner decision 2026-12-10).
+   */
+  denyPath?: string;
   /** The owner's own choice for a message sent while a turn runs; absent means OEP decides (owner decision 2026-12-02). */
   route?: BusyInputMode;
   /** Set by OEP when it expanded a `/plugin:command`: the plugin version, checked again when the turn starts. */
@@ -315,6 +322,26 @@ function toolText(value: unknown, redact: (text: string) => string): string {
  * The message of a turn OEP starts to resume a project orchestrator (2026-12-09). The transcript shows a label instead;
  * the results follow in the turn's appended context. Kept short: it is sent with every such turn.
  */
+/** What the model is told about a path outside the project (owner decision 2026-12-10). Kept short: tool results. */
+export const outsideRefusedNote = 'OEP never reads or writes this path (OEP data, OEP program folder or a secret-bearing name). Continue without it.';
+export const outsideUnavailableNote = 'Paths outside the project need the owner\'s answer, and nobody can answer in this turn ' +
+  '(scheduled or delegated work). Continue without it, and say which path the owner can allow in a desktop conversation.';
+const outsideInvalidNote = 'Pass an absolute drive or network path, without control characters.';
+const projectWriteNote = 'This path is in the project folder. Use the terminal or a project change for project files.';
+const outsideDeniedNote = 'The owner refused this path in this conversation. Do not ask again; continue without it.';
+const outsideOneRequestNote = 'This turn already asked the owner about another path. End your turn now; ask about the next path after the answer.';
+const outsideErrorNotes: Record<string, string> = {
+  'outside-path-refused': outsideRefusedNote,
+  'outside-path-missing': 'The path does not exist. Check it with the owner.',
+  'outside-path-too-large': 'The file is larger than 1 MiB and cannot be read with this tool.',
+  'outside-path-not-file': 'The path is not a regular file.',
+  'outside-path-failed': 'OEP could not use this path.',
+};
+export const outsideWaitingNote = (access: PathAccess, channel: boolean) =>
+  `OEP asked the owner to allow ${access === 'read' ? 'reading' : 'writing'} this path. End your turn now: tell the owner in one ` +
+  `short sentence that you are waiting for their answer${channel ? ' on the buttons OEP adds under your reply' : ' on the card'}. OEP starts your next turn ` +
+  'when they answer; do not ask again or poll.';
+
 export const continuationText = '[OEP] The delegations you started have finished; their results are below. ' +
   'Continue the task: check the results, run tests, start the next step, or answer the owner.';
 
@@ -328,20 +355,7 @@ export function lastTurnGivenResults<T extends Pick<RunRecord, 'id' | 'state' | 
  * "OEP-REQUEST-PATH: <absolute path>". A valid request becomes one consent card and the line leaves the reply. A path
  * that is already readable, that names secret material or that lies in OEP's own data folder is not offered.
  */
-/**
- * One spelling for a requested Windows path, so that the checks against OEP's data folder and the readable paths hold:
- * `\\?\C:\x` and `\\.\C:\x` become `C:\x`, `\\?\UNC\server\share` becomes `\\server\share`, and this computer's
- * administrative share (`\\localhost\c$\x`) becomes `c:\x`. Anything else that is not a drive or UNC path is refused.
- */
-export function plainWindowsPath(raw: string) {
-  let path = raw.replaceAll('/', '\\');
-  const device = /^\\\\[?.]\\(.*)$/.exec(path);
-  if (device) path = /^unc\\/i.test(device[1]) ? '\\\\' + device[1].slice(4) : device[1];
-  const local = /^\\\\(?:localhost|127\.0\.0\.1|\[::1\]|::1)\\([a-z])\$(?:\\(.*))?$/i.exec(path);
-  if (local) path = local[1] + ':\\' + (local[2] ?? '');
-  if (!/^(?:[a-z]:\\|\\\\[^\\?.])/i.test(path)) return;
-  return win32.resolve(path);
-}
+export { plainWindowsPath };
 
 export function helperPathRequest(reply: string, dataRoot: string, snapshot: Pick<Snapshot, 'manifest'>):
   { path: string; reply: string; readable?: true; exposesData?: true } | undefined {
@@ -373,6 +387,7 @@ export function publicRun(run: RunRecord) {
     ...(run.external && { external: true }), externalFiles: run.external?.files,
     externalModelFallback: run.external?.modelFallback,
     ...(run.external?.pathRequest && { externalPathRequest: run.external.pathRequest }),
+    ...(run.pathRequest && { agentPathRequest: run.pathRequest }),
     ...(run.continuation && { continuation: true }),
     ...(run.external?.notice && { externalNotice: run.external.notice }),
     ...(run.external?.plugins && { externalPlugins: run.external.plugins }),
@@ -1328,7 +1343,9 @@ export class ChatService {
     // A sub-agent's narrowed grants, instructions and limits apply only on Gateway: an external helper would ignore them.
     if (lease?.delegation?.subagent && source !== 'gateway') throw new SubagentStop('subagent-gateway-only');
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
-    if (input.grantPath !== undefined && (source === 'gateway' || !this.pendingPathRequest(session, input.grantPath))) {
+    if (source === 'gateway') this.outsideAnswer(session, input);
+    else if (input.denyPath !== undefined) throw new HttpError(409, 'outside-path-request-missing');
+    else if (input.grantPath !== undefined && !this.pendingPathRequest(session, input.grantPath)) {
       throw new HttpError(409, 'external-path-request-missing');
     }
     if (source !== 'gateway') {
@@ -1384,7 +1401,16 @@ export class ChatService {
         this.pairedTurns.set(input.id, { ...pair, product: owner.agentID === 'main' && session.project === 'default' });
         this.conversationPairings.set(session.id, pair);
       }
-      try { return this.acceptTurn(session, input, hash, reply, channel, lease, undefined, onAccept); }
+      // The owner's answer to an outside-path card and the turn that carries it are saved together (409 on a second answer).
+      const answer = this.outsideAnswer(session, input);
+      const accepted = answer ? (run: RunRecord) => {
+        const { request, decision } = answer;
+        this.store.decideOutsidePath(request.id, request.path, decision, true);
+        if (decision === 'allowed') run.pathGrant = { path: request.path, access: request.access };
+        else run.pathDenied = { path: request.path, access: request.access };
+        onAccept?.(run);
+      } : onAccept;
+      try { return this.acceptTurn(session, input, hash, reply, channel, lease, undefined, accepted); }
       catch (error) { this.pairedTurns.delete(input.id); throw error; }
     };
     const run = selectedModel && (session.alias !== selectedModel || pendingModel)
@@ -1421,6 +1447,8 @@ export class ChatService {
   private async route(session: WebSession, input: Turn, hash: string, reply: { id: string; text: string } | undefined,
     running: RunRecord, agentID: string, signal: AbortSignal, pair?: Pairing): Promise<SubmitResult> {
     const gateway = this.ledger.conversationModel(session, agentID).provider === 'gateway';
+    if (gateway) this.outsideAnswer(session, input);
+    else if (input.denyPath !== undefined) throw new HttpError(409, 'outside-path-request-missing');
     if (gateway && (input.externalConfirmation || input.projectFiles?.length)) throw new HttpError(409, 'external-settings-changed');
     if (input.workbook && !this.ledger.workbookEnabled(agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     this.pendingFiles(session, input.attachments, true, gateway);
@@ -1457,7 +1485,7 @@ export class ChatService {
       reason = 'input-needs-follow-up';
     }
     // An Allow answer belongs to this conversation's pending card: it waits its turn here and is never forked.
-    if (input.grantPath && decision !== 'queue') {
+    if ((input.grantPath || input.denyPath) && decision !== 'queue') {
       decision = 'queue';
       reason = 'input-needs-follow-up';
     }
@@ -1755,7 +1783,7 @@ export class ChatService {
     if (record.decision === to && record.state !== 'failed' || record.state === 'removed') throw new HttpError(409, 'routed-message-unchanged');
     if (record.error === 'routed-delivery-unconfirmed') throw new HttpError(409, 'routed-delivery-unconfirmed');
     if (record.consumedAt) throw new HttpError(409, 'routed-message-used');
-    if (record.input.grantPath && to !== 'queue') throw new HttpError(409, 'routed-message-unchanged');
+    if ((record.input.grantPath || record.input.denyPath) && to !== 'queue') throw new HttpError(409, 'routed-message-unchanged');
     this.rerouting.add(id);
     const started = performance.now();
     try {
@@ -2210,6 +2238,25 @@ export class ChatService {
     if (!owner || !this.delegations) throw new HttpError(404, 'delegation-not-found');
     if (this.stoppingAgents.has(owner.agentID)) throw new HttpError(409, 'agent-inactive');
     return this.delegations.answerPath(session.id, delegationId, allow, this.store);
+  }
+
+  /** The Gateway turn of this conversation that asked to use `path` outside the project and still waits for the owner. */
+  private pendingOutsideRequest(session: WebSession, path: string) {
+    const run = this.store.turns(session.id).findLast(item => item.pathRequest?.path === path && !item.pathRequest.decision);
+    return run?.pathRequest && { id: run.id, path, access: run.pathRequest.access };
+  }
+
+  /**
+   * The outside-path card a Gateway turn answers with `grantPath` (Allow) or `denyPath` (Deny), or undefined for an
+   * ordinary turn. An answer without a waiting card of this conversation is a conflict, as for the helper card.
+   */
+  private outsideAnswer(session: WebSession, input: Pick<Turn, 'grantPath' | 'denyPath'>) {
+    if (input.grantPath === undefined && input.denyPath === undefined) return;
+    if (input.grantPath !== undefined && input.denyPath !== undefined) throw new HttpError(400, 'invalid-message');
+    const path = (input.grantPath ?? input.denyPath)!;
+    const request = this.pendingOutsideRequest(session, path);
+    if (!request) throw new HttpError(409, 'outside-path-request-missing');
+    return { request, decision: input.grantPath !== undefined ? 'allowed' as const : 'denied' as const };
   }
 
   /** The finished helper turn of this conversation that asked to read `path` and is still waiting for the owner. */
@@ -3334,6 +3381,49 @@ export class ChatService {
         return { ...result, text: this.runtime.redact(result.text), title: this.runtime.redact(result.title),
           url: this.runtime.redact(result.url) };
       };
+      // Paths outside the bound project (owner decision 2026-12-10): one consent card per path and kind, a grant holds for
+      // the conversation. Scheduled, delegated and sub-agent turns keep refusing, because nobody is there to answer.
+      const outsideRoots = [this.root, installRoot];
+      let askedOutside: string | undefined;
+      const outside = async (access: PathAccess, path: string, content?: string) => {
+        if (excludedOutsidePath(path, outsideRoots)) return { isError: true, error: 'outside-path-refused', message: outsideRefusedNote };
+        // A scheduled instruction runs without a task policy but with its schedule's `current` check.
+        if (!outsidePathAskable({ origin: scope.origin, task: Boolean(task || current), delegated: Boolean(delegation) })) {
+          return { isError: true, error: 'outside-path-unavailable', message: outsideUnavailableNote };
+        }
+        // A 機密專案 keeps its earlier behaviour: nothing outside the project is read or written.
+        if (!liveScope() || this.ledger.assistantProjects?.get(scope.agentID)?.classification === 'confidential') {
+          return { isError: true, error: 'project-folder-invalid' };
+        }
+        const turns = this.store.turns(session.id);
+        try {
+          const covered = await coveringGrant(path, access, conversationPathGrants(turns, run.id), outsideRoots);
+          if (covered) {
+            if (!liveScope()) return { isError: true, error: 'project-folder-invalid' };
+            return access === 'read' ? await readOutsidePath(path, covered.real, outsideRoots)
+              : await writeOutsidePath(path, covered.real, content ?? '');
+          }
+        } catch (error) {
+          if (error instanceof OutsidePathError) return { isError: true, error: error.code, message: outsideErrorNotes[error.code] };
+          return { isError: true, error: 'outside-path-failed', message: outsideErrorNotes['outside-path-failed'] };
+        }
+        if (turns.some(turn => turn.pathDenied?.path === path && turn.pathDenied.access === access)) {
+          return { isError: true, error: 'outside-path-denied', message: outsideDeniedNote };
+        }
+        // One card per path and kind: a card of an earlier turn that still waits is not shown twice.
+        const asking = access + ':' + path.toLowerCase();
+        if (askedOutside !== undefined && askedOutside !== asking) {
+          return { isError: true, error: 'outside-path-one-request', message: outsideOneRequestNote };
+        }
+        askedOutside = asking;
+        const waiting = turns.some(turn => turn.id !== run.id && turn.pathRequest && !turn.pathRequest.decision &&
+          turn.pathRequest.access === access && turn.pathRequest.path.toLowerCase() === path.toLowerCase());
+        if (!waiting && !this.store.askOutsidePath(run.id, path, access)) {
+          return { isError: true, error: 'outside-path-one-request', message: outsideOneRequestNote };
+        }
+        this.notify(session.id);
+        return { status: 'waiting-for-owner', path, access, message: outsideWaitingNote(access, Boolean(channel)) };
+      };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
         const invokedAt = performance.now();
         if (name === projectDocumentsTool) {
@@ -3541,6 +3631,13 @@ export class ChatService {
           const query = parseAsk(args);
           if (!query) throw new Error('Invalid knowledge request');
           return this.labelEdition(await this.runtime.knowledge?.scopedAsk(query, toolSignal, liveScope, true, delegation?.beforeRequest));
+        }
+        if (name === writeFileTool && typeof args.path === 'string') {
+          const root = this.ledger.assistantProjects?.get(scope.agentID)?.path;
+          const target = outsidePathTarget(args.path, root);
+          if (!target) return { isError: true, error: 'outside-path-invalid', message: outsideInvalidNote };
+          if (root && insidePath(target, root)) return { isError: true, error: 'project-write-unavailable', message: projectWriteNote };
+          return outside('write', target, args.content as string);
         }
         if (name === writeFileTool) return write(args.name as string, args.content as string, toolSignal);
         if (name === writeWorkbookTool) return withWriter(toolSignal, () => {
@@ -3763,6 +3860,18 @@ export class ChatService {
         if (name !== readFileTool) return this.delegations?.invoke(name, args, {
           store: this.store, session, input, channel, attachments: this.attachments, workspace: () => this.workspace(session),
         }, toolSignal);
+        // An absolute path, or a project path whose `..` leaves the project, is resolved first: inside the project it is an
+        // ordinary project read, outside it asks the owner.
+        if (typeof args.path === 'string' && !('reference' in args) || typeof args.projectPath === 'string' && !('historyQuery' in args || 'historyAfter' in args) &&
+            (/^(?:[a-z]:|[\\/])/i.test(args.projectPath) || args.projectPath.split(/[\\/]/).includes('..'))) {
+          const root = this.ledger.assistantProjects?.get(scope.agentID)?.path;
+          const target = outsidePathTarget(String(args.path ?? args.projectPath), root);
+          if (!target) return { isError: true, error: 'outside-path-invalid', message: outsideInvalidNote };
+          if (!root || !insidePath(target, root)) return outside('read', target);
+          const relative = projectRelative(target, root);
+          if (!relative) return { isError: true, error: 'project-folder-invalid' };
+          return invoke(name, { projectPath: relative }, toolSignal);
+        }
         if (typeof args.projectPath === 'string') {
           const path = args.projectPath;
           if (memory && projectMemory && liveScope() && memory.canRead(scope.agentID, path)) {

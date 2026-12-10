@@ -107,6 +107,15 @@ export type RunRecord = {
   delegationProjectReviews?: { assistantId: string; ids: string[] };
   /** OEP started this turn to resume a project orchestrator whose delegations settled (2026-12-09). */
   continuation?: true;
+  /**
+   * A Gateway turn's request to read or write a path outside the bound project with OEP's own file tools, and the owner's
+   * answer (owner decision 2026-12-10). One consent card per path and kind.
+   */
+  pathRequest?: { path: string; access: 'read' | 'write'; decision?: 'allowed' | 'denied' };
+  /** The path and kind this turn's owner answer allowed; it holds for the rest of the conversation. */
+  pathGrant?: { path: string; access: 'read' | 'write' };
+  /** The path this turn's owner answer refused, so the model is told and continues without it. */
+  pathDenied?: { path: string; access: 'read' | 'write' };
   /** Validated text from the model response interrupted before OpenCode received it. */
   partialReply?: string;
   workflowRounds?: (WorkflowRound & { group: string; at: number })[];

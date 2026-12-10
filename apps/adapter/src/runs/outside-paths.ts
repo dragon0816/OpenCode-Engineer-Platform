@@ -1,0 +1,154 @@
+// Paths outside the bound project that a Gateway assistant (Main or a company agent) asks to read or write with OEP's own
+// file tools (owner decision 2026-12-10). One consent card per path and kind; an allowed path holds for the rest of the
+// conversation. The rules match the external helper's card (DECISIONS 2026-12-07): OEP's data folder, its install folder,
+// secret-bearing names and device forms are never asked and never granted. Nothing here touches the file system before
+// the owner allowed the path, so a network path is not contacted before consent.
+import { createHash } from 'node:crypto';
+import { lstat, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { RunRecord } from '../../../../packages/contracts/src/run.ts';
+import { MiB } from './attachments.ts';
+import { blockedExternalName, blockedExternalText } from './external-sources.ts';
+
+export type PathAccess = 'read' | 'write';
+export type OutsidePathRequest = NonNullable<RunRecord['pathRequest']>;
+export type OutsidePathGrant = NonNullable<RunRecord['pathGrant']>;
+
+/** How many folder entries one read lists; the result says when there are more. */
+export const outsideFolderEntries = 500;
+/** OEP's own source and program folder: the checkout in development, the install folder in a release. */
+export const installRoot = win32.resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
+
+/**
+ * One spelling for a requested Windows path, so that the checks against OEP's data folder and the readable paths hold:
+ * `\\?\C:\x` and `\\.\C:\x` become `C:\x`, `\\?\UNC\server\share` becomes `\\server\share`, and this computer's
+ * administrative share (`\\localhost\c$\x`) becomes `c:\x`. Anything else that is not a drive or UNC path is refused.
+ */
+export function plainWindowsPath(raw: string) {
+  let path = raw.replaceAll('/', '\\');
+  const device = /^\\\\[?.]\\(.*)$/.exec(path);
+  if (device) path = /^unc\\/i.test(device[1]) ? '\\\\' + device[1].slice(4) : device[1];
+  const local = /^\\\\(?:localhost|127\.0\.0\.1|\[::1\]|::1)\\([a-z])\$(?:\\(.*))?$/i.exec(path);
+  if (local) path = local[1] + ':\\' + (local[2] ?? '');
+  if (!/^(?:[a-z]:\\|\\\\[^\\?.])/i.test(path)) return;
+  return win32.resolve(path);
+}
+
+const key = (value: string) => value.normalize('NFC').toLowerCase().replace(/[\\/]+$/, '');
+/** Whether `path` is `parent` or lies under it (case-insensitive, either separator). */
+export const insidePath = (path: string, parent: string) => key(path) === key(parent) || key(path).startsWith(key(parent) + '\\');
+
+/**
+ * The absolute path an assistant named, in one spelling, or undefined when it cannot be asked about: too long, control or
+ * bidirectional formatting characters (the card could show another path than the one granted), or not a drive or UNC
+ * path. A relative path is resolved against the project folder first, so `..` that leaves the project is an outside path.
+ */
+export function outsidePathTarget(raw: string, projectRoot?: string) {
+  if (typeof raw !== 'string' || !raw || raw.length > 1024 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(raw)) return;
+  const absolute = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(raw);
+  if (!absolute) {
+    if (!projectRoot || /^[a-z]:/i.test(raw) || /^[\\/]/.test(raw)) return;
+    return plainWindowsPath(win32.resolve(projectRoot, raw));
+  }
+  return plainWindowsPath(raw);
+}
+
+/** The project-relative spelling of a path inside the project, or undefined when it lies outside. */
+export function projectRelative(path: string, projectRoot: string) {
+  if (!insidePath(path, projectRoot)) return;
+  const rest = win32.relative(projectRoot, path);
+  return rest ? rest.split('\\').join('/') : undefined;
+}
+
+/**
+ * Whether a path is never asked about and never granted: OEP's data folder, OEP's install folder, or a secret-bearing name
+ * in any part of it. A folder above them (a drive, the user profile) may be asked; reads and writes of anything inside
+ * the excluded folders stay refused there, at use.
+ */
+export function excludedOutsidePath(path: string, roots: readonly string[]) {
+  return roots.some(root => insidePath(path, root)) || path.split('\\').some(part => blockedExternalName.test(part));
+}
+
+/**
+ * Whether someone can answer a card for this turn: the owner's own desktop or Telegram turn. Scheduled and plugin-event
+ * work (an agent task), delegated work and sub-agents keep refusing outside paths, because nobody is there to answer.
+ */
+export const outsidePathAskable = (turn: { origin: string; task: boolean; delegated: boolean }) =>
+  !turn.task && !turn.delegated && (turn.origin === 'web' || turn.origin === 'channel');
+
+/** The paths this conversation holds, by kind: the union of every earlier answered card up to and including `turnId`. */
+export function conversationPathGrants(turns: readonly Pick<RunRecord, 'id' | 'pathGrant'>[], turnId: string) {
+  const index = turns.findIndex(({ id }) => id === turnId);
+  return (index === -1 ? turns : turns.slice(0, index + 1)).flatMap(({ pathGrant }) => pathGrant ? [pathGrant] : []);
+}
+
+export class OutsidePathError extends Error {
+  readonly code: 'outside-path-refused' | 'outside-path-missing' | 'outside-path-too-large' | 'outside-path-not-file';
+  constructor(code: OutsidePathError['code']) {
+    super(code);
+    this.code = code;
+  }
+}
+
+/** The real location of `path`, or of its parent folder plus its name when the path does not exist yet (a new file). */
+async function realLocation(path: string, mayBeNew: boolean) {
+  try { return win32.resolve(await realpath(path)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (!mayBeNew) throw new OutsidePathError('outside-path-missing');
+    try { return win32.join(win32.resolve(await realpath(dirname(path))), basename(path)); }
+    catch { throw new OutsidePathError('outside-path-missing'); }
+  }
+}
+
+/**
+ * The granted folder or file that covers `path` for `access`, checked again on the real location: a junction or link
+ * inside a granted folder that points elsewhere is not covered by that grant.
+ */
+export async function coveringGrant(path: string, access: PathAccess, grants: readonly OutsidePathGrant[], roots: readonly string[]) {
+  const candidates = grants.filter(grant => grant.access === access && insidePath(path, grant.path));
+  if (!candidates.length) return;
+  const real = await realLocation(path, access === 'write');
+  if (excludedOutsidePath(real, roots)) throw new OutsidePathError('outside-path-refused');
+  for (const grant of candidates) {
+    const parent = await realpath(grant.path).then(value => win32.resolve(value), () => grant.path);
+    if (insidePath(real, parent)) return { grant, real };
+  }
+}
+
+/** Reads one granted file (up to 1 MiB) or lists one granted folder (secret-bearing names left out). */
+export async function readOutsidePath(path: string, real: string, roots: readonly string[]) {
+  const info = await stat(real);
+  if (info.isDirectory()) {
+    const entries = await readdir(real, { withFileTypes: true });
+    const kept = entries.filter(entry => !blockedExternalName.test(entry.name) && !excludedOutsidePath(win32.join(real, entry.name), roots))
+      .map(entry => entry.name + (entry.isDirectory() ? '/' : ''))
+      .sort((left, right) => left.localeCompare(right));
+    return { path, kind: 'folder' as const, entries: kept.slice(0, outsideFolderEntries),
+      ...(kept.length > outsideFolderEntries && { more: kept.length - outsideFolderEntries }) };
+  }
+  if (!info.isFile()) throw new OutsidePathError('outside-path-not-file');
+  if (info.size > MiB) throw new OutsidePathError('outside-path-too-large');
+  const data = await readFile(real);
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  let text: string | undefined;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(data); }
+  catch { /* Not UTF-8 text: returned as base64. */ }
+  // Private keys and tokens are not handed to the model, as for project files.
+  if (blockedExternalText.test(text ?? data.toString('latin1'))) throw new OutsidePathError('outside-path-refused');
+  return { path, kind: 'file' as const, sha256, bytes: data.length, ...(text !== undefined ? { text } : { base64: data.toString('base64') }) };
+}
+
+/** Writes UTF-8 text to one granted file: a new file in an existing folder, or a regular file that is replaced. */
+export async function writeOutsidePath(path: string, real: string, content: string) {
+  const existing = await lstat(real).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new OutsidePathError('outside-path-not-file');
+  const data = Buffer.from(content, 'utf8');
+  await writeFile(real, data);
+  return { path, written: true as const, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'),
+    ...(existing && { replaced: true as const }) };
+}

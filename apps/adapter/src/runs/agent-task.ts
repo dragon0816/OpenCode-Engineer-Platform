@@ -192,7 +192,7 @@ export class AgentTaskRunner {
       ...(task.instruction !== undefined && { pluginEventData: JSON.stringify(task.input ?? {}), eventSkill: plugin.skill }),
       waiting: () => execution.waiting?.() ?? false,
       tool: async (name, args, signal) => {
-        if (name === writeFileTool) return approve({ id: 'files', kind: 'files', detail: this.runtime.redact(String(args.name)) }, signal);
+        if (name === writeFileTool) return approve({ id: 'files', kind: 'files', detail: this.runtime.redact(String(args.name ?? args.path)) }, signal);
         if (name === writeWorkbookTool) return approve({ id: 'workbook', kind: 'workbook' }, signal);
         if (name === workflowTool) {
           const id = String(args.id);
