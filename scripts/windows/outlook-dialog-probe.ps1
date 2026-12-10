@@ -16,11 +16,12 @@ param([string]$Mode = 'probe')
 # "...to send an e-mail message on your behalf". Traditional Chinese: CHENG-SHI (program) ... CHANG-SHI / SHI-TU (is trying)
 # ... CUN-QU / CHUAN-SONG (access / send), for example "you cheng-shi zheng chang-shi cun-qu nin chu-cun zai Outlook zhong
 # de dian-zi you-jian di-zhi zi-xun". Simplified Chinese uses the simplified characters. The words are matched by meaning,
-# not as one exact sentence, because Outlook builds differ slightly.
+# not as one exact sentence, because Outlook builds differ slightly. (?s) lets the gaps cross the line breaks between
+# the dialog's texts (the wording may be split over two controls).
 $script:GuardPatterns = @(
     '(?i)\bprogram\s+is\s+trying\s+to\s+(?:access|send|perform|automatically\s+send)',
-    '\u7A0B\u5F0F.{0,8}(?:\u5617\u8A66|\u8A66\u5716|\u4F01\u5716).{0,40}(?:\u5B58\u53D6|\u50B3\u9001|\u5BC4\u9001|\u4EE3\u8868\u60A8|\u57F7\u884C)',
-    '\u7A0B\u5E8F.{0,8}(?:\u5C1D\u8BD5|\u8BD5\u56FE|\u4F01\u56FE).{0,40}(?:\u8BBF\u95EE|\u53D1\u9001|\u4EE3\u8868\u60A8|\u6267\u884C)'
+    '(?s)\u7A0B\u5F0F.{0,8}(?:\u5617\u8A66|\u8A66\u5716|\u4F01\u5716).{0,40}(?:\u5B58\u53D6|\u50B3\u9001|\u5BC4\u9001|\u4EE3\u8868\u60A8|\u57F7\u884C)',
+    '(?s)\u7A0B\u5E8F.{0,8}(?:\u5C1D\u8BD5|\u8BD5\u56FE|\u4F01\u56FE).{0,40}(?:\u8BBF\u95EE|\u53D1\u9001|\u4EE3\u8868\u60A8|\u6267\u884C)'
 )
 
 # Classifies one dialog from its title and control texts. The guard prompt's layout is a fallback signature: an "Allow

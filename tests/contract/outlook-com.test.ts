@@ -315,3 +315,8 @@ test('the dialog probe tells the guard prompt (English and zh-TW) from Reminders
   assert.ok(![...source].some(character => character.charCodeAt(0) > 127), 'ASCII only');
   assert.doesNotMatch(source, /Write-(?:Host|Output)\s+\$(?:texts|all|window)/i);
 });
+    // Review fix 6: the wording split over two controls (joined with a line break) still matches.
+    guardZhTwSplit: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook', '有程式正嘗試',
+      '存取您儲存在 Outlook 中的電子郵件地址資訊。'] },
+    guardZhCnSplit: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook', '有程序正在尝试',
+      '访问您存储在 Outlook 中的电子邮件地址信息。'] },
