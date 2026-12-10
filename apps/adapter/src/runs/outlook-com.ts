@@ -206,8 +206,9 @@ export class ComOutlookDriver implements OutlookDriver {
     });
   }
 
-  sendDraft(ref: MailRef, signal: AbortSignal) {
-    return this.call({ operation: 'send-draft', ...ref }, signal) as ReturnType<OutlookDriver['sendDraft']>;
+  sendDraft(ref: MailRef, expected: string[], signal: AbortSignal) {
+    // The script resolves the recipients, reads their SMTP addresses again and sends only when each is in `expected`.
+    return this.call({ operation: 'send-draft', ...ref, expected }, signal) as ReturnType<OutlookDriver['sendDraft']>;
   }
 
   send(mail: OutgoingMail, signal: AbortSignal) {

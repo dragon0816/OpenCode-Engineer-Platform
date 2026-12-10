@@ -188,6 +188,15 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.equal(result.embeddedOnly.ok, true);
       assert.deepEqual(result.sendDraft.data, { subject: 'Siguard mail threads', to: ['recipient@example.com'], cc: [], bcc: [] });
       assert.equal(result.sendSentItem.error, 'outlook-input-invalid');
+      // Review fix 1: after ResolveAll the recipients are read again; a name the address book resolved to an address OEP
+      // did not check, or a send without the checked list, is refused and nothing is sent.
+      assert.deepEqual([result.sendUnresolved.ok, result.sendUnresolved.error], [false, 'outlook-send-refused']);
+      assert.deepEqual([result.sendWithoutExpected.ok, result.sendWithoutExpected.error], [false, 'outlook-send-refused']);
+      assert.equal(result.unresolvedSent, false);
+      // A recipient list that fails to load is reported, not silently shortened.
+      assert.equal(result.readBroken.ok, true, JSON.stringify(result.readBroken));
+      assert.deepEqual([result.readBroken.data.recipientsIncomplete, result.readBroken.data.to], [true, []]);
+      assert.equal(result.read.data.recipientsIncomplete, false);
       // Any write to UnRead throws in the harness and would have failed these operations.
       assert.ok([result.yesterday, result.keyword, result.read, result.draft].every(entry => entry.ok));
     });
@@ -227,6 +236,10 @@ test('the COM driver stages each operation, collects attachments and keeps error
     messages: [{ entryId: 'e', storeId: 'store' }] }, signal), { ref: { entryId: 'draft-1', storeId: 'store' },
     to: [{ name: 'R', address: 'r@example.com' }], cc: [], bcc: [], subject: 's', attachments: ['a.msg', 'b.msg'] });
   assert.equal(plans.at(-1)!.operation, 'draft');
+  // Sending a draft carries the addresses OEP checked; the script refuses any other after ResolveAll.
+  next = () => ({ to: ['r@example.com'], cc: [], bcc: [], subject: 's' });
+  await driver.sendDraft({ entryId: 'draft-1', storeId: 'store' }, ['r@example.com'], signal);
+  assert.deepEqual(plans.at(-1), { operation: 'send-draft', entryId: 'draft-1', storeId: 'store', expected: ['r@example.com'] });
   next = () => ({ to: ['a@example.org'], cc: [], bcc: [], subject: 'RE: x' });
   await driver.send({ to: [], cc: [], bcc: [], subject: '', body: 'ok', reply: { ref: { entryId: 'e', storeId: 's' }, all: true } }, signal);
   assert.deepEqual(plans.at(-1), { operation: 'send', to: [], cc: [], bcc: [], subject: '', body: 'ok', reply: { entryId: 'e', storeId: 's', all: true } });
@@ -294,6 +307,11 @@ test('the dialog probe tells the guard prompt (English and zh-TW) from Reminders
       'Cancel All', "Don't show this dialog box during Send/Receive"] },
     // A message's subject inside another window does not make it a prompt unless it has the prompt's layout.
     mailAboutAllowDeny: { checks: 0, combos: 0, expected: 'other-dialog', texts: ['Outlook', 'Allow or deny the request?'] },
+    // Review fix 6: the wording split over two controls (joined with a line break) still matches.
+    guardZhTwSplit: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook', '有程式正嘗試',
+      '存取您儲存在 Outlook 中的電子郵件地址資訊。'] },
+    guardZhCnSplit: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook', '有程序正在尝试',
+      '访问您存储在 Outlook 中的电子邮件地址信息。'] },
   };
   const stage = guardedFixtureDirectory('oep-outlook-probe-');
   const input = join(stage, 'dialogs.json');
@@ -315,8 +333,3 @@ test('the dialog probe tells the guard prompt (English and zh-TW) from Reminders
   assert.ok(![...source].some(character => character.charCodeAt(0) > 127), 'ASCII only');
   assert.doesNotMatch(source, /Write-(?:Host|Output)\s+\$(?:texts|all|window)/i);
 });
-    // Review fix 6: the wording split over two controls (joined with a line break) still matches.
-    guardZhTwSplit: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook', '有程式正嘗試',
-      '存取您儲存在 Outlook 中的電子郵件地址資訊。'] },
-    guardZhCnSplit: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook', '有程序正在尝试',
-      '访问您存储在 Outlook 中的电子邮件地址信息。'] },

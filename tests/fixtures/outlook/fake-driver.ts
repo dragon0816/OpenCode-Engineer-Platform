@@ -198,10 +198,18 @@ export class FakeOutlookDriver implements OutlookDriver {
     return saved;
   }
 
-  async sendDraft(ref: MailRef) {
+  /** The `expected` addresses of each sendDraft call. */
+  readonly sendDraftExpected: string[][] = [];
+  /** Like Outlook's ResolveAll: a recipient name resolved to an address-book address when the draft is sent. */
+  resolveOnSend?: Record<string, string>;
+  async sendDraft(ref: MailRef, expected: string[]) {
     this.check('send-draft');
+    this.sendDraftExpected.push(expected);
     const item = this.find(ref);
     if (item.sent !== false) throw new OutlookError('outlook-input-invalid');
+    // As the script does after ResolveAll: every resolved address must be one OEP checked.
+    const resolved = [...item.to, ...item.cc, ...item.bcc ?? []].map(entry => entry.address || this.resolveOnSend?.[entry.name] || '');
+    if (resolved.some(address => !address || !expected.includes(address.toLowerCase()))) throw new OutlookError('outlook-send-refused');
     item.sent = true;
     this.sentDrafts.push(ref);
     const addresses = (people?: { address: string }[]) => (people ?? []).map(person => person.address);

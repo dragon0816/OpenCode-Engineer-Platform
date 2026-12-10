@@ -24,7 +24,9 @@ export type MailRow = MailRef & { receivedAt: string; senderName: string; sender
 /** `replyTo` holds the message's Reply-To recipients (Outlook's ReplyRecipients), which Reply and Reply All address.
  * `attachments` is the real count of a read message. */
 export type MailMessage = MailRow & { attachments: number; to: Address[]; cc: Address[]; bcc?: Address[]; replyTo?: Address[]; body: string;
-  attachmentList: { index: number; name: string; size: number }[] };
+  attachmentList: { index: number; name: string; size: number }[];
+  /** Outlook failed while listing the recipients, so to/cc/bcc may be missing some (a draft is then never sent). */
+  recipientsIncomplete?: boolean };
 export type CalendarEvent = { subject: string; start: string; end: string; allDay: boolean; location: string; organizer: string;
   recurring: boolean; busy: string; snippet: string };
 /** Where a stopped search continues: opaque to OEP, passed back to the driver unchanged. */
@@ -55,8 +57,11 @@ export interface OutlookDriver {
   send(mail: OutgoingMail, signal: AbortSignal): Promise<{ to: string[]; cc: string[]; bcc: string[]; subject: string }>;
   /** Saves a new mail in Drafts (never sends) and reads it back. */
   draft(mail: NewDraft, signal: AbortSignal): Promise<SavedDraft>;
-  /** Sends an existing unsent draft as it is. */
-  sendDraft(ref: MailRef, signal: AbortSignal): Promise<{ to: string[]; cc: string[]; bcc: string[]; subject: string }>;
+  /**
+   * Sends an existing unsent draft as it is. The driver resolves the recipients first, reads their SMTP addresses again
+   * and refuses (outlook-send-refused) unless every one is a non-empty SMTP address in `expected` (lower case).
+   */
+  sendDraft(ref: MailRef, expected: string[], signal: AbortSignal): Promise<{ to: string[]; cc: string[]; bcc: string[]; subject: string }>;
 }
 
 export const outlookErrorCodes = ['outlook-not-installed', 'outlook-new-only', 'outlook-not-running', 'outlook-security-prompt',
@@ -104,14 +109,14 @@ export class OutlookError extends Error {
 }
 
 export type OutlookOrigin = 'web' | 'channel' | 'delegation' | 'subagent' | 'schedule' | 'plugin-event' | 'workflow' | 'continuation' | 'unpaired';
-/** Who started the turn that calls a tool, and the owner's own words of that turn. */
 /**
  * Who started the turn that calls a tool, and the owner's own words of that turn. `conversation` and `turn` identify the
  * conversation and its turn (for the search lists and the message read that a later reply may refer to);
- * `previousText` is the owner's message of the previous turn in that conversation.
+ * `previousText` is the owner's message of the previous turn in that conversation. `caller` is the assistant that
+ * called the tool (the main assistant or a Gateway assistant); continuations and saved drafts are scoped to it.
  */
 export type OutlookTurn = { origin: OutlookOrigin; ownerText: () => string; conversation?: string; turn?: string;
-  previousText?: () => string };
+  previousText?: () => string; caller?: string };
 /** Why a sent reply was saved as a draft instead (outlook-send-saved-as-draft). */
 export type DraftReason = 'no-reply-request' | 'reply-to-differs';
 export const draftReasons: Record<DraftReason, { en: string; 'zh-TW': string }> = {
@@ -154,6 +159,13 @@ export function ownerWrote(text: string, address: string) {
 
 type Continuation = { kind: 'search' | 'threads'; query: SearchQuery; range: { start: number; end: number; label: unknown };
   chosen: StoreInfo[]; rows?: MailRow[]; limit?: number };
+/** Who may use a continuation: the conversation, origin and assistant of the call that received it (review fix 2026-12-11). */
+type Scope = { conversation?: string; origin: OutlookOrigin; caller?: string };
+const scopeOf = (turn: OutlookTurn): Scope => ({ conversation: turn.conversation, origin: turn.origin, caller: turn.caller });
+const sameScope = (left: Scope, right: Scope) => left.conversation === right.conversation && left.origin === right.origin &&
+  left.caller === right.caller;
+/** The key of a saved draft's recipient set: one conversation and assistant only. */
+const draftKey = (turn: OutlookTurn, id: string) => JSON.stringify([turn.conversation ?? '', turn.caller ?? '', id]);
 
 /** What the model is told when a search stopped early: the rows are real, and one call continues it. */
 const partialNote = (tool: string, token: string) => 'Outlook stopped this search early to stay within its time limit; the ' +
@@ -175,8 +187,9 @@ export class OutlookMail {
   private readonly modes: () => OutlookModes;
   private readonly refs = new Map<string, MailRef>();
   // Continuations of searches that stopped early: the driver query, its cursor and (for threads) the rows found so far.
-  private readonly continuations = new Map<string, Continuation>();
-  // Drafts OEP saved with oep_outlook_draft: their recipient addresses, all typed by the owner when the draft was made.
+  private readonly continuations = new Map<string, Continuation & { scope: Scope }>();
+  // Drafts OEP saved with oep_outlook_draft, per conversation and assistant: the recipient addresses the owner typed and
+  // OEP checked when the draft was made (never what Outlook resolved them to).
   private readonly drafts = new Map<string, Set<string>>();
   // Per conversation: the latest search lists (ids in shown order) and the last message read, with the turn that saw them.
   private readonly conversations = new Map<string, { lists: { turn?: string; ids: string[] }[]; lastRead?: { id: string; turn?: string } }>();
@@ -218,20 +231,27 @@ export class OutlookMail {
     return id;
   }
 
-  /** A one-time continuation token for a search that stopped early (kept in memory, like message ids). */
-  private continuation(entry: Continuation) {
+  /**
+   * A one-time continuation token for a search that stopped early (kept in memory, like message ids). It works only in
+   * the same conversation, for the same origin (desktop or Telegram) and the same assistant.
+   */
+  private continuation(entry: Continuation, turn: OutlookTurn) {
     const token = 'c' + randomBytes(6).toString('hex');
-    this.continuations.set(token, entry);
+    this.continuations.set(token, { ...entry, scope: scopeOf(turn) });
     if (this.continuations.size > 200) this.continuations.delete(this.continuations.keys().next().value!);
     return token;
   }
 
-  private resume(value: unknown, kind: Continuation['kind']) {
+  /** The continuation's search; a token of another kind, conversation, origin or assistant is refused like an expired one. */
+  private resume(value: unknown, kind: Continuation['kind'], turn: OutlookTurn): Continuation {
     if (typeof value !== 'string' || !/^c[a-f\d]{12}$/.test(value)) throw invalid();
     const entry = this.continuations.get(value);
-    if (!entry || entry.kind !== kind) throw new OutlookError('outlook-input-invalid', { reason: 'continuation-expired' });
+    if (!entry || entry.kind !== kind || !sameScope(entry.scope, scopeOf(turn))) {
+      throw new OutlookError('outlook-input-invalid', { reason: 'continuation-expired' });
+    }
     this.continuations.delete(value);
-    return entry;
+    const { scope: _scope, ...search } = entry;
+    return search;
   }
 
   private ref(value: unknown) {
@@ -279,7 +299,7 @@ export class OutlookMail {
     if (args.continuation !== undefined) {
       // A search that stopped early continues where it stopped, with the same filters (DECISIONS 2026-12-10, threads).
       if (!allowed(args, ['continuation'])) throw invalid();
-      const entry = this.resume(args.continuation, 'search');
+      const entry = this.resume(args.continuation, 'search', turn);
       ({ query, range, chosen } = entry);
     } else {
       if (!allowed(args, ['range', 'from', 'to', 'sender', 'subject', 'keyword', 'folder', 'unread', 'account', 'limit'])) throw invalid();
@@ -298,7 +318,7 @@ export class OutlookMail {
     const { sender, subject, unread, limit, folder } = query;
     const found = await this.driver.search(query, signal);
     const { rows, more, capped } = found;
-    const next = found.partial && found.cursor ? this.continuation({ kind: 'search', query: { ...query, cursor: found.cursor }, range, chosen }) : undefined;
+    const next = found.partial && found.cursor ? this.continuation({ kind: 'search', query: { ...query, cursor: found.cursor }, range, chosen }, turn) : undefined;
     // The driver filters in Outlook; OEP checks the same conditions again on what came back.
     const has = (text: string, part?: string) => part === undefined || text.toLowerCase().includes(part.toLowerCase());
     const kept = rows.filter(row => {
@@ -363,7 +383,7 @@ export class OutlookMail {
     let entry: Continuation;
     if (args.continuation !== undefined) {
       if (!allowed(args, ['continuation'])) throw invalid();
-      entry = this.resume(args.continuation, 'threads');
+      entry = this.resume(args.continuation, 'threads', turn);
     } else {
       if (!allowed(args, ['range', 'from', 'to', 'sender', 'subject', 'keyword', 'folders', 'account', 'limit'])) throw invalid();
       const { sender, subject, keyword, folders = threadFolders, limit = 20 } = args;
@@ -400,7 +420,7 @@ export class OutlookMail {
       if (state.lists.length > 6) state.lists.shift();
     }
     const next = found.partial && found.cursor
-      ? this.continuation({ ...entry, query: { ...query, cursor: found.cursor }, rows }) : undefined;
+      ? this.continuation({ ...entry, query: { ...query, cursor: found.cursor }, rows }, turn) : undefined;
     return { notice: untrustedNotice, range: range.label, folders: query.folders, accounts: chosen.map(store => store.name),
       messages: rows.length, threadCount: groups.length, count: shown.length,
       ...((groups.length > limit || found.more) && { more: true }),
@@ -433,17 +453,26 @@ export class OutlookMail {
     const words = turn.ownerText() + '\n' + (turn.previousText?.() ?? '');
     const unknown = [...to, ...cc, ...bcc].map(person => person.address).filter(address => !ownerWrote(words, address));
     if (unknown.length) throw new OutlookError('outlook-send-refused', { reason: 'recipient-not-from-owner', recipients: unknown });
+    const validated = new Set([...to, ...cc, ...bcc].map(person => person.address.toLowerCase()));
     const saved = await this.driver.draft({ to, cc, bcc, subject, body, html, messages: refs }, signal);
     const id = this.id(saved.ref);
-    this.drafts.set(id, new Set([...saved.to, ...saved.cc, ...saved.bcc].map(person => person.address.toLowerCase()).filter(Boolean)));
-    if (this.drafts.size > 500) this.drafts.delete(this.drafts.keys().next().value!);
+    // Only the addresses the owner typed are remembered for a later send. If Outlook resolved or expanded a recipient to
+    // an address the owner did not write (or to none), that address is reported and never trusted (review fix 2026-12-11).
     const list = (entries: Address[]) => entries.map(person => who(person.name, person.address));
+    const changed = [...saved.to, ...saved.cc, ...saved.bcc]
+      .filter(person => !person.address || !validated.has(person.address.toLowerCase()));
+    this.drafts.delete(draftKey(turn, id));
+    this.drafts.set(draftKey(turn, id), validated);
+    if (this.drafts.size > 500) this.drafts.delete(this.drafts.keys().next().value!);
     return { saved: true, sent: false, id, to: list(saved.to), ...(saved.cc.length && { cc: list(saved.cc) }),
       ...(saved.bcc.length && { bcc: list(saved.bcc) }), subject: saved.subject,
       recipients: saved.to.length + saved.cc.length + saved.bcc.length, attachments: saved.attachments.length,
       attachmentNames: saved.attachments.map(name => cut(name, 120).text),
       ...(saved.attachments.length !== refs.length && { attachmentsRequested: refs.length }),
-      note: 'Saved in Outlook Drafts; not sent. Tell the owner how many recipients and attachments the draft has. To send it, ' +
+      ...(changed.length && { warning: 'recipients-changed', unexpectedRecipients: list(changed).map(label => label || '(unresolved)') }),
+      note: (changed.length ? 'Warning: Outlook changed some recipients to addresses the owner did not write (unexpectedRecipients). ' +
+        'Tell the owner; OEP will not send this draft to them unless the owner types those addresses. ' : '') +
+        'Saved in Outlook Drafts; not sent. Tell the owner how many recipients and attachments the draft has. To send it, ' +
         'the owner must ask; then use oep_outlook_send with {"draft": id}.' };
   }
 
@@ -548,8 +577,18 @@ export class OutlookMail {
     this.ownerTurn(turn);
     const message = await this.driver.read(ref, signal);
     const ownerText = turn.ownerText();
-    const known = this.drafts.get(args.draft as string) ?? new Set<string>();
-    const named = [...message.to, ...message.cc, ...message.bcc ?? []].map(person => person.address).filter(Boolean);
+    const known = this.drafts.get(draftKey(turn, args.draft as string)) ?? new Set<string>();
+    // A recipient whose address could not be read, is empty (an unresolved name) or is not an SMTP address (X.500) cannot
+    // be checked against what the owner wrote: Outlook would resolve it through the address book when sending, so the
+    // draft is not sent (review fix 2026-12-11).
+    if (message.recipientsIncomplete) throw new OutlookError('outlook-send-refused', { reason: 'recipients-unreadable' });
+    const people = [...message.to, ...message.cc, ...message.bcc ?? []];
+    const unverifiable = people.filter(person => !person.address || !emailPattern.test(person.address.trim()));
+    if (unverifiable.length) {
+      throw new OutlookError('outlook-send-refused', { reason: 'recipient-unverifiable',
+        recipients: unverifiable.map(person => person.name || person.address || '(unnamed)') });
+    }
+    const named = people.map(person => person.address.trim());
     const unknown = named.filter(address => !ownerWrote(ownerText, address) && !known.has(address.toLowerCase()));
     if (!named.length || unknown.length) {
       throw new OutlookError('outlook-send-refused', { reason: 'recipient-not-from-owner', recipients: unknown });
@@ -559,13 +598,13 @@ export class OutlookMail {
       throw new OutlookError('outlook-send-refused', { reason: 'no-send-request' });
     }
     let sent: Awaited<ReturnType<OutlookDriver['sendDraft']>>;
-    try { sent = await this.driver.sendDraft(ref, signal); }
+    try { sent = await this.driver.sendDraft(ref, [...new Set(named.map(address => address.toLowerCase()))], signal); }
     catch (error) {
       signal.throwIfAborted();
       if (error instanceof OutlookError && error.code !== 'outlook-failed') throw error;
       throw new OutlookError('outlook-send-failed');
     }
-    this.drafts.delete(args.draft as string);
+    this.drafts.delete(draftKey(turn, args.draft as string));
     const at = this.now();
     this.logSent(at, sent);
     return { sent: true, time: localTime(at, this.timeZone), to: sent.to, ...(sent.cc.length && { cc: sent.cc }),

@@ -104,7 +104,9 @@ function Get-SenderAddress($item) {
     } catch { return '' }
 }
 
-function Get-People($item, [int]$type) {
+# The recipients of one type (1 To, 2 Cc, 3 Bcc). A failure while listing them leaves the list short; with -Strict it is
+# thrown instead, so a caller that must see every recipient (sending a draft) can refuse.
+function Get-People($item, [int]$type, [switch]$Strict) {
     $people = [Collections.Generic.List[object]]::new()
     try {
         foreach ($recipient in $item.Recipients) {
@@ -113,7 +115,7 @@ function Get-People($item, [int]$type) {
             if (!$address) { $address = [string]$recipient.Address }
             $people.Add(@{ name = [string]$recipient.Name; address = $address })
         }
-    } catch { }
+    } catch { if ($Strict) { throw } }
     return ,$people.ToArray()
 }
 
@@ -558,6 +560,12 @@ function Get-OutlookItem($session, $plan) {
 
 function Read-OutlookMail($session, $plan) {
     $item = Get-OutlookItem $session $plan
+    # Whether every recipient could be listed: OEP never sends a draft whose recipients it could not all check.
+    $recipientsIncomplete = $false
+    try { foreach ($type in 1, 2, 3) { [void](Get-People $item $type -Strict) } } catch {
+        if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
+        $recipientsIncomplete = $true
+    }
     $attachments = [Collections.Generic.List[object]]::new()
     $index = 0
     foreach ($attachment in $item.Attachments) {
@@ -569,7 +577,7 @@ function Read-OutlookMail($session, $plan) {
         senderName = [string]$item.SenderName; senderAddress = (Get-SenderAddress $item); subject = [string]$item.Subject
         unread = [bool]$item.UnRead; hasAttachments = ($index -gt 0); attachments = $index; snippet = ''; account = [string]$store.DisplayName
         folder = [string]$item.Parent.Name; to = (Get-People $item 1); cc = (Get-People $item 2); bcc = (Get-People $item 3)
-        replyTo = (Get-ReplyRecipients $item)
+        replyTo = (Get-ReplyRecipients $item); recipientsIncomplete = $recipientsIncomplete
         body = (Get-Text $item.Body 60000); attachmentList = $attachments.ToArray() }
 }
 
@@ -743,11 +751,34 @@ function Save-OutlookDraft($app, $session, $plan, [string]$root) {
 }
 
 # Sends an existing draft as it is (OEP checks the owner's request and the recipients first). A message that was already
-# sent, or is not a mail message, is refused.
+# sent, or is not a mail message, is refused. After ResolveAll the recipients are read again: every one must have a
+# non-empty SMTP address that OEP checked (plan.expected, lower case), so a name the address book resolves to another
+# address, or a recipient that cannot be read, is refused (outlook-send-refused) instead of sent.
+function Test-ExpectedRecipients($item, $expected) {
+    $allowed = @{}
+    foreach ($address in @($expected)) { if ($address) { $allowed[([string]$address).ToLowerInvariant()] = $true } }
+    $count = 0
+    try {
+        foreach ($recipient in $item.Recipients) {
+            $count++
+            $address = Get-EntryAddress $recipient.AddressEntry
+            if (!$address) { $address = [string]$recipient.Address }
+            $address = ([string]$address).Trim()
+            if ($address -notmatch '^[^@\s/]+@[^@\s]+\.[^@\s]+$' -or !$allowed.ContainsKey($address.ToLowerInvariant())) { return $false }
+        }
+    } catch {
+        if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
+        return $false
+    }
+    return $count -gt 0
+}
+
 function Send-OutlookDraft($session, $plan) {
     $item = Get-OutlookItem $session $plan
     if ([bool]$item.Sent -or [string]$item.MessageClass -notlike 'IPM.Note*') { Fail 'outlook-input-invalid' }
+    if (!$plan.PSObject.Properties['expected'] -or !@($plan.expected).Count) { Fail 'outlook-send-refused' }
     if (!$item.Recipients.Count -or !$item.Recipients.ResolveAll()) { Fail 'outlook-send-failed' }
+    if (!(Test-ExpectedRecipients $item $plan.expected)) { Fail 'outlook-send-refused' }
     $summary = Get-RecipientSummary $item
     try { $item.Send() } catch {
         $code = Get-FailureCode $_

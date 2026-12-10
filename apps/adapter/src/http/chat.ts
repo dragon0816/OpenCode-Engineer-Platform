@@ -3528,8 +3528,9 @@ export class ChatService {
           const ownerText = () => [input.text, ...(!channel && !delegation && !task && this.store.runStore === 'web'
             ? this.store.routedMessages().merges(run.id).map(({ input: merged }) => merged.text) : [])].join('\n');
           const previousText = () => this.ownerTurns.get(session.id)?.filter(entry => entry.run !== run.id).at(-1)?.text ?? '';
+          // Continuations and saved drafts are scoped to this conversation, origin and assistant.
           const result = await this.outlook.invoke(mailTool, args, { origin, ownerText, conversation: session.id, turn: run.id,
-            previousText }, toolSignal);
+            previousText, caller: scope.agentID }, toolSignal);
           // Configured secrets never reach the model, also when a message quotes one.
           try {
             return JSON.parse(this.runtime.redact(JSON.stringify(channel && !result.isError

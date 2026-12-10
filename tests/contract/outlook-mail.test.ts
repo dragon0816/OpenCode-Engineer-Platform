@@ -610,6 +610,85 @@ const draftTurn = (owner: string, scope: { conversation?: string; origin?: Outlo
   origin: scope.origin ?? 'web', ownerText: () => owner, conversation: scope.conversation ?? 'conversation-siguard', turn: 'turn-x',
   previousText: () => '', caller: scope.caller ?? 'main' }) as const;
 
+test('review 1: a draft recipient without an SMTP address, or with recipients Outlook could not list, is never sent', async () => {
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, owner: string) =>
+    mail.invoke(tool, args, draftTurn(owner), signal) as Promise<Result>;
+  const draft = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Review one', body: 'x' }, siguardRequest);
+  const stored = driver.mailbox.find(item => item.entryId === 'draft-1')!;
+  // An unresolved display name (Outlook would resolve it through the address book when sending) and an X.500 address.
+  for (const extra of [{ name: 'Mallory', address: '' }, { name: 'Exchange Eve', address: '/O=EXAMPLE/OU=SYNTHETIC/CN=RECIPIENTS/CN=EVE' }]) {
+    stored.to = [{ name: 'Synthetic Recipient', address: 'recipient@example.com' }, extra];
+    const refused = await invoke('send', { draft: draft.id }, '把剛剛的草稿寄出去');
+    assert.deepEqual([refused.error, refused.detail?.reason, refused.detail?.recipients], ['outlook-send-refused', 'recipient-unverifiable', [extra.name]],
+      JSON.stringify(extra));
+  }
+  stored.to = [{ name: 'Synthetic Recipient', address: 'recipient@example.com' }];
+  stored.recipientsIncomplete = true;
+  const unreadable = await invoke('send', { draft: draft.id }, '把剛剛的草稿寄出去');
+  assert.deepEqual([unreadable.error, unreadable.detail?.reason], ['outlook-send-refused', 'recipients-unreadable']);
+  assert.deepEqual([driver.sentDrafts.length, driver.calls.includes('send-draft')], [0, false]);
+  // With every recipient checked, the driver gets the checked addresses and refuses anything ResolveAll turns into another.
+  stored.recipientsIncomplete = false;
+  const sent = await invoke('send', { draft: draft.id }, '把剛剛的草稿寄出去');
+  assert.equal(sent.sent, true, JSON.stringify(sent));
+  assert.deepEqual(driver.sendDraftExpected, [['recipient@example.com']]);
+});
+
+test('review 2: a continuation and a saved draft work only in their own conversation, origin and assistant', async () => {
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, scope: Parameters<typeof draftTurn>[1] = {}, owner = siguardRequest) =>
+    mail.invoke(tool, args, draftTurn(owner, scope), signal) as Promise<Result>;
+  driver.partialAfter = 1;
+  for (const tool of ['search', 'threads'] as const) {
+    const first = await invoke(tool, { keyword: 'Siguard', range: 'last-365-days' });
+    assert.match(first.continuation, /^c[a-f\d]{12}$/, tool);
+    for (const scope of [{ conversation: 'conversation-other' }, { origin: 'channel' as const }, { caller: 'gateway-assistant' }]) {
+      const stolen = await invoke(tool, { continuation: first.continuation }, scope);
+      assert.deepEqual([stolen.error, stolen.detail], ['outlook-input-invalid', { reason: 'continuation-expired' }], `${tool} ${JSON.stringify(scope)}`);
+      assert.equal(stolen.messages, undefined, 'no rows of the other conversation');
+    }
+    const own = await invoke(tool, { continuation: first.continuation });
+    assert.equal(own.isError, undefined, JSON.stringify(own));
+  }
+  // A draft's checked recipients count only where it was made.
+  driver.partialAfter = undefined;
+  const draft = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Scoped', body: 'x' });
+  for (const scope of [{ conversation: 'conversation-other' }, { caller: 'gateway-assistant' }]) {
+    const refused = await invoke('send', { draft: draft.id }, scope, '把剛剛的草稿寄出去');
+    assert.deepEqual([refused.error, refused.detail?.reason], ['outlook-send-refused', 'recipient-not-from-owner'], JSON.stringify(scope));
+  }
+  assert.equal(driver.sentDrafts.length, 0);
+  assert.equal((await invoke('send', { draft: draft.id }, {}, '把剛剛的草稿寄出去')).sent, true);
+});
+
+test('review 3: a draft whose saved recipients differ from what the owner wrote reports them and never trusts them', async () => {
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, owner = siguardRequest) =>
+    mail.invoke(tool, args, draftTurn(owner), signal) as Promise<Result>;
+  // Outlook expands or resolves the owner's recipient to another address (a list member, an address-book entry).
+  const original = driver.draft.bind(driver);
+  driver.draft = async (draft: Parameters<typeof original>[0]) => {
+    const saved = await original(draft);
+    const extra = [{ name: 'Team List', address: 'list-expanded@example.net' }, { name: 'Unresolved', address: '' }];
+    driver.mailbox.find(item => item.entryId === saved.ref.entryId)!.to = [...saved.to, extra[0]];
+    return { ...saved, to: [...saved.to, ...extra] };
+  };
+  const result = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Expanded', body: 'x' });
+  assert.equal(result.saved, true);
+  assert.equal(result.warning, 'recipients-changed');
+  assert.deepEqual(result.unexpectedRecipients, ['Team List <list-expanded@example.net>', 'Unresolved']);
+  assert.match(result.note, /did not write/);
+  const refused = await invoke('send', { draft: result.id }, '把剛剛的草稿寄出去');
+  assert.deepEqual([refused.error, refused.detail?.reason, refused.detail?.recipients],
+    ['outlook-send-refused', 'recipient-not-from-owner', ['list-expanded@example.net']]);
+  assert.equal(driver.sentDrafts.length, 0);
+  // Without a change there is no warning.
+  driver.draft = original;
+  const clean = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Clean', body: 'x' });
+  assert.deepEqual([clean.warning, clean.unexpectedRecipients], [undefined, undefined]);
+});
+
 test('review 4: a negated send verb never sends a draft, a new mail or a reply', async () => {
   for (const text of ["don't send this draft", 'do not send it yet', 'never send this draft', 'no need to send the draft', 'save it without sending',
     'please don’t send', 'I do not want to send this draft', '不要寄這封草稿', '別寄', '先不寄', '暫時不寄', '不用寄出去', '勿寄', '不寄了',

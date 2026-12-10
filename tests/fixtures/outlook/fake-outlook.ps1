@@ -8,6 +8,8 @@ class FakeCollection : System.Collections.IEnumerable {
     [System.Collections.Generic.List[object]]$Values = [System.Collections.Generic.List[object]]::new()
     [int]$Count = 0
     [scriptblock]$Factory
+    # Optional: what ResolveAll does to the recipients (an address-book lookup filling in an unresolved name).
+    [scriptblock]$Resolver
     [object] Item([int]$index) { return $this.Values[$index - 1] }
     [object] Add([object]$value) {
         $entry = $value
@@ -16,8 +18,14 @@ class FakeCollection : System.Collections.IEnumerable {
         $this.Count = $this.Values.Count
         return $entry
     }
-    [bool] ResolveAll() { return $true }
+    [bool] ResolveAll() { if ($null -ne $this.Resolver) { & $this.Resolver $this }; return $true }
     [System.Collections.IEnumerator] GetEnumerator() { return $this.Values.GetEnumerator() }
+}
+
+# A recipient list whose enumeration fails, as a MAPI error while Outlook lists the recipients.
+class FakeBrokenCollection : System.Collections.IEnumerable {
+    [int]$Count = 1
+    [System.Collections.IEnumerator] GetEnumerator() { throw 'Synthetic MAPI failure while listing recipients' }
 }
 
 # A restricted Items collection: enumerable, and restrictable again (the script applies a DASL Restrict to the result).
@@ -636,8 +644,33 @@ $results.newDraftFolderLeft = (Test-Path -LiteralPath (Join-Path $Stage 'draft-a
 $results.newDraftSent = [bool]($script:created | Where-Object { $_.Subject -ceq 'Siguard mail threads' } | Select-Object -First 1).Sent
 $results.embeddedOnly = (Invoke-Fake @{ operation = 'draft'; subject = 'Embedded'; body = 'x'; html = $true; to = @(); cc = @(); bcc = @()
     messages = @(@{ entryId = 'siguard-12'; storeId = 'store-primary' }) })
-$results.sendDraft = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'draft-2'; storeId = 'store-primary' })
-$results.sendSentItem = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'siguard-02'; storeId = 'store-primary' })
+$results.sendDraft = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'draft-2'; storeId = 'store-primary'; expected = @('recipient@example.com') })
+$results.sendSentItem = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'siguard-02'; storeId = 'store-primary'; expected = @('lab@example.org') })
+# Review fixes (2026-12-11). A draft with an unresolved display name: ResolveAll would fill in an address-book address the
+# owner never wrote, so after resolving, send-draft reads the addresses again and refuses. Without plan.expected it refuses too.
+$unresolved = $app.CreateItem(0)
+$unresolved.Subject = 'Unresolved recipient'
+$unresolved.EntryID = 'draft-unresolved'
+$unresolved.Parent = $draftsFolder
+[void]$unresolved.Recipients.Values.Add([pscustomobject]@{ Name = 'Synthetic Recipient'; Address = 'recipient@example.com'; Type = 1
+    AddressEntry = [pscustomobject]@{ AddressEntryUserType = 30; Address = 'recipient@example.com' } })
+[void]$unresolved.Recipients.Values.Add([pscustomobject]@{ Name = 'Mallory'; Address = ''; Type = 1; AddressEntry = $null })
+$unresolved.Recipients.Count = 2
+$unresolved.Recipients.Resolver = {
+    param($recipients)
+    foreach ($entry in $recipients.Values) {
+        if (!$entry.Address) { $entry.Address = 'mallory@example.net'; $entry.AddressEntry = [pscustomobject]@{ AddressEntryUserType = 30; Address = 'mallory@example.net' } }
+    }
+}
+$results.sendUnresolved = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'draft-unresolved'; storeId = 'store-primary'; expected = @('recipient@example.com') })
+$results.sendWithoutExpected = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'draft-unresolved'; storeId = 'store-primary' })
+$results.unresolvedSent = [bool]$unresolved.Sent
+# A message whose recipient list fails to load: read says the recipients are incomplete (OEP then never sends it).
+$broken = New-Mail 'entry-broken-recipients' (& $utc '2020-01-01T00:00:00Z') 'Alice Synthetic' 'alice@example.org' $false 'Broken list' 'x' $false
+$broken.Recipients = [FakeBrokenCollection]::new()
+$broken.Parent = $inbox
+$script:created.Add($broken)
+$results.readBroken = (Invoke-Fake @{ operation = 'read'; entryId = 'entry-broken-recipients'; storeId = 'store-primary' })
 $results.draftHtml = $script:replies[0].HTMLBody
 $results.log = $log.ToArray()
 ConvertTo-Json -InputObject $results -Depth 10 -Compress
