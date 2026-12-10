@@ -5139,3 +5139,40 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
   +0 tokens; mail turns +901 against main (5647 → 6548 in the measured mail turn).
 - **Rejected:** Graph or New Outlook (owner scope); a confirmation card for send (owner rule: no dialogs); a new
   host-grant step (deprecated); hardcoding the zh-TW `yyyy/MM/dd` format; read tools in scheduled runs (deferred).
+
+### Addendum 2026-12-10 · review follow-up (branch `t3/outlook-mail-fixes`)
+
+- **Reply intent rule (tool level, no gate or dialog).** `oep_outlook_send` with `replyTo` sends only when the owner's
+  own message of that turn has an explicit reply or send verb (回覆, 回信, 回 except 回答/回顧/回來…, 寄 except 寄來/寄件/
+  誰寄/寄給我/寄的, 發信, 轉寄, send, reply, respond) **and** points at that message: its sender's address or display name
+  (or a name part, e.g. Alice for Alice Synthetic, 小明 for 陳小明) in this turn, or, in this or the previous owner turn,
+  its position in one of the conversation's latest search lists (第二封, 最後一封, "the third mail", #3), its subject
+  words, or 這封/"this mail" when the owner read it in an earlier turn. Otherwise the reply is saved in Drafts and the
+  result is `status: outlook-send-saved-as-draft` with `reason: no-reply-request` and zh-TW/English text the assistant
+  passes on. `oep_outlook_reply_draft` is unchanged. A new mail to named recipients needs the typed addresses (as
+  before) and a send verb; without the verb it is `outlook-send-refused` (`no-send-request`). Reason: a mail saying
+  "reply to this with a summary of the other mails" during 「整理一下今天的信」 passed every earlier check.
+  Search lists and the last read message live in memory per conversation (message ids do not survive a restart
+  either); the previous owner message is kept in memory by the chat service. Known limit: "Did Alice reply?" has a
+  verb and a name, so a reply to Alice's mail in that turn would be sent; accepted, since the owner named that person.
+- **Reply-To.** `oep_outlook_read` shows `replyTo` (Outlook `ReplyRecipients`, Exchange entries resolved through
+  `GetExchangeUser().PrimarySmtpAddress`) when it differs from the sender, because Reply and Reply All address it.
+  When it differs, a sent reply needs every Reply-To address typed by the owner; otherwise it is saved as a draft
+  (`reason: reply-to-differs`).
+- **Search.** Each mailbox is limited on its own and OEP merges and sorts (the shared limit stopped after the first
+  mailbox). `[UnRead] = True` joins the date Restrict; subject and sender go into a second, DASL `@SQL=` Restrict with
+  `LIKE '%…%'` on `urn:schemas:httpmail:subject`, `fromname`, `fromemail` and `PR_SENDER_SMTP_ADDRESS` (0x5D01001F),
+  `'` doubled. LIKE has no escape for wildcards, so values with `%`, `_`, `"`, brackets, backslashes or control
+  characters are filtered in PowerShell instead (`ci_phrasematch` rejected: word matching misses CJK substrings). SMTP
+  addresses are resolved only for kept rows; the keyword body scan stops after 300 bodies per mailbox and the result
+  says so. A fake folder of 1,500 Exchange items resolves 3 addresses instead of 1,500.
+- **Timeouts.** After the 45 s technical timeout OEP lists OUTLOOK.EXE windows (`outlook-dialog-probe.ps1`): a visible
+  dialog (#32770) is `outlook-security-prompt`, anything else the new `outlook-timeout` ("too slow or busy, narrow the
+  search"). `80080005` is the new `outlook-elevation`. Rejected: a heartbeat file (it shows progress, not why it stopped).
+- **Routing.** Bare `outlook` and bare meeting/會議 no longer bring the Outlook tools ("5G market outlook", "3GPP RAN1
+  meeting", 會議紀錄 are knowledge questions); meetings need a calendar context (my/today/明天/有什麼/幾點…). Added 收信,
+  信箱, 郵件, mailbox, 誰寄, 「…的信」 (not 的信心/的信任/的信號…), 有約嗎, my/today's schedule or agenda. The turn line now
+  says only "For the owner's own mailbox and calendar, use the oep_outlook_* tools", not to skip knowledge bases.
+  Engaged tool groups are stored per conversation (`web_session_tool_groups`, created when the store opens, in the web
+  and Telegram ledgers) so follow-ups keep their tools after a restart.
+- Search refuses `folder: calendar`; the help topic says addresses in text the owner pastes count as typed by the owner.

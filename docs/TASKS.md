@@ -2484,3 +2484,10 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   send one test mail to your own address.
 - [ ] Follow-ups: Telegram is tested at contract level only (live check with the owner's bot); read-only Outlook in
   scheduled runs if the owner wants it; resolving name-only recipients from the address book.
+- [x] Review follow-up (branch `t3/outlook-mail-fixes`): a reply the owner did not ask for is saved as a draft
+  (`outlook-send-saved-as-draft`); Reply-To shown and guarded; each mailbox limited on its own; unread, subject and
+  sender pushed into Restrict/DASL with safe quoting; `outlook-timeout` and `outlook-elevation`; routing without bare
+  outlook/meeting; engaged tool groups stored per conversation; `folder: calendar` refused; help line on pasted
+  addresses. [Addendum](DECISIONS.md#addendum-2026-12-10--review-follow-up-branch-t3outlook-mail-fixes)
+- [ ] Owner live check (with the item above): 「整理一下今天的信」 must not send anything; 「回第二封說好」 sends; a
+  search on a large Inbox with a sender returns without `outlook-timeout`.
