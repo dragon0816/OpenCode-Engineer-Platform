@@ -66,7 +66,9 @@ test('search lists yesterday\'s Inbox of the primary mailbox as compact rows mar
   assert.ok(first.snippet.length <= 160);
   assert.deepEqual(Object.keys(first).sort(), ['from', 'id', 'snippet', 'subject', 'time']);
   assert.equal(result.messages.at(-1).unread, true);
-  assert.equal(result.messages.find((row: Result) => row.subject === 'Quarterly report draft').attachments, 1);
+  assert.equal(result.messages.find((row: Result) => row.subject === 'Quarterly report draft').hasAttachments, true);
+  assert.ok(result.messages.every((row: Result) => !('attachments' in row) && (row.hasAttachments ?? true) === true),
+    'search shows only an attachment flag, and only when set');
   assert.ok(!driver.calls.includes('read'), 'search never opens message bodies through read');
 });
 

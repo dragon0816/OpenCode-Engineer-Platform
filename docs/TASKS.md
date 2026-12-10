@@ -2491,3 +2491,14 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   addresses. [Addendum](DECISIONS.md#addendum-2026-12-10--review-follow-up-branch-t3outlook-mail-fixes)
 - [ ] Owner live check (with the item above): 「整理一下今天的信」 must not send anything; 「回第二封說好」 sends; a
   search on a large Inbox with a sender returns without `outlook-timeout`.
+- [x] Faster mail search (branch `t3/outlook-mail-search-speed`): `Folder.GetTable` with only the needed columns,
+  snippet from the preview column instead of Body, Exchange senders from `PR_SENDER_SMTP_ADDRESS` with a cached
+  `GetExchangeUser` fallback for kept rows only. Fake COM tests: 0 Body reads without a keyword, 1 lookup for 50 rows of
+  a 1,500-item folder. [Addendum](DECISIONS.md#addendum-2026-12-10--faster-mail-search-branch-t3outlook-mail-search-speed)
+- [x] Faster search review follow-up (branch `t3/outlook-search-fixes`): access refused or a security prompt fails the
+  search instead of returning 0 rows; Body snippet for kept rows without a preview; `hasAttachments` flag in search rows;
+  report items left out (MessageClass); failed sender lookups not cached; sort fallback tested; the smoke check times each mailbox first.
+  [Addendum](DECISIONS.md#addendum-2026-12-10--faster-mail-search-review-follow-up-branch-t3outlook-search-fixes-independent-review)
+- [ ] **Owner live check (company PC):** run `scripts\windows\outlook-smoke.ps1`; the 「All mailboxes, last 7 days,
+  limit 50」 total (printed first, per mailbox) should finish well under 45 s (was about 36 s) and every row should have
+  a snippet. Then in OEP ask for all mailboxes' mail of the last 7 days with limit 50, and check senders show SMTP addresses (not `/O=...`).

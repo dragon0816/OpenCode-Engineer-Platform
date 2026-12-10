@@ -18,7 +18,7 @@ function message(storeId: string, folder: string, receivedAt: string, from: { na
   body: string, extra: Partial<Stored> = {}): Stored {
   counter++;
   return { entryId: `entry-${counter}`, storeId, receivedAt, senderName: from.name, senderAddress: from.address, subject,
-    unread: false, attachments: extra.attachmentList?.length ?? 0, snippet: body.slice(0, 400), account: syntheticStores.find(store =>
+    unread: false, hasAttachments: Boolean(extra.attachmentList?.length), attachments: extra.attachmentList?.length ?? 0, snippet: body.slice(0, 400), account: syntheticStores.find(store =>
       store.storeId === storeId)!.name, folder, to: [owner], cc: [], body, attachmentList: [], attachmentData: [], ...extra };
 }
 
@@ -105,7 +105,8 @@ export class FakeOutlookDriver implements OutlookDriver {
       Date.parse(item.receivedAt) >= query.start && Date.parse(item.receivedAt) < query.end &&
       includes(item.senderName + ' ' + item.senderAddress, query.sender) && includes(item.subject, query.subject) &&
       (!query.unread || item.unread) && includes(item.subject + '\n' + item.body, query.keyword))
-      .map(({ to: _to, cc: _cc, replyTo: _replyTo, body: _body, attachmentList: _list, attachmentData: _data, ...row }) => row);
+      .map(({ to: _to, cc: _cc, replyTo: _replyTo, body: _body, attachments: _count, attachmentList: _list, attachmentData: _data,
+      ...row }) => row);
     const perStore = query.stores.map(store => rows.filter(row => row.storeId === store));
     return { rows: perStore.flatMap(list => list.slice(0, query.limit)), more: perStore.some(list => list.length > query.limit) };
   }

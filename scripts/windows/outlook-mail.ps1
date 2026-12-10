@@ -221,9 +221,108 @@ function Get-DaslFilter($plan) {
 
 function Test-Contains([string]$text, [string]$part) { return $text.IndexOf($part, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
 
+# The columns of a search row. The required ones are built-in names every store's Table supports; the others are MAPI
+# properties a store may lack: the sender's SMTP address (PR_SENDER_SMTP_ADDRESS), the attachment flag (PR_HASATTACH)
+# and the message preview Outlook shows in the message list (PR_PREVIEW, about 255 characters). A missing optional
+# column only leaves its value empty. Body is not a Table column: only kept rows without a preview open their message
+# for a Body snippet (at most plan.limit per mailbox).
+$script:MailTableColumns = @(
+    @{ key = 'entryId'; name = 'EntryID'; required = $true },
+    @{ key = 'subject'; name = 'Subject'; required = $true },
+    @{ key = 'received'; name = 'ReceivedTime'; required = $true },
+    @{ key = 'unread'; name = 'UnRead'; required = $true },
+    @{ key = 'senderName'; name = 'SenderName'; required = $true },
+    @{ key = 'senderEmail'; name = 'SenderEmailAddress'; required = $true },
+    @{ key = 'messageClass'; name = 'MessageClass'; required = $false },
+    @{ key = 'senderType'; name = 'SenderEmailType'; required = $false },
+    @{ key = 'senderSmtp'; name = 'http://schemas.microsoft.com/mapi/proptag/0x5D01001F'; required = $false },
+    @{ key = 'hasAttachments'; name = 'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B'; required = $false },
+    @{ key = 'preview'; name = 'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F'; required = $false }
+)
+
+# A Table of the folder's mail for the Jet filter (date and unread), restricted again by the DASL filter (subject and
+# sender) and sorted newest first. A Table reads only its columns, so a row costs one call instead of opening a MailItem.
+function Open-OutlookMailTable($folder, [string]$filter, $dasl) {
+    $table = $folder.GetTable($filter, 0) # olUserItems
+    if ($dasl) {
+        $restricted = $table.Restrict($dasl)
+        Release-OutlookObject $table
+        $table = $restricted
+    }
+    $columns = $table.Columns
+    $columns.RemoveAll()
+    $keys = [Collections.Generic.List[string]]::new()
+    foreach ($column in $script:MailTableColumns) {
+        try { [void]$columns.Add($column.name); $keys.Add($column.key) } catch { if ($column.required) { throw } }
+    }
+    # Some stores refuse the bracketed name in Table.Sort; the bare property name is the documented alternative.
+    try { $table.Sort('[ReceivedTime]', $true) } catch { $table.Sort('ReceivedTime', $true) }
+    return @{ table = $table; keys = $keys.ToArray() }
+}
+
+# Mail-like items only, as the per-item search kept them: messages (IPM.Note, including signed and encrypted ones), meeting
+# requests and responses (IPM.Schedule.Meeting.*) and posts (IPM.Post). The old search read SenderName first, which report
+# items (REPORT.IPM.Note.NDR, read receipts) and recall or task items lack, so it skipped them; a Table returns every
+# item. Without the MessageClass column the row is kept.
+function Test-MailClass([string]$class) {
+    if (!$class) { return $true }
+    return $class -like 'IPM.Note*' -or $class -like 'IPM.Schedule.Meeting*' -or $class -like 'IPM.Post*'
+}
+
+function Read-OutlookMailRow($row, [string[]]$keys) {
+    $values = @($row.GetValues())
+    $record = @{}
+    for ($index = 0; $index -lt $keys.Count -and $index -lt $values.Count; $index++) {
+        $value = $values[$index]
+        if ($value -is [DBNull]) { $value = $null }
+        $record[$keys[$index]] = $value
+    }
+    return $record
+}
+
+# The sender's SMTP address for a Table row. Exchange (EX) senders have an X500 address in SenderEmailAddress: the
+# PR_SENDER_SMTP_ADDRESS column answers for most; otherwise the message is opened and its sender resolved through
+# GetExchangeUser, once per X500 address in this call ($cache). Only a resolved SMTP address is cached: a failed lookup
+# (address book offline, or GetExchangeUser refused) is tried again for the next row from that sender.
+function Resolve-OutlookRowSender($session, $record, [string]$storeId, [hashtable]$cache) {
+    $address = [string]$record['senderEmail']
+    $type = [string]$record['senderType']
+    $exchange = $(if ($type) { $type -ceq 'EX' } else { $address -match '^/o=' })
+    if (!$exchange) { return $address }
+    $smtp = [string]$record['senderSmtp']
+    if ($smtp) { return $smtp }
+    if ($address -and $cache.ContainsKey($address)) { return $cache[$address] }
+    $resolved = ''
+    $item = $null
+    try {
+        $item = $session.GetItemFromID([string]$record['entryId'], $storeId)
+        $resolved = Get-SenderAddress $item
+    } catch { } finally { Release-OutlookObject $item }
+    if (!$resolved -or $resolved -ceq $address -or $resolved -match '^/o=') { return $address }
+    if ($address) { $cache[$address] = $resolved }
+    return $resolved
+}
+
+# The Body snippet of a kept row whose store has no preview (PST, IMAP, S/MIME or old mail). Reading Body never marks the
+# message read. The body the keyword scan already read is reused. A refused access or security prompt fails the search;
+# any other failure leaves the snippet empty.
+function Get-RowBodySnippet($session, [string]$entryId, [string]$storeId, $bodyText) {
+    if ($null -ne $bodyText) { return ((Get-Text $bodyText 600) -replace '\s+', ' ').Trim() }
+    $item = $null
+    try {
+        $item = $session.GetItemFromID($entryId, $storeId)
+        return ((Get-Text $item.Body 600) -replace '\s+', ' ').Trim()
+    } catch {
+        if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
+        return ''
+    } finally { Release-OutlookObject $item }
+}
+
 # Each mailbox is searched and limited on its own (up to plan.limit rows each); OEP merges and sorts the rows. Date and
-# unread go into Restrict, subject and sender into a DASL Restrict where possible; SMTP addresses are resolved only for
-# rows that are kept, and the keyword's body scan is capped.
+# unread go into the Table filter, subject and sender into a DASL Restrict where possible. The snippet is the preview
+# column, SMTP addresses are resolved only for rows that are kept, and messages are opened only for the keyword's body scan
+# (capped) and for kept rows without a preview. A row that fails to read is skipped, except when Outlook refuses access or
+# shows a security prompt: that fails the search instead of reporting no mail.
 function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture, [string]$root) {
     $start = ConvertFrom-PlanTime $plan.start
     $end = ConvertFrom-PlanTime $plan.end
@@ -237,45 +336,63 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
     $rows = [Collections.Generic.List[object]]::new()
     $more = $false
     $capped = $false
+    $senders = @{}
     foreach ($storeId in @($plan.stores)) {
         $store = Get-StoreById $session ([string]$storeId)
         $folder = Find-OutlookFolder $store ([string]$plan.folder)
         if ($null -eq $folder) { continue }
-        $items = $folder.Items
-        $items.Sort('[ReceivedTime]', $true)
-        $found = $items.Restrict($filter)
-        if ($dasl) { $found = $found.Restrict($dasl) }
+        $opened = Open-OutlookMailTable $folder $filter $dasl
+        $table = $opened.table
+        $account = [string]$store.DisplayName
+        $folderName = [string]$folder.Name
         $kept = 0
         $scanned = 0
         $bodyScans = 0
-        foreach ($item in $found) {
-            Assert-OutlookActive $root
-            try {
-                if (++$scanned -gt 1500) { $more = $true; break }
-                $senderName = [string]$item.SenderName
-                $subject = [string]$item.Subject
-                if ($null -ne $subjectPart -and !(Test-Contains $subject $subjectPart)) { continue }
-                $unread = [bool]$item.UnRead
-                if ($wantUnread -and !$unread) { continue }
-                $senderAddress = $null
-                if ($null -ne $sender -and !(Test-Contains $senderName $sender)) {
-                    $senderAddress = Get-SenderAddress $item
-                    if (!(Test-Contains $senderAddress $sender)) { continue }
+        try {
+            while (!$table.EndOfTable) {
+                Assert-OutlookActive $root
+                $row = $table.GetNextRow()
+                if ($null -eq $row) { break }
+                try {
+                    if (++$scanned -gt 1500) { $more = $true; break }
+                    $record = Read-OutlookMailRow $row $opened.keys
+                    if (!(Test-MailClass ([string]$record['messageClass']))) { continue }
+                    $entryId = [string]$record['entryId']
+                    $senderName = [string]$record['senderName']
+                    $subject = [string]$record['subject']
+                    if ($null -ne $subjectPart -and !(Test-Contains $subject $subjectPart)) { continue }
+                    $unread = [bool]$record['unread']
+                    if ($wantUnread -and !$unread) { continue }
+                    $senderAddress = $null
+                    if ($null -ne $sender -and !(Test-Contains $senderName $sender)) {
+                        $senderAddress = Resolve-OutlookRowSender $session $record ([string]$storeId) $senders
+                        if (!(Test-Contains $senderAddress $sender)) { continue }
+                    }
+                    $bodyText = $null
+                    if ($null -ne $keyword -and !(Test-Contains $subject $keyword)) {
+                        if (++$bodyScans -gt 300) { $more = $true; $capped = $true; break }
+                        $item = $null
+                        try {
+                            $item = $session.GetItemFromID($entryId, [string]$storeId)
+                            $bodyText = Get-Text $item.Body 100000
+                        } finally { Release-OutlookObject $item }
+                        if (!(Test-Contains $bodyText $keyword)) { continue }
+                    }
+                    if ($kept -ge [int]$plan.limit) { $more = $true; break }
+                    if ($null -eq $senderAddress) { $senderAddress = Resolve-OutlookRowSender $session $record ([string]$storeId) $senders }
+                    $snippet = ((Get-Text $record['preview'] 600) -replace '\s+', ' ').Trim()
+                    if (!$snippet) { $snippet = Get-RowBodySnippet $session $entryId ([string]$storeId) $bodyText }
+                    $rows.Add(@{ entryId = $entryId; storeId = [string]$storeId; receivedAt = (ConvertTo-PlanTime $record['received'])
+                        senderName = $senderName; senderAddress = $senderAddress; subject = $subject; unread = $unread
+                        hasAttachments = [bool]$record['hasAttachments']; snippet = $snippet; account = $account; folder = $folderName })
+                    $kept++
+                } catch {
+                    if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
+                    continue
                 }
-                if ($null -ne $keyword -and !(Test-Contains $subject $keyword)) {
-                    if (++$bodyScans -gt 300) { $more = $true; $capped = $true; break }
-                    if (!(Test-Contains (Get-Text $item.Body 100000) $keyword)) { continue }
-                }
-                if ($kept -ge [int]$plan.limit) { $more = $true; break }
-                if ($null -eq $senderAddress) { $senderAddress = Get-SenderAddress $item }
-                $rows.Add(@{ entryId = [string]$item.EntryID; storeId = [string]$storeId; receivedAt = (ConvertTo-PlanTime $item.ReceivedTime)
-                    senderName = $senderName; senderAddress = $senderAddress; subject = $subject; unread = $unread
-                    attachments = [int]$item.Attachments.Count; snippet = (Get-Snippet $item); account = [string]$store.DisplayName
-                    folder = [string]$folder.Name })
-                $kept++
-            } catch { continue }
-            finally { Release-OutlookObject $item }
-        }
+                finally { Release-OutlookObject $row }
+            }
+        } finally { Release-OutlookObject $table }
     }
     return @{ rows = $rows.ToArray(); more = $more; capped = $capped }
 }
@@ -301,7 +418,7 @@ function Read-OutlookMail($session, $plan) {
     $store = $item.Parent.Store
     return @{ entryId = [string]$item.EntryID; storeId = [string]$plan.storeId; receivedAt = (ConvertTo-PlanTime $item.ReceivedTime)
         senderName = [string]$item.SenderName; senderAddress = (Get-SenderAddress $item); subject = [string]$item.Subject
-        unread = [bool]$item.UnRead; attachments = $index; snippet = ''; account = [string]$store.DisplayName
+        unread = [bool]$item.UnRead; hasAttachments = ($index -gt 0); attachments = $index; snippet = ''; account = [string]$store.DisplayName
         folder = [string]$item.Parent.Name; to = (Get-People $item 1); cc = (Get-People $item 2); replyTo = (Get-ReplyRecipients $item)
         body = (Get-Text $item.Body 60000); attachmentList = $attachments.ToArray() }
 }
