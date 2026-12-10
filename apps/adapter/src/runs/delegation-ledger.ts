@@ -92,8 +92,6 @@ export function parseDelegationBudgets(input: Record<string, unknown>) {
   return budget;
 }
 
-/** How much of an earlier delegation's summary every later turn carries, in characters. */
-export const earlierSummaryLength = 150;
 /** The reason of a delegation whose helper waits for the owner's answer to a path request. */
 export const pathRequestReason = 'external-path-request';
 /**
@@ -354,9 +352,10 @@ export class DelegationLedger {
   /**
    * The finished delegations of a conversation for its next turn. One that finished after `since` (the start of the
    * conversation's previous turn that the model answered) has not been given to a turn yet and comes with its summary.
-   * An earlier one was given then and is listed with the start of its summary (`earlier`): the turn that carried the
-   * whole result leaves the history window after one turn with many tool calls, and the orchestrator must still know
-   * what each delegation was. It reads the whole result again with `oep_delegation_result`.
+   * An earlier one was given then and is listed compactly (`earlier`): who, outcome, ID and when it finished, without
+   * its summary. Repeating old summaries with every turn kept old results next to the owner's latest message and pulled
+   * the orchestrator back to them after the owner changed direction (field report 2026-12-10). The orchestrator reads
+   * a whole earlier result with `oep_delegation_result` when it needs it.
    */
   context(parent: DelegationParent, before: number, since = 0) {
     // Every result the orchestrator has not had yet is given in full, however many there are: a continuation marks all
@@ -374,10 +373,8 @@ export class DelegationLedger {
       const { summary, files, reviewRef, reasonCode, reasonDetail, pathRequest } = JSON.parse(String(result)) as DelegationResult;
       const earlier = Number(finishedAt) <= since;
       // A delegation that did not succeed tells the orchestrator why, so it can tell a used-up plan from a sign-in.
-      const text = summary?.replace(/\s+/g, ' ').trim() ?? '';
-      const short = [...text].length > earlierSummaryLength ? [...text].slice(0, earlierSummaryLength).join('') + '…' : text;
       return { delegationId: id, specialist: name, status,
-        ...(earlier ? short && { summary: short } : { summary: summary?.slice(0, 500).toWellFormed() }),
+        ...(earlier ? { finishedAt: new Date(Number(finishedAt)).toISOString() } : { summary: summary?.slice(0, 500).toWellFormed() }),
         fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId, earlier,
         ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(!earlier && reasonDetail && { reasonDetail }) }),
         // What the owner answered to the helper's path request, or that the answer is still awaited.
