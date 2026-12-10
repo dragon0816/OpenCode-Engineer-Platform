@@ -552,7 +552,7 @@ function agentPathCard(context, run, assistant, readOnly, previous) {
         ? (write ? t('chat.agent-path-continue-write', { path }) : t('chat.agent-path-continue-read', { path }))
         : (write ? t('chat.agent-path-refused-write', { path }) : t('chat.agent-path-refused-read', { path }));
       await request(`${context.path}/turns`, { data: { id: crypto.randomUUID(), text, attachments: [], workbook: false,
-        ...(allow ? { grantPath: path } : { denyPath: path }) } });
+        ...(allow ? { grantPath: path } : { denyPath: path }), pathAccess: access, pathRunId: run.id } });
       if (current === context) refresh(context);
     } catch (error) {
       if (current === context) { showError(error); refresh(context); }

@@ -276,9 +276,12 @@ async function body(request: IncomingMessage, limit = 128 * 1024) {
 }
 
 function parseTurn(input: Record<string, unknown>): Turn {
-  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route, grantPath, denyPath } = input;
+  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route, grantPath, denyPath, pathAccess, pathRunId } = input;
   if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles', 'route',
-    'grantPath', 'denyPath'].includes(key)) ||
+    'grantPath', 'denyPath', 'pathAccess', 'pathRunId'].includes(key)) ||
+      // Which outside-path card the answer is for; only with grantPath or denyPath.
+      (pathAccess !== undefined && ((pathAccess !== 'read' && pathAccess !== 'write') || (grantPath === undefined && denyPath === undefined))) ||
+      (pathRunId !== undefined && (typeof pathRunId !== 'string' || !uuid.test(pathRunId) || (grantPath === undefined && denyPath === undefined))) ||
       (grantPath !== undefined && (typeof grantPath !== 'string' || !grantPath || grantPath.length > 1024)) ||
       (denyPath !== undefined && (typeof denyPath !== 'string' || !denyPath || denyPath.length > 1024 || grantPath !== undefined)) ||
       // Older clients may still send auto, which uses the saved busy-input mode.
@@ -296,7 +299,8 @@ function parseTurn(input: Record<string, unknown>): Turn {
   return { id, text, attachments, workbook: workbook ?? false, ...(replyTo === undefined ? {} : { replyTo }),
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }),
     ...(isBusyInputMode(route) && { route }), ...(typeof grantPath === 'string' && { grantPath }),
-    ...(typeof denyPath === 'string' && { denyPath }) };
+    ...(typeof denyPath === 'string' && { denyPath }), ...((pathAccess === 'read' || pathAccess === 'write') && { pathAccess }),
+    ...(typeof pathRunId === 'string' && { pathRunId }) };
 }
 
 function secureHeaders(response: ServerResponse, styleNonce?: string) {

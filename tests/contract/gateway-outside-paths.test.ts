@@ -665,3 +665,74 @@ test('second review: the 8.3 rule refuses only valid short-name spellings, and t
     assert.equal(readFileSync(join(base, 'credentials.json'), 'utf8'), '{"synthetic":true}');
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test('second review: an answer settles only the card of its kind and turn', { timeout: 180_000 }, async () => {
+  const root = realpathSync.native(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'outside-kind-')));
+  const shared = realpathSync.native(mkdtempSync(join(tmpdir(), 'oep-outside-kind-')));
+  const notes = join(shared, 'notes.txt');
+  writeFileSync(notes, 'Synthetic kind notes ECHO-5\n');
+  const alias = 'synthetic-outside-kind';
+  const toolTickets = new ToolTickets();
+  const broker = await startBrokerMcp(toolTickets, await discoverRemoteMcp([], text => text));
+  const model = projectSessionTransport({ root, version: '2.3.2', alias, aliases: [alias], builtInAliases: [alias], credentialsConfigured: true,
+    toolTickets, redact: (text: string) => text,
+    endpoint: { prewarm: async () => {}, request: async () => new Response(null, { status: 503 }) },
+  } as unknown as Runtime, join(root, 'transcript.json'), async (text, _tools, invoke) => {
+    if (text.includes('[ASKR]')) await invoke(readFileTool, { path: notes });
+    if (text.includes('[ASKW]')) await invoke(writeFileTool, { path: notes, content: 'Synthetic replaced' });
+    return 'Waiting for the owner.';
+  });
+  const app = await startAdapter(root, model, () => {});
+  try {
+    const api = await webAPI(app.pairURL());
+    const json = async (response: Response, status = 200) => {
+      const body = await response.json() as Json;
+      assert.equal(response.status, status, JSON.stringify(body));
+      return body;
+    };
+    const { id } = await json(await api.post('/api/sessions', {}), 201);
+    const route = '/api/sessions/' + id;
+    const state = () => api.get(route + '/state').then(response => json(response));
+    const post = (text: string, extra: object = {}) => api.post(route + '/turns', { id: randomUUID(), text, attachments: [], workbook: false, ...extra });
+    const send = async (text: string, extra: object = {}) => {
+      const turn = randomUUID();
+      await json(await api.post(route + '/turns', { id: turn, text, attachments: [], workbook: false, ...extra }), 202);
+      return until(async () => {
+        const run = (await state()).runs.find((item: Json) => item.id === turn);
+        if (run?.state === 'failed') assert.fail(JSON.stringify(run));
+        if (run?.state === 'verified') return run as Json;
+      }, 30_000);
+    };
+    // A read card and a write card for the same path wait at the same time.
+    const reading = await send('[ASKR] Read the notes');
+    const writing = await send('[ASKW] Replace the notes');
+    assert.deepEqual(reading.agentPathRequest, { path: notes, access: 'read' });
+    assert.deepEqual(writing.agentPathRequest, { path: notes, access: 'write' });
+    const conflict = async (extra: object) => (await json(await post('answer', extra), 409)).errorDetail.code;
+    // 5c: an answer that names no kind cannot pick one of two cards; one that names the wrong turn for its kind settles none.
+    assert.equal(await conflict({ grantPath: notes }), 'outside-path-request-missing');
+    assert.equal(await conflict({ grantPath: notes, pathAccess: 'write', pathRunId: reading.id }), 'outside-path-request-missing');
+    // The kind and turn are only taken with an answer.
+    await json(await post('answer', { pathAccess: 'read' }), 400);
+    await json(await post('answer', { denyPath: notes, pathAccess: 'execute' }), 400);
+    // Deny on the read card settles the read card only; the write card still waits.
+    await send('我拒絕讀取。', { denyPath: notes, pathAccess: 'read', pathRunId: reading.id });
+    const runs = (await state()).runs as Json[];
+    assert.equal(runs.find(item => item.id === reading.id)?.agentPathRequest.decision, 'denied');
+    assert.equal(runs.find(item => item.id === writing.id)?.agentPathRequest.decision, undefined);
+    assert.equal(await conflict({ grantPath: notes, pathAccess: 'read' }), 'outside-path-request-missing');
+    // With only the write card left, an answer without a kind (an older client) is unambiguous again.
+    await send('已允許寫入。', { grantPath: notes });
+    assert.equal(((await state()).runs as Json[]).find(item => item.id === writing.id)?.agentPathRequest.decision, 'allowed');
+    // 5b: an answer for a path no card asked about is refused before anything touches it (a documentation address).
+    const started = Date.now();
+    assert.equal(await conflict({ grantPath: '\\192.0.2.10\share\notes.txt' }), 'outside-path-request-missing');
+    assert.ok(Date.now() - started < 4_000, 'no network path was resolved for an unmatched answer');
+  } finally {
+    try { await app.close(); await broker.close(); toolTickets.close(); }
+    finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(shared, { recursive: true, force: true });
+    }
+  }
+});

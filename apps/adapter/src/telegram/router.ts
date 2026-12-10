@@ -290,7 +290,7 @@ export class TelegramRouter {
     const progress = lease?.progress;
     try {
       await this.chat.submit(session, { id, text: pathAnswerText(locale, request, allow), attachments: [], workbook: false,
-        ...(allow ? { grantPath: request.path } : { denyPath: request.path }) }, undefined, owner,
+        ...(allow ? { grantPath: request.path } : { denyPath: request.path }), pathAccess: request.access, pathRunId: runId }, undefined, owner,
         lease && { ...lease, onWorkflowProgress: lines => progress?.workflow(lines) });
     } catch (error) {
       // A stale button: the request was answered, or the assistant moved to an external helper since it asked.

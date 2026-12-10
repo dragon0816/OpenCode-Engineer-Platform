@@ -146,6 +146,13 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
    * told and continues without it (owner decision 2026-12-10).
    */
   denyPath?: string;
+  /**
+   * Which card `grantPath`/`denyPath` answers: its kind and the turn that asked (second review 2026-12-10), so an answer
+   * to a read card cannot settle a write card for the same path. Older clients send neither; the path must then name
+   * exactly one waiting card.
+   */
+  pathAccess?: PathAccess;
+  pathRunId?: string;
   /** The owner's own choice for a message sent while a turn runs; absent means OEP decides (owner decision 2026-12-02). */
   route?: BusyInputMode;
   /** Set by OEP when it expanded a `/plugin:command`: the plugin version, checked again when the turn starts. */
@@ -1402,7 +1409,8 @@ export class ChatService {
     const modelFallback = !selectedModel && !this.runtime.aliases.includes(session.alias) ? this.runtime.alias : undefined;
     // Allow pins the granted path's real location now, after consent, so a folder that becomes a junction later does not
     // carry the grant elsewhere (independent review 2026-12-10).
-    const pinned = input.grantPath !== undefined ? await pinnedGrantLocation(input.grantPath) : undefined;
+    // The waiting card is confirmed first: nothing touches the path for an answer that matches no card.
+    const pinned = input.grantPath !== undefined && this.outsideAnswer(session, input) ? await pinnedGrantLocation(input.grantPath) : undefined;
     const accept = () => {
       signal.throwIfAborted();
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
@@ -1478,9 +1486,9 @@ export class ChatService {
     if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
     // A second answer to the same outside-path card while the first still waits in the queue is refused now, instead of
     // being accepted (202) and failing when the queue reaches it.
-    const answered = input.grantPath ?? input.denyPath;
-    if (gateway && answered !== undefined && routed.forSession(session.id).some(record =>
-      (record.state === 'pending' || record.state === 'follow-up') && [record.input.grantPath, record.input.denyPath].includes(answered))) {
+    const answering = gateway ? this.outsideAnswer(session, input) : undefined;
+    if (answering && routed.forSession(session.id).some(record => (record.state === 'pending' || record.state === 'follow-up') &&
+      this.outsideAnswerMatches(session, record.input, answering.request))) {
       throw new HttpError(409, 'outside-path-request-missing');
     }
     const current = this.runningTurn(session);
@@ -2256,21 +2264,37 @@ export class ChatService {
     return this.delegations.answerPath(session.id, delegationId, allow, this.store);
   }
 
-  /** The Gateway turn of this conversation that asked to use `path` outside the project and still waits for the owner. */
-  private pendingOutsideRequest(session: WebSession, path: string) {
-    const run = this.store.turns(session.id).findLast(item => item.pathRequest?.path === path && !item.pathRequest.decision);
+  /**
+   * The Gateway turn of this conversation that asked to use `path` outside the project and still waits for the owner,
+   * matched on the path, the kind (`access`) and the asking turn (`runId`) when the answer names them. Without a kind,
+   * the path must name exactly one waiting card, so an answer cannot settle a card it was not shown for.
+   */
+  private pendingOutsideRequest(session: WebSession, path: string, access?: PathAccess, runId?: string) {
+    const waiting = this.store.turns(session.id).filter(item => item.pathRequest?.path === path && !item.pathRequest.decision &&
+      (access === undefined || item.pathRequest.access === access) && (runId === undefined || item.id === runId));
+    const run = access === undefined && runId === undefined && new Set(waiting.map(item => item.pathRequest!.access)).size > 1
+      ? undefined : waiting.at(-1);
     return run?.pathRequest && { id: run.id, path, access: run.pathRequest.access };
+  }
+
+  /** Whether a queued answer settles the same card as `request` (same path and kind, and the same turn when named). */
+  private outsideAnswerMatches(session: WebSession, queued: Pick<Turn, 'grantPath' | 'denyPath' | 'pathAccess' | 'pathRunId'>,
+    request: { id: string; path: string; access: PathAccess }) {
+    const path = queued.grantPath ?? queued.denyPath;
+    if (path !== request.path) return false;
+    try { return this.pendingOutsideRequest(session, path, queued.pathAccess, queued.pathRunId)?.id === request.id; }
+    catch { return false; }
   }
 
   /**
    * The outside-path card a Gateway turn answers with `grantPath` (Allow) or `denyPath` (Deny), or undefined for an
    * ordinary turn. An answer without a waiting card of this conversation is a conflict, as for the helper card.
    */
-  private outsideAnswer(session: WebSession, input: Pick<Turn, 'grantPath' | 'denyPath'>) {
+  private outsideAnswer(session: WebSession, input: Pick<Turn, 'grantPath' | 'denyPath' | 'pathAccess' | 'pathRunId'>) {
     if (input.grantPath === undefined && input.denyPath === undefined) return;
     if (input.grantPath !== undefined && input.denyPath !== undefined) throw new HttpError(400, 'invalid-message');
     const path = (input.grantPath ?? input.denyPath)!;
-    const request = this.pendingOutsideRequest(session, path);
+    const request = this.pendingOutsideRequest(session, path, input.pathAccess, input.pathRunId);
     if (!request) throw new HttpError(409, 'outside-path-request-missing');
     return { request, decision: input.grantPath !== undefined ? 'allowed' as const : 'denied' as const };
   }
