@@ -2608,3 +2608,11 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   assistant shares nothing; a clause-level rule blocks any negated send verb (「先別急著寄出」, "send this draft later?
   no") while reply content after 說/saying still sends; the fake driver trims addresses. Each with a regression test.
   [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
+- [x] Outlook tools in the owner's Telegram chats (owner decision 2026-12-11, branch `t3/telegram-outlook`): the Telegram
+  chat service never received the Outlook driver, so Telegram turns had no `oep_outlook_*` tools. main.ts now shares
+  the one `OutlookMail` with it. `tests/e2e/outlook-telegram.test.ts` (failed before the fix) covers search with a
+  continuation → threads → draft → explicit send over a synthetic bot, the negation rule, a desktop draft refused from
+  Telegram, Outlook closed, non-owner/group/bot updates, the three switches and a second Gateway assistant.
+  [Decision](DECISIONS.md#2026-12-11--outlook-tools-in-the-owners-telegram-chats-owner-decision-branch-t3telegram-outlook)
+- [ ] Owner live check (classic Outlook open, build with this branch): in your private Telegram chat with the bot ask
+  「昨天誰寄信給我」, then the Siguard thread/draft request; check the draft in Outlook Drafts and that nothing was sent.
