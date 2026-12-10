@@ -1,7 +1,8 @@
 // A synthetic Outlook mailbox for the Outlook tool tests: two accounts (a primary and a delegate mailbox) and a PST,
 // zh-TW and English messages, attachments and calendar events. Everything is invented; no real mail is touched.
-import { OutlookError, type CalendarEvent, type MailMessage, type MailRef, type OutgoingMail, type OutlookDriver,
-  type SearchQuery, type StoreInfo } from '../../../apps/adapter/src/runs/outlook-mail.ts';
+import { readFileSync } from 'node:fs';
+import { OutlookError, type CalendarEvent, type MailMessage, type MailRef, type NewDraft, type OutgoingMail, type OutlookDriver,
+  type SavedDraft, type SearchQuery, type SearchResult, type StoreInfo } from '../../../apps/adapter/src/runs/outlook-mail.ts';
 
 const primary = 'store-primary', delegate = 'store-delegate', archive = 'store-archive';
 export const syntheticStores: StoreInfo[] = [
@@ -10,7 +11,7 @@ export const syntheticStores: StoreInfo[] = [
   { storeId: archive, name: 'Archive 2025', address: '', primary: false, kind: 'pst' },
 ];
 
-type Stored = MailMessage & { attachmentData: Buffer[] };
+type Stored = MailMessage & { attachmentData: Buffer[]; conversationId?: string; sent?: boolean; attachedMessages?: string[] };
 const person = (name: string, address: string) => ({ name, address });
 const owner = person('Owner Example', 'owner@example.com');
 let counter = 0;
@@ -55,6 +56,18 @@ export function syntheticMailbox(): Stored[] {
   ];
 }
 
+type SiguardMessage = { id: string; thread: number; hit: boolean; folder: string; time: string; from: { name: string; address: string };
+  to: { name: string; address: string }[]; cc: { name: string; address: string }[]; subject: string; body: string; conversationId: string };
+/** The Siguard-like mailbox of the field report (tests/fixtures/outlook/siguard-mailbox.json): 17 hits in 6 threads. */
+export const siguardMessages = (JSON.parse(readFileSync(new URL('./siguard-mailbox.json', import.meta.url), 'utf8')) as { messages: SiguardMessage[] }).messages;
+
+export function siguardMailbox(): Stored[] {
+  return siguardMessages.map(entry => ({ entryId: entry.id, storeId: primary, receivedAt: entry.time, senderName: entry.from.name,
+    senderAddress: entry.from.address, subject: entry.subject, unread: false, hasAttachments: false, attachments: 0, snippet: entry.body,
+    account: 'owner@example.com', folder: entry.folder, to: entry.to, cc: entry.cc, body: entry.body, attachmentList: [], attachmentData: [],
+    conversationId: entry.conversationId, sent: entry.folder !== 'Drafts' }));
+}
+
 export const syntheticEvents: Record<string, CalendarEvent[]> = {
   [primary]: [
     { subject: '專案週會', start: '2026-12-10T01:00:00Z', end: '2026-12-10T02:00:00Z', allDay: false, location: '會議室 A',
@@ -70,8 +83,20 @@ export const syntheticEvents: Record<string, CalendarEvent[]> = {
   ],
 };
 
+const folderNames: Record<string, string> = { inbox: 'Inbox', sent: 'Sent Items', drafts: 'Drafts', deleted: 'Deleted Items' };
+const fileName = (subject: string) => (subject.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 80) || 'message') + '.msg';
+
 export class FakeOutlookDriver implements OutlookDriver {
-  readonly mailbox = syntheticMailbox();
+  readonly mailbox: Stored[];
+  /** Drafts saved with draft() and drafts sent with sendDraft(). */
+  readonly newDrafts: SavedDraft[] = [];
+  readonly sentDrafts: MailRef[] = [];
+  readonly queries: SearchQuery[] = [];
+  /** When set, a search without a cursor returns only this many rows with a cursor, like a search that ran out of time. */
+  partialAfter?: number;
+  constructor(options: { siguard?: boolean } = {}) {
+    this.mailbox = [...syntheticMailbox(), ...options.siguard ? siguardMailbox() : []];
+  }
   readonly drafts: { ref: MailRef; all: boolean; body: string }[] = [];
   readonly sent: OutgoingMail[] = [];
   readonly calls: string[] = [];
@@ -94,26 +119,37 @@ export class FakeOutlookDriver implements OutlookDriver {
     return syntheticStores;
   }
 
-  async search(query: SearchQuery) {
+  async search(query: SearchQuery): Promise<SearchResult> {
     this.check('search');
-    const folders: Record<string, string> = { inbox: 'Inbox', sent: 'Sent Items' };
-    const folder = folders[query.folder.toLowerCase()] ?? query.folder;
+    this.queries.push(query);
+    const folders = (query.folders ?? [query.folder]).map(name => folderNames[name.toLowerCase()] ?? name);
     const includes = (text: string, part?: string) => part === undefined || text.toLowerCase().includes(part.toLowerCase());
-    // Like the COM driver: a date Restrict, then the other conditions; the keyword also searches the body. Each mailbox
-    // is limited on its own, as the script does.
-    const rows = this.mailbox.filter(item => query.stores.includes(item.storeId) && item.folder === folder &&
+    const names = (people: { name: string }[]) => people.map(person => person.name).join('; ');
+    // Like the COM driver: a date Restrict, then the other conditions; the keyword also searches the sender's address, the
+    // To and Cc names and the body. Each mailbox is limited on its own, as the script does.
+    const rows = this.mailbox.filter(item => query.stores.includes(item.storeId) && folders.includes(item.folder) &&
       Date.parse(item.receivedAt) >= query.start && Date.parse(item.receivedAt) < query.end &&
       includes(item.senderName + ' ' + item.senderAddress, query.sender) && includes(item.subject, query.subject) &&
-      (!query.unread || item.unread) && includes(item.subject + '\n' + item.body, query.keyword))
-      .map(({ to: _to, cc: _cc, replyTo: _replyTo, body: _body, attachments: _count, attachmentList: _list, attachmentData: _data,
-      ...row }) => row);
-    const perStore = query.stores.map(store => rows.filter(row => row.storeId === store));
-    return { rows: perStore.flatMap(list => list.slice(0, query.limit)), more: perStore.some(list => list.length > query.limit) };
+      (!query.unread || item.unread) &&
+      includes([item.subject, item.senderName, item.senderAddress, names(item.to), names(item.cc), item.body].join('\n'), query.keyword))
+      .sort((left, right) => Date.parse(right.receivedAt) - Date.parse(left.receivedAt))
+      .map(({ to, cc, replyTo: _replyTo, body: _body, attachments: _count, attachmentList: _list, attachmentData: _data, conversationId,
+        sent: _sent, attachedMessages: _attached, bcc: _bcc, ...row }) =>
+        ({ ...row, ...query.threads && { conversationId: conversationId ?? '', displayTo: names(to), displayCc: names(cc) } }));
+    const perStore = query.stores.map(store => rows.filter(row => row.storeId === store).slice(0, query.limit + 1));
+    const all = perStore.flatMap(list => list.slice(0, query.limit));
+    const more = perStore.some(list => list.length > query.limit);
+    // A search that stopped early returns its first rows with a cursor; the cursor's call returns the rest.
+    const offset = typeof query.cursor?.offset === 'number' ? query.cursor.offset : 0;
+    if (this.partialAfter !== undefined && offset + this.partialAfter < all.length) {
+      return { rows: all.slice(offset, offset + this.partialAfter), more, partial: true, cursor: { offset: offset + this.partialAfter } };
+    }
+    return { rows: all.slice(offset), more };
   }
 
   async read(ref: MailRef) {
     this.check('read');
-    const { attachmentData: _data, ...message } = this.find(ref);
+    const { attachmentData: _data, conversationId: _conversation, sent: _sent, attachedMessages: _attached, ...message } = this.find(ref);
     return message;
   }
 
@@ -139,6 +175,37 @@ export class FakeOutlookDriver implements OutlookDriver {
     const first = item.replyTo?.length ? item.replyTo : [person(item.senderName, item.senderAddress)];
     return { to: [...first, ...all ? item.to.filter(entry => entry.address !== owner.address) : []],
       cc: all ? item.cc : [], subject: 'RE: ' + item.subject };
+  }
+
+  async draft(mail: NewDraft): Promise<SavedDraft> {
+    this.check('draft');
+    const attached = mail.messages.map(ref => this.find(ref));
+    const ref = { entryId: `draft-${this.newDrafts.length + 1}`, storeId: primary };
+    const used = new Set<string>();
+    const attachments = attached.map(item => {
+      let name = fileName(item.subject);
+      for (let number = 2; used.has(name.toLowerCase()); number++) name = fileName(item.subject).replace(/\.msg$/, ` (${number}).msg`);
+      used.add(name.toLowerCase());
+      return name;
+    });
+    this.mailbox.push({ ...ref, receivedAt: new Date(syntheticNow).toISOString(), senderName: owner.name, senderAddress: owner.address,
+      subject: mail.subject, unread: false, hasAttachments: attachments.length > 0, attachments: attachments.length, snippet: '',
+      account: 'owner@example.com', folder: 'Drafts', to: mail.to, cc: mail.cc, bcc: mail.bcc, body: mail.body,
+      attachmentList: attachments.map((name, index) => ({ index: index + 1, name, size: 1000 })), attachmentData: [], sent: false,
+      attachedMessages: attached.map(item => item.entryId) });
+    const saved = { ref, to: mail.to, cc: mail.cc, bcc: mail.bcc, subject: mail.subject, attachments };
+    this.newDrafts.push(saved);
+    return saved;
+  }
+
+  async sendDraft(ref: MailRef) {
+    this.check('send-draft');
+    const item = this.find(ref);
+    if (item.sent !== false) throw new OutlookError('outlook-input-invalid');
+    item.sent = true;
+    this.sentDrafts.push(ref);
+    const addresses = (people?: { address: string }[]) => (people ?? []).map(person => person.address);
+    return { to: addresses(item.to), cc: addresses(item.cc), bcc: addresses(item.bcc), subject: item.subject };
   }
 
   async send(mail: OutgoingMail) {

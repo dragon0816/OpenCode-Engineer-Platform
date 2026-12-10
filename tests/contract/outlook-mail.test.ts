@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseLocalDate, resolveRange } from '../../apps/adapter/src/runs/outlook-dates.ts';
-import { draftReasons, OutlookError, OutlookMail, outlookMessages, outlookSentLog, ownerWrote, untrustedNotice, type OutlookOrigin,
-  type OutlookTool } from '../../apps/adapter/src/runs/outlook-mail.ts';
+import { draftReasons, groupThreads, OutlookError, OutlookMail, outlookMessages, outlookSentLog, ownerWrote, threadFolders, threadTopic,
+  untrustedNotice, type MailRow, type OutlookOrigin, type OutlookTool } from '../../apps/adapter/src/runs/outlook-mail.ts';
 import { mentionsPerson, mentionsSubject, ordinals, sendVerb } from '../../apps/adapter/src/runs/outlook-intent.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ import { subagentExcludedTools } from '../../apps/adapter/src/agent-plugins/suba
 import { cliArgs } from '../../apps/adapter/src/runs/external-cli.ts';
 import { helpers } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
-import { FakeOutlookDriver, longBody, syntheticNow } from '../fixtures/outlook/fake-driver.ts';
+import { FakeOutlookDriver, longBody, siguardMessages, syntheticNow } from '../fixtures/outlook/fake-driver.ts';
 
 const timeZone = 'Asia/Taipei';
 const signal = new AbortController().signal;
@@ -244,8 +244,10 @@ test('only the owner\'s own web and Telegram turns get the Outlook tools; extern
   assert.deepEqual(tools('delegation', { agentID: 'specialist' }), []);
   assert.deepEqual(tools('delegation', { subagent: true }), []);
   assert.deepEqual(tools('schedule'), []);
+  // Thread search and new drafts follow the read switch, like reply drafts; sending a draft needs the send switch.
   assert.deepEqual(tools('web', { outlook: { read: true, calendar: false, send: false } }),
-    ['oep_outlook_search', 'oep_outlook_read', 'oep_outlook_reply_draft']);
+    ['oep_outlook_search', 'oep_outlook_threads', 'oep_outlook_draft', 'oep_outlook_read', 'oep_outlook_reply_draft']);
+  assert.ok(outlookToolNames.includes('oep_outlook_threads') && outlookToolNames.includes('oep_outlook_draft'));
   assert.deepEqual(tools('web', { outlook: undefined }), []);
   for (const name of outlookToolNames) assert.ok(subagentExcludedTools.has(name), name);
   // External helpers run without OEP's broker tools: their command lines carry no Outlook tool or MCP server.
@@ -409,4 +411,196 @@ test('a new mail needs a send verb as well as typed addresses; the calendar is n
     assert.equal(refused.error, 'outlook-input-invalid', folder);
     assert.deepEqual(refused.detail, { reason: 'use-calendar-tool' });
   }
+});
+
+// Field report (TP401555, OEP 1.0.58): 「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，
+// 並且填好收件人 …」. A script outside OEP found 17 messages in 6 threads and made one draft with 6 attachments. The synthetic
+// mailbox (tests/fixtures/outlook/siguard-mailbox.json) has the same shape.
+const siguardRequest = '幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，並且填好收件人 ' +
+  'Synthetic Recipient <recipient@example.com>';
+
+function siguardSetup(text = siguardRequest) {
+  const root = guardedFixtureDirectory('oep-outlook-siguard-');
+  const driver = new FakeOutlookDriver({ siguard: true });
+  const mail = new OutlookMail(driver, root, { now: () => syntheticNow, timeZone });
+  const turn = (origin: OutlookOrigin = 'web', owner = text, at = 'turn-1', previous = '') => ({ origin, ownerText: () => owner,
+    conversation: 'conversation-siguard', turn: at, previousText: () => previous });
+  const call = (tool: OutlookTool, args: Record<string, unknown>, origin: OutlookOrigin = 'web', owner = text, at = 'turn-1', previous = '') =>
+    mail.invoke(tool, args, turn(origin, owner, at, previous), signal) as Promise<Result>;
+  return { root, driver, mail, call };
+}
+
+test('the Siguard request: 17 hits become 6 threads, and one new draft to the owner\'s recipient carries the 6 latest messages, unsent', async () => {
+  const { root, driver, call } = siguardSetup();
+  const threads = await call('threads', { keyword: 'Siguard', account: 'all' });
+  assert.equal(threads.notice, untrustedNotice);
+  assert.deepEqual([threads.messages, threads.threadCount, threads.count], [17, 6, 6]);
+  assert.deepEqual(threads.accounts, ['owner@example.com', 'Team Desk'], 'all mailboxes except the PST');
+  // One search over the four default folders of each mailbox, with the conversation columns; nothing opened per message.
+  assert.deepEqual(driver.queries.map(query => [query.folders, query.keyword, query.threads, query.stores]),
+    [[threadFolders, 'Siguard', true, ['store-primary', 'store-delegate']]]);
+  assert.deepEqual(threadFolders, ['inbox', 'sent', 'drafts', 'deleted']);
+  assert.ok(!driver.calls.includes('read'));
+  // Newest first; RE:/FW:/FWD:/AW:/WG:/[External]/*EXT*/[外部] removed from topics; drafts and deleted mail count.
+  assert.deepEqual(threads.threads.map((thread: Result) => [thread.topic, thread.messages, thread.last]), [
+    ['budget NUMBERS', 2, '2026-11-18 10:00'], ['供應商會議', 3, '2026-11-16 10:00'], ['Lab booking for Siguard', 2, '2026-11-13 10:00'],
+    ['Firmware sync', 3, '2026-11-11 10:00'], ['Q4 security review', 3, '2026-11-08 10:00'], ['Siguard rollout plan', 4, '2026-11-05 10:00']]);
+  const firmware = threads.threads[3];
+  assert.deepEqual(firmware.folders, ['Inbox', 'Drafts']);
+  assert.equal(firmware.first, '2026-11-09 10:00');
+  // Senders first, one entry per address (the newest name for it), then To and Cc names not already listed.
+  assert.deepEqual(firmware.participants, ['Owner Example <owner@example.com>', 'Build Service <siguard-noreply@example.com>', 'Siguard Team']);
+  assert.ok(threads.threads[1].participants.includes('Siguard PM'), 'Cc names are participants');
+  assert.ok(threads.threads.every((thread: Result) => /^t[a-f\d]{12}$/.test(thread.thread) && /^m[a-f\d]{12}$/.test(thread.latestId)));
+  // The latest message of each thread, attached to one new draft with the owner's recipient.
+  const draft = await call('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Siguard mail threads',
+    body: 'The latest message of each Siguard thread is attached.', attach: threads.threads.map((thread: Result) => thread.latestId) });
+  assert.deepEqual([draft.saved, draft.sent, draft.recipients, draft.attachments], [true, false, 1, 6]);
+  assert.deepEqual(draft.to, ['Synthetic Recipient <recipient@example.com>']);
+  assert.equal(draft.attachmentNames.length, 6);
+  assert.match(draft.id, /^m[a-f\d]{12}$/);
+  const saved = driver.mailbox.find(item => item.entryId === 'draft-1')!;
+  assert.deepEqual(saved.attachedMessages, ['siguard-17', 'siguard-15', 'siguard-12', 'siguard-10', 'siguard-07', 'siguard-04']);
+  assert.equal(saved.folder, 'Drafts');
+  const latest = siguardMessages.filter(message => message.hit).reduce((map, message) => map.set(message.thread, message.id), new Map<number, string>());
+  assert.deepEqual([...latest.values()].sort(), [...saved.attachedMessages!].sort(), 'the newest message of every thread');
+  // Never sent: no send call, no sent log.
+  assert.deepEqual([driver.sent.length, driver.sentDrafts.length], [0, 0]);
+  assert.ok(!driver.calls.includes('send') && !driver.calls.includes('send-draft'));
+  assert.equal(existsSync(outlookSentLog(root)), false);
+  // The draft id works with oep_outlook_read like any message id.
+  const read = await call('read', { id: draft.id });
+  assert.equal(read.subject, 'Siguard mail threads');
+  assert.equal(read.attachments.length, 6);
+});
+
+test('threads group by conversation id, fall back to the normalised subject and join the one conversation with that subject', () => {
+  for (const [subject, topic] of [['RE: RE: Siguard rollout plan', 'Siguard rollout plan'], ['[External] RE: Plan', 'Plan'],
+    ['*EXT* RE: Lab', 'Lab'], ['FWD: RE: [外部] 供應商會議', '供應商會議'], ['AW: WG: Sync', 'Sync'], ['Re:  budget   NUMBERS', 'budget NUMBERS'],
+    ['回覆：測試', '測試'], ['轉寄: 報告', '報告'], ['Reply needed', 'Reply needed'], ['RE:', '']] as const) {
+    assert.equal(threadTopic(subject), topic, subject);
+  }
+  const row = (entryId: string, subject: string, at: string, conversationId = ''): MailRow => ({ entryId, storeId: 's', subject,
+    receivedAt: at, senderName: 'Peer', senderAddress: 'peer@example.org', unread: false, hasAttachments: false, snippet: '', account: 'a',
+    folder: 'Inbox', conversationId });
+  const groups = groupThreads([row('a', 'Plan', '2026-11-01T00:00:00Z', 'C1'), row('b', 'RE: Plan', '2026-11-03T00:00:00Z'),
+    row('c', 'Other', '2026-11-02T00:00:00Z'), row('d', 'RE: other', '2026-11-04T00:00:00Z'), row('e', 'Plan', '2026-11-05T00:00:00Z', 'C2')]);
+  // "Plan" has two conversations, so the row without an id does not join either; "Other" has none and groups by subject.
+  assert.deepEqual(groups.map(group => group.rows.map(entry => entry.entryId)), [['e'], ['c', 'd'], ['b'], ['a']]);
+  const joined = groupThreads([row('a', 'Plan', '2026-11-01T00:00:00Z', 'c1'), row('b', 'FW: plan', '2026-11-03T00:00:00Z'),
+    row('c', 'RE: Plan', '2026-11-02T00:00:00Z', 'C1')]);
+  assert.deepEqual(joined.map(group => group.rows.map(entry => entry.entryId)), [['a', 'c', 'b']]);
+});
+
+test('a search or thread search that stopped early returns its rows with a one-time continuation that finds the rest', async () => {
+  const { driver, call } = siguardSetup('Siguard 的信');
+  driver.partialAfter = 1;
+  const first = await call('search', { keyword: 'Siguard', range: 'last-30-days' });
+  assert.deepEqual([first.count, first.partial], [1, true]);
+  assert.match(first.continuation, /^c[a-f\d]{12}$/);
+  assert.match(first.note, /continuation/);
+  const seen = [...first.messages.map((row: Result) => row.subject)];
+  let token = first.continuation;
+  for (let step = 0; token && step < 10; step++) {
+    const next = await call('search', { continuation: token });
+    assert.equal(next.isError, undefined, JSON.stringify(next));
+    seen.push(...next.messages.map((row: Result) => row.subject));
+    token = next.continuation;
+  }
+  assert.deepEqual(seen, ['Budget numbers', 'FWD: RE: [外部] 供應商會議', '[外部] 供應商會議', 'Lab booking for Siguard'],
+    'Inbox rows of the last 30 days, each once');
+  // The continuation keeps the first call's filters and is used once.
+  assert.deepEqual(new Set(driver.queries.map(query => query.keyword)), new Set(['Siguard']));
+  const reused = await call('search', { continuation: first.continuation });
+  assert.deepEqual([reused.error, reused.detail], ['outlook-input-invalid', { reason: 'continuation-expired' }]);
+  assert.equal((await call('search', { continuation: first.continuation, keyword: 'x' })).error, 'outlook-input-invalid');
+  // Thread search: partial rows are kept and grouped again with the rest.
+  driver.partialAfter = 5;
+  let threads = await call('threads', { keyword: 'Siguard' });
+  assert.deepEqual([threads.messages, threads.partial], [5, true]);
+  for (let step = 0; threads.continuation && step < 10; step++) threads = await call('threads', { continuation: threads.continuation });
+  assert.deepEqual([threads.messages, threads.threadCount, threads.partial], [17, 6, undefined]);
+  assert.equal((await call('search', { continuation: (await (async () => { driver.partialAfter = 1; return call('threads', { keyword: 'Siguard' }); })()).continuation })).error,
+    'outlook-input-invalid', 'a thread continuation is not a search continuation');
+});
+
+test('new drafts: owner turns only, recipients the owner wrote, valid addresses; never sent by the draft tool', async () => {
+  const { driver, call } = siguardSetup('把這封存成草稿給 Alice <alice@example.org>');
+  const threads = await call('threads', { keyword: 'Siguard' });
+  const attach = [threads.threads[0].latestId];
+  const refused = await call('draft', { to: ['Mallory <exfil@example.net>'], attach });
+  assert.deepEqual([refused.error, refused.detail], ['outlook-send-refused', { reason: 'recipient-not-from-owner', recipients: ['exfil@example.net'] }]);
+  for (const origin of ['schedule', 'workflow', 'subagent', 'delegation', 'plugin-event', 'continuation'] as const) {
+    assert.equal((await call('draft', { to: ['alice@example.org'], attach }, origin)).detail?.reason, 'not-owner-turn', origin);
+  }
+  for (const to of [['Alice'], ['alice at example.org'], ['"A" <alice@example.org> extra'], ['x'.repeat(400)]]) {
+    assert.equal((await call('draft', { to })).error, 'outlook-input-invalid', JSON.stringify(to));
+  }
+  assert.equal((await call('draft', { attach: [attach[0], attach[0]] })).error, 'outlook-input-invalid', 'an id twice');
+  assert.equal((await call('draft', {})).error, 'outlook-input-invalid', 'an empty draft');
+  assert.equal(driver.newDrafts.length, 0);
+  // A bare address and a display name both work; an address from the previous owner message counts as written by the owner.
+  const ok = await call('draft', { to: ['alice@example.org'], cc: ['"Bob" <bob@example.org>'], attach }, 'web', '存成草稿', 'turn-2',
+    '收件人 alice@example.org，副本 bob@example.org');
+  assert.deepEqual([ok.saved, ok.sent, ok.recipients, ok.attachments], [true, false, 2, 1]);
+  assert.deepEqual(driver.newDrafts[0].cc, [{ name: 'Bob', address: 'bob@example.org' }]);
+  assert.equal(driver.sent.length + driver.sentDrafts.length, 0);
+  const off = siguardSetup();
+  const offMail = new OutlookMail(off.driver, off.root, { now: () => syntheticNow, timeZone, modes: () => ({ read: false, calendar: true, send: true }) });
+  for (const tool of ['threads', 'draft'] as const) {
+    assert.equal((await offMail.invoke(tool, { keyword: 'Siguard' }, { origin: 'web', ownerText: () => siguardRequest }, signal) as Result).error,
+      'outlook-disabled', tool);
+  }
+});
+
+test('a saved draft is sent only when the owner asks to send it, to recipients the owner wrote', async () => {
+  const { root, driver, call } = siguardSetup();
+  const threads = await call('threads', { keyword: 'Siguard' });
+  const draft = await call('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Siguard mail threads', body: 'x',
+    attach: threads.threads.map((thread: Result) => thread.latestId) });
+  // No send verb, or no reference to the draft: refused, the draft stays.
+  for (const text of ['整理一下剛剛的信', '好的謝謝', 'send it later? no']) {
+    const result = await call('send', { draft: draft.id }, 'web', text, 'turn-2', siguardRequest);
+    assert.equal(result.error, 'outlook-send-refused', text);
+  }
+  assert.equal((await call('send', { draft: draft.id }, 'schedule', '把草稿寄出去', 'turn-2')).detail?.reason, 'not-owner-turn');
+  assert.equal((await call('send', { draft: draft.id, body: 'x' }, 'web', '把草稿寄出去', 'turn-2')).error, 'outlook-input-invalid');
+  assert.equal(driver.sentDrafts.length, 0);
+  // The owner asks: the draft goes to the recipient the owner wrote when it was made.
+  const sent = await call('send', { draft: draft.id }, 'web', '把剛剛的草稿寄出去', 'turn-3', '');
+  assert.deepEqual([sent.sent, sent.to, sent.subject], [true, ['recipient@example.com'], 'Siguard mail threads']);
+  assert.deepEqual(driver.sentDrafts, [{ entryId: 'draft-1', storeId: 'store-primary' }]);
+  const log = readFileSync(outlookSentLog(root), 'utf8');
+  assert.match(log, /recipient@example\.com/);
+  assert.doesNotMatch(log, /latest message|attached/i, 'the sent log has no body');
+  // A draft OEP did not make (found in Drafts) needs its recipients typed by the owner.
+  const firmware = threads.threads.find((thread: Result) => thread.topic === 'Firmware sync').latestId;
+  const unknown = await call('send', { draft: firmware }, 'web', '寄出 Firmware sync 那封草稿', 'turn-4');
+  assert.deepEqual([unknown.error, unknown.detail?.reason], ['outlook-send-refused', 'recipient-not-from-owner']);
+  const typed = await call('send', { draft: firmware }, 'web', '寄出 Firmware sync 那封草稿給 team.synthetic@example.org', 'turn-5');
+  assert.equal(typed.sent, true);
+  // A message that was already sent is not a draft.
+  const sentItem = threads.threads.find((thread: Result) => thread.topic === 'Lab booking for Siguard').latestId;
+  assert.equal((await call('send', { draft: sentItem }, 'web', '寄出這封草稿給 lab@example.org', 'turn-6')).error, 'outlook-input-invalid');
+});
+
+test('mail thread and draft requests bring the Outlook tools', () => {
+  const group = toolGroups.find(({ name }) => name === 'outlook')!;
+  for (const text of [siguardRequest, '找 Siguard 的信件串', '把最後一封附到草稿', '附加到草稿並填好收件人', '幫我存成草稿', '郵件串整理',
+    'Find the mail threads about Siguard', 'attach the latest message of each email thread to a draft', 'save it to drafts',
+    'show the Outlook draft']) {
+    assert.ok(group.triggers.test(text), text);
+    assert.ok(!withheldTools([], text).withheld.has('oep_outlook_threads'), text);
+    assert.ok(!withheldTools([], text).withheld.has('oep_outlook_draft'), text);
+  }
+  for (const text of ['5G market outlook for 2027', '整理 3GPP RAN1 會議紀錄', 'R&S 的信號產生器規格', 'thread pool size in Java', 'Explain this function']) {
+    assert.ok(!group.triggers.test(text), text);
+  }
+  // The descriptions point the model from threads to the draft and ask for the counts.
+  const describe = (name: string) => outlookTools.find(tool => tool.name === name)!.description;
+  assert.match(describe('oep_outlook_threads'), /oep_outlook_draft/);
+  assert.match(describe('oep_outlook_threads'), /latestId/);
+  assert.match(describe('oep_outlook_draft'), /never sent/);
+  assert.match(describe('oep_outlook_draft'), /counts/);
+  assert.match(describe('oep_outlook_search'), /oep_outlook_threads/);
 });
