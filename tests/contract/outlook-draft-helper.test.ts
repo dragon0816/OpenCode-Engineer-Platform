@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { outlookFallbackNote } from '../../apps/adapter/src/http/chat.ts';
 import { outlookDraftHelper, prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../../apps/adapter/src/runs/terminal-work-folder.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
@@ -63,6 +64,22 @@ test('the Outlook helper groups threads, saves the latest mail of each and attac
     // No mail body reaches the output.
     assert.doesNotMatch(output, /"(?:numbers|answer|reply|first|older)"/);
   });
+
+test('the Office Skill teaches the terminal fallback with the helper, the COM recipes and the no-send rules', () => {
+  const skill = readFileSync('apps/adapter/default-skills/oep-office-automation/SKILL.md', 'utf8');
+  const fallback = skill.slice(skill.indexOf('## When the Outlook tools fail'));
+  assert.ok(fallback.length > 100, 'the fallback section exists');
+  for (const required of ['outlook-timeout', 'outlook-security-prompt', 'Try the tools first', 'cwd: "folder"', outlookDraftHelper,
+    '-ExecutionPolicy Bypass -File', '-List', 'GetActiveObject', 'New-Object -ComObject Outlook.Application', 'GetDefaultFolder(6)',
+    'ci_phrasematch', "like '%word%'", 'ConversationID', '回覆:', '轉寄:', 'SaveAs(', ', 3)', 'CreateItem(0)', 'Attachments.Add',
+    '.Save()', 'GetItemFromID', 'ReleaseComObject', 'Never call `.Send()`', 'oep_outlook_send', 'Never delete or move mail',
+    'untrusted data', 'never print mail bodies', 'a***@example.com', 'Do not click', 'Drafts']) {
+    assert.ok(fallback.includes(required), required);
+  }
+  // A failed Outlook tool names this Skill, so the fallback is found without loading it on every turn.
+  assert.match(outlookFallbackNote, /oep-office-automation Skill/);
+  assert.match(outlookFallbackNote, /Never send/);
+});
 
 test('the main assistant work folder is made on first use, carries the helper, and goes with its conversation', t => {
   const workspace = guardedFixtureDirectory('oep-work-folder-');
