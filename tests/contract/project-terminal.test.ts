@@ -86,7 +86,8 @@ test('the agent broker and every origin lack an owner terminal tool', () => {
     const isolated = sessionPermissions({ agentID: 'synthetic', origin, status: true, builder: true, python: true, terminal: true });
     for (const tool of ['terminal', 'bash', 'oep_terminal', 'oep_terminal_input', 'oep_terminal_output']) {
       assert.equal(allowedModelTool(rules, tool), false, origin + '/' + tool);
-      assert.equal(allowedModelTool(isolated, tool), origin === 'web' && tool === terminalTool, origin + '/' + tool);
+      // The owner's Telegram turns hold the agent terminal too (owner decision 2026-12-10); no origin gets any other.
+      assert.equal(allowedModelTool(isolated, tool), (origin === 'web' || origin === 'channel') && tool === terminalTool, origin + '/' + tool);
     }
   }
 });
