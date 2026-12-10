@@ -21,6 +21,31 @@ export function turnId(accountId: string, update: number) {
   return hex.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
 }
 
+/**
+ * The owner's Allow (1) or Deny (0) on the inline buttons under a Gateway reply that asked to use a path outside the
+ * project (owner decision 2026-12-10). The buttons reuse the inline keyboard of the intake and Workflow choices.
+ */
+export const pathCallback = (value: unknown) => typeof value === 'string' ? /^oeppath:([a-f\d-]{36}):([01])$/.exec(value) : null;
+
+/** The card under a Telegram reply: the question and its Allow and Deny buttons. */
+export function pathRequestReply(locale: ChannelLocale, agent: string, runId: string, request: { path: string; access: 'read' | 'write' },
+  text: string): ChannelReply {
+  const en = locale === 'en';
+  const question = en ? `${agent} wants to ${request.access === 'read' ? 'read' : 'write'} ${request.path}. Allow it?`
+    : `${agent} 要${request.access === 'read' ? '讀取' : '寫入'} ${request.path}，是否允許？`;
+  return { text: (text ? text.slice(0, 3900 - question.length) + '\n\n' : '') + question,
+    buttons: [[{ text: en ? 'Allow' : '允許', callbackData: `oeppath:${runId}:1` }, { text: en ? 'Deny' : '拒絕', callbackData: `oeppath:${runId}:0` }]] };
+}
+
+/** The turn text that carries the owner's answer from Telegram, as the desktop card's turn does. */
+export function pathAnswerText(locale: ChannelLocale, request: { path: string; access: 'read' | 'write' }, allow: boolean) {
+  const en = locale === 'en';
+  const verb = request.access === 'read' ? (en ? 'reading' : '讀取') : (en ? 'writing' : '寫入');
+  return allow ? (en ? `Allowed ${verb} ${request.path}. Please continue.` : `已允許${verb} ${request.path}，請繼續。`)
+    : (en ? `I refused ${verb} ${request.path}. Do not use this path; continue with the rest.`
+      : `我拒絕${verb} ${request.path}。請不要使用這個位置，繼續完成其他部分。`);
+}
+
 type Lease = { id: string; start: () => void; signal: AbortSignal; progress?: TurnProgress;
   result?: (result: ProgressResult) => void; pluginIntake?: boolean; salesNote?: boolean };
 
@@ -129,6 +154,8 @@ export class TelegramRouter {
   async handle(row: Intake, signal: AbortSignal, lease?: Lease) {
     const message = JSON.parse(row.payload) as Message;
     const origin = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
+    const answer = row.bot === 'main' ? pathCallback(message.callback) : null;
+    if (answer) return this.pathAnswer(row, origin, answer[1], answer[2] === '1', signal, lease);
     if (row.bot === 'main' && this.salesNotes && (lease?.salesNote ??
         (!this.workflows?.wants(origin, message.text ?? '') && this.salesNotes.wants(origin, message)))) {
       const reply = await this.salesNotes.handle(origin, row.id, message, signal, () => lease?.result?.('failed'));
@@ -251,6 +278,34 @@ export class TelegramRouter {
     return this.turnReply(session, id, owner, signal);
   }
 
+  /** Allow or Deny on the buttons under a reply that asked to use a path outside the project: a turn that carries it. */
+  private async pathAnswer(row: Intake, owner: Destination, runId: string, allow: boolean, signal: AbortSignal, lease?: Lease) {
+    const locale = this.locale(owner.agentId);
+    const answered = locale === 'en' ? 'This request was already answered or no longer exists.' : '這個要求已處理或不存在。';
+    const binding = this.inbox.conversation(owner, owner.conversationKey);
+    const session = this.sessions.sessions().find(({ id }) => id === binding?.session);
+    const request = session && this.sessions.turn(session.id, runId)?.run.pathRequest;
+    if (!session || !request || request.decision) return answered;
+    const id = turnId(owner.accountId, row.id);
+    const progress = lease?.progress;
+    try {
+      await this.chat.submit(session, { id, text: pathAnswerText(locale, request, allow), attachments: [], workbook: false,
+        ...(allow ? { grantPath: request.path } : { denyPath: request.path }) }, undefined, owner,
+        lease && { ...lease, onWorkflowProgress: lines => progress?.workflow(lines) });
+    } catch (error) {
+      if (error instanceof HttpError && error.detail.code === 'outside-path-request-missing') return answered;
+      throw error;
+    }
+    return this.turnReply(session, id, owner, signal);
+  }
+
+  private agentName(agentId: string, locale: ChannelLocale) {
+    let name: string | undefined;
+    try { name = this.sessions.agents().find(({ id }) => id === agentId)?.name; }
+    catch { /* The name is a label only. */ }
+    return name?.trim() || (locale === 'en' ? 'The assistant' : '助理');
+  }
+
   async recoveredReply(row: Intake, signal: AbortSignal) {
     const owner = row.destination!;
     const mapping = this.inbox.conversation(owner, owner.conversationKey);
@@ -275,7 +330,13 @@ export class TelegramRouter {
       if (message.role !== 'assistant') break;
       if (message.text.trim()) result.push(message.text);
     }
-    return result.join('\n').slice(0, 4000) || messages.completed;
+    const text = result.join('\n').slice(0, 4000);
+    // A request to use a path outside the project gets its Allow and Deny buttons under the reply (2026-12-10).
+    if (run.agentPathRequest && !run.agentPathRequest.decision) {
+      const locale = this.locale(owner.agentId);
+      return pathRequestReply(locale, this.agentName(owner.agentId, locale), run.id, run.agentPathRequest, text);
+    }
+    return text || messages.completed;
   }
 }
 

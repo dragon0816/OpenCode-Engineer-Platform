@@ -15,6 +15,7 @@ import { ToolTickets } from '../../apps/adapter/src/opencode/tool-tickets.ts';
 import { fileReadArgs, fileWriteArgs } from '../../apps/adapter/src/runs/controlled-files.ts';
 import { conversationPathGrants, excludedOutsidePath, installRoot, insidePath, outsidePathAskable, outsidePathTarget,
   projectRelative } from '../../apps/adapter/src/runs/outside-paths.ts';
+import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { webAPI } from '../e2e/web-api.ts';
@@ -229,6 +230,73 @@ test('a Gateway assistant asks before reading or writing outside the project, pe
       return history.find(entry => entry.state === 'succeeded');
     }, 60_000);
     assert.equal((results.get('SCHEDULED')![0] as Json).error, 'outside-path-unavailable');
+  } finally {
+    try { await app.close(); await broker.close(); toolTickets.close(); }
+    finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(shared, { recursive: true, force: true });
+    }
+  }
+});
+
+test('on Telegram the request gets Allow and Deny buttons under the reply, and Allow continues the turn', { timeout: 180_000 }, async () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'outside-tg-'));
+  const shared = mkdtempSync(join(tmpdir(), 'oep-outside-tg-'));
+  const notes = join(shared, 'notes.txt');
+  writeFileSync(notes, 'Synthetic Telegram notes BRAVO-3\n');
+  const alias = 'synthetic-outside-telegram';
+  const toolTickets = new ToolTickets();
+  const broker = await startBrokerMcp(toolTickets, await discoverRemoteMcp([], text => text));
+  const results: unknown[] = [];
+  const model = projectSessionTransport({ root, version: '2.3.2', alias, aliases: [alias], builtInAliases: [alias], credentialsConfigured: true,
+    toolTickets, redact: (text: string) => text,
+    endpoint: { prewarm: async () => {}, request: async () => new Response(null, { status: 503 }) },
+  } as unknown as Runtime, join(root, 'transcript.json'), async (text, _tools, invoke) => {
+    const result = await invoke(readFileTool, { path: notes });
+    results.push(result);
+    return text.includes('已允許讀取') ? `Read: ${(result as Json).text?.trim()}` : 'I am waiting for your answer.';
+  });
+  const owner = 42;
+  const updates: Json[] = [];
+  const sent: { text: string; keyboard: { text: string; callback_data: string }[][] }[] = [];
+  class SyntheticTelegram extends TelegramApi {
+    override async call<T>(method: string, payload: unknown): Promise<T> {
+      if (method === 'getMe') return { id: 71, is_bot: true, username: 'SyntheticOutsideBot' } as T;
+      if (method === 'getUpdates') {
+        const offset = Number((payload as { offset?: number }).offset ?? 0);
+        const batch = updates.filter(({ update_id }) => update_id >= offset);
+        if (!batch.length) await new Promise(resolve => setTimeout(resolve, 50));
+        return batch as T;
+      }
+      if (method === 'sendMessage') {
+        const { text, reply_markup } = payload as { text: string; reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } };
+        sent.push({ text, keyboard: reply_markup?.inline_keyboard ?? [] });
+        return { message_id: sent.length } as T;
+      }
+      if (method === 'editMessageText') return { message_id: sent.length } as T;
+      return true as T;
+    }
+  }
+  const app = await startAdapter(root, model, () => {}, true, undefined, {
+    readCredentials: () => ({ OEP_TELEGRAM_ALLOWED_USER_ID: String(owner), OEP_TELEGRAM_MAIN_BOT_TOKEN: '71:synthetic-fixture' }),
+    createApi: value => new SyntheticTelegram(value),
+  });
+  try {
+    const privateMessage = { message_id: 1, date: Math.floor(Date.now() / 1000), chat: { id: owner, type: 'private' }, from: { id: owner } };
+    updates.push({ update_id: 1, message: { ...privateMessage, text: 'Please read the synthetic notes outside the project.' } });
+    const asked = await until(async () => sent.find(reply => reply.keyboard.length) ?? undefined, 60_000);
+    assert.match(asked.text, /I am waiting for your answer\./);
+    assert.ok(asked.text.includes(`要讀取 ${notes}，是否允許？`), asked.text);
+    assert.deepEqual(asked.keyboard[0].map(button => button.text), ['允許', '拒絕']);
+    assert.equal((results[0] as Json).status, 'waiting-for-owner');
+    const allow = asked.keyboard[0][0].callback_data;
+    assert.match(allow, /^oeppath:[0-9a-f-]{36}:1$/);
+    updates.push({ update_id: 2, callback_query: { id: 'synthetic-2', from: { id: owner }, message: privateMessage, data: allow } });
+    const continued = await until(async () => sent.find(reply => reply.text.includes('BRAVO-3')) ?? undefined, 60_000);
+    assert.equal(continued.keyboard.length, 0);
+    // The same button again is an answered request, not a second grant.
+    updates.push({ update_id: 3, callback_query: { id: 'synthetic-3', from: { id: owner }, message: privateMessage, data: allow } });
+    await until(async () => sent.some(reply => reply.text.includes('這個要求已處理或不存在')) || undefined, 60_000);
   } finally {
     try { await app.close(); await broker.close(); toolTickets.close(); }
     finally {
