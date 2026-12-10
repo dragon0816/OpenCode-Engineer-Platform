@@ -114,6 +114,8 @@ import { BuildStore } from './runs/builder/build-store.ts';
 import { PythonEnvironments } from './runs/python-env.ts';
 import { PythonSandbox } from './runs/python-sandbox.ts';
 import { OfficeCapabilities } from './runs/office-capabilities.ts';
+import { OutlookMail, type OutlookDriver } from './runs/outlook-mail.ts';
+import { ComOutlookDriver, outlookAttachmentText } from './runs/outlook-com.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { grantKnowledgeUse, publishReviewEdition, reviewBuilder, reviewExport, withLocalEdition } from './http/knowledge-local.ts';
 import { LocalKnowledgeEditions } from './knowledge-local.ts';
@@ -339,6 +341,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     knowledgeSourceCredentials?: ConstructorParameters<typeof KnowledgeSources>[3];
     attachmentImages?: ImageTransport;
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
+    /** Tests only: an Outlook driver with a synthetic mailbox, the clock and time zone of the Outlook tools. */
+    outlook?: { driver: OutlookDriver; now?: () => number; timeZone?: string };
     startupTiming?: (phase: string, started: number) => void;
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
     catalogRefreshMs?: number;
@@ -538,6 +542,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     salesScript: () => installedSalesScript(pluginRoot), phrases: () => buildPhrases(pluginRoot) });
   chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
   chat.useOffice(office);
+  // The owner's Outlook mail and calendar through classic desktop Outlook (DECISIONS 2026-12-10).
+  chat.useOutlook(new OutlookMail(pluginOptions?.outlook?.driver ?? new ComOutlookDriver(pluginRoot), pluginRoot, {
+    now: pluginOptions?.outlook?.now, timeZone: pluginOptions?.outlook?.timeZone, modes: () => store.outlookSettings(),
+    extract: outlookAttachmentText(runtime.knowledge, () => runtime.alias) }));
   // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that
   // passes through OEP joins the runtime redaction markers at once.
   const markSecret = (value: string) => runtime.addRedactionMarker?.(value);
@@ -1384,6 +1392,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const proposalHeader = header(request, 'x-oep-chat-proposal');
     function claimProposal(input?: Record<string, unknown>) {
       if (proposalHeader) return proposals.claim(proposalHeader, csrf, path, input);
+    }
+    // Outlook modes: switches the owner can turn off, all on by default; not a grant or approval step (DECISIONS 2026-12-10).
+    if (path === '/api/settings/outlook') {
+      if (method === 'GET') return send(response, 200, { outlook: store.outlookSettings() });
+      if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      const input = await body(request, 1024);
+      if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+      return send(response, 200, { outlook: store.saveOutlookSetting(input) });
     }
     // Office and folder access needs no permission since 2026-11-30; 1.0.21 permissions can only be listed and removed.
     if (path === '/api/settings/host-grants') {

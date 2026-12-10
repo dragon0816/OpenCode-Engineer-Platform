@@ -41,6 +41,8 @@ import type { Destination } from '../channels/transport.ts';
 import { assistantMcpPaused, validateCustomStdioMcp } from './custom-mcp.ts';
 import type { CustomMcp } from './custom-mcp.ts';
 import { HttpError } from '../http/errors.ts';
+import { objectRecord } from '../opencode/tool-transport.ts';
+import { outlookModeDefaults, type OutlookModes } from './outlook-mail.ts';
 import { migratePlugins, pluginRegistryVersion, verifyPluginRegistry } from '../plugins/schema.ts';
 import { PluginRegistry } from '../plugins/registry.ts';
 import { IntakeStore } from '../plugins/intake-store.ts';
@@ -79,6 +81,7 @@ export const previewFeatures = ['externalAgents', 'workflows', 'selfGrowth'] as 
 const defaultPreviewFeatures = ['externalAgents', 'workflows'] as const;
 const workbenchDefaults = { sidebarExpanded: true, sidebarOverlayOpen: false, markdownPreview: true, htmlPreview: false, wrapCommands: false };
 const workbenchSettingsPrefix = 'workbench-settings:';
+const outlookSettingsPrefix = 'outlook-settings:';
 
 const webSchema = `CREATE TABLE IF NOT EXISTS web_session_display (
       id TEXT PRIMARY KEY REFERENCES web_sessions(id),
@@ -1216,6 +1219,25 @@ export class WebStore extends Ledger {
     if (!Array.isArray(input) || new Set(input).size !== input.length ||
         !input.every((name) => previewFeatures.some((feature) => feature === name))) throw new HttpError(400, 'invalid-preview');
     this.auditSettings('preview-features:' + previewFeatures.filter((name) => input.includes(name)).join(','));
+  }
+
+  /** The owner's Outlook modes (Settings → Local workbench); all on unless the owner turned one off (DECISIONS 2026-12-10). */
+  outlookSettings(): OutlookModes {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'outlook-settings:%' ORDER BY id DESC LIMIT 1").get();
+    const saved = row ? objectRecord(JSON.parse(String(row.section).slice(outlookSettingsPrefix.length))) : undefined;
+    return Object.fromEntries(Object.entries(outlookModeDefaults).map(([mode, value]) =>
+      [mode, typeof saved?.[mode] === 'boolean' ? saved[mode] : value])) as OutlookModes;
+  }
+
+  saveOutlookSetting(input: Record<string, unknown>) {
+    const { mode, enabled, ...extra } = input;
+    if (typeof mode !== 'string' || !Object.hasOwn(outlookModeDefaults, mode) || typeof enabled !== 'boolean' ||
+        Object.keys(extra).length) throw new HttpError(400, 'invalid-json');
+    return this.transaction(() => {
+      const settings = { ...this.outlookSettings(), [mode]: enabled };
+      this.auditSettings(outlookSettingsPrefix + JSON.stringify(settings));
+      return settings;
+    });
   }
 
   workbenchSettings(): typeof workbenchDefaults {

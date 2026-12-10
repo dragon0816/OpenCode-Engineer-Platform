@@ -1,5 +1,6 @@
 import { officeSkill } from '../runs/office-input.ts';
 import { officeToolNames } from './office-tools.ts';
+import { outlookToolNames } from './outlook-tools.ts';
 import { builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, pythonTool } from './permissions.ts';
 import { proposalStatusTool, proposalTools } from './product-tools.ts';
 import { objectRecord } from './tool-transport.ts';
@@ -18,6 +19,10 @@ export const toolGroups = [
     triggers: /\blogs?\b|csv|python|script|test results?|analy[sz]|日誌|記錄檔|測試結果|分析|腳本|統計/i },
   { name: 'office', skills: [officeSkill], tools: officeToolNames,
     triggers: /excel|\.xlsx?\b|\bword\b|\.docx?\b|outlook|e-?mail|draft|spreadsheet|workbook|郵件|信件|草稿|試算表|活頁簿|文件|表格/i },
+  // The owner's own mail and calendar (about 700 tokens): offered when the owner's message is about mail, the inbox or the
+  // calendar, and kept once used. No Skill and no withheld-tools line, so other turns pay nothing (DECISIONS 2026-12-10).
+  { name: 'outlook', skills: [], tools: outlookToolNames,
+    triggers: /outlook|e-?mails?\b|\bmails?\b|inbox|unread|calendar|meetings?\b|appointments?|寄信|來信|寄給|回信|寄出|發信|信件|郵件|信箱|收件匣|寄件|未讀|封信|新信|回覆.{0,8}信|行事曆|會議|約會|開會|行程/i },
   // Listing specialists and delegating (about 300 tokens): offered when the owner's message is about delegation or work
   // with other agents, or while the conversation has delegations. Main always keeps them (kept by the chat service).
   { name: 'delegation', skills: [], tools: [listSpecialistsTool, delegateTool],

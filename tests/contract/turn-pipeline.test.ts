@@ -5,6 +5,7 @@ import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import type { GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
 import { builderToolNames, delegateTool, delegationResultTool, knowledgeTool, listSpecialistsTool, pythonTool, samePermissions, statusTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts';
+import { outlookToolNames } from '../../apps/adapter/src/opencode/outlook-tools.ts';
 import { estimateTokens, promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
 import { compactSkillCatalog, toolUseGuidance, withheldGuidance, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
 import { historyLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
@@ -25,7 +26,13 @@ test('tool groups wait until the Skill is loaded, a group tool was used or the o
     const earlier = [{ role: 'assistant', tool_calls: [{ function: { name, arguments: '{}' } }] }];
     assert.ok(withheldTools(earlier, 'Thanks', new Set(['help'])).withheld.has(name));
   }
-  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'delegation', 'delegation-results', 'install', 'help']);
+  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'outlook', 'delegation', 'delegation-results', 'install', 'help']);
+  // Outlook (owner decision 2026-12-10): offered when the owner's words are about mail or the calendar, never on a plain turn.
+  for (const name of outlookToolNames) assert.ok(plain.withheld.has(name), name);
+  for (const question of ['昨天誰寄信給我', '有沒有未讀的信件', '明天有什麼會議', 'Any unread e-mail from Alice?', 'My calendar tomorrow']) {
+    assert.ok(!withheldTools([], question).withheld.has('oep_outlook_search'), question);
+  }
+  assert.ok(withheldTools([], 'Explain this function').withheld.has('oep_outlook_send'));
   // F7: listing specialists and delegating are offered when the owner's words are about delegation or other agents, or
   // when the chat service keeps the group (Main always, a project orchestrator once its conversation has delegations).
   for (const name of [listSpecialistsTool, delegateTool]) assert.ok(plain.withheld.has(name), name);

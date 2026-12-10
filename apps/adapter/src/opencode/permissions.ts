@@ -1,6 +1,7 @@
 import { docsTool, ownerProductTools } from './product-tools.ts';
 import { secretRequestTool } from '../runs/secret-entry.ts';
 import { officeToolNames } from './office-tools.ts';
+import { outlookCalendarTool, outlookReadTools, outlookSendTool, outlookToolNames } from './outlook-tools.ts';
 import { terminalTool } from './terminal-tools.ts';
 import { projectDocumentsTool } from '../runs/project-memory-format.ts';
 import { helpReadTool, helpSearchTool, statusTool } from '../help/tools.ts';
@@ -35,7 +36,7 @@ export const pythonTool = 'oep_python';
 export const runPluginAgentTool = 'oep_run_plugin_agent';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
   workflowTool, workflowPreviewTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
-  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool, projectDocumentsTool, runPluginAgentTool];
+  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, ...outlookToolNames, terminalTool, helpSearchTool, helpReadTool, projectDocumentsTool, runPluginAgentTool];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean; help?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
@@ -43,7 +44,9 @@ type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolea
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean;
   secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean;
   /** Paired web turn whose agent has plugin agents enabled. */ pluginAgents?: boolean;
-  /** A run-scoped sub-agent turn: delegation origin of the parent's own agent, Main included. */ subagent?: boolean };
+  /** A run-scoped sub-agent turn: delegation origin of the parent's own agent, Main included. */ subagent?: boolean;
+  /** The owner's Outlook modes (Settings → Local workbench) for this turn; only owner web and channel turns get them. */
+  outlook?: { read: boolean; calendar: boolean; send: boolean } };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -86,6 +89,13 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   // Builder submissions are bound to the paired owner browser that sent the turn, so channel turns get sandbox Python only.
   if (scope.builder && scope.origin === 'web') for (const name of builderToolNames) allow(name);
   if (scope.office && scope.origin === 'web') for (const name of officeToolNames) allow(name);
+  // Outlook mail stays with the owner's own turns on the company Gateway (DECISIONS 2026-12-10): desktop chat and Telegram,
+  // never delegated, scheduled or sub-agent turns. External helpers never reach these broker tools.
+  if (scope.outlook && (scope.origin === 'web' || scope.origin === 'channel') && !scope.subagent) {
+    if (scope.outlook.read) for (const name of outlookReadTools) allow(name);
+    if (scope.outlook.calendar) allow(outlookCalendarTool);
+    if (scope.outlook.send) allow(outlookSendTool);
+  }
   if (scope.terminal && (scope.origin === 'web' || scope.origin === 'delegation' && scope.projectDelegation)) allow(terminalTool);
   if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
   // Secret entry shows a masked dialog in the paired browser that sent the turn, so only paired web turns get it.

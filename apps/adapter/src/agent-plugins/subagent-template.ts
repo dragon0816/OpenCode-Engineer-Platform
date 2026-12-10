@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto';
 import { parseDocument } from 'yaml';
 import { docsTool, ownerProductTools } from '../opencode/product-tools.ts';
 import { officeToolNames } from '../opencode/office-tools.ts';
+import { outlookToolNames } from '../opencode/outlook-tools.ts';
 import { terminalTool } from '../opencode/terminal-tools.ts';
 import { browserTool, builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, type Permission, pythonTool, readFileTool,
   runPluginAgentTool, searxngTool, webReadTool, webSearchTool, webTestTool, workflowPreviewTool, workflowTool, writeFileTool,
@@ -46,12 +47,13 @@ export type PluginAgentTemplate = {
 
 /**
  * Tools a sub-agent never gets, whatever its template lists: no nesting (delegation and this tool), no file or folder
- * outputs (its result returns as text), nothing bound to the owner's paired browser, and nothing that changes OEP.
+ * outputs (its result returns as text), nothing bound to the owner's paired browser, nothing that changes OEP, and no
+ * Outlook mail (owner-turn only, DECISIONS 2026-12-10).
  */
 export const subagentExcludedTools: ReadonlySet<string> = new Set<string>([
   runPluginAgentTool, listSpecialistsTool, delegateTool, delegationResultTool,
   writeFileTool, writeWorkbookTool, terminalTool, projectDocumentsTool, pythonTool, ...builderToolNames,
-  secretRequestTool, ...officeToolNames, workflowPreviewTool, docsTool, ...ownerProductTools.map(({ name }) => name),
+  secretRequestTool, ...officeToolNames, ...outlookToolNames, workflowPreviewTool, docsTool, ...ownerProductTools.map(({ name }) => name),
 ]);
 
 /** Tools a sub-agent gets only when its template's `tools` list names them (and the parent holds them). */
