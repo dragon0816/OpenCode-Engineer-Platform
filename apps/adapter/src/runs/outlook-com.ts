@@ -2,10 +2,11 @@
 // scripts/windows/outlook-mail.ps1 against OUTLOOK.EXE through COM. Windows PowerShell (not PowerShell 7) because it has
 // Marshal.GetActiveObject, which attaches to the Outlook the owner already runs.
 //
-// Each operation has a technical timeout (not a product time limit). When it passes, OEP looks for a dialog window of
-// OUTLOOK.EXE (scripts/windows/outlook-dialog-probe.ps1): a dialog (the Object Model Guard prompt or another modal one)
-// is reported as outlook-security-prompt, a profile choice while OEP started Outlook as outlook-not-running, and anything
-// else as outlook-timeout (a slow or busy Outlook).
+// Each operation has a technical timeout (not a product time limit). When it passes, OEP classifies the dialog windows of
+// OUTLOOK.EXE (scripts/windows/outlook-dialog-probe.ps1): only the Object Model Guard prompt is outlook-security-prompt; a
+// profile choice while OEP started Outlook is outlook-not-running; any other dialog (Reminders, Send/Receive progress) or
+// none is outlook-timeout (a slow or busy Outlook). Searches stop on their own before the timeout and return what they
+// found with a continuation (see Search-OutlookMail).
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -22,28 +23,34 @@ export type OutlookRunner = (plan: Plan, stage: string, signal: AbortSignal) => 
 const attachmentLimit = 20 * 1024 * 1024;
 const iso = (at: number) => new Date(at).toISOString();
 const knownCode = (value: unknown): value is OutlookErrorCode => typeof value === 'string' && (outlookErrorCodes as readonly string[]).includes(value);
-/** Whether OUTLOOK.EXE shows a dialog window now: 'dialog', 'none' or 'unknown'. */
-export type DialogProbe = () => Promise<'dialog' | 'none' | 'unknown'>;
+/** What OUTLOOK.EXE shows now: its Object Model Guard prompt, another dialog, none, or unknown. */
+export type DialogKind = 'security-prompt' | 'other-dialog' | 'none' | 'unknown';
+export type DialogProbe = () => Promise<DialogKind>;
+const dialogKinds: readonly string[] = ['security-prompt', 'other-dialog', 'none', 'unknown'];
+
+/** The probe's printed classification; anything else (including the old 'dialog') counts as unknown. */
+export function parseDialogProbe(output: string): DialogKind {
+  const answer = output.trim();
+  return dialogKinds.includes(answer) ? answer as DialogKind : 'unknown';
+}
 
 /** The code for an operation that passed its technical timeout. */
 export async function timeoutCode(startedOutlook: boolean, probe: DialogProbe): Promise<OutlookErrorCode> {
   if (startedOutlook) return 'outlook-not-running';
-  let dialog: Awaited<ReturnType<DialogProbe>> = 'unknown';
+  let dialog: DialogKind = 'unknown';
   try { dialog = await probe(); } catch { /* Without the probe the timeout is reported as such. */ }
-  return dialog === 'dialog' ? 'outlook-security-prompt' : 'outlook-timeout';
+  // Only the guard prompt waits for the owner; Reminders, Send/Receive progress and other windows mean Outlook was busy.
+  return dialog === 'security-prompt' ? 'outlook-security-prompt' : 'outlook-timeout';
 }
 
-/** Runs scripts/windows/outlook-dialog-probe.ps1 (lists windows only) with a short timeout of its own. */
+/** Runs scripts/windows/outlook-dialog-probe.ps1 (lists windows only, prints a classification) with a short timeout. */
 export const powershellDialogProbe: DialogProbe = () => new Promise(resolve => {
   const { SystemRoot } = process.env;
   if (process.platform !== 'win32' || !SystemRoot) { resolve('unknown'); return; }
   execFile(join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive',
     '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/outlook-dialog-probe.ps1')],
   { windowsHide: true, timeout: 15_000, killSignal: 'SIGKILL', env: { SystemRoot, PATH: join(SystemRoot, 'System32') } },
-  (_error, stdout) => {
-    const answer = String(stdout ?? '').trim();
-    resolve(answer === 'dialog' || answer === 'none' ? answer : 'unknown');
-  });
+  (_error, stdout) => resolve(parseDialogProbe(String(stdout ?? ''))));
 });
 
 /** Runs the plan in Windows PowerShell 5.1 with a per-operation timeout. */

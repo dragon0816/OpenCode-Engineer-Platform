@@ -2,10 +2,10 @@
 // Node driver around it with a stub runner. Nothing here starts or touches the real Outlook.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ComOutlookDriver, timeoutCode, type OutlookRunner } from '../../apps/adapter/src/runs/outlook-com.ts';
+import { ComOutlookDriver, parseDialogProbe, timeoutCode, type OutlookRunner } from '../../apps/adapter/src/runs/outlook-com.ts';
 import { OutlookError } from '../../apps/adapter/src/runs/outlook-mail.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 
@@ -160,10 +160,65 @@ test('the COM driver stages each operation, collects attachments and keeps error
   assert.deepEqual(plans.at(-1), { operation: 'send', to: [], cc: [], bcc: [], subject: '', body: 'ok', reply: { entryId: 'e', storeId: 's', all: true } });
 });
 
-test('a timed-out operation is a security prompt only when Outlook shows a dialog; otherwise it is reported as slow', async () => {
-  assert.equal(await timeoutCode(false, async () => 'dialog'), 'outlook-security-prompt');
+test('a timed-out operation is a security prompt only for the Object Model Guard prompt; other dialogs mean a busy Outlook', async () => {
+  assert.equal(await timeoutCode(false, async () => 'security-prompt'), 'outlook-security-prompt');
+  // Field report (TP401555, 1.0.58): the Reminders window or Send/Receive progress is a dialog too, but not a prompt.
+  assert.equal(await timeoutCode(false, async () => 'other-dialog'), 'outlook-timeout');
   assert.equal(await timeoutCode(false, async () => 'none'), 'outlook-timeout');
   assert.equal(await timeoutCode(false, async () => 'unknown'), 'outlook-timeout');
   assert.equal(await timeoutCode(false, async () => { throw new Error('probe failed'); }), 'outlook-timeout');
-  assert.equal(await timeoutCode(true, async () => 'dialog'), 'outlook-not-running', 'a profile choice while OEP started Outlook');
+  assert.equal(await timeoutCode(true, async () => 'security-prompt'), 'outlook-not-running', 'a profile choice while OEP started Outlook');
+  assert.equal(await timeoutCode(true, async () => 'other-dialog'), 'outlook-not-running');
+  // The probe prints only a classification; the old bare 'dialog' answer and any other text count as unknown.
+  for (const [output, kind] of [['security-prompt\r\n', 'security-prompt'], ['other-dialog', 'other-dialog'], ['none', 'none'],
+    ['dialog', 'unknown'], ['', 'unknown'], ['A program is trying to access', 'unknown']] as const) {
+    assert.equal(parseDialogProbe(output), kind, output);
+  }
+});
+
+test('the dialog probe tells the guard prompt (English and zh-TW) from Reminders and Send/Receive windows', { skip: !windows && 'Windows PowerShell 5.1 only' }, () => {
+  // Synthetic window texts as UI Automation reads them: title, static texts, check boxes and buttons, with the counts of
+  // check boxes and combo boxes. The probe prints only the class; Get-OutlookDialogKind is its classifier.
+  const dialogs: Record<string, { texts: string[]; checks: number; combos: number; expected: string }> = {
+    guardEnglish: { checks: 1, combos: 1, expected: 'security-prompt', texts: ['Microsoft Outlook',
+      'A program is trying to access e-mail address information stored in Outlook. If this is unexpected, click Deny and verify your antivirus software is up-to-date.',
+      'Allow access for', 'Allow', 'Deny', 'Help'] },
+    guardSend: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook',
+      'A program is trying to send an e-mail message on your behalf. If this is unexpected, click Deny.', 'Allow', 'Deny'] },
+    guardZhTw: { checks: 1, combos: 1, expected: 'security-prompt', texts: ['Microsoft Outlook',
+      '有程式正嘗試存取您儲存在 Outlook 中的電子郵件地址資訊。如果這是非預期的，請按 [拒絕]，並確認您的防毒軟體已更新。',
+      '允許存取的時間(A)', '允許(A)', '拒絕(D)', '說明(H)'] },
+    guardZhTwVariant: { checks: 0, combos: 0, expected: 'security-prompt', texts: ['Microsoft Outlook',
+      '有一個程式正在嘗試代表您傳送電子郵件訊息。', '允許', '拒絕'] },
+    guardLayoutOnly: { checks: 1, combos: 1, expected: 'security-prompt', texts: ['Microsoft Outlook', '允許存取的時間(A)', '允許(A)', '拒絕(D)'] },
+    remindersZhTw: { checks: 0, combos: 1, expected: 'other-dialog', texts: ['1 個提醒', '專案週會', '開始時間: 2026年12月10日 上午 09:00',
+      '全部關閉(A)', '開啟項目(O)', '關閉(D)', '按一下 [延後] 會在下列時間再次提醒您:', '延後(S)'] },
+    remindersEnglish: { checks: 0, combos: 1, expected: 'other-dialog', texts: ['2 Reminders', 'Synthetic weekly sync',
+      'Start time: Thursday, December 10, 2026 9:00 AM', 'Dismiss All', 'Open Item', 'Dismiss', 'Click Snooze to be reminded again in:', 'Snooze'] },
+    sendReceiveZhTw: { checks: 1, combos: 0, expected: 'other-dialog', texts: ['Outlook 傳送/接收進度', '工作', '錯誤', '取消全部(C)',
+      '在傳送/接收時不要顯示此對話方塊(D)'] },
+    sendReceiveEnglish: { checks: 1, combos: 0, expected: 'other-dialog', texts: ['Outlook Send/Receive Progress', 'Tasks', 'Errors',
+      'Cancel All', "Don't show this dialog box during Send/Receive"] },
+    // A message's subject inside another window does not make it a prompt unless it has the prompt's layout.
+    mailAboutAllowDeny: { checks: 0, combos: 0, expected: 'other-dialog', texts: ['Outlook', 'Allow or deny the request?'] },
+  };
+  const stage = guardedFixtureDirectory('oep-outlook-probe-');
+  const input = join(stage, 'dialogs.json');
+  writeFileSync(input, JSON.stringify(dialogs), 'utf8');
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    ". ./scripts/windows/outlook-dialog-probe.ps1 -Mode library",
+    `$dialogs = [IO.File]::ReadAllText('${input.replaceAll("'", "''")}', [Text.Encoding]::UTF8) | ConvertFrom-Json`,
+    '$out = [ordered]@{}',
+    'foreach ($p in $dialogs.PSObject.Properties) { $out[$p.Name] = Get-OutlookDialogKind @($p.Value.texts) ([int]$p.Value.checks) ([int]$p.Value.combos) }',
+    'ConvertTo-Json -InputObject $out -Compress',
+  ].join('; ');
+  const output = execFileSync(join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoLogo', '-NoProfile',
+    '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  const kinds = JSON.parse(output) as Record<string, string>;
+  for (const [name, dialog] of Object.entries(dialogs)) assert.equal(kinds[name], dialog.expected, name);
+  // The probe script stays ASCII (Windows PowerShell 5.1 reads it in the ANSI code page) and prints no window text.
+  const source = readFileSync('scripts/windows/outlook-dialog-probe.ps1', 'utf8');
+  assert.ok(![...source].some(character => character.charCodeAt(0) > 127), 'ASCII only');
+  assert.doesNotMatch(source, /Write-(?:Host|Output)\s+\$(?:texts|all|window)/i);
 });
