@@ -2034,6 +2034,7 @@ export default {
   'server.plugin-event-not-found': '找不到這則事件。請重新整理信箱。',
   'server.plugin-event-state': '事件狀態已變更。請重新整理信箱。',
   'server.agent-plugin-invalid': '外掛格式不正確：{reason}',
+  'server.agent-plugin-too-large': '外掛 ZIP 檔超過 {limit} 的上限。外掛安裝後的總大小與 ZIP 檔各不得超過 {limit}。',
   'server.agent-plugin-request-invalid': '外掛請求格式不正確。',
   'server.agent-plugin-not-found': '找不到這個外掛。',
   'server.agent-plugin-preview-expired': '外掛預覽已過期，或外掛在預覽後已變更。請重新選擇來源。',

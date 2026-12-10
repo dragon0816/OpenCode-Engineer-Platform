@@ -2034,6 +2034,7 @@ export default {
   'server.plugin-event-not-found': 'The event could not be found. Refresh the mailbox.',
   'server.plugin-event-state': 'The event status changed. Refresh the mailbox.',
   'server.agent-plugin-invalid': 'The plugin is not valid: {reason}',
+  'server.agent-plugin-too-large': 'The plugin ZIP file is larger than the {limit} limit. A plugin may be at most {limit} installed, and so may its ZIP file.',
   'server.agent-plugin-request-invalid': 'The plugin request is not valid.',
   'server.agent-plugin-not-found': 'This plugin is not installed.',
   'server.agent-plugin-preview-expired': 'The plugin preview expired, or the plugin changed after the preview. Choose the source again.',

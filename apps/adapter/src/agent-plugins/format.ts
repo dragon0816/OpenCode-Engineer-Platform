@@ -2,7 +2,7 @@
 // It reads files already held in memory and never runs anything. Reason texts follow `claude plugin validate` (2.1.337)
 // where Claude Code refuses the same input; the duplicate-name rule is OEP's own, because OEP derives one object per name.
 import { parseDocument } from 'yaml';
-import { invalidPlugin, type PluginFiles, reservedDevice } from './files.ts';
+import { fileBytes, invalidPlugin, type PluginFileSet, reservedDevice } from './files.ts';
 
 export type ComponentKind = 'skill' | 'command' | 'agent' | 'mcp' | 'hook' | 'lsp' | 'output-style' | 'workflow' | 'monitor' |
   'theme' | 'bin' | 'setting';
@@ -89,7 +89,7 @@ export const commandLine = (command: string, args: readonly string[] = []) => [c
 const userConfigRefs = (values: readonly string[]) =>
   [...new Set(values.flatMap(value => [...value.matchAll(/\$\{user_config\.([A-Za-z0-9_-]+)\}/g)].map(match => match[1])))].sort();
 
-export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlugin {
+export function parsePlugin(files: PluginFileSet, fallbackName: string): ParsedPlugin {
   const errors: string[] = [];
   const warnings: string[] = [];
   // Component paths match without regard to letter case: OEP stores plugins on NTFS, where Claude Code reading
@@ -103,7 +103,7 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
     .map(([, path]) => path).sort();
 
   function text(path: string) {
-    try { return decoder.decode(files.get(lowerPaths.get(path.toLowerCase()) ?? path)!).replace(/^﻿/, ''); }
+    try { return decoder.decode(fileBytes(files.get(lowerPaths.get(path.toLowerCase()) ?? path)!)).replace(/^﻿/, ''); }
     catch {
       errors.push(`${path}: File is not UTF-8 text`);
       return undefined;

@@ -343,7 +343,10 @@ test('a Git commit with more files or bytes than a plugin may have is refused be
     assert.match(await refused(), /^The plugin is larger than 0\.0009765625 MiB \(Git commit [0-9a-f]{12}\)$/);
     Object.assign(pluginLimits, limits);
     assert.equal((await registry.previewGit({ url: work }, 'owner')).name, 'synthetic-notes');
-    assert.deepEqual(readdirSync(join(root, 'agent-plugins', '.staging')), []);
+    // The Git checkout is gone; what stays is the one staged copy the preview installs from (DECISIONS 2026-12-10).
+    const staging = readdirSync(join(root, 'agent-plugins', '.staging'));
+    assert.deepEqual(staging.filter(name => !name.startsWith('preview-')), []);
+    assert.equal(staging.length, 1);
   } finally {
     Object.assign(pluginLimits, limits);
     registry.close();
