@@ -209,7 +209,7 @@ export class FakeOutlookDriver implements OutlookDriver {
     if (item.sent !== false) throw new OutlookError('outlook-input-invalid');
     // As the script does after ResolveAll: every resolved address must be one OEP checked.
     const resolved = [...item.to, ...item.cc, ...item.bcc ?? []].map(entry => entry.address || this.resolveOnSend?.[entry.name] || '');
-    if (resolved.some(address => !address || !expected.includes(address.toLowerCase()))) throw new OutlookError('outlook-send-refused');
+    if (resolved.some(address => !address || !expected.includes(address.trim().toLowerCase()))) throw new OutlookError('outlook-send-refused');
     item.sent = true;
     this.sentDrafts.push(ref);
     const addresses = (people?: { address: string }[]) => (people ?? []).map(person => person.address);

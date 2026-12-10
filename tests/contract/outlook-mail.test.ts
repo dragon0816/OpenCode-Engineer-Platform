@@ -808,3 +808,14 @@ test('re-check 3: a negation in the clause of the send verb blocks sending, unle
   assert.deepEqual([reply.sent, reply.status], [false, 'outlook-send-saved-as-draft']);
   assert.deepEqual([driver.sent.length, driver.sentDrafts.length], [0, 0]);
 });
+
+test('re-check 4: the fake driver compares a resolved address trimmed and lowercased, like outlook-mail.ps1', async () => {
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, owner: string) =>
+    mail.invoke(tool, args, draftTurn(owner), signal) as Promise<Result>;
+  const draft = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Spaced', body: 'x' }, siguardRequest);
+  driver.mailbox.find(item => item.entryId === 'draft-1')!.to = [{ name: 'Synthetic Recipient', address: ' Recipient@Example.com ' }];
+  const sent = await invoke('send', { draft: draft.id }, '把剛剛的草稿寄出去');
+  assert.equal(sent.sent, true, JSON.stringify(sent));
+  assert.deepEqual(driver.sendDraftExpected, [['recipient@example.com']]);
+});
