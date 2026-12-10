@@ -2589,6 +2589,12 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
 - [x] Help topic 「讓助理在本機執行指令」 (`agent-commands`), Outlook topic pointer, zh-TW unavailable-command text.
 - [x] End-to-end: `tests/e2e/main-terminal.test.ts` (desktop Main, Telegram Main, refusals, delete and restart cleanup),
   added to `test:e2e:builder`.
+- [x] Gates (`ELECTRON_RUN_AS_NODE` unset, fresh `OEP_DATA_DIR` under `%TEMP%`): typecheck, lint (1216 files), scan (0 hits
+  in 2156 files); `npm test` 1318/1321 with 1 skipped and 2 failures, both explained: the flaky "folder terminal releases
+  the writer only after its detached child is gone" (passes alone) and the origin test that encoded "terminal on desktop
+  only" (changed on purpose, commit `a7e24bd`). `test:e2e:builder` 16/16, `test:e2e:outlook` 25/25, `test:e2e:help`
+  1/1, `test:e2e:project-orchestration` 2/2, `test:e2e:agent-plugins` 68/68, `agent-terminal-browser` 1/1.
+  Prompt budget still fails on `system` 3460 > 2972 as on main; tools 2087 (2070 before: +17 for the work-folder clause).
 - [ ] Owner: on a PC with classic Outlook, ask Main in desktop chat "find the threads about <keyword> and attach each
   thread's last mail to a new draft to <address>" after an Outlook tool fails, and check the draft in Drafts. Nothing
   is sent. Not done here: this PC's Outlook was not used (real mail must not be touched).
