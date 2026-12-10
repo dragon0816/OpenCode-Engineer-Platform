@@ -356,6 +356,9 @@ export function* hashFile(file: string, name: string): Work<{ sha256: string; si
   } finally { closeSync(fd); }
 }
 
+/** The folder an export puts the files in, so 從 ZIP 安裝 finds the root and keeps the name of a plugin without a manifest. */
+export const exportPrefix = (name: string) => componentFolders.has(name.toLowerCase()) ? '' : name + '/';
+
 /** The digest of a folder's files, streamed. */
 export function* digestFolder(folder: string, options: { skipGit?: boolean } = {}): Work<{ entries: FileEntry[]; digest: string; set: PluginFileSet }> {
   const { files, set } = yield* hashFolder(folder, options);
@@ -645,6 +648,105 @@ export function* stageZip(source: ZipSource, filename: string, target: string): 
   const copy = new StagedCopy(target);
   const name = yield* extractZip(source, filename, (path, size) => copy.open(path, size));
   return { ...copy.result(), name };
+}
+
+// Export -----------------------------------------------------------------------------------------------------------------
+
+const dosDate = (1 << 5) | 1; // 1980-01-01, the earliest DOS date: every export carries the same time.
+
+/**
+ * Writes the stored copy at `root` as a ZIP at `target` that 從 ZIP 安裝 reads back to the same files and digest. Only the
+ * files listed in `entries` (the plugin's own files, as recorded at install) go in, each checked against its recorded
+ * SHA-256 while it is read. The archive is reproducible: entries sorted by path, one fixed date, no extra fields, and
+ * each file deflated in independent 1 MiB segments (node:zlib, level 6, or 1 above 1 MiB) or stored when deflating does not help or would
+ * look like a ZIP bomb to the reader's ratio check.
+ */
+export function* writePluginZip(root: string, entries: readonly FileEntry[], prefix: string, target: string): Work<void> {
+  const out = openSync(target, 'wx');
+  let position = 0;
+  const write = (data: Uint8Array) => {
+    for (let offset = 0; offset < data.length;) offset += writeSync(out, data, offset, data.length - offset, position + offset);
+    position += data.length;
+  };
+  const central: Buffer[] = [];
+  try {
+    for (const [path, recorded, bytes] of sortEntries([...entries])) {
+      const name = Buffer.from(prefix + path, 'utf8');
+      const offset = position;
+      const header = Buffer.alloc(30);
+      header.writeUInt32LE(0x04034b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(0x0800, 6);
+      header.writeUInt16LE(dosDate, 12);
+      header.writeUInt16LE(name.length, 26);
+      write(header);
+      write(name);
+      const dataStart = position;
+      const readFile = function* (each: (chunk: Buffer, last: boolean) => void): Work<number> {
+        const file = join(root, ...path.split('/'));
+        const stat = lstatSync(file, { bigint: true });
+        if (!stat.isFile()) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+        const { fd, size } = openPlainFile(file, path, pluginLimits.totalBytes, stat);
+        try {
+          if (size !== bytes) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+          const hash = createHash('sha256');
+          let crc = 0;
+          let read = 0;
+          yield* streamFile(fd, size, path, chunk => {
+            hash.update(chunk);
+            crc = crc32(chunk, crc);
+            read += chunk.length;
+            each(chunk, read === size);
+          });
+          if (!size) each(Buffer.alloc(0), true);
+          if (hash.digest('hex') !== recorded) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+          return crc;
+        } finally { closeSync(fd); }
+      };
+      let method = 8;
+      // Level 6 for text-sized files; level 1 for data files, about 2.5 times faster for nearly the same size.
+      const level = bytes > mebibyte ? 1 : 6;
+      const crc = yield* readFile((chunk, last) =>
+        write(deflateRawSync(chunk, { level, finishFlush: last ? zlib.Z_FINISH : zlib.Z_SYNC_FLUSH })));
+      let compressed = position - dataStart;
+      if (compressed >= bytes || (bytes > mebibyte && bytes > Math.max(1, compressed) * 200)) {
+        method = 0;
+        ftruncateSync(out, dataStart);
+        position = dataStart;
+        yield* readFile(chunk => write(chunk));
+        compressed = bytes;
+      }
+      const fields = Buffer.alloc(16);
+      fields.writeUInt16LE(method, 0);
+      fields.writeUInt32LE(crc, 4);
+      fields.writeUInt32LE(compressed, 8);
+      fields.writeUInt32LE(bytes, 12);
+      writeSync(out, fields, 0, 2, offset + 8);
+      writeSync(out, fields, 4, 12, offset + 14);
+      const record = Buffer.alloc(46);
+      record.writeUInt32LE(0x02014b50, 0);
+      record.writeUInt16LE(20, 4);
+      record.writeUInt16LE(20, 6);
+      record.writeUInt16LE(0x0800, 8);
+      record.writeUInt16LE(method, 10);
+      record.writeUInt16LE(dosDate, 14);
+      record.writeUInt32LE(crc, 16);
+      record.writeUInt32LE(compressed, 20);
+      record.writeUInt32LE(bytes, 24);
+      record.writeUInt16LE(name.length, 28);
+      record.writeUInt32LE(offset, 42);
+      central.push(record, name);
+    }
+    const start = position;
+    for (const part of central) write(part);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(entries.length, 8);
+    end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(position - start, 12);
+    end.writeUInt32LE(start, 16);
+    write(end);
+  } finally { closeSync(out); }
 }
 
 // Stored copies ----------------------------------------------------------------------------------------------------------

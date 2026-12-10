@@ -1,7 +1,7 @@
 // Contract tests for large plugins (外掛) and 匯出 (DECISIONS 2026-12-10): the 512 MiB limits and their messages, streamed
 // installs through a staging folder, the ZIP bomb stop, start-up integrity checks (small files and programs at once, large
 // files in the background), and the exported ZIP (only the plugin's own files, reproducible, same digest when installed
-// again). Small synthetic plugins built at run time; tests/e2e/agent-plugin-large.test.ts covers 120 MB.
+// again). Small synthetic plugins built at run time; tests/e2e/agent-plugin-large.test.ts covers 130 MB.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -206,4 +206,81 @@ test('start-up hashes small files and MCP programs at once and large data files 
     assert.equal(registry.verify('synthetic-data'), false);
     assert.equal(state(), 'integrity-failed');
   } finally { store.close(); }
+});
+
+test('匯出 writes only the plugin\'s own files, the same bytes every time, and installs elsewhere with the same digest', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  writePlugin(source);
+  // A highly compressible data file is stored, not deflated, so the reader's ZIP bomb check accepts it on the other PC.
+  writeFileSync(join(source, 'data', 'zeros.bin'), Buffer.alloc(2 * mebibyte));
+  const first = storeWithBindings(join(root, 'first'));
+  const second = storeWithBindings(join(root, 'second'));
+  try {
+    const preview = first.registry.previewFolder(source, 'owner');
+    first.registry.install(preview.token, 'owner');
+    first.bindings.saveSettings('synthetic-data', { region: 'SYNTHETIC-REGION-VALUE', token: 'SYNTHETIC-TOKEN-VALUE' });
+    const dataFolder = join(root, 'first', 'agent-plugins-data', 'synthetic-data');
+    writeFileSync(join(dataFolder, 'state.json'), '{"SYNTHETIC-STATE":true}');
+
+    const exported = await first.registry.exportZip('synthetic-data');
+    assert.equal(exported.filename, 'synthetic-data-1.2.0.zip');
+    const bytes = readFileSync(exported.file);
+    rmSync(exported.file);
+    const again = await first.registry.exportZip('synthetic-data');
+    assert.deepEqual(readFileSync(again.file), bytes, 'the export is byte-reproducible');
+    rmSync(again.file);
+    for (const value of ['SYNTHETIC-REGION-VALUE', 'SYNTHETIC-TOKEN-VALUE', 'SYNTHETIC-STATE', 'install_key']) {
+      assert.equal(bytes.includes(Buffer.from(value)), false, value);
+    }
+    const entries = unzipSync(bytes);
+    assert.deepEqual(Object.keys(entries).sort(), ['.claude-plugin/plugin.json', '.mcp.json', 'README.md', 'bin/server.mjs', 'data/table.bin',
+      'data/zeros.bin'].map(path => 'synthetic-data/' + path));
+    const view = Buffer.from(bytes);
+    const zerosAt = view.indexOf(Buffer.from('synthetic-data/data/zeros.bin')) - 30;
+    assert.equal(view.readUInt16LE(zerosAt + 8), 0, 'stored');
+    assert.equal(view.readUInt16LE(view.indexOf(Buffer.from('synthetic-data/README.md')) - 30 + 8), 8, 'deflated');
+
+    // Another OEP (its own data folder): same files and digest; the settings are asked for again.
+    const installed = second.registry.previewZip(bytes, exported.filename, 'owner');
+    assert.equal(installed.digest, preview.digest);
+    assert.equal(installed.name, 'synthetic-data');
+    second.registry.install(installed.token, 'owner');
+    assert.deepEqual(second.bindings.settings('synthetic-data').map(({ key, ...rest }) => [key, 'configured' in rest ? rest.configured : rest.value]),
+      [['region', null], ['token', false]]);
+    assert.equal(second.secrets.size, 0);
+    assert.ok(!existsSync(join(root, 'second', 'agent-plugins-data', 'synthetic-data', 'state.json')));
+
+    // A changed stored copy is never exported: the plugin turns integrity-failed instead.
+    overwrite(join(first.registry.paths('synthetic-data').root, 'README.md'), '# Changed\n');
+    await assert.rejects(first.registry.exportZip('synthetic-data'), (error: AgentPluginError) => error.code === 'integrity-failed');
+    assert.equal(first.registry.list()[0].state, 'integrity-failed');
+    assert.deepEqual(readdirSync(join(root, 'first', 'agent-plugins', '.staging')), []);
+  } finally {
+    first.store.close();
+    second.store.close();
+  }
+});
+
+test('a plugin without a manifest keeps its name through 匯出 and 從 ZIP 安裝', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'notes-without-manifest');
+  mkdirSync(join(source, 'commands'), { recursive: true });
+  writeFileSync(join(source, 'commands', 'hello.md'), 'Say hello.');
+  writeFileSync(join(source, 'notes.txt'), deflateRawSync(Buffer.from('synthetic')));
+  const first = storeWithBindings(join(root, 'first'));
+  const second = storeWithBindings(join(root, 'second'));
+  try {
+    const preview = first.registry.previewFolder(source, 'owner');
+    first.registry.install(preview.token, 'owner');
+    const exported = await first.registry.exportZip('notes-without-manifest');
+    const reinstalled = second.registry.previewZip(readFileSync(exported.file), 'renamed-download.zip', 'owner');
+    rmSync(exported.file);
+    assert.equal(reinstalled.name, 'notes-without-manifest');
+    assert.equal(reinstalled.digest, preview.digest);
+    assert.equal(reinstalled.version, preview.version);
+  } finally {
+    first.store.close();
+    second.store.close();
+  }
 });

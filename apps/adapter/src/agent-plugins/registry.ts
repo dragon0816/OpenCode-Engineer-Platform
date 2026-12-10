@@ -6,9 +6,9 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rea
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import { AgentPluginError, bufferSource, digestFolder, type FileEntry, fileSource, finish, finishAsync, hashFile, type HashedFile,
+import { AgentPluginError, bufferSource, digestFolder, exportPrefix, type FileEntry, fileSource, finish, finishAsync, hashFile, type HashedFile,
   hashFolder, largeFileBytes, markReadOnly, memoryChoice, type PluginFileSet, removeTree, setDigest, sha256, stageFolder, type StagedPlugin,
-  stageZip, StoredFile, type Work, type ZipSource } from './files.ts';
+  stageZip, StoredFile, type Work, writePluginZip, type ZipSource } from './files.ts';
 import { type McpDetails, type ParsedPlugin, type PluginComponent, parsePlugin } from './format.ts';
 import { sensitiveVariable } from '../runs/sensitive-names.ts';
 import { type GitSource, PluginGit } from './git.ts';
@@ -725,6 +725,34 @@ export class AgentPluginRegistry {
       files.set(path, data);
     }
     return files;
+  }
+
+  // Export -----------------------------------------------------------------------------------------------------------------
+
+  /**
+   * 匯出: writes the stored copy as a ZIP in the staging folder, for 從 ZIP 安裝 on another OEP. Only the plugin's own files
+   * go in, each checked against its recorded SHA-256: no setting values, secrets, plugin data folder or OEP records. The
+   * caller sends the file and removes it.
+   */
+  async exportZip(name: string, signal?: AbortSignal) {
+    const row = this.installed(name);
+    if (row.state !== 'ready') throw new AgentPluginError('integrity-failed');
+    const { root } = this.paths(row.name);
+    mkdirSync(this.staging, { recursive: true });
+    const file = join(this.staging, `export-${randomUUID()}.zip`);
+    const prefix = exportPrefix(row.name);
+    try { await finishAsync(writePluginZip(root, JSON.parse(row.files) as FileEntry[], prefix, file), signal); }
+    catch (error) {
+      rmSync(file, { force: true });
+      if (error instanceof AgentPluginError && error.code === 'integrity-failed') {
+        this.hashes.delete(folderKey(root));
+        this.markFailed(row);
+      }
+      throw error;
+    }
+    // A plugin without a manifest is named after its folder, or after the ZIP file when the files are at the root.
+    const filename = prefix ? `${row.name}-${row.version.replace(/[^A-Za-z0-9._-]+/g, '-')}.zip` : `${row.name}.zip`;
+    return { file, filename, bytes: statSync(file).size };
   }
 
   private guardSync<T>(name: string, work: () => T) {

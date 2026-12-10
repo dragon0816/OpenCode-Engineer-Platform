@@ -35,7 +35,7 @@ const failures: Record<AgentPluginFailure, [number, WebMessageCode]> = {
   unchanged: [409, 'agent-plugin-unchanged'],
 };
 const withReason = new Set<AgentPluginFailure>(['invalid', 'source-unavailable', 'wrong-plugin']);
-const lifecycle = ['update', 'reload-folder', 'update-check', 'rollback', 'uninstall', 'trust-current', 'settings'];
+const lifecycle = ['update', 'reload-folder', 'update-check', 'rollback', 'uninstall', 'trust-current', 'settings', 'export'];
 const agentId = /^[A-Za-z0-9_-]{1,80}$/;
 const pluginName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const requestInvalid = () => new HttpError(400, 'agent-plugin-request-invalid');
@@ -71,6 +71,15 @@ async function zipUpload(registry: AgentPluginRegistry, request: IncomingMessage
     if (offset !== length) throw requestInvalid();
     return await preview(file, filename);
   } finally { rmSync(file, { force: true }); }
+}
+
+/** Sends an exported plugin ZIP as a download and removes the file afterwards. */
+async function sendExport(response: ServerResponse, exported: { file: string; filename: string; bytes: number }) {
+  try {
+    response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': String(exported.bytes), 'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(exported.filename)}` });
+    await pipeline(createReadStream(exported.file), response);
+  } finally { rmSync(exported.file, { force: true }); }
 }
 
 function only(input: Record<string, unknown>, keys: string[]) {
@@ -170,6 +179,11 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
       return;
     }
     only(input, action === 'uninstall' ? ['keepData'] : []);
+    // 匯出: the plugin's own files as a ZIP for 從 ZIP 安裝 on another OEP (no settings, secrets or OEP records).
+    if (action === 'export') {
+      await sendExport(response, await registry.exportZip(name, signal));
+      return;
+    }
     if (action === 'update' || action === 'reload-folder') send(response, 200, await registry.previewUpdate(name, owner, signal));
     else if (action === 'trust-current') send(response, 200, { ...await registry.trustCurrentAsync(name, owner, signal), ...await restart() });
     else if (action === 'update-check') send(response, 200, { plugin: await registry.checkUpdate(name, signal), plugins: list() });
