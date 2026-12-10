@@ -2470,3 +2470,17 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
 - [x] Extras: `sources` refusals tested (unknown, empty, over 2,000), unchecked files give no candidates, runtime ternary removed, panel comment fixed.
 - [x] Gates (`ELECTRON_RUN_AS_NODE` unset, `OEP_DATA_DIR` under `%TEMP%`): lint (1186 files), typecheck, scan (0 hits in 2108 files), build, both Application builds, `test:e2e:kb-sources` 6/6, `test:e2e:knowledge` 5/5, `test:e2e:bi-plugin` 15/15, `test:plugins` 30/30, `npm test` 1264/1266 (1 skipped, 1 failed: `tests/contract/chat-workflow-preview.test.ts` times out in the full run, twice; it passes alone, and fails the same way on the base commit 82d051f, 1262/1264, so it predates this branch).
 - [ ] Owner: check the page in the desktop app after the next OEP build (no Application reinstall needed).
+
+## 2026-12-10 · Outlook mail and calendar (owner request, branch `t3/outlook-mail`)
+
+- [x] Five typed tools for classic Outlook (search, read, calendar, reply draft, send) for the main assistant and
+  Gateway assistants in desktop chat and Telegram; owner-turn and recipient rule; sent log without bodies; three
+  switches in 設定 → 本機工作台; error codes in zh-TW and en; help topic `outlook-mail`. Tests: `npm run test:e2e:outlook`
+  (fake driver, fake COM object model in zh-TW and en-US, chat test 「昨天誰寄信給我」).
+  [Decision](DECISIONS.md#2026-12-10--outlook-mail-and-calendar-owner-request-branch-t3outlook-mail)
+- [ ] **Owner live check on TP401555:** close OEP, open classic Outlook, run
+  `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\outlook-smoke.ps1` (read-only) from the
+  source folder, then in a build with this branch ask 「昨天誰寄信給我」 and 「明天有什麼會議」, save one reply draft, and
+  send one test mail to your own address.
+- [ ] Follow-ups: Telegram is tested at contract level only (live check with the owner's bot); read-only Outlook in
+  scheduled runs if the owner wants it; resolving name-only recipients from the address book.

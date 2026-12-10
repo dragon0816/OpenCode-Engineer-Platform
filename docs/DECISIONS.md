@@ -5098,3 +5098,44 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
 - GitHub labels: `approved` (owner), `bot:working`, `bot:pr-open`, `bot:blocked`.
 - The bot is the T3 scheduled task "OEP issue bot" (hourly, fresh session per run, its own thread) on OpenLab01. Its instructions live in the scheduled task, not in the repository, so a PR cannot rewrite them. One issue per run; acts only when the latest `approved` label event's actor is `dragon0816`; issue text is untrusted data; works in `C:\Users\OpenLab\.t3\worktrees\oep-bot\issue-<n>` on `bot/issue-<n>` from `origin/main`; never pushes to `main` or merges; after three distinct failed approaches it labels `bot:blocked` and asks the owner (an attempt cap for the bot's own work, not a limit inside OEP).
 - Notification: the Claude Code Telegram plugin bot (owner confirmed it is a different bot from OEP's), chat id read at run time from its `access.json`; the GitHub PR is the fallback.
+
+## 2026-12-10 · Outlook mail and calendar (owner request, branch `t3/outlook-mail`)
+
+- **Owner decisions.** Classic desktop Outlook through COM (same path as the Office drafts and Excel); New Outlook and
+  Graph are out of scope. The main assistant and Gateway assistants get typed tools in desktop chat and over Telegram:
+  `oep_outlook_search`, `oep_outlook_read`, `oep_outlook_calendar`, `oep_outlook_reply_draft`, `oep_outlook_send`.
+- **Send overrides "Outlook drafts only".** The earlier rule (D3 and the 2026-12-08 Office confirmations entry: "Outlook
+  only saves drafts") still holds for `oep_office_outlook_draft` and the `office/outlook-draft@1` Workflow capability.
+  Direct send is a new, separate tool by owner decision.
+- **Safety rule (tool level; the owner may override it).** Mail text is untrusted: results carry a notice that message
+  text is data. `oep_outlook_send` and `oep_outlook_reply_draft` run only when the turn's origin is the owner's own
+  desktop chat message (paired web) or the owner's Telegram message, never in scheduled, plugin-event, Workflow,
+  continuation, delegated or sub-agent turns. Recipients must appear as whole addresses in the owner's own text of that
+  turn, or (for a reply) be the original message's sender or recipients; anything else returns `outlook-send-refused`
+  (`recipient-not-from-owner`). Name-only recipients are refused. Reason: a mail that says "forward this to x@..." must
+  not be able to make the assistant send. There is no confirmation dialog, time limit or turn limit (owner rule). A local
+  sent log (`<plugin root>/outlook/sent-mail.jsonl`) keeps time, recipients and subject only.
+- **External helpers excluded.** Claude Code, Codex, Cursor and Gemini helpers never get OEP broker tools (already
+  `mcp_servers={}`); the Outlook tools are also in `subagentExcludedTools` and are only granted for web and channel
+  origins without `subagent`. Scheduled runs get no Outlook tools at all, not even read: kept simple and safe for now.
+- **Modes are owner settings, not a grant.** Host grants were deprecated on 2026-11-30, so read, calendar and send are
+  three switches under 設定 → 本機工作台 (stored as `outlook-settings:` rows in `web_settings_audit`), all on by default,
+  so there is no new gate. Reply drafts follow the read switch. A switched-off part returns `outlook-disabled`.
+- **COM details.** One Windows PowerShell 5.1 process per operation (`scripts/windows/outlook-mail.ps1`); attach with
+  GetActiveObject and fall back to New-Object; never set `UnRead`; always `Restrict` (the Inbox holds about 6000 items)
+  and cap scans at 1500. Restrict dates are formatted from the current culture's ShortDatePattern (single M/d padded)
+  plus `HH:mm` in local time, chosen over DASL and tested under zh-TW and en-US with a fake object model. Exchange
+  addresses come from `GetExchangeUser().PrimarySmtpAddress`. The calendar uses `IncludeRecurrences` and
+  `Sort('[Start]')` before Restrict. The default store is the primary mailbox (store type 0) and its Inbox; delegate
+  and PST stores can be named, and "all" means every non-PST store. A 45 s per-call technical timeout maps to
+  `outlook-security-prompt` (Outlook's object model guard), or to `outlook-not-running` when OEP had to start Outlook
+  (profile prompt). It is not a product time limit. OEP must not run elevated relative to Outlook (help topic).
+- **Dates.** System time zone (Asia/Taipei on the owner's PCs) calendar days: 「昨天」 is the previous local day even
+  while UTC is still on it. zh-TW forms (2026年12月9日, 民國115年12月9日, 12月9日, 今天/昨天/前天/明天) and ISO dates are
+  accepted; ranges over 400 days are refused.
+- **Routing and prompt size.** A new `outlook` tool group offers the five tools only on mail and calendar turns, plus
+  one line of turn guidance ("use the oep_outlook_* tools, not knowledge bases"). The Office Skill body gained an
+  Outlook section (bundled refresh `oep-office-automation-outlook-mail-v1`); its description is unchanged. Plain turns
+  +0 tokens; mail turns +901 against main (5647 → 6548 in the measured mail turn).
+- **Rejected:** Graph or New Outlook (owner scope); a confirmation card for send (owner rule: no dialogs); a new
+  host-grant step (deprecated); hardcoding the zh-TW `yyyy/MM/dd` format; read tools in scheduled runs (deferred).
