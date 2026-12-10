@@ -304,6 +304,21 @@ $lockedMail = @((New-Mail 'locked-1' (& $utc '2026-12-09T09:00:00Z') 'Locked Sen
     Add-Member NoteProperty Fault 'denied' -PassThru))
 $promptMail = @((New-Mail 'prompt-1' (& $utc '2026-12-09T09:00:00Z') 'Prompt Sender' 'prompt@example.org' $false 'Prompt' 'Hidden.' $false |
     Add-Member NoteProperty Fault 'prompt' -PassThru))
+# Three Exchange messages from one sender without the SMTP column; the address book refuses the first lookup only. A
+# failed lookup is not cached, so the second row resolves and the third reuses it.
+$flakyEntry = New-Entry 'Flaky Person' 'flaky@example.org' $true
+$flakyEntry | Add-Member NoteProperty Failures 1
+$flakyEntry | Add-Member ScriptMethod GetExchangeUser -Force {
+    $script:exchangeLookups++
+    if ($this.Failures -gt 0) { $this.Failures--; throw [Runtime.InteropServices.COMException]::new('The address book is unavailable.', -2147467259) }
+    [pscustomobject]@{ PrimarySmtpAddress = $this.Smtp }
+}
+$flakyMail = foreach ($index in 1..3) {
+    $mail = New-Mail "flaky-$index" ((& $utc '2026-12-09T08:00:00Z').AddMinutes($index)) 'Flaky Person' 'flaky@example.org' $true "Flaky $index" 'Text.' $false
+    $mail.Sender = $flakyEntry
+    $mail.SenderEmailAddress = $flakyEntry.Address
+    $mail | Add-Member NoteProperty SmtpColumn '' -PassThru
+}
 $events = @(
     [pscustomobject]@{ Subject = '專案週會'; Start = (& $utc '2026-12-10T01:00:00Z').ToLocalTime(); End = (& $utc '2026-12-10T02:00:00Z').ToLocalTime()
         AllDayEvent = $false; Location = '會議室 A'; Organizer = '陳小明'; IsRecurring = $true; BusyStatus = 2; Body = '議程' },
@@ -322,7 +337,7 @@ function New-Store([string]$id, [string]$name, [int]$type, [string]$path, $folde
 }
 $primaryStore = New-Store 'store-primary' 'owner@example.com' 0 '' @{ 6 = $inbox; 9 = $calendar }
 [void]$primaryStore.Root.Folders.Add($bulk)
-foreach ($extra in @((New-Folder 'Locked' $lockedMail), (New-Folder 'Prompt' $promptMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
+foreach ($extra in @((New-Folder 'Locked' $lockedMail), (New-Folder 'Prompt' $promptMail), (New-Folder 'Flaky' $flakyMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
 foreach ($mail in $inboxMail) { $inbox | Out-Null; $mail.Parent | Add-Member NoteProperty Store $primaryStore -Force }
 # The delegate mailbox's Table has no SenderEmailType, preview or attachment flag: the search still works without them.
 $delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail @('SenderEmailType',
@@ -333,7 +348,7 @@ $session = [pscustomobject]@{ DefaultStore = $primaryStore; Stores = $stores
     Accounts = @([pscustomobject]@{ SmtpAddress = 'owner@example.com'; DeliveryStore = $primaryStore }) }
 $session | Add-Member ScriptMethod GetItemFromID {
     param($entryId, $storeId)
-    $found = @(@($inboxMail) + @($delegateMail) + @($bulkMail) | Where-Object { $_.EntryID -ceq $entryId })
+    $found = @(@($inboxMail) + @($delegateMail) + @($bulkMail) + @($flakyMail) | Where-Object { $_.EntryID -ceq $entryId })
     if (!$found.Count) { throw [Runtime.InteropServices.COMException]::new('The operation failed.', -2147221233) }
     return $found[0]
 }
@@ -384,6 +399,10 @@ $results.plain = (& $search @{ stores = @('store-primary', 'store-delegate') })
 $results.plainBodyReads = $script:bodyReads - $reads
 $results.locked = (& $search @{ folder = 'Locked' })
 $results.prompt = (& $search @{ folder = 'Prompt' })
+$lookups = $script:exchangeLookups
+$results.flaky = (& $search @{ folder = 'Flaky' })
+$results.flakyLookups = $script:exchangeLookups - $lookups
+$results.flakyX500 = $flakyEntry.Address
 $results.quoteSender = (& $search @{ sender = "O'Brien" })
 $results.percentSubject = (& $search @{ subject = '50% "final"' })
 $results.injectedSubject = (& $search @{ subject = "x' OR '1'='1" })

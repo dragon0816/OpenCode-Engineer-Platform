@@ -78,6 +78,11 @@ for (const [culture, filterDate, pattern] of cultures) {
       // Outlook refusing access or showing a security prompt fails the search instead of returning no mail.
       assert.deepEqual([result.locked.ok, result.locked.error], [false, 'outlook-blocked']);
       assert.deepEqual([result.prompt.ok, result.prompt.error], [false, 'outlook-security-prompt']);
+      // A failed address book lookup is not cached: the next row from that sender looks it up again and resolves, the third
+      // reuses the cached SMTP address.
+      assert.deepEqual(result.flaky.data.rows.map((row: Result) => [row.entryId, row.senderAddress]),
+        [['flaky-3', result.flakyX500], ['flaky-2', 'flaky@example.org'], ['flaky-1', 'flaky@example.org']]);
+      assert.equal(result.flakyLookups, 2);
       // Subject and sender go into a DASL Restrict with '' for a quote; values with % or " are filtered in PowerShell. The
       // harness's strict DASL parser throws on a broken filter, so ok: true means the quoting held.
       assert.deepEqual(result.quoteSender.data.rows.map((row: Result) => row.entryId), ['entry-f']);

@@ -270,7 +270,8 @@ function Read-OutlookMailRow($row, [string[]]$keys) {
 
 # The sender's SMTP address for a Table row. Exchange (EX) senders have an X500 address in SenderEmailAddress: the
 # PR_SENDER_SMTP_ADDRESS column answers for most; otherwise the message is opened and its sender resolved through
-# GetExchangeUser, once per X500 address in this call ($cache).
+# GetExchangeUser, once per X500 address in this call ($cache). Only a resolved SMTP address is cached: a failed lookup
+# (address book offline, or GetExchangeUser refused) is tried again for the next row from that sender.
 function Resolve-OutlookRowSender($session, $record, [string]$storeId, [hashtable]$cache) {
     $address = [string]$record['senderEmail']
     $type = [string]$record['senderType']
@@ -285,7 +286,7 @@ function Resolve-OutlookRowSender($session, $record, [string]$storeId, [hashtabl
         $item = $session.GetItemFromID([string]$record['entryId'], $storeId)
         $resolved = Get-SenderAddress $item
     } catch { } finally { Release-OutlookObject $item }
-    if (!$resolved) { $resolved = $address }
+    if (!$resolved -or $resolved -ceq $address -or $resolved -match '^/o=') { return $address }
     if ($address) { $cache[$address] = $resolved }
     return $resolved
 }
