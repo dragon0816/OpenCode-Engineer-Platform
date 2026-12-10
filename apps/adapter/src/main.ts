@@ -549,9 +549,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
   chat.useOffice(office);
   // The owner's Outlook mail and calendar through classic desktop Outlook (DECISIONS 2026-12-10).
-  chat.useOutlook(new OutlookMail(pluginOptions?.outlook?.driver ?? new ComOutlookDriver(pluginRoot), pluginRoot, {
+  // One instance serves desktop chat and the owner's Telegram chats (DECISIONS 2026-12-11): the Telegram chat service is a
+  // separate ChatService, and its saved drafts, search lists and continuations stay apart by conversation, origin and caller.
+  const outlookMail = new OutlookMail(pluginOptions?.outlook?.driver ?? new ComOutlookDriver(pluginRoot), pluginRoot, {
     now: pluginOptions?.outlook?.now, timeZone: pluginOptions?.outlook?.timeZone, modes: () => store.outlookSettings(),
-    extract: outlookAttachmentText(runtime.knowledge, () => runtime.alias) }));
+    extract: outlookAttachmentText(runtime.knowledge, () => runtime.alias) });
+  chat.useOutlook(outlookMail);
+  telegram.useOutlook(outlookMail);
   // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that
   // passes through OEP joins the runtime redaction markers at once.
   const markSecret = (value: string) => runtime.addRedactionMarker?.(value);

@@ -174,6 +174,8 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     resumeAfterRestartFailure() { timer = startTimer(); },
     /** Channel answers label editions only this OEP has, like web chat (「本機・未發布」). */
     useKnowledgeEditions: (kind: Parameters<ChatService['useKnowledgeEditions']>[0]) => chat.useKnowledgeEditions(kind),
+    /** The owner's Outlook mail and calendar in the owner's Telegram chats, under the Outlook settings (DECISIONS 2026-12-11). */
+    useOutlook: (outlook: Parameters<ChatService['useOutlook']>[0]) => chat.useOutlook(outlook),
     configured: () => accounts.connections.size > 0,
     approvedBiOrigins: () => router.bi.approvedOrigins(),
     notifyIntake(destination: Destination, receipt: IntakeReceipt) {
