@@ -2595,6 +2595,10 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   only" (changed on purpose, commit `a7e24bd`). `test:e2e:builder` 16/16, `test:e2e:outlook` 25/25, `test:e2e:help`
   1/1, `test:e2e:project-orchestration` 2/2, `test:e2e:agent-plugins` 68/68, `agent-terminal-browser` 1/1.
   Prompt budget still fails on `system` 3460 > 2972 as on main; tools 2087 (2070 before: +17 for the work-folder clause).
+- [x] Review fixes (branch `t3/main-telegram-owner-terminal-fixes`, DECISIONS addendum 2026-12-11): the work-folder
+  helper and cleanup never follow a hard link, symbolic link or junction (`tests/contract/terminal-work-folder.test.ts`,
+  junction case in `tests/e2e/main-terminal.test.ts`); Skill says fallback scripts save drafts only; terminal permission
+  rule groups web and channel before the sub-agent check.
 - [ ] Owner: on a PC with classic Outlook, ask Main in desktop chat "find the threads about <keyword> and attach each
   thread's last mail to a new draft to <address>" after an Outlook tool fails, and check the draft in Drafts. Nothing
   is sent. Not done here: this PC's Outlook was not used (real mail must not be touched).

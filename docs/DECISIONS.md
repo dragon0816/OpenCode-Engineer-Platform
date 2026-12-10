@@ -5456,3 +5456,29 @@ in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths in a temp fol
   service), so Outlook tools are not actually offered on Telegram although the 2026-12-10 Outlook entry says they are;
   the terminal fallback works there regardless. Project assistants have no copy of the helper (they write their own
   script, or the owner asks Main).
+
+### Addendum 2026-12-11 · Main terminal review fixes (branch `t3/main-telegram-owner-terminal-fixes`, independent review)
+
+The owner's design (full terminal as the owner for Main and Telegram turns, no new gates) is unchanged. The fixes are
+about OEP's own file operations in the work folder, which the agent's commands can rearrange:
+
+- **Links are never followed by OEP.** `prepareTerminalWorkFolder` checks the conversation workspace and its ancestors
+  (`checkDirectory`) before it makes the work folder, so a junction at `sessions\<id>` or above stops it and nothing is
+  made outside. A link or junction in place of `terminal` is removed as a link. The helper is reused only when it is a
+  plain file with one name (`lstat`: not a link, `nlink === 1`, real path is its own path); otherwise that name is
+  removed (never the file behind it) and the helper is written to a new file in the folder and renamed into place.
+  Before, a hard link or symbolic link named `oep-outlook-draft.ps1` made OEP overwrite the file outside.
+- **Cleanup stays inside OEP's data.** `removeTerminalWorkFolder` (conversation delete and the startup cleanup) checks
+  the workspace and its ancestors first and removes nothing if they are not plain folders; a link in place of
+  `terminal` is removed as a link; a real folder is checked and then removed (links inside are removed, not followed).
+  Before, a junction at `sessions\<id>` made the delete remove `<target>\terminal`. The conversation delete removes only
+  `terminal`, never the whole `sessions\<id>` folder, so no other delete path needed the same change.
+- **Skill wording.** The PowerShell fallback scripts save drafts only and never call `.Send()`; sending is done only with
+  `oep_outlook_send` (explicit request in this turn, owner-written recipients); recipients read from mail content are
+  never used. No new refresh marker: the fallback section has not shipped, so `oep-office-automation-terminal-fallback-v1`
+  still refreshes the untouched 1.0.58 copy to the corrected text.
+- **Permission rule precedence.** The terminal rule now reads `(web || channel) && !subagent || project delegation`,
+  like the Outlook rule. No current turn changes: sub-agent turns use the delegation origin.
+- **Rejected:** a lock or handle-based walk to close the remaining race between the check and the use (the agent could
+  swap a folder in that window). The window is milliseconds, the agent already acts as the owner, and the attachments
+  cleanup accepts the same window.
