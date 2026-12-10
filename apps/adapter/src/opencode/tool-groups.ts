@@ -14,6 +14,10 @@ const outlookTriggers = new RegExp([
   /\b(?:my|today'?s?|tomorrow'?s?|this week'?s?|next week'?s?)\s+(?:meetings?|schedule|agenda|appointments?)\b/,
   /\b(?:meetings?|schedule|agenda|appointments?)\s+(?:for\s+)?(?:today|tomorrow|this week|next week)\b|\bappointments?\b/,
   /寄信|來信|寄給|回信|寄出|發信|收信|誰寄|信件|郵件|信箱|收件匣|寄件|未讀|封信|新信|回覆.{0,8}信|行事曆|約會|開會|行程|有約嗎/,
+  // Mail threads and drafts (field report TP401555): 信件串, 郵件串, 討論串, 附到草稿, 附加到草稿, 草稿; mail/e-mail threads,
+  // conversations and drafts.
+  /信件串|郵件串|討論串|附(?:加)?(?:到|至|在)草稿|草稿/,
+  /\b(?:e-?mail|mail|message) (?:threads?|conversations?)\b|\bthreads? (?:in|from) (?:outlook|my (?:mail|inbox))\b|\b(?:outlook|mail|e-?mail) drafts?\b|\b(?:to|in|into) (?:a |the |my )?drafts?\b/,
   // 「…的信」 (老闆的信, 最新的信), but not 的信心, 的信任, 的信號 and similar words.
   /的信(?![心任息號用賴念仰度託譽])/,
   /(?:明天|今天|後天|昨天|下週|這週|本週|下禮拜|這禮拜|我的|我有|有什麼|有哪些|有沒有|幾點)[^。\n]{0,10}會議(?![紀記]錄)/,
