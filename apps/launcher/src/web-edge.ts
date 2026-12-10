@@ -56,6 +56,16 @@ export type WebEdgeOptions = {
   handoffTimeoutMs?: number;
   /** Tests keep the hand-off window headless. The owner always gets a visible window. */
   visibleHandoff?: boolean;
+  /**
+   * A page expression that decides when a hand-off is done, returning `{ kind, ready, url }` like `handoffProbe` (an
+   * empty kind means the check is gone). A profile used for one site (the Teams profile) knows its own signed-in page;
+   * the default probe would end a multi-step sign-in at its first page that has no password field.
+   */
+  handoffDoneProbe?: string;
+  /** Bytes the loopback proxy passes per policy period. Default 32 MB; a web application such as Teams needs more. */
+  byteLimit?: number;
+  /** Lets the site's own service and shared workers run (the Teams profile). By default OEP closes them. */
+  workers?: boolean;
 };
 
 export class WebEdgeError extends Error {}
@@ -102,7 +112,7 @@ export const handoffProbe = String.raw`(() => {
  * system proxy (a CONNECT tunnel for https, an absolute-form request for http) when Windows chooses one for the URL.
  */
 export function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port: number) => Socket,
-  blocked: (url: string) => void, network?: SystemNetwork) {
+  blocked: (url: string) => void, network?: SystemNetwork, byteLimit = proxyByteLimit) {
   type Mode = { policy: NetworkPolicy; pinned: Map<string, Promise<string>>; grants: Set<string>; bytes: number;
     signal: AbortController; origins?: ReadonlySet<string>; issues: Map<string, NetworkIssue> };
   let mode: Mode | undefined;
@@ -114,7 +124,7 @@ export function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string
     socket.on('data', (chunk: Buffer) => {
       if (!mode) return socket.destroy();
       mode.bytes += chunk.length;
-      if (mode.bytes > proxyByteLimit) closeAll();
+      if (mode.bytes > byteLimit) closeAll();
     });
     socket.once('close', () => sockets.delete(socket));
     return socket;
@@ -135,7 +145,7 @@ export function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string
   /** The checked target, a network issue when the name does not resolve, or undefined when the policy refuses it. */
   async function target(hostname: string, scheme: 'http' | 'https', port: number): Promise<Target | NetworkIssue | undefined> {
     const current = mode;
-    if (!current || current.bytes > proxyByteLimit) return;
+    if (!current || current.bytes > byteLimit) return;
     const host = normal(hostname);
     // A Workflow's website step reaches exactly its declared origins, resolved by the operating system or the proxy.
     if (current.policy === 'allowlist') {
@@ -544,7 +554,7 @@ export class WebEdge {
     const proxy = policyProxy(this.options.lookup ?? resolveSystem,
       this.options.dial ?? ((address, port) => netConnect({ host: address, port })),
       this.options.ownerDial ?? ((host, port) => netConnect({ host, port })),
-      url => this.options.blocked?.('address', url), this.options.network);
+      url => this.options.blocked?.('address', url), this.options.network, this.options.byteLimit);
     const port = await proxy.listen();
     const headless = !visible || this.options.visibleHandoff === false;
     const env = Object.fromEntries(['SystemRoot', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
@@ -607,6 +617,7 @@ export class WebEdge {
   private newTarget(instance: Instance, target: { type: string; targetId: string; url: string; openerId?: string }) {
     if (/^chrome(?:-extension)?:|^edge:/.test(target.url)) return;
     if (!['page', 'service_worker', 'shared_worker'].includes(target.type)) return;
+    if (this.options.workers && target.type !== 'page') return;
     // A tab OEP is opening may announce itself before Target.createTarget answers. Decide once those answers are in.
     void Promise.allSettled([...instance.creating]).then(() => {
       if (instance.ours.has(target.targetId) || instance.dead) return;
@@ -708,8 +719,9 @@ export class WebEdge {
       try {
         if (instance.dead) return void this.endHandoff();
         const { result } = await tab.send<{ result: { value?: { kind: string; ready: string; url: string } } }>('Runtime.evaluate',
-          { expression: handoffProbe.replace("ready: document.readyState }", "ready: document.readyState, url: location.href }"),
-            returnByValue: true, timeout: 1_000 });
+          { expression: this.options.handoffDoneProbe ??
+            handoffProbe.replace("ready: document.readyState }", "ready: document.readyState, url: location.href }"),
+          returnByValue: true, timeout: 1_000 });
         const page = result.value;
         // The check is done once the page has stayed free of it for two probes.
         clear = page && !page.kind && page.ready === 'complete' && /^https?:/.test(page.url) ? clear + 1 : 0;
