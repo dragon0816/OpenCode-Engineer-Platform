@@ -190,6 +190,15 @@
           <section id="settings-host-grants" aria-labelledby="settings-host-grants-title" hidden>
             <h2 id="settings-host-grants-title" data-i18n="hostGrants.title"></h2>
             <p class="settings-help" data-i18n="hostGrants.help"></p>
+            <fieldset id="outlook-modes">
+              <legend data-i18n="outlook.title"></legend>
+              <p class="settings-help" data-i18n="outlook.help"></p>
+              <label><input type="checkbox" role="switch" data-outlook-mode="read"> <span data-i18n="outlook.read"></span></label>
+              <label><input type="checkbox" role="switch" data-outlook-mode="calendar"> <span data-i18n="outlook.calendar"></span></label>
+              <label><input type="checkbox" role="switch" data-outlook-mode="send"> <span data-i18n="outlook.send"></span></label>
+              <p class="settings-help" data-i18n="outlook.rule"></p>
+              <p id="outlook-status" role="status"></p>
+            </fieldset>
             <p id="host-grant-status" role="status"></p>
             <ul id="host-grant-list" class="channel-list"></ul>
             <button id="settings-python-envs" type="button" data-i18n="builder.python-open"></button>
