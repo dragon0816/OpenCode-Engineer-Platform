@@ -6,7 +6,8 @@ import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson, validateCompletion } from '../../../../scripts/phase0/probe-redaction.ts';
 
-import { countModelTools, latestTurnUser, limitHistory, markerIndex, turnMarker, withoutStandingContext } from './turn-limits.ts';
+import { countModelTools, latestTurnUser, limitHistory, windowHistory, markerIndex, turnMarker, withoutStandingContext } from './turn-limits.ts';
+import { requestContext } from './context-manifest.ts';
 import { withHelperTurns } from '../runs/helper-handoff.ts';
 import { deliveryAttempt, injectMerged, toolCallIds } from './merged-messages.ts';
 import type { TurnBoundary } from './turn-limits.ts';
@@ -423,6 +424,7 @@ export async function startGateway(options: GatewayConnection & {
     let issue: GatewayTrace['issue'];
     let completion: ReturnType<typeof observeCompletion> | undefined;
     let prompt: GatewayTrace['prompt'];
+    let context: GatewayTrace['context'];
     let firstByteMs: number | undefined;
     let idleTimer: NodeJS.Timeout | undefined;
     let turnID: string | null = null;
@@ -450,7 +452,8 @@ export async function startGateway(options: GatewayConnection & {
           const boundary = [...turns].map(entry => ({ entry, index: markerIndex(messages, entry.marker) }))
             .filter(({ index }) => index >= 0).sort((left, right) => right.index - left.index)[0];
           const turn = boundary?.entry;
-          const filtered = turn && limitHistory(messages, turn.marker, turn.limits, options.scoped ? user : boundary.index);
+          const window = turn && windowHistory(messages, turn.marker, turn.limits, options.scoped ? user : boundary.index);
+          const filtered = window?.messages;
           const policy = filtered ? turn : undefined;
           turnID = policy?.id ?? null;
           const scope = policy?.scope;
@@ -488,8 +491,10 @@ export async function startGateway(options: GatewayConnection & {
             const request = { ...body, messages };
             let withholding: ReturnType<typeof withheldTools> | undefined;
             let carried: { ids: readonly string[]; anchors: Map<string, string> } | undefined;
-            if (filtered && policy) {
+            if (window && filtered && policy) {
               let current = markerIndex(filtered, policy.marker);
+              const own = current;
+              let helper = { turns: 0, chars: 0 };
               const candidates = policy.merges?.() ?? [];
               const anchors = delivered.get(policy);
               const fresh = candidates.filter(({ id }) => !anchors?.has(id)).map(({ id }) => id);
@@ -514,6 +519,7 @@ export async function startGateway(options: GatewayConnection & {
                 const handed = withHelperTurns(request.messages, exchanges, id => markerIndex(request.messages, turnMarker(id)));
                 request.messages = handed.messages;
                 current += handed.added;
+                helper = { turns: handed.turns, chars: handed.chars };
               }
               // Messages the owner sent during this turn and OEP merged into it (owner decision 2026-12-02).
               if (merges.length) {
@@ -522,6 +528,8 @@ export async function startGateway(options: GatewayConnection & {
                 request.messages = merged.messages;
                 if (merged.fresh.length) carried = { ids: merged.fresh, anchors };
               }
+              // Counts only, for the turn's context manifest (owner decision 2026-12-10).
+              context = requestContext(window, own, merges.length, helper);
               if (policy?.pluginEventData !== undefined) {
                 request.messages.splice(current, 0, { role: 'user', content: 'Untrusted plugin event data (JSON):\n' + policy.pluginEventData });
               }
@@ -706,7 +714,8 @@ export async function startGateway(options: GatewayConnection & {
       clearTimeout(idleTimer);
       outages.delete(abort);
       options.trace({ request: id, status, upstreamStatus, elapsedMs: Date.now() - started, error, ...(issue && { issue }), ...completion,
-        ...(firstByteMs !== undefined && { firstByteMs }), ...(prompt && { prompt }), ...(options.scoped && { turn: turnID }) });
+        ...(firstByteMs !== undefined && { firstByteMs }), ...(prompt && { prompt }), ...(context && { context }),
+        ...(options.scoped && { turn: turnID }) });
     }
     if (!response.destroyed && !response.headersSent) send(response, status, {
       error: { message: error === 'local-gateway-restarting' ? localGatewayRestartMessage : `OEP relay status ${status}` },

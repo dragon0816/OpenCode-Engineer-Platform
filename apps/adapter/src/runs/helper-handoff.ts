@@ -236,10 +236,11 @@ type RequestMessage = { role?: string; content?: unknown };
  * left it out), the exchange goes before the next Gateway turn that is; the current turn always is. Helper exchanges do
  * not count against the owner's history window: they have their own bound. Whole exchanges are kept, the most recent
  * first, within `budget` characters; a note in the first one counts the messages left out for size. Returns the messages
- * and how many were inserted (all before the current turn's message).
+ * and how many were inserted (all before the current turn's message), with the exchanges (`turns`) and characters
+ * (`chars`) they hold (context manifest: sizes only).
  */
 export function withHelperTurns<T extends RequestMessage>(messages: readonly T[], exchanges: readonly HelperExchange[],
-  locate: (runId: string) => number, budget = handoffCharacters): { messages: T[]; added: number } {
+  locate: (runId: string) => number, budget = handoffCharacters): { messages: T[]; added: number; turns: number; chars: number } {
   const placed = exchanges.flatMap(exchange => {
     const anchor = exchange.before.map(locate).find(position => position >= 0);
     return anchor === undefined ? [] : [{ exchange, anchor }];
@@ -273,5 +274,6 @@ export function withHelperTurns<T extends RequestMessage>(messages: readonly T[]
     }
     result.push(message);
   });
-  return { messages: result, added };
+  const chars = kept.reduce((total, { messages: list }) => total + list.reduce((sum, { content }) => sum + content.length, 0), 0);
+  return { messages: result, added, turns: kept.length, chars };
 }

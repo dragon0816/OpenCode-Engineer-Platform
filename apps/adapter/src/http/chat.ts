@@ -52,7 +52,8 @@ import { ProbeDeadlineError, ProbeTransportError, transportCause, until } from '
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { HttpError } from './errors.ts';
 import { describeTurnError, describeWorkflowError, webMessage } from './messages.ts';
-import { turnContext, turnMarker } from '../opencode/turn-limits.ts';
+import { type HistoryLimits, turnContext, turnMarker } from '../opencode/turn-limits.ts';
+import { contextBlock, contextManifest, type TurnBlocks } from '../opencode/context-manifest.ts';
 import { Dispatcher } from '../runs/dispatcher.ts';
 import type { ResolvedOutcome, WorkItem, WorkLease, WorkOutcome, WorkRequest } from '../runs/work-items.ts';
 import type { DelegationService } from '../runs/delegation.ts';
@@ -410,6 +411,8 @@ export function publicRun(run: RunRecord) {
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.external?.handoff && { helperHandoff: run.external.handoff }), ...(run.timing && { timing: run.timing }),
+    // Sizes and counts of what the model received, never content (2026-12-10).
+    ...(run.contextManifest && { contextManifest: run.contextManifest }),
     ...(run.workflowRounds && { workflowConclusions: workflowConclusions(run) }),
     // What was kept of a failed helper run, for the owner and for whoever looks into it later.
     ...(run.external?.issue?.diagnostics && { helperFailure: run.external.issue.diagnostics }),
@@ -3106,6 +3109,9 @@ export class ChatService {
     let closeTickets: (() => void) | undefined;
     let endBoundary: (() => void) | void = undefined;
     let boundarySet = false;
+    // Sizes of this turn's appended context and the history limits it used, for its context manifest (2026-12-10).
+    let contextBlocks: TurnBlocks | undefined;
+    let usedLimits: HistoryLimits | undefined;
     let workbookWritten = false;
     const interruptedReplies: string[] = [];
     const pairing = this.pairedTurns.get(run.id);
@@ -3322,9 +3328,17 @@ export class ChatService {
         : '';
       // What belongs to this turn, then what is sent again with every turn (left out of earlier turns' messages when a
       // later request carries them as history: see withoutStandingContext).
+      const standingParts = [earlierFiles, assistant, knowledgeGuidance, biQuerySkill(scope.bi), earlierResults, workflowContext, previewContext,
+        docsGuidance, proposalGuidance, secretGuidance];
       const additional = (projection: string | undefined) => turnContext(
-        [quote, parts.text, fileReferences, referenceContext, output, resultContext, orchestrationOff, mailGuidance, projection],
-        [earlierFiles, assistant, knowledgeGuidance, biQuerySkill(scope.bi), earlierResults, workflowContext, previewContext, docsGuidance, proposalGuidance, secretGuidance]);
+        [quote, parts.text, fileReferences, referenceContext, output, resultContext, orchestrationOff, mailGuidance, projection], standingParts);
+      const turnBlocks = (projection: string | undefined): TurnBlocks => ({
+        standing: contextBlock(turnContext([], standingParts)),
+        delegationResults: { count: arrived.length, ...contextBlock(resultContext) },
+        delegationList: { count: listed.length, ...contextBlock(earlierResults) },
+        projectMemory: { injected: Boolean(projection), ...contextBlock(projection ?? '') },
+        attachments: { listed: earlier.length, current: selected.uploads.length },
+      });
       signal.throwIfAborted();
       let writerQueue = Promise.resolve();
       const projectFiles = new Set<string>();
@@ -3984,7 +3998,8 @@ export class ChatService {
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
       const routedMessages = !channel && !delegation && !task && this.store.runStore === 'web' ? this.store.routedMessages() : undefined;
-      endBoundary = this.runtime.setTurnBoundary({ id: run.id, marker, limits: this.store.historyLimits(), signal,
+      usedLimits = this.store.historyLimits();
+      endBoundary = this.runtime.setTurnBoundary({ id: run.id, marker, limits: usedLimits, signal,
         // Earlier turns are settled before this one runs (one turn at a time per conversation), so this is read once.
         helperTurns: (() => {
           let exchanges: ReturnType<typeof gatewayHelperTurns> | undefined;
@@ -4056,6 +4071,7 @@ export class ChatService {
         prior.id !== run.id && prior.projectMemory && !prior.external && !prior.unsubmitted), signal);
       signal.throwIfAborted();
       const text = input.text + marker + additional(projectMemory?.projection) + nonceMarker(nonce);
+      contextBlocks = turnBlocks(projectMemory?.projection);
       clock.mark('prompt');
       start();
       update('running');
@@ -4225,7 +4241,8 @@ export class ChatService {
         const first = modelCalls.at(0), last = modelCalls.at(-1);
         this.store.change(run.id, state, { ...result, ...((state === 'failed' && !submitted || unsent) && { unsubmitted: true }),
           finishedAt: Date.now(), errors: error ? [error] : [],
-          ...(first && last && { modelRequestRange: { after: first.request - 1, through: last.request } }), modelCalls, timing });
+          ...(first && last && { modelRequestRange: { after: first.request - 1, through: last.request } }), modelCalls, timing,
+          ...(contextBlocks && usedLimits && { contextManifest: contextManifest(session.id, run.id, usedLimits, contextBlocks, modelCalls) }) });
       }
       appendFileSync(this.audit, `${JSON.stringify({ runID: run.id, sessionID, submissionID: run.submissionID, alias: run.alias,
         state, error, elapsedMs: Date.now() - run.createdAt, modelCalls, timing, artifact: result.artifact })}\n`);

@@ -235,7 +235,7 @@ test('helper exchanges in a Gateway request are bounded, whole and counted', () 
   assert.match(String(result[1].content), /^\[Codex\]\nA3 /);
   assert.match(String(result[3].content), /^\[Codex\]\nA4 /);
   // No helper turns: the request is unchanged.
-  assert.deepEqual(withHelperTurns(messages, [], () => 0), { messages, added: 0 });
+  assert.deepEqual(withHelperTurns(messages, [], () => 0), { messages, added: 0, turns: 0, chars: 0 });
 });
 
 test('a quoted Gateway reply reaches a helper masked like the handoff instead of being refused (owner decision 2026-12-07)', async () => {
