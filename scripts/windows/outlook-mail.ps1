@@ -224,7 +224,8 @@ function Test-Contains([string]$text, [string]$part) { return $text.IndexOf($par
 # The columns of a search row. The required ones are built-in names every store's Table supports; the others are MAPI
 # properties a store may lack: the sender's SMTP address (PR_SENDER_SMTP_ADDRESS), the attachment flag (PR_HASATTACH)
 # and the message preview Outlook shows in the message list (PR_PREVIEW, about 255 characters). A missing optional
-# column only leaves its value empty. Body is not a Table column, which is why search never reads it for the snippet.
+# column only leaves its value empty. Body is not a Table column: only kept rows without a preview open their message
+# for a Body snippet (at most plan.limit per mailbox).
 $script:MailTableColumns = @(
     @{ key = 'entryId'; name = 'EntryID'; required = $true },
     @{ key = 'subject'; name = 'Subject'; required = $true },
@@ -302,11 +303,26 @@ function Resolve-OutlookRowSender($session, $record, [string]$storeId, [hashtabl
     return $resolved
 }
 
+# The Body snippet of a kept row whose store has no preview (PST, IMAP, S/MIME or old mail). Reading Body never marks the
+# message read. The body the keyword scan already read is reused. A refused access or security prompt fails the search;
+# any other failure leaves the snippet empty.
+function Get-RowBodySnippet($session, [string]$entryId, [string]$storeId, $bodyText) {
+    if ($null -ne $bodyText) { return ((Get-Text $bodyText 600) -replace '\s+', ' ').Trim() }
+    $item = $null
+    try {
+        $item = $session.GetItemFromID($entryId, $storeId)
+        return ((Get-Text $item.Body 600) -replace '\s+', ' ').Trim()
+    } catch {
+        if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
+        return ''
+    } finally { Release-OutlookObject $item }
+}
+
 # Each mailbox is searched and limited on its own (up to plan.limit rows each); OEP merges and sorts the rows. Date and
 # unread go into the Table filter, subject and sender into a DASL Restrict where possible. The snippet is the preview
-# column, SMTP addresses are resolved only for rows that are kept, and only the keyword's body scan (capped) opens messages.
-# A row that fails to read is skipped, except when Outlook refuses access or shows a security prompt: that fails the
-# search instead of reporting no mail.
+# column, SMTP addresses are resolved only for rows that are kept, and messages are opened only for the keyword's body scan
+# (capped) and for kept rows without a preview. A row that fails to read is skipped, except when Outlook refuses access or
+# shows a security prompt: that fails the search instead of reporting no mail.
 function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture, [string]$root) {
     $start = ConvertFrom-PlanTime $plan.start
     $end = ConvertFrom-PlanTime $plan.end
@@ -352,21 +368,24 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                         $senderAddress = Resolve-OutlookRowSender $session $record ([string]$storeId) $senders
                         if (!(Test-Contains $senderAddress $sender)) { continue }
                     }
+                    $bodyText = $null
                     if ($null -ne $keyword -and !(Test-Contains $subject $keyword)) {
                         if (++$bodyScans -gt 300) { $more = $true; $capped = $true; break }
                         $item = $null
                         try {
                             $item = $session.GetItemFromID($entryId, [string]$storeId)
-                            $match = Test-Contains (Get-Text $item.Body 100000) $keyword
+                            $bodyText = Get-Text $item.Body 100000
                         } finally { Release-OutlookObject $item }
-                        if (!$match) { continue }
+                        if (!(Test-Contains $bodyText $keyword)) { continue }
                     }
                     if ($kept -ge [int]$plan.limit) { $more = $true; break }
                     if ($null -eq $senderAddress) { $senderAddress = Resolve-OutlookRowSender $session $record ([string]$storeId) $senders }
+                    $snippet = ((Get-Text $record['preview'] 600) -replace '\s+', ' ').Trim()
+                    if (!$snippet) { $snippet = Get-RowBodySnippet $session $entryId ([string]$storeId) $bodyText }
                     $rows.Add(@{ entryId = $entryId; storeId = [string]$storeId; receivedAt = (ConvertTo-PlanTime $record['received'])
                         senderName = $senderName; senderAddress = $senderAddress; subject = $subject; unread = $unread
                         attachments = $(if ([bool]$record['hasAttachments']) { 1 } else { 0 })
-                        snippet = ((Get-Text $record['preview'] 600) -replace '\s+', ' ').Trim(); account = $account; folder = $folderName })
+                        snippet = $snippet; account = $account; folder = $folderName })
                     $kept++
                 } catch {
                     if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }

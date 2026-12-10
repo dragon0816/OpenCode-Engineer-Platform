@@ -306,7 +306,8 @@ $bulkMail = foreach ($index in 1..1500) {
     $item
 }
 # Items a Table returns besides mail: report items (a bounce and a read receipt) are not mail and are left out; a meeting
-# request, a post and a signed message are kept. One row fails to read with an ordinary error and is skipped.
+# request, a post and a signed message are kept. The signed message has no preview, so its snippet comes from Body. One
+# row fails to read with an ordinary error and is skipped.
 function New-ClassMail([string]$id, [string]$time, [string]$class, [string]$subject, [string]$body) {
     $mail = New-Mail $id (& $utc $time) 'Mixed Sender' 'mixed@example.org' $false $subject $body $false
     $mail | Add-Member NoteProperty MessageClass $class
@@ -317,7 +318,8 @@ $mixedMail = @(
     (New-ClassMail 'mixed-ndr' '2026-12-09T10:05:00Z' 'REPORT.IPM.Note.NDR' 'Undeliverable: Plain message' 'Delivery failed.'),
     (New-ClassMail 'mixed-receipt' '2026-12-09T10:10:00Z' 'REPORT.IPM.Note.IPNRN' 'Read: Plain message' 'Your message was read.'),
     (New-ClassMail 'mixed-meeting' '2026-12-09T10:15:00Z' 'IPM.Schedule.Meeting.Request' 'Design review' 'Meeting request text.'),
-    (New-ClassMail 'mixed-smime' '2026-12-09T10:20:00Z' 'IPM.Note.SMIME.MultipartSigned' 'Signed notice' "Signed`r`n  body text."),
+    ((New-ClassMail 'mixed-smime' '2026-12-09T10:20:00Z' 'IPM.Note.SMIME.MultipartSigned' 'Signed notice' "Signed`r`n  body text.") |
+        ForEach-Object { $_.Preview = $null; $_ }),
     ((New-ClassMail 'mixed-broken' '2026-12-09T10:25:00Z' 'IPM.Note' 'Broken row' 'Never read.') |
         Add-Member NoteProperty Fault 'generic' -PassThru),
     (New-ClassMail 'mixed-post' '2026-12-09T10:30:00Z' 'IPM.Post' 'Shared folder post' 'A synthetic post.')
@@ -364,7 +366,7 @@ foreach ($extra in @((New-Folder 'Mixed' $mixedMail), (New-Folder 'Locked' $lock
     (New-Folder 'Flaky' $flakyMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
 foreach ($mail in $inboxMail) { $inbox | Out-Null; $mail.Parent | Add-Member NoteProperty Store $primaryStore -Force }
 # The delegate mailbox's Table has no SenderEmailType, message class, preview or attachment flag, and its Sort refuses the
-# bracketed [ReceivedTime]: the search still works.
+# bracketed [ReceivedTime]: the search still works (snippets then come from Body).
 $delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail @('SenderEmailType', 'MessageClass',
     'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F', 'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B') 'ReceivedTime') }
 $stores = @($primaryStore, $delegateStore,
@@ -422,7 +424,12 @@ $results.delegate = (& $search @{ stores = @('store-delegate') })
 $reads = $script:bodyReads
 $results.plain = (& $search @{ stores = @('store-primary', 'store-delegate') })
 $results.plainBodyReads = $script:bodyReads - $reads
+$reads = $script:bodyReads
+$results.primaryPlain = (& $search @{})
+$results.primaryPlainBodyReads = $script:bodyReads - $reads
+$reads = $script:bodyReads
 $results.mixed = (& $search @{ folder = 'Mixed' })
+$results.mixedBodyReads = $script:bodyReads - $reads
 $results.locked = (& $search @{ folder = 'Locked' })
 $results.prompt = (& $search @{ folder = 'Prompt' })
 $lookups = $script:exchangeLookups

@@ -42,10 +42,15 @@ for (const [culture, filterDate, pattern] of cultures) {
       const ming = [...rows, ...result.keyword.data.rows].find((row: Result) => row.subject === '明天下午的測試排程');
       assert.equal(ming.senderAddress, 'ming.chen@example.com', 'Exchange sender resolved to SMTP, not X500');
       assert.equal(ming.unread, true);
-      // The snippet comes from the preview column, never from Body (the harness counts Body reads).
+      // The snippet comes from the preview column (the harness counts Body reads); only kept rows without a preview read
+      // Body for their snippet, so a search without a keyword reads exactly that many bodies.
       assert.equal(ming.snippet, '您好，明天下午兩點在三號實驗室進行合成測試。');
       assert.equal(result.plain.ok, true, JSON.stringify(result.plain));
-      assert.equal(result.plainBodyReads, 0, 'a search without a keyword reads no message body');
+      const withoutPreview = result.plain.data.rows.filter((row: Result) => row.storeId === 'store-delegate');
+      assert.equal(withoutPreview.length, 2);
+      assert.equal(result.plainBodyReads, withoutPreview.length, 'one Body read per kept row without a preview');
+      assert.equal(result.primaryPlain.data.rows.length, 4);
+      assert.equal(result.primaryPlainBodyReads, 0, 'rows with a preview read no message body');
       assert.deepEqual(result.plain.data.rows.filter((row: Result) => row.storeId === 'store-primary').map((row: Result) => row.attachments),
         [1, 1, 1, 1], 'the attachment flag column');
       assert.deepEqual(result.keyword.data.rows.map((row: Result) => row.subject), ['明天下午的測試排程']);
@@ -72,15 +77,18 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.equal(result.multi.data.more, true);
       // The Table is sorted newest first (the harness refuses rows before Sort), so a limit keeps the latest message.
       assert.deepEqual(result.multi.data.rows.map((row: Result) => row.entryId), ['entry-f', 'entry-h']);
-      // A store whose Table lacks the optional columns (sender type, message class, preview, attachment flag) still searches. Its Sort
-      // refuses '[ReceivedTime]', so the unbracketed retry sorts it.
+      // A store whose Table lacks the optional columns (sender type, message class, preview, attachment flag) still
+      // searches; its snippets come from Body. Its Sort refuses '[ReceivedTime]', so the unbracketed retry sorts it.
       assert.deepEqual(result.delegate.data.rows.map((row: Result) => [row.entryId, row.senderAddress, row.snippet, row.attachments]),
-        [['entry-h', 'customer@example.org', '', 0], ['entry-g', 'customer@example.org', '', 0]]);
+        [['entry-h', 'customer@example.org', 'Any news?', 0], ['entry-g', 'customer@example.org', 'Delivery date?', 0]]);
       assert.ok(result.log.includes('tablesort-refused:[ReceivedTime]') && result.log.includes('tablesort:ReceivedTime'), 'sort fallback ran');
-      // Report items (a bounce and a read receipt) are not mail; a meeting request, a post and a signed message are. A row
-      // that fails with an ordinary error is skipped.
+      // Report items (a bounce and a read receipt) are not mail; a meeting request, a post and a signed message are. The
+      // signed message has no preview, so its snippet (whitespace collapsed) comes from its one Body read. A row that
+      // fails with an ordinary error is skipped.
       assert.equal(result.mixed.ok, true, JSON.stringify(result.mixed));
-      assert.deepEqual(result.mixed.data.rows.map((row: Result) => row.entryId), ['mixed-post', 'mixed-smime', 'mixed-meeting', 'mixed-note']);
+      assert.deepEqual(result.mixed.data.rows.map((row: Result) => [row.entryId, row.snippet]), [['mixed-post', 'A synthetic post.'],
+        ['mixed-smime', 'Signed body text.'], ['mixed-meeting', 'Meeting request text.'], ['mixed-note', 'A plain synthetic message.']]);
+      assert.equal(result.mixedBodyReads, 1);
       // Outlook refusing access or showing a security prompt fails the search instead of returning no mail.
       assert.deepEqual([result.locked.ok, result.locked.error], [false, 'outlook-blocked']);
       assert.deepEqual([result.prompt.ok, result.prompt.error], [false, 'outlook-security-prompt']);
