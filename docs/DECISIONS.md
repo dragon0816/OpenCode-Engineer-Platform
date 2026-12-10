@@ -5214,3 +5214,34 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
 - **Not verified here (no company Outlook on this PC):** the real timing; that the owner's stores accept the four
   optional columns (especially `PR_PREVIEW` on the delegate mailbox in online mode) and `Table.Sort('[ReceivedTime]')`
   (the code retries without brackets).
+
+### Addendum 2026-12-10 · faster mail search review follow-up (branch `t3/outlook-search-fixes`, independent review)
+
+- **Access refused fails the search.** A row whose `GetValues()` (or message open) fails with `outlook-blocked`
+  (E_ACCESSDENIED, E_ABORT) or `outlook-security-prompt` now fails the whole search with that code. Before, the per-row
+  catch skipped it and the search returned ok with 0 rows, which the model reported as "no mail". Other row errors are
+  still skipped.
+- **Body snippet fallback (reverses "no Body fallback" above).** A kept row with an empty preview (PST, IMAP, S/MIME,
+  older mail) opens its message with `GetItemFromID` for a Body snippet: at most `limit` messages per mailbox, inside the
+  existing per-row cancel check, reusing the body the keyword scan already read. Reading Body never marks mail read. The
+  slow path is bounded by the limit, not by the rows scanned, which is what the rejection was about.
+- **Attachment flag, not count.** Search rows carry `hasAttachments` (boolean, from `PR_HASATTACH`) instead of
+  `attachments`; the model sees `hasAttachments: true` only when set. `oep_outlook_read` keeps the real count and list.
+- **Only mail-like items.** Search reads the `MessageClass` column and keeps `IPM.Note*`, `IPM.Schedule.Meeting*` and
+  `IPM.Post*`. The old per-item search read `SenderName` first under strict mode, so report items (bounces, read
+  receipts) and other items without a sender failed and were skipped, while messages, meeting items and posts were kept;
+  `IPM.Post*` is kept to match that. A store without the column keeps every row.
+- **Sender cache.** Only a resolved SMTP address is cached per X500 address; a failed `GetExchangeUser` lookup is retried
+  for the next row from that sender.
+- **Tests.** The fake gained rows whose `GetValues` throw (access denied, security prompt, generic), a folder with report
+  items, a meeting request, a post and a signed message without a preview, an address book that refuses the first
+  lookup, and a delegate Table whose `Sort` refuses `[ReceivedTime]` (so the unbracketed retry runs). Body reads equal
+  the kept rows without a preview (2 for the delegate mailbox, 0 for the primary mailbox and the 1,500-item folder).
+- **Smoke check.** `outlook-smoke.ps1` runs the timed all-mailbox 7-day limit-50 search first (before the yesterday query
+  warms Outlook's cache), prints each mailbox's time and the total, and says that PowerShell start and Outlook connect
+  time are not included.
+- **Rejected:** treating every row error as fatal (one corrupt item would break every search of its folder); a Body
+  fallback for every row without a preview, including rows past the limit (the slow path again); dropping `IPM.Post*`
+  (the old search showed posts).
+- **Still not verified (no company Outlook on this PC):** real timing with the Body fallback on the owner's stores, and
+  which store classes lack `PR_PREVIEW` in practice.
