@@ -5251,3 +5251,39 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
 - **Decision:** the ⋯ button that opens 專案面板 (`#project-panel-toggle`) lives in the chat title row (`#chat-view > .page-header`), immediately before the folder button, and shares its look through `.title-icon-button`. The dark top bar keeps 新訊息 and the workbench ⋯ menu. The title (`#session-title`) takes the free space with `min-inline-size: 0`, so a long first prompt wraps and the buttons stay at the row's end, including when the folder button is hidden.
 - **Panel anchoring:** the panel stays a modal `<dialog>` (focus trap, Escape and focus return unchanged). `project-panel.js` sets `--project-panel-top`/`--project-panel-end` on open and on window resize so it opens 8 px under the button with right edges aligned, clamped inside the window. When less than `min(320 px, half the window)` remains below the button, it falls back to the stylesheet's top-right placement.
 - **Rejected:** a non-modal popover (would change the focus and Escape behaviour the browser test pins); CSS anchor positioning (not needed for one button and harder to clamp on narrow windows).
+
+## 2026-12-10 · Consent card for outside-project paths in Gateway conversations (owner request, branch `t3/outside-path-consent-card`)
+
+- **Decision:** the main assistant and company Gateway assistants get the same Allow/Deny card that external helpers
+  already have when a file tool names a path outside the project: one card per path, 「<agent> 要讀取／寫入 <path>，是否允許？」
+  with 允許 and 拒絕. A grant lasts for the whole conversation. The owner asked for this card explicitly, so it overrides
+  the earlier "add no new permission gates" rule for this case only; no other gate was added.
+- **Which tools ask:** `oep_file_read` (new `path` argument, or an absolute or `..` `projectPath` that leaves the project)
+  and `oep_file_write` (new `path` + `content`). Read and write are separate grants; a read grant never allows a write.
+  A folder grant covers files under it. Writes create or replace one regular UTF-8 file (≤64 KiB); reads list folders
+  (≤500 entries, secret names hidden) or return files ≤1 MiB. **`oep_terminal` does not ask:** folder mode already runs
+  as the owner, and sandbox mode cannot open one path selectively, so a card there would promise something it cannot
+  enforce. No other OEP tool refuses outside paths today.
+- **Design (reuses the helper card):** the run records `pathRequest {path, access, decision?}` while running (one per
+  turn; an identical card still waiting elsewhere in the conversation is not duplicated). Answering is a new turn with
+  `grantPath` or `denyPath`; the decision and the grant (`pathGrant`/`pathDenied`) are written in the same transaction
+  as the new turn, and a second answer returns 409 `outside-path-request-missing`. Grants are the union over the
+  conversation's turns and are checked again on the server against the real path (realpath) at use. Allow starts the
+  follow-up turn; Deny tells the agent (`outside-path-denied`) and the same path is not asked again in that
+  conversation. The attention entry `agent-path-request` sits in the approvals group with a desktop notification.
+- **Exclusions (never asked, never granted):** OEP's data folder, the install folder, any path part with a
+  secret-bearing name, device and UNC device forms (`\?\`, `\.\`), control and bidi characters, paths over 1,024
+  characters. `..` is resolved first, so escaping the project counts as an outside path. A 機密專案 keeps refusing.
+  Nothing touches the filesystem before consent.
+- **Telegram:** Telegram conversations live in the channel store and are not visible on desktop, so the reply carries
+  inline 允許/拒絕 (Allow/Deny) buttons (`oeppath:<runId>:<0|1>`) and pressing one submits the answer turn; a repeated
+  press says the request was already handled.
+- **Scheduled and delegation turns keep refusing** (`outside-path-unavailable`): nobody is watching to answer, and a
+  delegated agent must not obtain the owner's consent on its own.
+- **Also fixed:** the helper path card posted `message(...)` (a function, dropped by JSON) as its follow-up text, so
+  Allow returned 400; it now posts `t(...)`. A static contract test checks request bodies in `app.js` for this.
+- **Still open:** Codex and Cursor turns are unchanged (their own sandboxes decide outside access).
+- **Rejected:** telling Telegram users to answer in OEP desktop (the card does not exist there for channel
+  conversations); storing the request under the helper `external` fields (different lifecycle and grant scope); asking
+  again after Deny (repeat prompts in one conversation); checking the path's existence or type before consent (leaks
+  information about the PC); a card for `oep_terminal` (cannot be enforced).

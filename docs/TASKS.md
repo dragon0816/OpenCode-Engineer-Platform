@@ -2506,3 +2506,14 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
 - [ ] **Owner live check (company PC):** run `scripts\windows\outlook-smoke.ps1`; the 「All mailboxes, last 7 days,
   limit 50」 total (printed first, per mailbox) should finish well under 45 s (was about 36 s) and every row should have
   a snippet. Then in OEP ask for all mailboxes' mail of the last 7 days with limit 50, and check senders show SMTP addresses (not `/O=...`).
+
+## 2026-12-10 · Outside-project path consent for Gateway assistants (branch `t3/outside-path-consent-card`)
+
+- [x] `oep_file_read`/`oep_file_write` ask with a per-path, per-access card instead of refusing; conversation-wide
+  grants; 409 on a second answer; exclusions (data, install, secret names, device forms, 機密專案); schedule and
+  delegation refuse. [Decision](DECISIONS.md#2026-12-10--consent-card-for-outside-project-paths-in-gateway-conversations-owner-request-branch-t3outside-path-consent-card)
+- [x] Desktop card + attention entry; Telegram inline Allow/Deny buttons; help page `projects` (en, zh-TW).
+- [x] Helper path card Allow text fixed (`t()` instead of `message()`).
+- [ ] Owner confirms: Telegram buttons, write scope (create/replace ≤64 KiB), no re-ask after Deny, folder grants cover
+  children, UNC network paths allowed with consent, no card for `oep_terminal`.
+- [ ] Open: Codex and Cursor outside-path behaviour; an end-to-end delegation refusal test (now pure-function only).
