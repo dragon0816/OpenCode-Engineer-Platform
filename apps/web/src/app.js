@@ -5288,7 +5288,6 @@ try {
     }
   } });
   attention.connect();
-  find('attention').after(find('project-panel-toggle'));
   const pendingSchedules = find('review-scheduled-tasks');
   const drawScheduledReviews = () => {
     const body = pendingSchedules.querySelector('div');

@@ -40,6 +40,24 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
     if (restore && !toggle.hidden) toggle.focus();
   }
 
+  // Open under the title-row button, right edges aligned, clamped inside the window. With too little room
+  // below the button (a short window), fall back to the stylesheet's top-right placement.
+  function place() {
+    const gap = 8;
+    const button = toggle.getBoundingClientRect();
+    const width = document.documentElement.clientWidth;
+    const below = window.innerHeight - button.bottom - gap;
+    if (toggle.hidden || !button.width || below < Math.min(320, window.innerHeight / 2)) {
+      panel.style.removeProperty('--project-panel-top');
+      panel.style.removeProperty('--project-panel-end');
+      return;
+    }
+    const end = Math.min(Math.max(gap, width - button.right), Math.max(gap, width - panel.offsetWidth - gap));
+    panel.style.setProperty('--project-panel-top', Math.round(button.bottom + gap) + 'px');
+    panel.style.setProperty('--project-panel-end', Math.round(end) + 'px');
+  }
+  window.addEventListener('resize', () => { if (panel.open) place(); });
+
   function setStatus(text) {
     setText(status, text);
     status.hidden = !text;
@@ -383,6 +401,7 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
     git.removeAttribute('aria-busy');
     setText(lineage, message('ui.loading'));
     panel.showModal();
+    place();
     toggle.setAttribute('aria-expanded', 'true');
     events.onmessage = () => void loadLineage(state);
     state.clock = setInterval(() => {
