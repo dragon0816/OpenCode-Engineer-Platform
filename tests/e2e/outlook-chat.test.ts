@@ -1,7 +1,8 @@
 // A paired Main chat turn about the owner's mail (field report on 1.0.57): 「昨天誰寄信給我」 brings the Outlook tools, the
 // synthetic model calls oep_outlook_search instead of the knowledge base, and the reply summarizes the synthetic rows.
 // Later turns show that an instruction inside a mail cannot make the assistant send to an address from that mail or send
-// a reply the owner did not ask for (saved as a draft), while 「幫我回第二封說好」 sends the reply.
+// a reply the owner did not ask for (saved as a draft), while 「幫我回第二封說好」 sends the reply. A failure of Outlook
+// itself points at the Office Skill's terminal fallback; a refused send does not.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -11,7 +12,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
-import { outlookSentLog } from '../../apps/adapter/src/runs/outlook-mail.ts';
+import { OutlookError, outlookSentLog } from '../../apps/adapter/src/runs/outlook-mail.ts';
+import { outlookFallbackNote } from '../../apps/adapter/src/http/chat.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
@@ -74,6 +76,12 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
           { replyTo: rows[1].id, body: 'Summary of the other mails' }), 'tool_calls');
       }
       return completion(body.model, [{ role: 'assistant', content: 'RESULT ' + JSON.stringify(toolJson(results.at(-1)!.content)).slice(0, 600) }], 'stop');
+    }
+    // Outlook itself fails: the tool result points at the Office Skill's terminal fallback (owner decision 2026-12-10).
+    if (owner.includes('上週寄給我的信')) {
+      if (!results.length) return completion(body.model, toolCall(0, 'call_outlook_failing', 'oep_outlook_search', { range: 'yesterday' }), 'tool_calls');
+      // A failed tool comes back as a tool execution error whose message is the result.
+      return completion(body.model, [{ role: 'assistant', content: 'RESULT ' + text(results.at(-1)!.content) }], 'stop');
     }
     if (owner.includes('幫我回第二封說好')) {
       if (!results.length) {
@@ -142,6 +150,14 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
       assert.match(reply.reply, /"sent":true/);
       assert.equal(driver.sent.length, 1);
       assert.equal(driver.sent[0].reply?.ref.entryId, 'entry-3');
+
+      // A refused send is not pointed at the terminal fallback; a failure of Outlook itself is.
+      assert.doesNotMatch(injected.reply, /terminal fallback/);
+      driver.failure = new OutlookError('outlook-timeout');
+      const failing = await turn('上週寄給我的信有哪些？');
+      assert.match(failing.reply, /outlook-timeout/);
+      assert.ok(failing.reply.includes(outlookFallbackNote), failing.reply);
+      driver.failure = undefined;
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });
