@@ -5334,3 +5334,65 @@ with a regression test in `tests/contract/gateway-outside-paths.test.ts` (synthe
 - **Rejected:** normalising `\<this PC>\c$` to a drive path (needs every local name to be known; refusal fails closed);
   refusing every `~` in a name (blocks ordinary names); DNS lookups to find this computer's FQDN before consent (network
   access before consent, slow); `O_NOFOLLOW` (not available on Windows in Node).
+
+### Addendum 2026-12-10 · outside-path second review (branch `t3/outside-path-fixes-2`, Gemini re-check)
+
+A Gemini re-check confirmed every earlier bypass closed and found the items below. Each is fixed with a regression test
+in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths in a temp folder, documentation addresses).
+
+- **Hard links on read (medium, proved).** `readOutsidePath` now opens `real` once and does every check and the read on
+  that handle: the handle must be the entry `real` names (same dev/ino, not a link), `real` must still resolve to itself,
+  and a regular file with `nlink > 1` is refused (`outside-path-not-file`), the rule writes already used. A hard link made
+  earlier inside a granted folder could otherwise be another name of OEP data, a `.env` or a 機密專案 file: its real
+  location is the link itself, so only the link count shows it. Folders are listed after the same handle checks.
+- **This PC's own addresses in UNC paths (low).** `localUncHost` also refuses every IPv4 and IPv6 address of this PC's
+  network adapters (`os.networkInterfaces()`, no DNS or network call), compared as numbers (`0xc0.0.2.8` is
+  `192.0.2.8`; IPv6 expanded, brackets and `%zone` dropped; `::ffff:a.b.c.d` checked as IPv4). A UNC host with `:` was
+  already refused by the stream rule, so the IPv6 part is defence in depth.
+- **No project or 機密專案 oracle before the card (low, proved).** The checks before a card are now one pure function,
+  `outsidePathGate`, in this order. Final mapping:
+  1. Scheduled, delegated or sub-agent turn: `outside-path-unavailable` for **every** path (was: a project or excluded
+     path answered first).
+  2. Caller is a 機密專案 assistant (or its project changed): `project-folder-invalid` for every path.
+  3. OEP's folders or a secret-bearing name: `outside-path-refused`.
+  4. The assistant's own project: write `project-write-unavailable`, read `outside-path-project` (unchanged; it
+     already knows its own project).
+  5. Write into any other bound project: `project-write-unavailable`, whatever its classification (unchanged).
+  6. Read of another assistant's project: asked like any path, **public and 機密 alike** (was: 機密 answered
+     `outside-path-project` at once, public raised a card). After Allow, a read inside another assistant's 機密專案 is
+     refused at use as the generic `outside-path-refused` (`coveringGrant`'s new `refused` list, on the real location),
+     and a folder listing leaves such a folder out like OEP's own. Public projects of other assistants are readable
+     after consent, as before.
+  Chosen over refusing another assistant's 機密專案 before the card: that refusal could be probed silently for any number
+  of paths in one turn, while a card costs one owner-visible request per turn. The remaining signal is that, after the
+  owner allows such a path, the read is refused.
+- **UNC share name (low, proved).** The share part (`parts[1]`) is refused when it is `.`, `..` or ends in a dot or
+  space (`\server\c$.\a`, `\server\..\c$\a`), and admin-share detection drops a trailing dot or space first (`c$.`,
+  `c$ `). Ordinary hidden shares (`share$`) stay allowed.
+- **Tidy-ups.** (a) `writeOutsidePath` and `readOutsidePath` resolve `real` directly at the last check
+  (`resolvedOrRefused`): a path that cannot be resolved fails closed (`outside-path-refused`) instead of being taken as
+  itself. (b) Allow pins the grant (`pinnedGrantLocation`, which touches the path) only after `outsideAnswer` confirmed
+  a matching waiting card. (c) An answer now carries `pathAccess` and `pathRunId` (desktop card and Telegram buttons send
+  both; `parseTurn` accepts them only with `grantPath`/`denyPath`). `pendingOutsideRequest` matches path, kind and turn;
+  an answer without a kind (an older client) must name exactly one waiting card, else 409. The queued-second-answer check
+  compares the same card, not only the path, so a queued read answer no longer blocks the write card's answer.
+- **8.3 rule narrowed on the Gateway route only.** `plainWindowsPath` takes a `ShortNameRule`. The Gateway route
+  (`outsidePathTarget`, `coveringGrant`, `pinnedGrantLocation`) uses `spelling`: only a part that is a valid 8.3
+  spelling (1–8 characters of the 8.3 set, optional `.` and 1–3 more, with `~<digit>`) is refused before consent, so
+  `my ~1.txt`, `a+b~1.txt`, `x;y~2` and `my[1]~1.md` are asked about. The real protection is at use: the real location
+  has long names only, and `coveringGrant` checks it against OEP's folders (as given and resolved), secret-bearing names
+  on every real part, and project containment. A test makes real 8.3 names in a temp folder (`CREDEN~1.JSO`,
+  `OEP-DA~1`) and shows `coveringGrant` refusing them with a grant on the folder, so the real-location check is the line
+  that refuses (skipped on a volume without 8.3 names; this PC has them). **Not narrowed:**
+  - The external helper's path card keeps the `strict` rule: its grant is handed to the helper's own tools with no
+    real-location check by OEP at use, so narrowing it would reopen short-name grants there.
+  - The names the review listed (`report~1.doc`, `v1~2.txt`, `draft~1.md`, `notes~2`) are themselves valid 8.3 spellings,
+    and lookups ignore case (`report~1.doc` can be the short name of `Report final.docx`), so they stay refused before
+    consent on both routes. Only `my ~1.txt` (a space) is released. Releasing the others on the Gateway route would be
+    safe at use, but would let a card show a short spelling of an excluded path (for example OEP's data folder) to the
+    owner; left to the owner (TASKS).
+- **Trailing dot or space** stays refused on both routes: a new file named `.env.` would be created as `.env`, and the
+  name check on the planned name would not see it.
+- **Rejected:** checking `nlink` with `stat` before `readFile` (a swap between check and read stays possible);
+  resolving each folder entry for the listing (a junction is listed under its own name, its target is checked when read;
+  up to 500 extra file-system calls per listing); a DNS lookup of this PC's names (network access before consent).

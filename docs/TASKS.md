@@ -2529,3 +2529,19 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
 - [ ] Owner confirms: `\localhost\c$\...` and other admin-share paths are now refused (use the drive path instead).
 - [ ] Remaining (documented): a parent-folder junction swap in the instant before the write's open; no end-to-end test
   of the Telegram stale-button case (the code path is a one-line error mapping).
+
+### Second review follow-up (branch `t3/outside-path-fixes-2`, Gemini re-check)
+
+- [x] Reads refuse hard-linked files and use one opened handle for every check and the read; the last resolve before a
+  read or write fails closed.
+- [x] UNC hosts: this PC's own adapter addresses (IPv4 and IPv6) are refused; share names `.`, `..`, trailing dot or
+  space, and `c$.`/`c$ ` admin spellings are refused.
+- [x] Checks before a card run in an order that reveals no project or 機密專案 (`outsidePathGate`; mapping in DECISIONS);
+  another assistant's 機密專案 is refused at use as `outside-path-refused`.
+- [x] Answers carry `pathAccess` and `pathRunId`; the pin waits for a matching card.
+- [x] Gateway route: pre-consent 8.3 rule narrowed to valid short-name spellings; the real-location check at use is
+  shown to refuse real short names. The helper card keeps the strict rule.
+- [ ] Owner decides: release valid 8.3 spellings such as `report~1.doc` on the Gateway route too (safe at use, but a card
+  could show a short spelling of an excluded folder), or keep refusing them before consent (current).
+- [ ] Gemini worktree runs: 7 `isolation-unavailable` failures not reproduced in a Claude worktree; cause not confirmed
+  (see the final report of this branch; not `.phase0` junctions, not the worktree path, not a missing `OEP_PYTHON`).
