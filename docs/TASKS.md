@@ -2572,3 +2572,18 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
     `%TEMP%` is the likely difference. Environment-specific; decide later whether the stage should live outside `%TEMP%`.
 - [ ] Optional: a confidential-project or schedule/delegation turn writing inside its OWN project gets
   `project-write-unavailable` instead of the uniform gate code (no cross-project leak; Gemini informational note).
+
+## 2026-12-10 · Long conversations lose the latest discussion (branch `t3/turn-context-manifest`)
+
+Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discussion in long conversations".
+
+- [x] A. Per-turn context manifest on the run record; 「進階」 summary and 「複製診斷資訊」 (zh-TW, en); no content (tests).
+- [x] D. Continuation text asks the orchestrator to re-read the owner's latest messages first; later turns list earlier
+  delegations without summaries (`oep_delegation_result` reads one).
+- [x] E. Telegram turns use the desktop 「最近訊息則數」 and history size.
+- [ ] B. Keep messages merged mid-run in later turns (today they exist only in the run they were merged into). Decide
+  after manifests from a real case.
+- [ ] C. A turn-based history window (for example owner turns, or a tool call and its result counted as one) instead of
+  counting every message. Decide after manifests from a real case.
+- [ ] Owner: collect 「複製診斷資訊」 from the colleague's long conversation once this ships, to choose between B and C.
+- [ ] Optional: add the latest manifests to the Doctor / 「回報問題」 summary (needs a new allow-listed area).
