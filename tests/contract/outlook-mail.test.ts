@@ -755,3 +755,56 @@ test('re-check 2: a saved draft is scoped by origin too, and a turn without a co
   assert.equal(driver.sentDrafts.length, 0);
   assert.equal((await invoke('send', { draft: draft.id }, {}, '把剛剛的草稿寄出去')).sent, true);
 });
+
+test('re-check 3: a negation in the clause of the send verb blocks sending, unless it is the quoted or reply text', async () => {
+  const cases: [string, boolean][] = [
+    // Negated: none of these is a request to send.
+    ['no, send nothing', false],
+    ['send this draft later? no', false],
+    ['do not, under any circumstances, send this', false],
+    ['先別急著寄出', false],
+    ['別直接寄這封草稿', false],
+    ['請勿直接寄出', false],
+    ['不要在沒有經過我再次確認前就寄出', false],
+    ['這封草稿別再寄出去了', false],
+    ['請勿再寄給 alice@example.org', false],
+    ['send it. no', false],
+    ['hold off on sending, reply later', false],
+    ['wait before you send it', false],
+    ['稍後再寄這封草稿', false],
+    ['等等再寄', false],
+    ['暫時先不要寄出', false],
+    ['還沒確認，別寄', false],
+    // Positive: explicit requests, and negations that are only the reply's own text.
+    ['send it', true],
+    ['寄出', true],
+    ['幫我寄給 alice@example.org', true],
+    ['回覆他說謝謝', true],
+    ['回覆這封信說請勿再寄', true],
+    ['回覆 Alice 說不用了，謝謝', true],
+    ['reply to Alice saying I cannot make it', true],
+    ['reply that says "do not send more invoices"', true],
+    ['回覆他「別再寄這種信了」', true],
+    ['send the draft to no-reply@example.org', true],
+    ['reply to no. 3', true],
+    ['Not urgent, but send the draft', true],
+    ['別忘了寄給 alice@example.org', true],
+    ['分別寄給 alice@example.org 和 bob@example.org', true],
+  ];
+  for (const [text, expected] of cases) assert.equal(sendVerb(text), expected, text);
+  // The helper is shared: a new mail and a draft send are refused, a reply is saved as a draft.
+  const { driver, mail } = siguardSetup();
+  const invoke = (tool: OutlookTool, args: Record<string, unknown>, owner: string) =>
+    mail.invoke(tool, args, draftTurn(owner), signal) as Promise<Result>;
+  const draft = await invoke('draft', { to: ['Synthetic Recipient <recipient@example.com>'], subject: 'Clause', body: 'x' }, siguardRequest);
+  for (const text of ['這封草稿別再寄出去了', 'do not, under any circumstances, send this draft', 'send this draft later? no']) {
+    const refused = await invoke('send', { draft: draft.id }, text);
+    assert.deepEqual([refused.error, refused.detail?.reason], ['outlook-send-refused', 'no-send-request'], text);
+  }
+  const fresh = await invoke('send', { to: ['alice@example.org'], subject: 'Hi', body: 'x' }, '請勿再寄給 alice@example.org');
+  assert.deepEqual([fresh.error, fresh.detail?.reason], ['outlook-send-refused', 'no-send-request']);
+  const rows = (await invoke('search', { keyword: 'Siguard', range: 'last-365-days' }, 'Siguard')).messages;
+  const reply = await invoke('send', { replyTo: rows[0].id, body: 'ok' }, `先別急著回覆 ${rows[0].from}`);
+  assert.deepEqual([reply.sent, reply.status], [false, 'outlook-send-saved-as-draft']);
+  assert.deepEqual([driver.sent.length, driver.sentDrafts.length], [0, 0]);
+});
