@@ -5471,3 +5471,46 @@ in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths in a temp fol
 - **Not verified here (no company Outlook on this PC):** that the owner's stores accept `ci_startswith` in
   `Table.Restrict` and the body `LIKE`; the real time per mode; `PR_CONVERSATION_ID` from the delegate mailbox; SaveAs
   and `Attachments.Add` on the owner's Outlook build; the zh-TW guard prompt's exact wording.
+
+### 2026-12-10 · Outlook threads and drafts: review fixes (added 2026-12-11, branch `t3/outlook-thread-drafts-fixes`)
+
+An independent review found these gaps; each fix has a regression test that failed on the branch before it
+(`tests/contract/outlook-mail.test.ts` "review 1"–"review 5", `tests/contract/outlook-com.test.ts` harness keys).
+
+- **Sending a draft checks every recipient's SMTP address, twice.** OEP refuses (`outlook-send-refused`) when a recipient
+  has an empty address (an unresolved display name, which `ResolveAll()` would turn into an address-book address), an
+  address that is not SMTP (X.500/EX), or when Outlook failed while listing the recipients (`recipients-unreadable`; the
+  read now reports `recipientsIncomplete` instead of a shorter list). The send-draft plan carries the addresses OEP
+  checked (`expected`); the script runs `ResolveAll()`, reads every recipient's SMTP address again and sends only when
+  each one is non-empty, SMTP and in `expected` (otherwise `outlook-send-refused`, nothing sent). One call, so no window
+  between check and send. A recipient that Exchange resolves to a different primary address than the one typed is
+  refused too; the owner then types that address. Rejected: a two-step call (resolve, return, send) — the check in the
+  same process is simpler and has no gap.
+- **Continuations and saved drafts are scoped.** A continuation token stores the conversation, the origin (desktop or
+  Telegram) and the calling assistant (`caller`, the agent id from chat.ts); all three must match, otherwise the same
+  neutral `continuation-expired` as an unknown token (the token stays usable in its own scope). The recipient set of a
+  draft OEP saved is kept per conversation and assistant.
+- **A new draft trusts only what the owner wrote.** OEP remembers the owner-validated addresses, not what Outlook saved.
+  If the read-back has an address outside that set or an empty one (a list expanded, a name resolved), the result says
+  `warning: recipients-changed` with `unexpectedRecipients`, and a later send refuses those unless the owner types them.
+- **Negated send verbs.** `sendVerb` (outlook-intent.ts) is false when the text negates sending or replying: English
+  don't/do not/never/not/no need to/without/won't/can't/stop within a few words of send/reply/respond; Chinese
+  不要/不用/不必/不需要/先不/暫時不/暫不/還不要/沒有要 up to eight characters before 寄/回覆/回信/回/發送/發信/送出/傳送/轉寄,
+  and a bare 不/別/勿 right before the verb (別 not after 分/特/個… so 分別寄 still counts). The helper is shared, so the
+  rule applies to sending a draft, a new mail (refused) and a reply (saved as a draft). 「請勿再寄」/「別再寄」 ("not
+  again") is not a negation: it is usually the reply's own text (「回覆這封信說請勿再寄」, an existing test).
+- **Recipient display names.** `Format-DraftRecipient` removes quotes, angle brackets, `;`, `\` and control characters;
+  `people()` refuses a name with `;` or `\` (`outlook-input-invalid`). Commas and apostrophes stay allowed.
+- **Dialog probe.** The Chinese guard patterns use `(?s)`, so wording split over two controls (joined with a line break)
+  still matches.
+- **Search details.** Drafts are detected by the mailbox's default Drafts folder (EntryID of `GetDefaultFolder(16)`) as
+  well as by the name `drafts`, so a localized 草稿 folder is dated by `LastModificationTime`. The cursor carries `kept`
+  (rows kept for the current mailbox) and a continuation starts from it, so the per-mailbox row limit (300 for threads)
+  no longer resets on each call; the 300-body scan cap stays per call by design.
+- **Search order, as the code does it** (clarifies the entry above): per folder, `Folder.GetTable(date/unread filter)`
+  and then `Table.Restrict(DASL)` with the keyword condition in the first mode the store accepts — `index`
+  (`ci_startswith` on the body, `LIKE` on the header fields; only on stores with Instant Search and for keywords without
+  CJK characters), then `like` (the same with a body `LIKE`), then `scan` (header fields in PowerShell, then each Body,
+  at most 300 bodies per call).
+- **Settings test.** `load()` in host-grants.js sets `data-loaded` on `#outlook-modes`; the browser test waits for it
+  after a reload before reading the switches (they start unchecked until the saved modes arrive).

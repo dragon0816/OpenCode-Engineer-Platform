@@ -2596,3 +2596,10 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   `outlook-security-prompt`; then ask 「把剛剛的草稿寄出去」 only if you want the test draft sent.
 - [ ] Follow-ups: local file attachments for `oep_outlook_draft` (needs a binary read through the outside-path card);
   the Office Skill's Outlook section could mention threads and drafts (bundled refresh marker).
+- [x] Review fixes (2026-12-11, branch `t3/outlook-thread-drafts-fixes`): sending a draft refuses empty, non-SMTP or
+  unreadable recipients and re-checks the SMTP addresses after `ResolveAll()` in the script; continuations and saved
+  drafts are scoped to conversation, origin and assistant; a new draft remembers only the owner's addresses and warns
+  when Outlook changed one; negated send verbs (don't send, 不要寄, 先不寄 …) never send; display names lose `;` and `\`;
+  dialog-probe Chinese patterns cross line breaks; localized Drafts folders use the last change time; the per-mailbox row
+  limit survives continuations; the Outlook settings browser test waits for the loaded marker. Each with a regression
+  test. [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
