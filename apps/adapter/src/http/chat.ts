@@ -3999,7 +3999,9 @@ export class ChatService {
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
       const routedMessages = !channel && !delegation && !task && this.store.runStore === 'web' ? this.store.routedMessages() : undefined;
-      usedLimits = this.store.historyLimits();
+      // The owner's history setting is saved in the central (desktop) store. A Telegram turn's own store never has it
+      // saved, so reading it there always gave the defaults (2026-12-10).
+      usedLimits = this.ledger.historyLimits();
       endBoundary = this.runtime.setTurnBoundary({ id: run.id, marker, limits: usedLimits, signal,
         // Earlier turns are settled before this one runs (one turn at a time per conversation), so this is read once.
         helperTurns: (() => {
