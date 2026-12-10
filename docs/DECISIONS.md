@@ -5167,12 +5167,13 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
   addresses are resolved only for kept rows; the keyword body scan stops after 300 bodies per mailbox and the result
   says so. A fake folder of 1,500 Exchange items resolves 3 addresses instead of 1,500.
 - **Timeouts.** After the 45 s technical timeout OEP lists OUTLOOK.EXE windows (`outlook-dialog-probe.ps1`): a visible
-  dialog (#32770) is `outlook-security-prompt`, anything else the new `outlook-timeout` ("too slow or busy, narrow the
+  dialog (#32770, found through UI Automation; nothing is compiled at run time) is `outlook-security-prompt`, anything else the new `outlook-timeout` ("too slow or busy, narrow the
   search"). `80080005` is the new `outlook-elevation`. Rejected: a heartbeat file (it shows progress, not why it stopped).
 - **Routing.** Bare `outlook` and bare meeting/會議 no longer bring the Outlook tools ("5G market outlook", "3GPP RAN1
   meeting", 會議紀錄 are knowledge questions); meetings need a calendar context (my/today/明天/有什麼/幾點…). Added 收信,
   信箱, 郵件, mailbox, 誰寄, 「…的信」 (not 的信心/的信任/的信號…), 有約嗎, my/today's schedule or agenda. The turn line now
   says only "For the owner's own mailbox and calendar, use the oep_outlook_* tools", not to skip knowledge bases.
-  Engaged tool groups are stored per conversation (`web_session_tool_groups`, created when the store opens, in the web
-  and Telegram ledgers) so follow-ups keep their tools after a restart.
+  Engaged tool groups are stored per conversation as `tool-group:<session>:<group>` rows in `web_settings_audit`
+  (present in the web and Telegram ledgers) so follow-ups keep their tools after a restart. Rejected: a new table
+  outside a schema version step (the upgrade reconciliation refuses unknown tables) and a version bump for this alone.
 - Search refuses `folder: calendar`; the help topic says addresses in text the owner pastes count as typed by the owner.

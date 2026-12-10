@@ -83,12 +83,9 @@ const workbenchDefaults = { sidebarExpanded: true, sidebarOverlayOpen: false, ma
 const workbenchSettingsPrefix = 'workbench-settings:';
 const outlookSettingsPrefix = 'outlook-settings:';
 // Tool groups each conversation engaged (tool-groups.ts), kept offered after their calls leave the history window and
-// after OEP restarts. Created when the store opens, in the web and the Telegram ledger alike (no version step needed).
-const sessionToolGroupsSchema = `CREATE TABLE IF NOT EXISTS web_session_tool_groups (
-      session_id TEXT NOT NULL,
-      tool_group TEXT NOT NULL,
-      PRIMARY KEY(session_id, tool_group)
-    ) STRICT`;
+// after OEP restarts: one `tool-group:<session>:<group>` row in web_settings_audit, which the web and the Telegram ledger
+// both have, so no schema version step is needed.
+const toolGroupPrefix = 'tool-group:';
 
 const webSchema = `CREATE TABLE IF NOT EXISTS web_session_display (
       id TEXT PRIMARY KEY REFERENCES web_sessions(id),
@@ -346,7 +343,6 @@ export class WebStore extends Ledger {
       },
     });
     this.telegram = telegram;
-    this.db.exec(sessionToolGroupsSchema);
     if (!telegram) {
       this.centralWorkItems = new WorkItems(this.db);
       this.centralDelegations = new DelegationLedger(this.db, this.centralWorkItems);
@@ -1231,13 +1227,18 @@ export class WebStore extends Ledger {
 
   /** The tool groups a conversation engaged in earlier turns. */
   engagedToolGroups(sessionID: string) {
-    return this.db.prepare('SELECT tool_group AS name FROM web_session_tool_groups WHERE session_id=? ORDER BY tool_group')
-      .all(sessionID).map(({ name }) => String(name));
+    const prefix = toolGroupPrefix + sessionID + ':';
+    const rows = this.db.prepare('SELECT DISTINCT section FROM web_settings_audit WHERE substr(section, 1, ?) = ?')
+      .all(prefix.length, prefix);
+    return rows.map(({ section }) => String(section).slice(prefix.length)).sort();
   }
 
   addEngagedToolGroups(sessionID: string, groups: readonly string[]) {
-    const insert = this.db.prepare('INSERT OR IGNORE INTO web_session_tool_groups VALUES (?,?)');
-    this.transaction(() => { for (const group of groups) insert.run(sessionID, group); });
+    const known = new Set(this.engagedToolGroups(sessionID));
+    const insert = this.db.prepare('INSERT INTO web_settings_audit (section, changed_at) VALUES (?, ?)');
+    this.transaction(() => {
+      for (const group of new Set(groups)) if (!known.has(group)) insert.run(toolGroupPrefix + sessionID + ':' + group, Date.now());
+    });
   }
 
   /** The owner's Outlook modes (Settings → Local workbench); all on unless the owner turned one off (DECISIONS 2026-12-10). */
