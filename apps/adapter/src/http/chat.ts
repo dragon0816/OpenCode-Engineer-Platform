@@ -90,6 +90,7 @@ import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
+import { prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { conversationPathGrants, coveringGrant, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathGate, outsidePathTarget,
   type PathAccess, pathKey, pinnedGrantLocation, plainWindowsPath, projectRelative, readOutsidePath, samePath, withRealRoots,
@@ -122,15 +123,23 @@ export function grantsTerminal(turn: { origin: SessionOrigin; task: boolean; del
   agent: string; projectBound: boolean; projectDelegation?: boolean }) {
   if (!turn.available || turn.task || turn.agent === 'bi') return false;
   if (turn.origin === 'delegation') return turn.delegated && turn.projectBound && Boolean(turn.projectDelegation);
-  return turn.origin === 'web' && !turn.delegated && turn.paired && (turn.agent === 'main' || turn.projectBound);
+  // The owner's own turns: a paired desktop turn, or the owner's Telegram message (owner decision 2026-12-10). Main
+  // without a project runs folder commands in its own work folder for the conversation.
+  const owner = turn.origin === 'web' && turn.paired || turn.origin === 'channel';
+  return owner && !turn.delegated && (turn.agent === 'main' || turn.projectBound);
 }
+/** Outlook failures after which the oep-office-automation Skill's terminal fallback may finish the owner's task. */
+const outlookFallbackCodes = new Set(['outlook-timeout', 'outlook-security-prompt', 'outlook-failed']);
+export const outlookFallbackNote = "If the owner's task still needs Outlook, load the oep-office-automation Skill and follow its " +
+  'terminal fallback. Never send.';
 /**
- * `cwd: "folder"` runs any program as the owner, with network and without the sandbox. Only the owner's own paired
- * turn may do that (the orchestrator's own turn included). Delegated work, in direct and review mode alike, runs its
- * commands in the sandbox copy (`cwd: "project"`), whose edits follow the folder setting.
+ * `cwd: "folder"` runs any program as the owner, with network and without the sandbox. Only the owner's own turn may do
+ * that: a paired desktop turn (the orchestrator's own turn included) or the owner's Telegram message (owner decision
+ * 2026-12-10). Delegated work, in direct and review mode alike, runs its commands in the sandbox copy (`cwd: "project"`),
+ * whose edits follow the folder setting. Schedules and agent tasks never get the terminal (`grantsTerminal`).
  */
-export function allowsFolderCommand(turn: { delegated: boolean; paired: boolean }) {
-  return !turn.delegated && turn.paired;
+export function allowsFolderCommand(turn: { delegated: boolean; paired: boolean; channel?: boolean }) {
+  return !turn.delegated && (turn.paired || Boolean(turn.channel));
 }
 /** Resolves a secret destination against current product state, for the card's plain-words description. */
 export type SecretDestinations = (destination: SecretDestination, agentID: string) =>
@@ -639,9 +648,12 @@ export class ChatService {
       resolve: (item, outcome, reason) => this.dispatcher.items.resolve(item.id, item.leaseId, outcome, reason),
       resolved: (item, outcome) => this.resolveTurn(item, outcome),
     });
+    const visible = new Set(this.store.sessions().map(({ id }) => id));
     for (const session of this.store.sessions(true)) {
       try { this.attachments.clean(session.id, this.workspace(session)); }
       catch { /* An unsafe or unavailable workspace is rejected when used. */ }
+      // A deleted conversation's terminal work folder goes with it (owner decision 2026-12-10).
+      if (!visible.has(session.id)) this.discardTerminalWorkFolder(session);
       for (const run of this.store.turns(session.id).filter(run => active.has(run.state) || run.state === 'indeterminate')) {
         if (interruptedSubagents.has(run.id)) {
           this.store.change(run.id, 'cancelled', { finishedAt: Date.now(), errors: [...run.errors ?? [], 'subagent-service-restarted'] });
@@ -730,6 +742,16 @@ export class ChatService {
   }
 
   workspace(session: WebSession) { return scopedPath(join(this.sessionRoot(session), 'sessions'), session.id); }
+  /** Main's terminal work folder for this conversation (owner decision 2026-12-10), made on first use. */
+  terminalWorkFolder(session: WebSession) { return prepareTerminalWorkFolder(this.workspace(session)); }
+  /**
+   * Removes Main's terminal work folder of a deleted conversation. Only Main has one, in its conversation workspace; a
+   * deleted conversation has no owner any more, so the path comes from the project root, as for Main's workspace.
+   */
+  discardTerminalWorkFolder(session: WebSession) {
+    try { removeTerminalWorkFolder(scopedPath(join(this.projectRoot(session.project), 'sessions'), session.id)); }
+    catch { /* Startup removes it again. */ }
+  }
   private modelWorkspace(session: WebSession) { return scopedPath(join(this.sessionRoot(session), 'model-work'), session.id); }
 
   private profile(agentID: string, workspaceID: string, project: ProjectID, includeArchived = false) {
@@ -847,8 +869,9 @@ export class ChatService {
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
       projectDelegation: projectBound && (canDelegate || Boolean(delegation?.project?.writable)),
       projectDocuments: !task && projectBound && Boolean(this.runtime.toolTickets),
+      // Folder commands need no sandbox, so the channel service (which has no builder) still offers the terminal.
       terminal: grantsTerminal({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
-        available: Boolean(this.building && this.runtime.toolTickets), agent: owner.agentID,
+        available: Boolean(this.runtime.toolTickets && (this.building || origin === 'channel')), agent: owner.agentID,
         projectBound, projectDelegation: delegation?.project?.writable }),
       secretEntry: grantsSecretEntry({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.secrets && this.proposals && this.runtime.toolTickets) }),
@@ -3528,8 +3551,12 @@ export class ChatService {
           const ownerText = () => [input.text, ...(!channel && !delegation && !task && this.store.runStore === 'web'
             ? this.store.routedMessages().merges(run.id).map(({ input: merged }) => merged.text) : [])].join('\n');
           const previousText = () => this.ownerTurns.get(session.id)?.filter(entry => entry.run !== run.id).at(-1)?.text ?? '';
-          const result = await this.outlook.invoke(mailTool, args, { origin, ownerText, conversation: session.id, turn: run.id,
+          const answer = await this.outlook.invoke(mailTool, args, { origin, ownerText, conversation: session.id, turn: run.id,
             previousText }, toolSignal);
+          // A failure the terminal can work around points at the Skill's PowerShell fallback (owner decision 2026-12-10).
+          // Only failures of Outlook itself: a refused send or recipient stays refused.
+          const result = answer.isError && outlookFallbackCodes.has(String(answer.error)) && allowedModelTool(scope.permissions, terminalTool)
+            ? { ...answer, fallback: outlookFallbackNote } : answer;
           // Configured secrets never reach the model, also when a message quotes one.
           try {
             return JSON.parse(this.runtime.redact(JSON.stringify(channel && !result.isError
@@ -3784,9 +3811,25 @@ export class ChatService {
           if (command?.folder) {
             // Delegated work runs its commands only in the sandbox copy, in direct and review mode alike (Tech Lead
             // decision 2026-12-04): a folder command runs any program as the owner, with network and without a sandbox.
-            if (!allowsFolderCommand({ delegated: Boolean(delegation), paired: Boolean(pairing?.current()) }) || !liveScope() ||
-                !allowedModelTool(scope.permissions, name)) {
+            if (!allowsFolderCommand({ delegated: Boolean(delegation), paired: Boolean(pairing?.current()), channel: Boolean(channel) }) ||
+                task || !liveScope() || !allowedModelTool(scope.permissions, name)) {
               return { isError: true, error: 'terminal-command-unavailable' };
+            }
+            if (!binding && scope.agentID === 'main') {
+              // Main without a project runs in its own work folder for this conversation (owner decision 2026-12-10).
+              try {
+                const folder = this.terminalWorkFolder(session);
+                const outcome = await runTerminalFolder(folder, command, toolSignal, this.runtime.redact, process.env, undefined,
+                  this.ledger.pluginBindings?.terminalEnvironment(scope.agentID, command.program, command.args, folder));
+                if (outcome.stopped) toolSignal.throwIfAborted();
+                this.help?.observe(outcome.error);
+                return outcome;
+              } catch (error) {
+                toolSignal.throwIfAborted();
+                const result = terminalFailure(error);
+                this.help?.observe(result.error);
+                return result;
+              }
             }
             if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
@@ -3818,6 +3861,8 @@ export class ChatService {
           }
           const sandbox = this.building?.sandbox;
           const environment = this.pythonEnvironment(scope.agentID, session.project);
+          // Telegram turns have folder commands only: the sandbox copy belongs to the paired desktop.
+          if (command && channel) return { isError: true, error: 'terminal-command-unavailable', reason: 'Over Telegram use cwd "folder".' };
           if (!command || !sandbox || !environment || !pairedOrDelegated() || !liveScope() ||
               !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'terminal-command-unavailable' };
           const revision = binding?.revision;

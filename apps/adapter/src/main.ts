@@ -3487,6 +3487,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         }
         if (chat.modelSwitchPending(id)) throw new HttpError(409, 'model-changing');
         store.decideSessionRemoval(id, 'accept');
+        // Main's terminal work folder goes with the conversation; startup removes it if this fails (DECISIONS 2026-12-10).
+        chat.discardTerminalWorkFolder(session);
         chat.forgetConversation(id);
         sessions.delete(id);
         events.forget(id);
