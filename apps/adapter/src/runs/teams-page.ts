@@ -1,0 +1,206 @@
+// Everything OEP knows about the Microsoft Teams web page (owner decision 2026-12-11, docs/DECISIONS.md "Teams on the
+// web"). Teams changes its page often, so the selectors, the page addresses and the in-page reading program live in this
+// one module; the driver (teams-edge.ts) only waits, clicks through these programs and checks what they return.
+//
+// Rules for this module:
+// - Prefer accessibility roles, labels, `time[datetime]` and Teams' own data attributes (`data-tid`, Fluent's
+//   `data-fui-tree-item-value`) over CSS classes. Every landmark has an ordered list of candidates; the first that
+//   matches a visible element wins.
+// - Read only. The programs click the app bar, a chat in the chat list and the search box, type a search query and
+//   scroll the message list. They never touch the compose box, reactions or menus.
+// - When a landmark is missing the program says which one (`missing`), and the driver reports teams-layout-unrecognized
+//   instead of guessing. No token, cookie or storage value is ever read.
+//
+// Not verified against the live Teams page from this repository (no real account is used in development). The fake page
+// in tests/fixtures/teams mirrors exactly these structures; when the live page differs, fix the candidates here.
+
+/** Where the driver opens Teams. The account may redirect to another Teams host (teams.cloud.microsoft). */
+export const teamsStartUrl = 'https://teams.microsoft.com/v2/';
+/** Hosts that serve the Teams web app itself. */
+export const teamsHosts = ['teams.microsoft.com', 'teams.cloud.microsoft', 'teams.live.com'];
+/** Microsoft sign-in hosts: being here means the profile is not signed in (or the sign-in expired). */
+export const signInHosts = ['login.microsoftonline.com', 'login.microsoft.com', 'login.live.com', 'login.windows.net',
+  'account.live.com', 'device.login.microsoftonline.com'];
+
+export const teamsSelectors = {
+  // The Teams app shell: the left app bar exists on every signed-in page.
+  appShell: ['[data-tid="app-bar-wrapper"]', '[data-tid="app-layout-area--nav"]', 'nav[aria-label="App bar"]',
+    '[role="navigation"][aria-label="App bar"]', '[role="navigation"][aria-label="應用程式列"]'],
+  // Teams' loading screen while the app starts.
+  loading: ['[data-tid="app-loading-screen"]', '#loadingScreen', '[role="progressbar"][aria-label*="Loading" i]',
+    '[role="progressbar"][aria-label*="載入"]'],
+  // The Chat app in the app bar (86fcd49b-… is the Chat app's fixed id in Teams).
+  chatApp: ['[data-tid="app-bar-86fcd49b-61a2-4701-b771-54728cd291fb"]', 'button[aria-label^="Chat" i]', 'button[aria-label^="聊天"]'],
+  chatList: ['[data-tid="chat-list"]', '[role="tree"][aria-label*="Chat" i]', '[role="tree"][aria-label*="聊天"]'],
+  chatItem: ['[data-tid="chat-list-item"]', '[role="treeitem"]'],
+  chatTitle: ['[data-tid="chat-list-item-title"]', '[id^="title-chat-list-item"]'],
+  chatPreview: ['[data-tid="chat-list-item-preview"]', '[id^="last-message-chat-list-item"]'],
+  chatTime: ['time[datetime]', '[data-tid="chat-list-item-time"]'],
+  meetingMarker: ['[data-tid="chat-list-item-meeting-icon"]', '[data-tid="meeting-chat-icon"]'],
+  unreadMarker: ['[data-tid="chat-list-item-unread"]', '[data-tid="unread-badge"]'],
+  // The open conversation: its header title and the message list.
+  paneTitle: ['[data-tid="chat-header-title"]', '[data-tid="chat-title"]', '[role="main"] h2'],
+  messagePane: ['[data-tid="message-pane-list-viewport"]', '[role="main"] [role="list"][aria-label*="message" i]',
+    '[role="main"] [role="list"][aria-label*="訊息"]'],
+  message: ['[data-tid="chat-pane-message"]', '[data-tid="chat-pane-item"]', '[role="listitem"]'],
+  author: ['[data-tid="message-author-name"]', '[data-tid="message-author"]'],
+  time: ['time[datetime]'],
+  body: ['[data-tid="message-body-content"]', '[id^="content-"]', '[data-tid="message-body"]'],
+  // Search: the box in the title bar, the results list and its "no results" state.
+  searchBox: ['#ms-searchux-input', '[data-tid="AUTOSUGGEST_INPUT"]', 'input[type="search"]',
+    'input[role="combobox"][aria-label*="Search" i]', 'input[aria-label*="搜尋"]'],
+  searchResults: ['[data-tid="search-results-list"]', '[role="main"] [role="list"][aria-label*="result" i]',
+    '[role="main"] [role="list"][aria-label*="結果"]'],
+  searchResult: ['[data-tid="search-result-message"]', '[role="listitem"]'],
+  resultChat: ['[data-tid="search-result-chat-name"]', '[data-tid="search-result-thread-name"]'],
+  searchEmpty: ['[data-tid="search-no-results"]'],
+};
+
+/** Words of a page that refuses web Teams for this account or tenant (conditional access, policy, unsupported browser). */
+const blockedWords = [
+  "doesn't allow you to use Teams on the web", 'does not allow you to use Teams on the web', "organization doesn't allow",
+  'AADSTS53003', 'AADSTS50105', 'AADSTS530032', 'blocked by conditional access', "You can't get there from here",
+  'access has been blocked', '您的組織不允許', '貴組織不允許', '無法從這裡存取', '存取已遭封鎖'];
+const emptyWords = ["didn't find any", 'did not find any', 'No results', '找不到任何', '沒有結果', '沒有找到'];
+
+const constants = { signInHosts, teamsHosts, blockedWords, emptyWords };
+
+/**
+ * The in-page program. One function for every operation so that the visibility and candidate rules are the same
+ * everywhere. It returns plain JSON and never reads cookies, storage or tokens.
+ */
+const program = String.raw`(S, K, op, args) => {
+  const visible = element => Boolean(element) && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
+  const all = (list, root = document) => {
+    for (const selector of list) {
+      try {
+        const found = [...root.querySelectorAll(selector)].filter(visible);
+        if (found.length) return found;
+      } catch { /* An unsupported selector only skips this candidate. */ }
+    }
+    return [];
+  };
+  const first = (list, root = document) => all(list, root)[0] || null;
+  const line = element => element ? String(element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim() : '';
+  const block = element => element ? String(element.innerText || element.textContent || '').replace(/\r\n/g, '\n')
+    .replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim() : '';
+  const stamp = root => {
+    const time = root && (root.matches && root.matches('time[datetime]') ? root : first(S.time, root));
+    return time ? { at: time.getAttribute('datetime') || '', shown: line(time) } : { at: '', shown: '' };
+  };
+  const host = location.hostname.toLowerCase();
+  const shell = Boolean(first(S.appShell));
+  const pageText = (document.title + '\n' + (document.body ? String(document.body.innerText || '').slice(0, 4000) : ''));
+  if (op === 'probe') {
+    const blocked = K.blockedWords.some(word => pageText.includes(word));
+    const signInField = Boolean(first(['input[name="loginfmt"]', 'input[type="email"]', 'input[type="password"]']));
+    const signIn = !shell && (K.signInHosts.includes(host) || signInField);
+    const loading = !shell && (document.readyState !== 'complete' || Boolean(first(S.loading)));
+    return { host, ready: document.readyState, shell, blocked: !shell && blocked, signIn, loading };
+  }
+  if (!shell) return { missing: 'app-shell' };
+  const clickable = element => element.querySelector('a[href], button, [role="button"]') && element.getAttribute('role') !== 'treeitem'
+    ? element.querySelector('a[href], button, [role="button"]') : element;
+  const chatItems = () => {
+    const list = first(S.chatList);
+    if (!list) return undefined;
+    return all(S.chatItem, list).map(item => {
+      const title = line(first(S.chatTitle, item)) || line(item).split(' ').slice(0, 6).join(' ');
+      const time = stamp(first(S.chatTime, item) || item);
+      return { key: item.getAttribute('data-fui-tree-item-value') || item.getAttribute('data-item-id') || item.id || '',
+        title, titled: Boolean(first(S.chatTitle, item)), preview: line(first(S.chatPreview, item)).slice(0, 300),
+        at: time.at, shown: time.shown || line(first(['[data-tid="chat-list-item-time"]'], item)),
+        meeting: Boolean(first(S.meetingMarker, item)), unread: Boolean(first(S.unreadMarker, item)) };
+    });
+  };
+  if (op === 'chats') {
+    const items = chatItems();
+    if (items) return { items };
+    const app = first(S.chatApp);
+    if (!app) return { missing: 'chat-app' };
+    clickable(app).click();
+    return { navigated: true };
+  }
+  if (op === 'open-chat') {
+    const list = first(S.chatList);
+    if (!list) return { missing: 'chat-list' };
+    const items = all(S.chatItem, list);
+    const item = items.find(entry => args.key && (entry.getAttribute('data-fui-tree-item-value') || entry.getAttribute('data-item-id') ||
+      entry.id) === args.key) || items.find(entry => line(first(S.chatTitle, entry)) === args.title);
+    if (!item) return { found: false };
+    clickable(item).click();
+    return { found: true };
+  }
+  if (op === 'messages') {
+    const pane = first(S.messagePane);
+    if (!pane) return { missing: 'message-pane' };
+    const titleElement = first(S.paneTitle);
+    const messages = all(S.message, pane).map(message => {
+      const time = stamp(message);
+      const body = first(S.body, message);
+      return { author: line(first(S.author, message)), at: time.at, shown: time.shown, text: block(body).slice(0, 8000), bodied: Boolean(body) };
+    });
+    return { title: titleElement ? line(titleElement) : undefined, messages, top: pane.scrollTop };
+  }
+  if (op === 'scroll-up') {
+    const pane = first(S.messagePane);
+    if (!pane) return { missing: 'message-pane' };
+    const before = pane.scrollTop;
+    pane.scrollTop = 0;
+    pane.dispatchEvent(new Event('scroll'));
+    return { moved: before > 0 };
+  }
+  if (op === 'search') {
+    const box = first(S.searchBox);
+    if (!box) return { missing: 'search-box' };
+    box.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(box, String(args.query));
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    return { focused: document.activeElement === box };
+  }
+  if (op === 'results') {
+    const region = first(S.searchResults);
+    if (!region) {
+      const empty = Boolean(first(S.searchEmpty)) || K.emptyWords.some(word => pageText.includes(word));
+      return empty ? { results: [], empty: true } : { pending: true };
+    }
+    const results = all(S.searchResult, region).map(result => {
+      const time = stamp(result);
+      const body = first(S.body, result);
+      return { author: line(first(S.author, result)), at: time.at, shown: time.shown, chat: line(first(S.resultChat, result)),
+        text: block(body).slice(0, 2000), bodied: Boolean(body) };
+    });
+    return { results };
+  }
+  return { missing: 'operation' };
+}`;
+
+export type TeamsOperation = 'probe' | 'chats' | 'open-chat' | 'messages' | 'scroll-up' | 'search' | 'results';
+
+/** The expression that runs one operation in the Teams tab (Runtime.evaluate with returnByValue). */
+export function teamsPageScript(op: TeamsOperation, args: Record<string, unknown> = {}) {
+  return `(${program})(${JSON.stringify(teamsSelectors)}, ${JSON.stringify(constants)}, ${JSON.stringify(op)}, ${JSON.stringify(args)})`;
+}
+
+/**
+ * The hand-off probe of the Teams sign-in window (WebEdge `handoffDoneProbe`): the sign-in is done once a Teams host
+ * shows the app shell. Microsoft's sign-in has several pages (account, password, MFA) and only some show a password field,
+ * so the generic probe would close the window too early.
+ */
+export function teamsSignedInProbe(extraHosts: readonly string[] = []) {
+  const hosts = JSON.stringify([...teamsHosts, ...extraHosts]);
+  const shell = JSON.stringify(teamsSelectors.appShell);
+  return String.raw`(() => {
+    const visible = element => Boolean(element) && element.getClientRects().length > 0;
+    const shell = ${shell}.some(selector => { try { return [...document.querySelectorAll(selector)].some(visible); } catch { return false; } });
+    const signedIn = ${hosts}.includes(location.hostname.toLowerCase()) && shell;
+    return { kind: signedIn ? '' : 'sign-in', ready: document.readyState, url: location.href };
+  })()`;
+}
+
+export type ProbeResult = { host: string; ready: string; shell: boolean; blocked: boolean; signIn: boolean; loading: boolean };
+export type ChatItem = { key: string; title: string; titled: boolean; preview: string; at: string; shown: string; meeting: boolean; unread: boolean };
+export type PageMessage = { author: string; at: string; shown: string; text: string; bodied: boolean };
+export type PageResult = PageMessage & { chat: string };

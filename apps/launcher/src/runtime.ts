@@ -30,6 +30,7 @@ import { renderedReader } from './rendered-read.ts';
 import { WebEdge } from './web-edge.ts';
 import { windowsSystemNetwork } from '../../adapter/src/opencode/system-proxy.ts';
 import { AgentBrowser } from './agent-browser.ts';
+import { EdgeTeamsDriver } from '../../adapter/src/runs/teams-edge.ts';
 import { bundledSearxng, LocalSearxng } from './searxng.ts';
 import { repo } from './paths.ts';
 import { StartupReadiness } from '../../adapter/src/runs/startup-readiness.ts';
@@ -185,6 +186,10 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   const webEdge = profile ? synthetic?.isolatedJob ? synthetic.webEdge :
     new WebEdge({ profile: join(dirname(dirname(profile)), 'web-edge', 'profile'), network: systemNetwork }) : undefined;
   const agentBrowser = webEdge && new AgentBrowser(webEdge, join(dirname(dirname(profile!)), 'web-edge', 'evidence'));
+  // Teams on the web in its own Edge profile, signed in once by the owner (DECISIONS 2026-12-11). Isolated test runtimes
+  // get none; tests pass a driver for the fake Teams page to the adapter instead.
+  const teamsDriver = profile && !synthetic?.isolatedJob ?
+    new EdgeTeamsDriver({ profile: join(dirname(dirname(profile)), 'teams-edge', 'profile'), network: systemNetwork }) : undefined;
   // The bundled SearXNG fallback search source starts on first use and stops with the runtime.
   const searxngOptions = profile && !synthetic?.isolatedJob ? bundledSearxng(repo, dirname(dirname(profile))) : undefined;
   const searxng = synthetic?.isolatedJob ? synthetic.searxng : searxngOptions &&
@@ -195,7 +200,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     toolTickets?.close();
     mcpOAuth?.close();
     const results = await Promise.allSettled([broker?.close(), remoteMcp?.close(), knowledge?.close(), relay.close(),
-      synthetic?.isolatedJob ? undefined : webEdge?.close(), synthetic?.isolatedJob ? undefined : searxng?.stop()]);
+      synthetic?.isolatedJob ? undefined : webEdge?.close(), synthetic?.isolatedJob ? undefined : searxng?.stop(), teamsDriver?.close()]);
     systemNetwork?.close();
     if (results.some((result) => result.status === 'rejected')) throw new Error('Runtime relays could not close');
   }
@@ -384,7 +389,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       exaSearch: hostedSearch,
       logWebSearch: synthetic || web?.isolatedJob ? undefined : logWebSearch,
       // Pages that refuse plain HTTP clients or render their text with scripts are read in OEP's dedicated Edge.
-      webEdge, agentBrowser, searxng,
+      webEdge, agentBrowser, searxng, teamsDriver,
       readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || readPage : undefined,
       readPreviewPage: readPage };
   } catch (error) {
