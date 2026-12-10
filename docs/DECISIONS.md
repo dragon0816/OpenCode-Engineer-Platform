@@ -5251,3 +5251,148 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
 - **Decision:** the ⋯ button that opens 專案面板 (`#project-panel-toggle`) lives in the chat title row (`#chat-view > .page-header`), immediately before the folder button, and shares its look through `.title-icon-button`. The dark top bar keeps 新訊息 and the workbench ⋯ menu. The title (`#session-title`) takes the free space with `min-inline-size: 0`, so a long first prompt wraps and the buttons stay at the row's end, including when the folder button is hidden.
 - **Panel anchoring:** the panel stays a modal `<dialog>` (focus trap, Escape and focus return unchanged). `project-panel.js` sets `--project-panel-top`/`--project-panel-end` on open and on window resize so it opens 8 px under the button with right edges aligned, clamped inside the window. When less than `min(320 px, half the window)` remains below the button, it falls back to the stylesheet's top-right placement.
 - **Rejected:** a non-modal popover (would change the focus and Escape behaviour the browser test pins); CSS anchor positioning (not needed for one button and harder to clamp on narrow windows).
+
+## 2026-12-10 · Consent card for outside-project paths in Gateway conversations (owner request, branch `t3/outside-path-consent-card`)
+
+- **Decision:** the main assistant and company Gateway assistants get the same Allow/Deny card that external helpers
+  already have when a file tool names a path outside the project: one card per path, 「<agent> 要讀取／寫入 <path>，是否允許？」
+  with 允許 and 拒絕. A grant lasts for the whole conversation. The owner asked for this card explicitly, so it overrides
+  the earlier "add no new permission gates" rule for this case only; no other gate was added.
+- **Which tools ask:** `oep_file_read` (new `path` argument, or an absolute or `..` `projectPath` that leaves the project)
+  and `oep_file_write` (new `path` + `content`). Read and write are separate grants; a read grant never allows a write.
+  A folder grant covers files under it. Writes create or replace one regular UTF-8 file (≤64 KiB); reads list folders
+  (≤500 entries, secret names hidden) or return files ≤1 MiB. **`oep_terminal` does not ask:** folder mode already runs
+  as the owner, and sandbox mode cannot open one path selectively, so a card there would promise something it cannot
+  enforce. No other OEP tool refuses outside paths today.
+- **Design (reuses the helper card):** the run records `pathRequest {path, access, decision?}` while running (one per
+  turn; an identical card still waiting elsewhere in the conversation is not duplicated). Answering is a new turn with
+  `grantPath` or `denyPath`; the decision and the grant (`pathGrant`/`pathDenied`) are written in the same transaction
+  as the new turn, and a second answer returns 409 `outside-path-request-missing`. Grants are the union over the
+  conversation's turns and are checked again on the server against the real path (realpath) at use. Allow starts the
+  follow-up turn; Deny tells the agent (`outside-path-denied`) and the same path is not asked again in that
+  conversation. The attention entry `agent-path-request` sits in the approvals group with a desktop notification.
+- **Exclusions (never asked, never granted):** OEP's data folder, the install folder, any path part with a
+  secret-bearing name, device and UNC device forms (`\?\`, `\.\`), control and bidi characters, paths over 1,024
+  characters. `..` is resolved first, so escaping the project counts as an outside path. A 機密專案 keeps refusing.
+  Nothing touches the filesystem before consent.
+- **Telegram:** Telegram conversations live in the channel store and are not visible on desktop, so the reply carries
+  inline 允許/拒絕 (Allow/Deny) buttons (`oeppath:<runId>:<0|1>`) and pressing one submits the answer turn; a repeated
+  press says the request was already handled.
+- **Scheduled and delegation turns keep refusing** (`outside-path-unavailable`): nobody is watching to answer, and a
+  delegated agent must not obtain the owner's consent on its own.
+- **Also fixed:** the helper path card posted `message(...)` (a function, dropped by JSON) as its follow-up text, so
+  Allow returned 400; it now posts `t(...)`. A static contract test checks request bodies in `app.js` for this.
+- **Still open:** Codex and Cursor turns are unchanged (their own sandboxes decide outside access).
+- **Rejected:** telling Telegram users to answer in OEP desktop (the card does not exist there for channel
+  conversations); storing the request under the helper `external` fields (different lifecycle and grant scope); asking
+  again after Deny (repeat prompts in one conversation); checking the path's existence or type before consent (leaks
+  information about the PC); a card for `oep_terminal` (cannot be enforced).
+
+### Addendum 2026-12-10 · outside-path review follow-up (branch `t3/outside-path-fixes`, independent review)
+
+An independent review proved bypasses with an end-to-end adversarial test against `startAdapter`. All are fixed, each
+with a regression test in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths under a temp folder).
+
+- **Path spellings refused before any card (`outside-path-invalid`), in `plainWindowsPath`.** The external helper's path
+  card shares this function and had the same holes, so it is fixed there too.
+  - A `:` after the drive or anywhere in a UNC path: NTFS alternate data streams (`.env::$DATA` opens `.env`,
+    `notes.txt:ads` is a hidden stream) passed the name exclusions and could create or read the excluded file.
+  - UNC paths to this computer under any name: `localhost`, the computer name (also as the first label of a longer
+    name, which covers its domain name without a DNS lookup), any loopback or unspecified IPv4 address in every spelling
+    Windows accepts (`127.0.0.2`, `127.1`, `0x7f000001`, `2130706433`, `0.0.0.0`), `@port` WebDAV forms and IPv6 literal
+    names. They reached the install and data folders and bound projects past the drive-path checks.
+  - Administrative shares (`<drive>$`, `ADMIN$`, `IPC$`) on every host. **Changed behaviour:** `\localhost\c$\x` was
+    mapped back to `c:\x` and is now refused (refusal rather than normalisation, as the review asked; the owner can name
+    the drive path). Ordinary hidden shares such as `share$` stay allowed. Two helper-card assertions changed accordingly.
+  - 8.3 short names (a part with `~<digit>` whose name is ≤8 and extension ≤3 characters, e.g. `OEP-AD~1\ENV~1`) and parts
+    ending in a dot or space (Windows drops them: `.env.` is `.env`). `Report~2024.docx` is not a short name and stays.
+- **Checked again at use on the real location.** `coveringGrant` re-validates the requested and the resolved path, checks
+  the resolved path against OEP's folders as given **and** as resolved (junctions, short names), and refuses a resolved path
+  inside a bound project: for a write every bound project of any assistant (`project-write-unavailable` stays the answer:
+  project files change through the terminal or a project change), for a read the assistant's own project
+  (`outside-path-project`: read it with `projectPath`) and any 機密專案. The same project check also runs before the card on
+  the requested path. Resolving OEP's and the projects' own folders is not "touching the requested path", so the
+  no-filesystem-access-before-consent rule holds.
+- **Denied path compared case-insensitively.** `NOTES.TXT` after `notes.txt` was denied raised a second card; the deny,
+  waiting-card and one-request checks now share one key (`pathKey`/`samePath`: NFC, lower case, no trailing separator).
+- **Folder grants pinned.** Allow records the granted path's real location on the grant (`pathGrant.real`, computed after
+  consent, 5 s limit so a slow network path does not hold the answer); at use the target's real location must lie inside
+  it, so a folder that is or becomes a junction elsewhere does not carry the grant. Grants recorded before this change (no
+  `real`) keep the old check (the grant's current real location).
+- **Write window narrowed.** A new file is created with `wx` (fails on anything already there, a link included); an existing
+  file is opened without truncating and written only after the opened handle is shown to be the same single-link regular
+  file as `real` (same dev/ino, not a link) and `real` still resolves to itself. Files with more than one hard link are
+  refused (a hard link could make a write land in another name, e.g. OEP data). **Remaining:** Windows has no
+  "do not follow" flag for folders on the way, so a parent folder swapped for a junction in the instant between the last
+  check and the open is still possible; a new file created that way is left empty and the write is refused.
+- **Second answer while the asking turn runs.** A grant/deny for a path whose answer already waits in the queue
+  (`pending`/`follow-up`) now returns 409 `outside-path-request-missing` at once instead of 202 and a failure at drain.
+- **Telegram stale buttons.** `external-path-request-missing` (the assistant moved to an external helper after asking) is
+  answered like an already-handled request.
+- **Locale.** The desktop card keeps the assistant's name as a message, so its whole text follows a language switch without
+  a reload (browser test checks en ↔ zh-TW).
+- **Rejected:** normalising `\<this PC>\c$` to a drive path (needs every local name to be known; refusal fails closed);
+  refusing every `~` in a name (blocks ordinary names); DNS lookups to find this computer's FQDN before consent (network
+  access before consent, slow); `O_NOFOLLOW` (not available on Windows in Node).
+
+### Addendum 2026-12-10 · outside-path second review (branch `t3/outside-path-fixes-2`, Gemini re-check)
+
+A Gemini re-check confirmed every earlier bypass closed and found the items below. Each is fixed with a regression test
+in `tests/contract/gateway-outside-paths.test.ts` (synthetic paths in a temp folder, documentation addresses).
+
+- **Hard links on read (medium, proved).** `readOutsidePath` now opens `real` once and does every check and the read on
+  that handle: the handle must be the entry `real` names (same dev/ino, not a link), `real` must still resolve to itself,
+  and a regular file with `nlink > 1` is refused (`outside-path-not-file`), the rule writes already used. A hard link made
+  earlier inside a granted folder could otherwise be another name of OEP data, a `.env` or a 機密專案 file: its real
+  location is the link itself, so only the link count shows it. Folders are listed after the same handle checks.
+- **This PC's own addresses in UNC paths (low).** `localUncHost` also refuses every IPv4 and IPv6 address of this PC's
+  network adapters (`os.networkInterfaces()`, no DNS or network call), compared as numbers (`0xc0.0.2.8` is
+  `192.0.2.8`; IPv6 expanded, brackets and `%zone` dropped; `::ffff:a.b.c.d` checked as IPv4). A UNC host with `:` was
+  already refused by the stream rule, so the IPv6 part is defence in depth.
+- **No project or 機密專案 oracle before the card (low, proved).** The checks before a card are now one pure function,
+  `outsidePathGate`, in this order. Final mapping:
+  1. Scheduled, delegated or sub-agent turn: `outside-path-unavailable` for **every** path (was: a project or excluded
+     path answered first).
+  2. Caller is a 機密專案 assistant (or its project changed): `project-folder-invalid` for every path.
+  3. OEP's folders or a secret-bearing name: `outside-path-refused`.
+  4. The assistant's own project: write `project-write-unavailable`, read `outside-path-project` (unchanged; it
+     already knows its own project).
+  5. Write into any other bound project: `project-write-unavailable`, whatever its classification (unchanged).
+  6. Read of another assistant's project: asked like any path, **public and 機密 alike** (was: 機密 answered
+     `outside-path-project` at once, public raised a card). After Allow, a read inside another assistant's 機密專案 is
+     refused at use as the generic `outside-path-refused` (`coveringGrant`'s new `refused` list, on the real location),
+     and a folder listing leaves such a folder out like OEP's own. Public projects of other assistants are readable
+     after consent, as before.
+  Chosen over refusing another assistant's 機密專案 before the card: that refusal could be probed silently for any number
+  of paths in one turn, while a card costs one owner-visible request per turn. The remaining signal is that, after the
+  owner allows such a path, the read is refused.
+- **UNC share name (low, proved).** The share part (`parts[1]`) is refused when it is `.`, `..` or ends in a dot or
+  space (`\server\c$.\a`, `\server\..\c$\a`), and admin-share detection drops a trailing dot or space first (`c$.`,
+  `c$ `). Ordinary hidden shares (`share$`) stay allowed.
+- **Tidy-ups.** (a) `writeOutsidePath` and `readOutsidePath` resolve `real` directly at the last check
+  (`resolvedOrRefused`): a path that cannot be resolved fails closed (`outside-path-refused`) instead of being taken as
+  itself. (b) Allow pins the grant (`pinnedGrantLocation`, which touches the path) only after `outsideAnswer` confirmed
+  a matching waiting card. (c) An answer now carries `pathAccess` and `pathRunId` (desktop card and Telegram buttons send
+  both; `parseTurn` accepts them only with `grantPath`/`denyPath`). `pendingOutsideRequest` matches path, kind and turn;
+  an answer without a kind (an older client) must name exactly one waiting card, else 409. The queued-second-answer check
+  compares the same card, not only the path, so a queued read answer no longer blocks the write card's answer.
+- **8.3 rule narrowed on the Gateway route only.** `plainWindowsPath` takes a `ShortNameRule`. The Gateway route
+  (`outsidePathTarget`, `coveringGrant`, `pinnedGrantLocation`) uses `spelling`: only a part that is a valid 8.3
+  spelling (1–8 characters of the 8.3 set, optional `.` and 1–3 more, with `~<digit>`) is refused before consent, so
+  `my ~1.txt`, `a+b~1.txt`, `x;y~2` and `my[1]~1.md` are asked about. The real protection is at use: the real location
+  has long names only, and `coveringGrant` checks it against OEP's folders (as given and resolved), secret-bearing names
+  on every real part, and project containment. A test makes real 8.3 names in a temp folder (`CREDEN~1.JSO`,
+  `OEP-DA~1`) and shows `coveringGrant` refusing them with a grant on the folder, so the real-location check is the line
+  that refuses (skipped on a volume without 8.3 names; this PC has them). **Not narrowed:**
+  - The external helper's path card keeps the `strict` rule: its grant is handed to the helper's own tools with no
+    real-location check by OEP at use, so narrowing it would reopen short-name grants there.
+  - The names the review listed (`report~1.doc`, `v1~2.txt`, `draft~1.md`, `notes~2`) are themselves valid 8.3 spellings,
+    and lookups ignore case (`report~1.doc` can be the short name of `Report final.docx`), so they stay refused before
+    consent on both routes. Only `my ~1.txt` (a space) is released. Releasing the others on the Gateway route would be
+    safe at use, but would let a card show a short spelling of an excluded path (for example OEP's data folder) to the
+    owner; left to the owner (TASKS).
+- **Trailing dot or space** stays refused on both routes: a new file named `.env.` would be created as `.env`, and the
+  name check on the planned name would not see it.
+- **Rejected:** checking `nlink` with `stat` before `readFile` (a swap between check and read stays possible);
+  resolving each folder entry for the listing (a junction is listed under its own name, its target is checked when read;
+  up to 500 extra file-system calls per listing); a DNS lookup of this PC's names (network access before consent).

@@ -56,7 +56,7 @@ export function telegramBatch(bot: Bot, owner: string, updates: Update[], checkp
     const authorized = message?.chat?.type === 'private' && String(message.chat.id) === owner &&
       String(message.from?.id) === owner && !message.from?.is_bot && Number.isSafeInteger(topic) && topic >= 0 &&
       (!callback || bot === 'main' && typeof callback.data === 'string' &&
-        /^(?:oepwf:\d{1,16}:\d{1,2}|oepin:[a-f\d-]{36}:\d{1,2})$/.test(callback.data));
+        /^(?:oepwf:\d{1,16}:\d{1,2}|oepin:[a-f\d-]{36}:\d{1,2}|oeppath:[a-f\d-]{36}:[01])$/.test(callback.data));
     if (!authorized) {
       events.push({ eventKey, receivedAt: now, conversationKey: '', lane: 'work', reasonCode: 'unauthorized-update' });
       continue;

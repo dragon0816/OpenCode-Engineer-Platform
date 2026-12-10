@@ -24,6 +24,8 @@ The panel uses content filters configured in system or global Git settings. Use 
 
 **Sub-agents** shows live status for delegated runs and an elapsed time while they run. Select a run to open its result or transcript. Expand **Previous agents** to see older finished runs.
 
+**Files outside the project.** When the main assistant or a company Gateway assistant needs a file or folder outside the project folder, the conversation shows a card such as *Coding wants to read C:\Shared\plan.txt. Allow?* with **Allow** and **Deny**, and the request also appears under Attention. Each card covers one path and either reading or writing; a read grant never allows writing. **Allow** lasts for the rest of that conversation and the assistant continues. **Deny** tells the assistant to continue without the file, and it does not ask for that path again in the conversation. In Telegram the same question arrives with Allow and Deny buttons under the reply. OEP never asks for its own data or installation folders, files whose names suggest secrets, or device paths. Short names such as `PROGRA~1`, names with a `:` or a trailing dot, network paths to this computer and administrative shares such as `c$` are refused too: name the ordinary drive path instead. A file that has more than one name on disk (a hard link) is neither read nor written. Confidential projects, scheduled runs and delegated runs still refuse outside paths, and another assistant's confidential project is never read. The project terminal does not use this card.
+
 ## zh-TW
 
 從「{{path:1}}」建立專案與 Coding 智能體。用「{{path:2}}」綁定現有資料夾，也可輸入新專案名稱使用專案根目錄，或在建立視窗填入 Git 儲存庫。既有專案可用「{{path:3}}」返回。現有專職智能體也可在「{{path:4}}」綁定。
@@ -39,3 +41,5 @@ The panel uses content filters configured in system or global Git settings. Use 
 面板使用 Git 系統或全域設定的內容篩選器。如需簽署提交、操作連結的工作目錄，或儲存庫依賴本機掛鉤或只在該儲存庫設定的篩選器，請使用專案終端機。若資料夾位於另一個儲存庫內，請選擇「初始化巢狀儲存庫」。
 
 「子智能體」即時顯示委派狀態，執行中的項目會顯示經過時間。選取項目可開啟結果或對話紀錄。展開「先前的子智能體」可查看較早完成的項目。
+
+**專案外的檔案。** 主智能體或公司 Gateway 智能體需要專案資料夾以外的檔案或資料夾時，對話會出現一張卡片，例如「Coding 要讀取 C:\Shared\plan.txt，是否允許？」，附「允許」與「拒絕」，同一件事也會出現在「待處理」。每張卡片只針對一個路徑，並分成讀取或寫入；允許讀取不代表允許寫入。按「允許」後，這個對話接下來都可使用該路徑，智能體會接著做。按「拒絕」後，智能體會在沒有這個檔案的情況下繼續，同一對話不會再問同一路徑。在 Telegram，同樣的問題會以回覆下方的「允許」「拒絕」按鈕出現。OEP 不會為自己的資料資料夾、安裝資料夾、名稱看似含密鑰的檔案或裝置路徑詢問。短檔名（例如 `PROGRA~1`）、含 `:` 或以句點結尾的名稱、指向本機的網路路徑，以及 `c$` 這類系統管理共用也會被拒絕，請改用一般的磁碟路徑。在磁碟上有多個名稱的檔案（硬連結）不會被讀取或寫入。機密專案、排程與委派執行仍一律拒絕專案外路徑，其他智能體的機密專案也不會被讀取。專案終端機不使用這張卡片。

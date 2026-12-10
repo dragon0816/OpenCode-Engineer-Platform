@@ -1706,6 +1706,16 @@ export class WebStore extends Ledger {
     });
   }
 
+  /** Gateway turns whose request to use a path outside the project waits for the owner (attention, 2026-12-10). */
+  outsidePathRequests() {
+    return (this.db.prepare(`SELECT t.session_id AS sessionId, r.id, r.record FROM web_turns t JOIN runs r ON r.id = t.run_id
+      WHERE json_extract(r.record,'$.pathRequest.path') IS NOT NULL AND json_extract(r.record,'$.pathRequest.decision') IS NULL
+      ORDER BY t.rowid`).all() as { sessionId: string; id: string; record: string }[]).map(({ sessionId, id, record }) => {
+      const run = JSON.parse(record) as RunRecord;
+      return { id, sessionId, at: run.finishedAt ?? run.createdAt };
+    });
+  }
+
   turns(sessionID: string) {
     return this.db.prepare(
       'SELECT r.record FROM web_turns t JOIN runs r ON r.id = t.run_id WHERE t.session_id = ? ORDER BY t.rowid',

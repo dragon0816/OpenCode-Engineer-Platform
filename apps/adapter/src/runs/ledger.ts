@@ -206,6 +206,39 @@ export class Ledger {
     return withinTransaction ? decide() : this.transaction(decide);
   }
 
+  /**
+   * Records a Gateway turn's request to use a path outside the project (owner decision 2026-12-10), once per turn. False
+   * when the turn already asked about another path or kind, or no longer runs.
+   */
+  askOutsidePath(id: string, path: string, access: 'read' | 'write') {
+    return this.transaction(() => {
+      const previous = this.get(id);
+      if (previous.state !== 'running' && previous.state !== 'awaiting_permission') return false;
+      if (previous.pathRequest) return previous.pathRequest.path === path && previous.pathRequest.access === access;
+      const updated: RunRecord = { ...previous, pathRequest: { path, access } };
+      this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(updated), id);
+      this.append(updated);
+      return true;
+    });
+  }
+
+  /**
+   * The owner's answer to a Gateway turn's outside-path request. It is recorded on the turn that asked, once; a second
+   * answer, even one racing the first, is a conflict (409). Called inside the transaction that accepts the follow-up turn.
+   */
+  decideOutsidePath(id: string, path: string, decision: 'allowed' | 'denied', withinTransaction = false) {
+    const decide = () => {
+      const previous = this.get(id);
+      const request = previous.pathRequest;
+      if (!request || request.path !== path || request.decision) throw new HttpError(409, 'outside-path-request-missing');
+      const updated: RunRecord = { ...previous, pathRequest: { ...request, decision } };
+      this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(updated), id);
+      this.append(updated);
+      return updated;
+    };
+    return withinTransaction ? decide() : this.transaction(decide);
+  }
+
   history(id: string) {
     return this.db.prepare('SELECT record FROM run_events WHERE run_id = ? ORDER BY sequence').all(id)
       .map((row) => JSON.parse(String(row.record)) as RunRecord);

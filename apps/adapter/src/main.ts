@@ -276,10 +276,14 @@ async function body(request: IncomingMessage, limit = 128 * 1024) {
 }
 
 function parseTurn(input: Record<string, unknown>): Turn {
-  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route, grantPath } = input;
+  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route, grantPath, denyPath, pathAccess, pathRunId } = input;
   if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles', 'route',
-    'grantPath'].includes(key)) ||
+    'grantPath', 'denyPath', 'pathAccess', 'pathRunId'].includes(key)) ||
+      // Which outside-path card the answer is for; only with grantPath or denyPath.
+      (pathAccess !== undefined && ((pathAccess !== 'read' && pathAccess !== 'write') || (grantPath === undefined && denyPath === undefined))) ||
+      (pathRunId !== undefined && (typeof pathRunId !== 'string' || !uuid.test(pathRunId) || (grantPath === undefined && denyPath === undefined))) ||
       (grantPath !== undefined && (typeof grantPath !== 'string' || !grantPath || grantPath.length > 1024)) ||
+      (denyPath !== undefined && (typeof denyPath !== 'string' || !denyPath || denyPath.length > 1024 || grantPath !== undefined)) ||
       // Older clients may still send auto, which uses the saved busy-input mode.
       (route !== undefined && route !== 'auto' && !isBusyInputMode(route)) ||
       (projectFiles !== undefined && (!Array.isArray(projectFiles) || projectFiles.length > 30 ||
@@ -294,7 +298,9 @@ function parseTurn(input: Record<string, unknown>): Turn {
   }
   return { id, text, attachments, workbook: workbook ?? false, ...(replyTo === undefined ? {} : { replyTo }),
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }),
-    ...(isBusyInputMode(route) && { route }), ...(typeof grantPath === 'string' && { grantPath }) };
+    ...(isBusyInputMode(route) && { route }), ...(typeof grantPath === 'string' && { grantPath }),
+    ...(typeof denyPath === 'string' && { denyPath }), ...((pathAccess === 'read' || pathAccess === 'write') && { pathAccess }),
+    ...(typeof pathRunId === 'string' && { pathRunId }) };
 }
 
 function secureHeaders(response: ServerResponse, styleNonce?: string) {
@@ -620,6 +626,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }),
     // A helper's path request on a delegation card waits for the owner like an approval (2026-12-09).
     helperRequests: () => store.delegations.pathRequests().flatMap(request => {
+      const session = sessions.get(request.sessionId);
+      const owner = session && store.sessionOwner(session);
+      return owner?.origin === 'web' ? [{ ...request, assistant: owner.agentID, workspace: owner.workspaceID }] : [];
+    }),
+    // A Gateway assistant's request to read or write outside the project waits for the owner like an approval (2026-12-10).
+    agentPathRequests: () => store.outsidePathRequests().flatMap(request => {
       const session = sessions.get(request.sessionId);
       const owner = session && store.sessionOwner(session);
       return owner?.origin === 'web' ? [{ ...request, assistant: owner.agentID, workspace: owner.workspaceID }] : [];

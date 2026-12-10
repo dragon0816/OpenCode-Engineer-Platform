@@ -32,12 +32,16 @@ export function fileReadArgs(args: Record<string, unknown>) {
   if (Object.keys(args).length !== 1) return false;
   return validOutputName(args.name) ||
     typeof args.projectPath === 'string' && args.projectPath.length <= 240 ||
+    outsidePathArg(args.path) ||
     typeof args.attachment === 'string' && uuid.test(args.attachment) ||
     typeof args.artifact === 'string' && uuid.test(args.artifact);
 }
 
+/** An absolute path outside the bound project (owner decision 2026-12-10); OEP checks it and asks the owner at use. */
+const outsidePathArg = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 1024;
+
 export function fileWriteArgs(args: Record<string, unknown>) {
-  return Object.keys(args).length === 2 && validOutputName(args.name) &&
+  return Object.keys(args).length === 2 && (validOutputName(args.name) || outsidePathArg(args.path)) &&
     typeof args.content === 'string' && args.content.isWellFormed() && Buffer.byteLength(args.content) <= fileWriteLimit;
 }
 

@@ -2526,3 +2526,41 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   - project panel: the ⋯ button sits in the conversation title row just left of the folder button; the panel opens under it and stays inside the window;
   - Knowledge-Base stage pages: collapse/expand the top row, source fields in stage 1, 檢視原始資料, Markdown selection in stage 2, 審核/發布 as stages 4/5, 「管理領域…」 at the end of the domain list (no Application reinstall needed);
   - 「回報問題」 opens and shows sign-in as not configured until the OAuth Client ID is set.
+## 2026-12-10 · Outside-project path consent for Gateway assistants (branch `t3/outside-path-consent-card`)
+
+- [x] `oep_file_read`/`oep_file_write` ask with a per-path, per-access card instead of refusing; conversation-wide
+  grants; 409 on a second answer; exclusions (data, install, secret names, device forms, 機密專案); schedule and
+  delegation refuse. [Decision](DECISIONS.md#2026-12-10--consent-card-for-outside-project-paths-in-gateway-conversations-owner-request-branch-t3outside-path-consent-card)
+- [x] Desktop card + attention entry; Telegram inline Allow/Deny buttons; help page `projects` (en, zh-TW).
+- [x] Helper path card Allow text fixed (`t()` instead of `message()`).
+- [ ] Owner confirms: Telegram buttons, write scope (create/replace ≤64 KiB), no re-ask after Deny, folder grants cover
+  children, UNC network paths allowed with consent, no card for `oep_terminal`.
+- [ ] Open: Codex and Cursor outside-path behaviour; an end-to-end delegation refusal test (now pure-function only).
+
+### Review follow-up (branch `t3/outside-path-fixes`)
+
+- [x] Refuse NTFS streams, UNC paths to this PC, admin shares on any host, 8.3 short names and trailing dot/space parts
+  before any card (shared with the external helper's card).
+- [x] At use: re-check the resolved path against OEP's folders and bound projects (as given and resolved); pin folder
+  grants to their real location; narrow the write window (exclusive create, same-file check, no hard links).
+- [x] Case-insensitive Deny check; 409 for a second queued answer; Telegram stale button after a provider change; the
+  desktop card follows a live language switch.
+- [ ] Owner confirms: `\localhost\c$\...` and other admin-share paths are now refused (use the drive path instead).
+- [ ] Remaining (documented): a parent-folder junction swap in the instant before the write's open; no end-to-end test
+  of the Telegram stale-button case (the code path is a one-line error mapping).
+
+### Second review follow-up (branch `t3/outside-path-fixes-2`, Gemini re-check)
+
+- [x] Reads refuse hard-linked files and use one opened handle for every check and the read; the last resolve before a
+  read or write fails closed.
+- [x] UNC hosts: this PC's own adapter addresses (IPv4 and IPv6) are refused; share names `.`, `..`, trailing dot or
+  space, and `c$.`/`c$ ` admin spellings are refused.
+- [x] Checks before a card run in an order that reveals no project or 機密專案 (`outsidePathGate`; mapping in DECISIONS);
+  another assistant's 機密專案 is refused at use as `outside-path-refused`.
+- [x] Answers carry `pathAccess` and `pathRunId`; the pin waits for a matching card.
+- [x] Gateway route: pre-consent 8.3 rule narrowed to valid short-name spellings; the real-location check at use is
+  shown to refuse real short names. The helper card keeps the strict rule.
+- [ ] Owner decides: release valid 8.3 spellings such as `report~1.doc` on the Gateway route too (safe at use, but a card
+  could show a short spelling of an excluded folder), or keep refusing them before consent (current).
+- [ ] Gemini worktree runs: 7 `isolation-unavailable` failures not reproduced in a Claude worktree; cause not confirmed
+  (see the final report of this branch; not `.phase0` junctions, not the worktree path, not a missing `OEP_PYTHON`).
