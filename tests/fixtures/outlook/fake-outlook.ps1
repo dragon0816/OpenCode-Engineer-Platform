@@ -189,6 +189,7 @@ function Get-ColumnValue($entry, [string]$name) {
         'SenderName' { return $entry.SenderName }
         'SenderEmailAddress' { return $entry.SenderEmailAddress }
         'SenderEmailType' { return $entry.SenderEmailType }
+        'MessageClass' { if ($entry.PSObject.Properties['MessageClass']) { return $entry.MessageClass } return 'IPM.Note' }
         'http://schemas.microsoft.com/mapi/proptag/0x5D01001F' {
             if ($entry.PSObject.Properties['SmtpColumn']) { return $entry.SmtpColumn }
             return $entry.Sender.Smtp
@@ -304,6 +305,23 @@ $bulkMail = foreach ($index in 1..1500) {
     $item | Add-Member ScriptProperty UnRead { $this.ReadState } { throw 'UnRead must never be set' }
     $item
 }
+# Items a Table returns besides mail: report items (a bounce and a read receipt) are not mail and are left out; a meeting
+# request, a post and a signed message are kept. One row fails to read with an ordinary error and is skipped.
+function New-ClassMail([string]$id, [string]$time, [string]$class, [string]$subject, [string]$body) {
+    $mail = New-Mail $id (& $utc $time) 'Mixed Sender' 'mixed@example.org' $false $subject $body $false
+    $mail | Add-Member NoteProperty MessageClass $class
+    return $mail
+}
+$mixedMail = @(
+    (New-ClassMail 'mixed-note' '2026-12-09T10:00:00Z' 'IPM.Note' 'Plain message' 'A plain synthetic message.'),
+    (New-ClassMail 'mixed-ndr' '2026-12-09T10:05:00Z' 'REPORT.IPM.Note.NDR' 'Undeliverable: Plain message' 'Delivery failed.'),
+    (New-ClassMail 'mixed-receipt' '2026-12-09T10:10:00Z' 'REPORT.IPM.Note.IPNRN' 'Read: Plain message' 'Your message was read.'),
+    (New-ClassMail 'mixed-meeting' '2026-12-09T10:15:00Z' 'IPM.Schedule.Meeting.Request' 'Design review' 'Meeting request text.'),
+    (New-ClassMail 'mixed-smime' '2026-12-09T10:20:00Z' 'IPM.Note.SMIME.MultipartSigned' 'Signed notice' "Signed`r`n  body text."),
+    ((New-ClassMail 'mixed-broken' '2026-12-09T10:25:00Z' 'IPM.Note' 'Broken row' 'Never read.') |
+        Add-Member NoteProperty Fault 'generic' -PassThru),
+    (New-ClassMail 'mixed-post' '2026-12-09T10:30:00Z' 'IPM.Post' 'Shared folder post' 'A synthetic post.')
+)
 # Rows Outlook refuses: access denied, and the object model guard's busy reply while it shows a security prompt.
 $lockedMail = @((New-Mail 'locked-1' (& $utc '2026-12-09T09:00:00Z') 'Locked Sender' 'locked@example.org' $false 'Locked' 'Hidden.' $false |
     Add-Member NoteProperty Fault 'denied' -PassThru))
@@ -342,11 +360,12 @@ function New-Store([string]$id, [string]$name, [int]$type, [string]$path, $folde
 }
 $primaryStore = New-Store 'store-primary' 'owner@example.com' 0 '' @{ 6 = $inbox; 9 = $calendar }
 [void]$primaryStore.Root.Folders.Add($bulk)
-foreach ($extra in @((New-Folder 'Locked' $lockedMail), (New-Folder 'Prompt' $promptMail), (New-Folder 'Flaky' $flakyMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
+foreach ($extra in @((New-Folder 'Mixed' $mixedMail), (New-Folder 'Locked' $lockedMail), (New-Folder 'Prompt' $promptMail),
+    (New-Folder 'Flaky' $flakyMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
 foreach ($mail in $inboxMail) { $inbox | Out-Null; $mail.Parent | Add-Member NoteProperty Store $primaryStore -Force }
-# The delegate mailbox's Table has no SenderEmailType, preview or attachment flag, and its Sort refuses the bracketed
-# [ReceivedTime]: the search still works.
-$delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail @('SenderEmailType',
+# The delegate mailbox's Table has no SenderEmailType, message class, preview or attachment flag, and its Sort refuses the
+# bracketed [ReceivedTime]: the search still works.
+$delegateStore = New-Store 'store-delegate' 'Team Desk' 1 '' @{ 6 = (New-Folder 'Inbox' $delegateMail @('SenderEmailType', 'MessageClass',
     'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F', 'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B') 'ReceivedTime') }
 $stores = @($primaryStore, $delegateStore,
     (New-Store 'store-archive' 'Archive 2025' 3 'C:\Synthetic\archive.pst' @{}))
@@ -354,7 +373,7 @@ $session = [pscustomobject]@{ DefaultStore = $primaryStore; Stores = $stores
     Accounts = @([pscustomobject]@{ SmtpAddress = 'owner@example.com'; DeliveryStore = $primaryStore }) }
 $session | Add-Member ScriptMethod GetItemFromID {
     param($entryId, $storeId)
-    $found = @(@($inboxMail) + @($delegateMail) + @($bulkMail) + @($flakyMail) | Where-Object { $_.EntryID -ceq $entryId })
+    $found = @(@($inboxMail) + @($delegateMail) + @($bulkMail) + @($mixedMail) + @($flakyMail) | Where-Object { $_.EntryID -ceq $entryId })
     if (!$found.Count) { throw [Runtime.InteropServices.COMException]::new('The operation failed.', -2147221233) }
     return $found[0]
 }
@@ -403,6 +422,7 @@ $results.delegate = (& $search @{ stores = @('store-delegate') })
 $reads = $script:bodyReads
 $results.plain = (& $search @{ stores = @('store-primary', 'store-delegate') })
 $results.plainBodyReads = $script:bodyReads - $reads
+$results.mixed = (& $search @{ folder = 'Mixed' })
 $results.locked = (& $search @{ folder = 'Locked' })
 $results.prompt = (& $search @{ folder = 'Prompt' })
 $lookups = $script:exchangeLookups

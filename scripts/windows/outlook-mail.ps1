@@ -232,6 +232,7 @@ $script:MailTableColumns = @(
     @{ key = 'unread'; name = 'UnRead'; required = $true },
     @{ key = 'senderName'; name = 'SenderName'; required = $true },
     @{ key = 'senderEmail'; name = 'SenderEmailAddress'; required = $true },
+    @{ key = 'messageClass'; name = 'MessageClass'; required = $false },
     @{ key = 'senderType'; name = 'SenderEmailType'; required = $false },
     @{ key = 'senderSmtp'; name = 'http://schemas.microsoft.com/mapi/proptag/0x5D01001F'; required = $false },
     @{ key = 'hasAttachments'; name = 'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B'; required = $false },
@@ -256,6 +257,15 @@ function Open-OutlookMailTable($folder, [string]$filter, $dasl) {
     # Some stores refuse the bracketed name in Table.Sort; the bare property name is the documented alternative.
     try { $table.Sort('[ReceivedTime]', $true) } catch { $table.Sort('ReceivedTime', $true) }
     return @{ table = $table; keys = $keys.ToArray() }
+}
+
+# Mail-like items only, as the per-item search kept them: messages (IPM.Note, including signed and encrypted ones), meeting
+# requests and responses (IPM.Schedule.Meeting.*) and posts (IPM.Post). The old search read SenderName first, which report
+# items (REPORT.IPM.Note.NDR, read receipts) and recall or task items lack, so it skipped them; a Table returns every
+# item. Without the MessageClass column the row is kept.
+function Test-MailClass([string]$class) {
+    if (!$class) { return $true }
+    return $class -like 'IPM.Note*' -or $class -like 'IPM.Schedule.Meeting*' -or $class -like 'IPM.Post*'
 }
 
 function Read-OutlookMailRow($row, [string[]]$keys) {
@@ -330,6 +340,7 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                 try {
                     if (++$scanned -gt 1500) { $more = $true; break }
                     $record = Read-OutlookMailRow $row $opened.keys
+                    if (!(Test-MailClass ([string]$record['messageClass']))) { continue }
                     $entryId = [string]$record['entryId']
                     $senderName = [string]$record['senderName']
                     $subject = [string]$record['subject']

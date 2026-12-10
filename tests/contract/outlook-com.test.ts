@@ -72,11 +72,15 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.equal(result.multi.data.more, true);
       // The Table is sorted newest first (the harness refuses rows before Sort), so a limit keeps the latest message.
       assert.deepEqual(result.multi.data.rows.map((row: Result) => row.entryId), ['entry-f', 'entry-h']);
-      // A store whose Table lacks the optional columns (sender type, preview, attachment flag) still searches. Its Sort
+      // A store whose Table lacks the optional columns (sender type, message class, preview, attachment flag) still searches. Its Sort
       // refuses '[ReceivedTime]', so the unbracketed retry sorts it.
       assert.deepEqual(result.delegate.data.rows.map((row: Result) => [row.entryId, row.senderAddress, row.snippet, row.attachments]),
         [['entry-h', 'customer@example.org', '', 0], ['entry-g', 'customer@example.org', '', 0]]);
       assert.ok(result.log.includes('tablesort-refused:[ReceivedTime]') && result.log.includes('tablesort:ReceivedTime'), 'sort fallback ran');
+      // Report items (a bounce and a read receipt) are not mail; a meeting request, a post and a signed message are. A row
+      // that fails with an ordinary error is skipped.
+      assert.equal(result.mixed.ok, true, JSON.stringify(result.mixed));
+      assert.deepEqual(result.mixed.data.rows.map((row: Result) => row.entryId), ['mixed-post', 'mixed-smime', 'mixed-meeting', 'mixed-note']);
       // Outlook refusing access or showing a security prompt fails the search instead of returning no mail.
       assert.deepEqual([result.locked.ok, result.locked.error], [false, 'outlook-blocked']);
       assert.deepEqual([result.prompt.ok, result.prompt.error], [false, 'outlook-security-prompt']);
