@@ -32,6 +32,33 @@ try {
     foreach ($store in $stores) {
         Write-Output ("  store: kind={0} primary={1} name={2}" -f $store.kind, $store.primary, (Hide-Text $store.name 2))
     }
+    # Timing of the heaviest common search, run first so the yesterday query below has not warmed Outlook's cache: every
+    # mailbox except PST files ("all"), the last 7 days, limit 50. OEP searches these mailboxes one after another in one
+    # call, so each is timed on its own here and the total is their sum. OEP's technical timeout per operation is 45 s; it
+    # also covers starting PowerShell and connecting to Outlook, which these times do not include. Only counts and times
+    # are printed.
+    $timedStores = @($stores | Where-Object { $_.kind -ne 'pst' })
+    $nowUtc = [datetime]::UtcNow
+    $timedStart = $nowUtc.AddDays(-7).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    $timedEnd = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    $timedTotal = 0.0
+    $timedCount = 0
+    Write-Output 'All mailboxes, last 7 days, limit 50 (not including PowerShell start or Outlook connect time):'
+    foreach ($timedStore in $timedStores) {
+        $timedPlan = [pscustomobject]@{ operation = 'search'; stores = @($timedStore.storeId); folder = 'inbox'; start = $timedStart
+            end = $timedEnd; limit = 50 }
+        $timedWatch = [Diagnostics.Stopwatch]::StartNew()
+        $timedResult = Search-OutlookMail $session $timedPlan $culture ''
+        $timedSeconds = $timedWatch.Elapsed.TotalSeconds
+        $timedRows = @($timedResult.rows)
+        $timedTotal += $timedSeconds
+        $timedCount += $timedRows.Count
+        $withSnippet = @($timedRows | Where-Object { $_.snippet }).Count
+        Write-Output ("  mailbox kind={0} name={1}: {2} rows ({3} with a snippet){4} in {5:N1} s" -f $timedStore.kind,
+            (Hide-Text $timedStore.name 2), $timedRows.Count, $withSnippet, $(if ($timedResult.more) { ', more not listed' } else { '' }),
+            $timedSeconds)
+    }
+    Write-Output ("  total: {0} rows from {1} mailboxes in {2:N1} s (OEP timeout 45 s)" -f $timedCount, $timedStores.Count, $timedTotal)
     $chosen = @($stores | Where-Object { if ($Account) { $_.name -eq $Account -or $_.address -eq $Account } else { $_.primary } })
     if (!$chosen.Count) { throw 'No matching store.' }
     # Yesterday from local midnight to local midnight, as OEP computes it for 「昨天」.
@@ -53,20 +80,6 @@ try {
         Write-Output ("  {0:HH:mm}  from {1}  subject {2} ({3} chars)  has attachments {4}" -f $local, (Hide-Address $row.senderAddress),
             (Hide-Text $row.subject 2), $row.subject.Length, $row.hasAttachments)
     }
-    # Timing of the heaviest common search: every mailbox except PST files ("all"), the last 7 days, limit 50. OEP's
-    # technical timeout per operation is 45 s. Only the count and the time are printed.
-    $timedStores = @($stores | Where-Object { $_.kind -ne 'pst' } | ForEach-Object { $_.storeId })
-    $nowUtc = [datetime]::UtcNow
-    $timedPlan = [pscustomobject]@{ operation = 'search'; stores = $timedStores; folder = 'inbox'
-        start = $nowUtc.AddDays(-7).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
-        end = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture); limit = 50 }
-    $timedWatch = [Diagnostics.Stopwatch]::StartNew()
-    $timedResult = Search-OutlookMail $session $timedPlan $culture ''
-    $timedRows = @($timedResult.rows)
-    $withSnippet = @($timedRows | Where-Object { $_.snippet }).Count
-    Write-Output ("All mailboxes, last 7 days, limit 50: {0} rows from {1} stores ({2} with a snippet){3} in {4:N1} s (timeout 45 s)" -f
-        $timedRows.Count, $timedStores.Count, $withSnippet, $(if ($timedResult.more) { ', more not listed' } else { '' }),
-        $timedWatch.Elapsed.TotalSeconds)
     Write-Output ("Done in {0:N1} s. Nothing was changed." -f ((Get-Date) - $started).TotalSeconds)
 } catch {
     Write-Output ("Failed: {0} ({1})" -f (Get-FailureCode $_), $_.Exception.Message)
