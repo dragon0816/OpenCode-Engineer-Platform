@@ -6,6 +6,20 @@ import { proposalStatusTool, proposalTools } from './product-tools.ts';
 import { objectRecord } from './tool-transport.ts';
 import { helpTools, helpTriggers } from '../help/tools.ts';
 
+// Mail and calendar words. Bare "outlook" and bare meeting/會議 are not enough: "5G market outlook", "3GPP RAN1 meeting"
+// and 會議紀錄 are company-knowledge questions, so a meeting needs a calendar context (my, today, 明天, 有什麼 ...).
+const outlookTriggers = new RegExp([
+  /\be-?mails?\b|\bmails?\b|\bmailbox(?:es)?\b|\binbox\b|\bunread\b|\bcalendar\b|\bwho (?:sent|e-?mailed|mailed)\b|\bsent me\b/,
+  /\bmy outlook\b|\boutlook (?:mail|inbox|calendar|folder)s?\b|outlook\s*(?:裡|裏|上|中|的信|信箱|行事曆)/,
+  /\b(?:my|today'?s?|tomorrow'?s?|this week'?s?|next week'?s?)\s+(?:meetings?|schedule|agenda|appointments?)\b/,
+  /\b(?:meetings?|schedule|agenda|appointments?)\s+(?:for\s+)?(?:today|tomorrow|this week|next week)\b|\bappointments?\b/,
+  /寄信|來信|寄給|回信|寄出|發信|收信|誰寄|信件|郵件|信箱|收件匣|寄件|未讀|封信|新信|回覆.{0,8}信|行事曆|約會|開會|行程|有約嗎/,
+  // 「…的信」 (老闆的信, 最新的信), but not 的信心, 的信任, 的信號 and similar words.
+  /的信(?![心任息號用賴念仰度託譽])/,
+  /(?:明天|今天|後天|昨天|下週|這週|本週|下禮拜|這禮拜|我的|我有|有什麼|有哪些|有沒有|幾點)[^。\n]{0,10}會議(?![紀記]錄)/,
+  /會議(?![紀記]錄)[^。\n]{0,6}(?:幾點|在哪|有哪些|什麼時候)/,
+].map(pattern => pattern.source).join('|'), 'i');
+
 /**
  * Tool groups that are offered to the model only when the conversation needs them, so an ordinary turn does not send
  * their definitions (the builder group alone is about 3,000 tokens). This is not a permission: a granted group is offered
@@ -21,8 +35,7 @@ export const toolGroups = [
     triggers: /excel|\.xlsx?\b|\bword\b|\.docx?\b|outlook|e-?mail|draft|spreadsheet|workbook|郵件|信件|草稿|試算表|活頁簿|文件|表格/i },
   // The owner's own mail and calendar (about 700 tokens): offered when the owner's message is about mail, the inbox or the
   // calendar, and kept once used. No Skill and no withheld-tools line, so other turns pay nothing (DECISIONS 2026-12-10).
-  { name: 'outlook', skills: [], tools: outlookToolNames,
-    triggers: /outlook|e-?mails?\b|\bmails?\b|inbox|unread|calendar|meetings?\b|appointments?|寄信|來信|寄給|回信|寄出|發信|信件|郵件|信箱|收件匣|寄件|未讀|封信|新信|回覆.{0,8}信|行事曆|會議|約會|開會|行程/i },
+  { name: 'outlook', skills: [], tools: outlookToolNames, triggers: outlookTriggers },
   // Listing specialists and delegating (about 300 tokens): offered when the owner's message is about delegation or work
   // with other agents, or while the conversation has delegations. Main always keeps them (kept by the chat service).
   { name: 'delegation', skills: [], tools: [listSpecialistsTool, delegateTool],

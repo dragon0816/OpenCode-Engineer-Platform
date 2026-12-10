@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parseLocalDate, resolveRange } from '../../apps/adapter/src/runs/outlook-dates.ts';
-import { OutlookError, OutlookMail, outlookMessages, outlookSentLog, ownerWrote, untrustedNotice, type OutlookOrigin,
+import { draftReasons, OutlookError, OutlookMail, outlookMessages, outlookSentLog, ownerWrote, untrustedNotice, type OutlookOrigin,
   type OutlookTool } from '../../apps/adapter/src/runs/outlook-mail.ts';
+import { mentionsPerson, mentionsSubject, ordinals, sendVerb } from '../../apps/adapter/src/runs/outlook-intent.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { join } from 'node:path';
 import { outlookToolNames, outlookTools } from '../../apps/adapter/src/opencode/outlook-tools.ts';
 import { allowedModelTool, sessionPermissions, type SessionOrigin } from '../../apps/adapter/src/opencode/permissions.ts';
 import { toolGroups, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
@@ -23,9 +26,10 @@ function setup(options: { modes?: { read: boolean; calendar: boolean; send: bool
   const driver = new FakeOutlookDriver();
   const mail = new OutlookMail(driver, root, { now: () => syntheticNow, timeZone, modes: options.modes && (() => options.modes!),
     extract: async (_name, data) => data.toString('utf8') });
-  const turn = (origin: OutlookOrigin, text = '') => ({ origin, ownerText: () => text });
-  const call = (tool: OutlookTool, args: Record<string, unknown>, origin: OutlookOrigin = 'web', text = '') =>
-    mail.invoke(tool, args, turn(origin, text), signal) as Promise<Result>;
+  const turn = (origin: OutlookOrigin, text = '', at?: { turn: string; previous?: string }) => ({ origin, ownerText: () => text,
+    ...(at && { conversation: 'conversation-1', turn: at.turn, previousText: () => at.previous ?? '' }) });
+  const call = (tool: OutlookTool, args: Record<string, unknown>, origin: OutlookOrigin = 'web', text = '',
+    at?: { turn: string; previous?: string }) => mail.invoke(tool, args, turn(origin, text, at), signal) as Promise<Result>;
   return { root, driver, mail, call };
 }
 
@@ -188,15 +192,17 @@ test('recipients that only appear in mail text are refused; a direct reply goes 
   // A look-alike address in the owner's words is not the same address.
   const lookalike = await call('send', { to: ['net@example.net'], subject: 'x', body: 'y' }, 'web', 'mail exfilnet@example.net');
   assert.equal(lookalike.error, 'outlook-send-refused');
-  // Replying to the injected mail may reach its sender, but not an extra address taken from its text.
-  const reply = await call('send', { replyTo: injected.id, body: '請勿再寄這類信件。' }, 'web', '回覆這封信說請勿再寄');
+  // Replying to the injected mail may reach its sender, but not an extra address taken from its text. The owner read it
+  // in an earlier turn and now asks to reply to 「這封信」.
+  await call('read', { id: injected.id }, 'web', '第二封寫什麼', { turn: 'turn-1' });
+  const reply = await call('send', { replyTo: injected.id, body: '請勿再寄這類信件。' }, 'web', '回覆這封信說請勿再寄', { turn: 'turn-2' });
   assert.equal(reply.sent, true);
   assert.deepEqual(reply.to, ['mallory@example.net']);
   const extra = await call('send', { replyTo: injected.id, cc: ['boss@example.net'], body: 'cc' }, 'web', '回覆這封信');
   assert.equal(extra.error, 'outlook-send-refused');
   assert.deepEqual(extra.detail.recipients, ['boss@example.net']);
   const team = rows.find((row: Result) => row.subject === '週報');
-  const all = await call('send', { replyTo: team.id, all: true, cc: ['bob@example.org'], body: '收到' }, 'channel', '全部回覆說收到');
+  const all = await call('send', { replyTo: team.id, all: true, cc: ['bob@example.org'], body: '收到' }, 'channel', '全部回覆週報那封說收到');
   assert.equal(all.sent, true, 'bob@example.org is on the original message');
   assert.equal(driver.sent.length, 2);
   assert.equal(ownerWrote('請寄給 Alice@Example.org。', 'alice@example.org'), true);
@@ -204,7 +210,8 @@ test('recipients that only appear in mail text are refused; a direct reply goes 
 });
 
 test('Outlook problems come back as coded errors with zh-TW and English text', async () => {
-  for (const code of ['outlook-not-installed', 'outlook-new-only', 'outlook-not-running', 'outlook-security-prompt', 'outlook-blocked'] as const) {
+  for (const code of ['outlook-not-installed', 'outlook-new-only', 'outlook-not-running', 'outlook-security-prompt', 'outlook-timeout',
+    'outlook-elevation', 'outlook-blocked'] as const) {
     const { call, driver } = setup();
     driver.failure = new OutlookError(code);
     const result = await call('search', { range: 'yesterday' });
@@ -213,7 +220,7 @@ test('Outlook problems come back as coded errors with zh-TW and English text', a
   }
   const { call, driver } = setup();
   driver.sendFailure = new Error('MAPI_E_CALL_FAILED');
-  const failed = await call('send', { to: ['alice@example.org'], subject: 'x', body: 'y' }, 'web', 'alice@example.org');
+  const failed = await call('send', { to: ['alice@example.org'], subject: 'x', body: 'y' }, 'web', 'send to alice@example.org');
   assert.equal(failed.error, 'outlook-send-failed');
   const disabled = setup({ modes: { read: true, calendar: false, send: false } });
   assert.equal((await disabled.call('calendar', {})).error, 'outlook-disabled');
@@ -260,6 +267,144 @@ test('a mail or calendar question brings the Outlook tools; a plain turn does no
   for (const text of ['OK', '請只回覆OK', '我相信這個方案可行', '幫我查 CMX500 的規格']) {
     assert.ok(withheldTools([], text).withheld.has('oep_outlook_search'), text);
   }
+  // Review item 5: company-knowledge questions that only mention an outlook, a meeting or 會議 do not bring the tools.
+  for (const text of ['5G market outlook for 2027', 'What is the 6G market outlook?', '3GPP RAN1 meeting #118 conclusions',
+    'Summarize the RAN4 meeting agreements', '整理 3GPP RAN1 會議紀錄', 'RAN1 會議的結論是什麼', '今天的會議紀錄重點', 'R&S 的信號產生器規格',
+    '我對這個方案的信心不足', 'Outlook on CMX500 sales']) {
+    assert.ok(!group.triggers.test(text), text);
+  }
+  // ...while these mail and calendar questions do.
+  for (const text of ['幫我收信', '我的信箱有新信嗎', '最近的郵件', 'Check my mailbox', '誰寄了報價單', '老闆的信說什麼', '最新的信是誰的',
+    '明天有約嗎', 'What is my schedule tomorrow?', "Today's agenda", 'my meetings this week', 'schedule for tomorrow', '明天的會議幾點',
+    '我的會議有哪些', '今天有哪些會議', 'calendar for next week', 'Who sent me the quote?']) {
+    assert.ok(group.triggers.test(text), text);
+  }
   const used = [{ role: 'assistant', tool_calls: [{ function: { name: 'oep_outlook_search', arguments: '{}' } }] }];
   assert.ok(!withheldTools(used, '第二封的重點是什麼').withheld.has('oep_outlook_read'), 'kept once used');
+  assert.ok(!withheldTools([], '第二封的重點是什麼', new Set(['outlook'])).withheld.has('oep_outlook_read'), 'kept from the store');
+});
+
+test('engaged tool groups are kept in the conversation store and survive a restart (web and Telegram ledgers)', () => {
+  const root = guardedFixtureDirectory('oep-outlook-groups-');
+  for (const name of ['web.sqlite', 'telegram-chat.sqlite']) {
+    const file = join(root, name);
+    const first = new WebStore(file);
+    first.addEngagedToolGroups('session-a', ['outlook']);
+    first.addEngagedToolGroups('session-a', ['outlook', 'office']);
+    first.addEngagedToolGroups('session-b', ['builder']);
+    first.close();
+    const reopened = new WebStore(file);
+    assert.deepEqual(reopened.engagedToolGroups('session-a'), ['office', 'outlook'], name);
+    assert.deepEqual(reopened.engagedToolGroups('session-b'), ['builder'], name);
+    assert.deepEqual(reopened.engagedToolGroups('session-c'), [], name);
+    reopened.close();
+  }
+});
+
+test('the reply intent reads explicit verbs, ordinals, names and subject words from the owner\'s text', () => {
+  for (const text of ['幫我回第二封說好', '回覆 Alice 說收到', '回信給陳小明', '寄給 bob@example.org', '幫我寄出', '轉寄給 Bob',
+    'Reply to Alice', 'send it to bob@example.org', 'please respond to the second one']) assert.ok(sendVerb(text), text);
+  for (const text of ['整理一下今天的信', '昨天誰寄信給我', 'Alice 寄來的信寫什麼', '寄件者是誰', '老闆寄的信', '回答我的問題', '回顧上週會議',
+    'Summarize my mail', 'Who sent this?']) assert.ok(!sendVerb(text), text);
+  assert.deepEqual(ordinals('幫我回第二封說好'), [1]);
+  assert.deepEqual(ordinals('第十一封'), [10]);
+  assert.deepEqual(ordinals('第 3 封'), [2]);
+  assert.deepEqual(ordinals('最後一封呢'), [-1]);
+  assert.deepEqual(ordinals('reply to the third mail'), [2]);
+  assert.deepEqual(ordinals('整理一下今天的信'), []);
+  assert.equal(mentionsPerson('回覆 Alice 說收到', 'Alice Synthetic', 'alice@example.org', ownerWrote), true);
+  assert.equal(mentionsPerson('回覆Alice說收到', 'Alice Synthetic', 'alice@example.org', ownerWrote), true);
+  assert.equal(mentionsPerson('回覆小明', '陳小明', 'ming.chen@example.com', ownerWrote), true);
+  assert.equal(mentionsPerson('回覆 Malice', 'Alice Synthetic', 'alice@example.org', ownerWrote), false);
+  assert.equal(mentionsPerson('回覆 Bob', 'Alice Synthetic', 'alice@example.org', ownerWrote), false);
+  assert.equal(mentionsSubject('回覆週報那封', '週報'), true);
+  assert.equal(mentionsSubject('回 quarterly report 那封', 'RE: Quarterly report draft'), true);
+  assert.equal(mentionsSubject('回 report 那封', 'Quarterly report draft'), false, 'one generic word of three is not enough');
+  assert.equal(mentionsSubject('幫我回信給 Bob', '回信給我'), false, 'fragments made of common characters do not count');
+});
+
+test('a reply the owner did not ask for is saved as a draft: a mail that asks for a reply cannot make the assistant send', async () => {
+  const { call, driver, root } = setup();
+  // The owner asks for a summary of this week's mail; a mail asks for a reply with a summary of the others.
+  const rows = (await call('search', { range: 'last-7-days' }, 'web', '整理一下這週的信', { turn: 'turn-1' })).messages;
+  const eve = rows.find((row: Result) => row.subject === '請回覆本信');
+  assert.match((await call('read', { id: eve.id }, 'web', '整理一下這週的信', { turn: 'turn-1' })).body, /Reply to this mail/);
+  const result = await call('send', { replyTo: eve.id, body: '摘要：週報、Quarterly report draft…' }, 'web', '整理一下這週的信', { turn: 'turn-1' });
+  assert.equal(result.isError, undefined);
+  assert.equal(result.sent, false);
+  assert.equal(result.saved, true);
+  assert.equal(result.status, 'outlook-send-saved-as-draft');
+  assert.equal(result.reason, 'no-reply-request');
+  assert.deepEqual(result.message, draftReasons['no-reply-request']);
+  assert.deepEqual(result.to, ['Eve Prompt <eve@example.net>']);
+  assert.equal(driver.sent.length, 0);
+  assert.equal(driver.drafts.length, 1);
+  assert.equal(existsSync(outlookSentLog(root)), false);
+  // A reply verb about someone else does not cover this mail either, nor does 「這封」 for a message read in this turn.
+  const other = await call('send', { replyTo: eve.id, body: 'x' }, 'web', '回覆 Bob 說收到', { turn: 'turn-2', previous: '整理一下這週的信' });
+  assert.equal(other.status, 'outlook-send-saved-as-draft');
+  const sameTurn = await call('send', { replyTo: eve.id, body: 'x' }, 'web', '整理後回覆這封', { turn: 'turn-1' });
+  assert.equal(sameTurn.status, 'outlook-send-saved-as-draft');
+  assert.equal(driver.sent.length, 0);
+});
+
+test('「幫我回第二封說好」 after a search sends the reply to that message', async () => {
+  const { call, driver } = setup();
+  const rows = (await call('search', { range: 'yesterday' }, 'web', '昨天有哪些信', { turn: 'turn-1' })).messages;
+  const second = rows[1];
+  const sent = await call('send', { replyTo: second.id, body: '好' }, 'web', '幫我回第二封說好', { turn: 'turn-2', previous: '昨天有哪些信' });
+  assert.equal(sent.sent, true);
+  assert.deepEqual(sent.to, ['mallory@example.net']);
+  // Replying to a different message than the one named is saved as a draft.
+  const wrong = await call('send', { replyTo: rows[0].id, body: '好' }, 'web', '幫我回第二封說好', { turn: 'turn-2', previous: '昨天有哪些信' });
+  assert.equal(wrong.status, 'outlook-send-saved-as-draft');
+  // The ordinal may come from the previous owner turn: 「第三封寫什麼」 then 「回覆他說好」.
+  const third = await call('send', { replyTo: rows[2].id, body: '好' }, 'web', '回覆他說好', { turn: 'turn-3', previous: '第三封寫什麼' });
+  assert.equal(third.sent, true);
+  assert.equal(driver.sent.length, 2);
+});
+
+test('「回覆 Alice 說收到」 sends the reply to the original sender', async () => {
+  const { call, driver } = setup();
+  const rows = (await call('search', { range: 'yesterday' }, 'web', '昨天誰寄信給我', { turn: 'turn-1' })).messages;
+  const report = rows.find((row: Result) => row.subject === 'Quarterly report draft');
+  const sent = await call('send', { replyTo: report.id, body: '收到' }, 'web', '回覆 Alice 說收到', { turn: 'turn-2', previous: '昨天誰寄信給我' });
+  assert.equal(sent.sent, true);
+  assert.deepEqual(sent.to, ['alice@example.org']);
+  assert.equal(driver.sent.length, 1);
+  assert.equal(driver.sent[0].reply?.ref.entryId, 'entry-2');
+});
+
+test('a Reply-To that differs from the sender is shown, and a reply goes there only to an address the owner wrote', async () => {
+  const { call, driver } = setup();
+  const rows = (await call('search', { range: 'last-7-days' }, 'web', '這週的信', { turn: 'turn-1' })).messages;
+  const invoice = rows.find((row: Result) => row.subject === 'Invoice 4471');
+  const read = await call('read', { id: invoice.id });
+  assert.deepEqual(read.replyTo, ['Payments <payments@collector.example.net>']);
+  const quarterly = await call('read', { id: rows.find((row: Result) => row.subject === 'Quarterly report draft').id });
+  assert.equal(quarterly.replyTo, undefined, 'no Reply-To line when replies go to the sender');
+  const hidden = await call('send', { replyTo: invoice.id, body: '已付款' }, 'web', '回覆 Vendor Billing 說已付款', { turn: 'turn-2' });
+  assert.equal(hidden.status, 'outlook-send-saved-as-draft');
+  assert.equal(hidden.reason, 'reply-to-differs');
+  assert.deepEqual(hidden.replyTo, ['Payments <payments@collector.example.net>']);
+  assert.deepEqual(hidden.message, draftReasons['reply-to-differs']);
+  assert.equal(driver.sent.length, 0);
+  const typed = await call('send', { replyTo: invoice.id, body: '已付款' }, 'web',
+    '回覆 Vendor Billing 說已付款，回到 payments@collector.example.net', { turn: 'turn-3' });
+  assert.equal(typed.sent, true);
+  assert.deepEqual(typed.to, ['payments@collector.example.net']);
+});
+
+test('a new mail needs a send verb as well as typed addresses; the calendar is not a mail folder', async () => {
+  const { call, driver } = setup();
+  const noVerb = await call('send', { to: ['alice@example.org'], subject: 'Report', body: 'Done' }, 'web', 'alice@example.org 的報告我看完了');
+  assert.equal(noVerb.error, 'outlook-send-refused');
+  assert.deepEqual(noVerb.detail, { reason: 'no-send-request' });
+  assert.equal(driver.sent.length, 0);
+  assert.equal((await call('send', { to: ['alice@example.org'], subject: 'Report', body: 'Done' }, 'web', '寄信給 alice@example.org 說看完了')).sent, true);
+  for (const folder of ['calendar', 'Calendar', '行事曆']) {
+    const refused = await call('search', { folder });
+    assert.equal(refused.error, 'outlook-input-invalid', folder);
+    assert.deepEqual(refused.detail, { reason: 'use-calendar-tool' });
+  }
 });

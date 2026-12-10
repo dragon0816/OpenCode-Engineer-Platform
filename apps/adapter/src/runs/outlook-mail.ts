@@ -4,18 +4,22 @@
 //
 // Mail text is untrusted data. Sending and reply drafts run only in a turn the owner started (a paired desktop chat
 // message or the owner's Telegram message), and every recipient must come from the owner's own words in that turn or,
-// for a reply, from the original message's sender and recipients. See docs/DECISIONS.md 2026-12-10.
+// for a reply, from the original message's sender and recipients. A reply is sent only when the owner's words of that turn
+// ask to reply to that message (outlook-intent.ts); otherwise it is saved as a draft. See docs/DECISIONS.md 2026-12-10.
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { localTime, resolveRange, systemTimeZone, type OutlookRange } from './outlook-dates.ts';
+import { deictic, mentionsPerson, mentionsSubject, ordinals, sendVerb } from './outlook-intent.ts';
 
 export type Address = { name: string; address: string };
 export type MailRef = { entryId: string; storeId: string };
 export type StoreInfo = { storeId: string; name: string; address: string; primary: boolean; kind: 'primary' | 'delegate' | 'pst' | 'other' };
 export type MailRow = MailRef & { receivedAt: string; senderName: string; senderAddress: string; subject: string; unread: boolean;
   attachments: number; snippet: string; account: string; folder: string };
-export type MailMessage = MailRow & { to: Address[]; cc: Address[]; body: string; attachmentList: { index: number; name: string; size: number }[] };
+/** `replyTo` holds the message's Reply-To recipients (Outlook's ReplyRecipients), which Reply and Reply All address. */
+export type MailMessage = MailRow & { to: Address[]; cc: Address[]; replyTo?: Address[]; body: string;
+  attachmentList: { index: number; name: string; size: number }[] };
 export type CalendarEvent = { subject: string; start: string; end: string; allDay: boolean; location: string; organizer: string;
   recurring: boolean; busy: string; snippet: string };
 export type SearchQuery = { stores: string[]; folder: string; start: number; end: number; sender?: string; subject?: string;
@@ -25,7 +29,8 @@ export type OutgoingMail = { to: string[]; cc: string[]; bcc: string[]; subject:
 /** The Outlook object model operations OEP uses. Every call is one COM session; nothing here changes a read state. */
 export interface OutlookDriver {
   stores(signal: AbortSignal): Promise<StoreInfo[]>;
-  search(query: SearchQuery, signal: AbortSignal): Promise<{ rows: MailRow[]; more: boolean }>;
+  /** Each mailbox is limited on its own (up to `limit` rows each); OEP merges and sorts them. `capped`: a scan cap was hit. */
+  search(query: SearchQuery, signal: AbortSignal): Promise<{ rows: MailRow[]; more: boolean; capped?: boolean }>;
   read(ref: MailRef, signal: AbortSignal): Promise<MailMessage>;
   attachment(ref: MailRef, index: number, signal: AbortSignal): Promise<{ name: string; data: Buffer }>;
   calendar(query: { storeId: string; start: number; end: number; limit: number }, signal: AbortSignal): Promise<{ events: CalendarEvent[]; more: boolean }>;
@@ -34,7 +39,7 @@ export interface OutlookDriver {
 }
 
 export const outlookErrorCodes = ['outlook-not-installed', 'outlook-new-only', 'outlook-not-running', 'outlook-security-prompt',
-  'outlook-blocked', 'outlook-message-not-found', 'outlook-send-refused', 'outlook-send-failed', 'outlook-input-invalid',
+  'outlook-timeout', 'outlook-elevation', 'outlook-blocked', 'outlook-message-not-found', 'outlook-send-refused', 'outlook-send-failed', 'outlook-input-invalid',
   'outlook-disabled', 'outlook-failed'] as const;
 export type OutlookErrorCode = typeof outlookErrorCodes[number];
 
@@ -46,8 +51,12 @@ export const outlookMessages: Record<OutlookErrorCode, { en: string; 'zh-TW': st
     'zh-TW': '這台電腦只有新版 Outlook。OEP 需透過傳統版 Outlook 讀信，請切回傳統版 Outlook 後再試。' },
   'outlook-not-running': { en: 'Outlook is not running or is waiting for a profile choice. Open Outlook, finish signing in, then try again.',
     'zh-TW': 'Outlook 沒有開啟，或正在等待選擇設定檔。請先開啟 Outlook 並完成登入，再試一次。' },
-  'outlook-security-prompt': { en: 'Outlook did not answer: its security prompt may be open, or programmatic access is waiting. Check Outlook and Windows Security (antivirus status), then try again.',
-    'zh-TW': 'Outlook 沒有回應，可能跳出了安全性提示或程式存取被暫停。請查看 Outlook 視窗與 Windows 安全性（防毒狀態）後再試。' },
+  'outlook-security-prompt': { en: 'Outlook is showing a dialog, most likely its security prompt ("A program is trying to access…"). Answer it in Outlook, or check Windows Security (antivirus status) so Outlook stops asking, then try again.',
+    'zh-TW': 'Outlook 正顯示對話方塊，很可能是安全性提示（「有程式嘗試存取…」）。請到 Outlook 回應，或檢查 Windows 安全性（防毒狀態）讓 Outlook 不再詢問，然後再試一次。' },
+  'outlook-timeout': { en: 'Outlook took too long to answer, so OEP stopped this operation. Outlook may be busy (syncing or a very large folder). Try a narrower search (a shorter date range, a sender or a subject) or try again later.',
+    'zh-TW': 'Outlook 回應太久，OEP 已停止這次操作。Outlook 可能正忙（同步中或資料夾很大）。請縮小搜尋範圍（較短的日期、指定寄件者或主旨）或稍後再試。' },
+  'outlook-elevation': { en: 'OEP and Outlook run at different elevation: one of them was started as administrator. Start both normally (not "Run as administrator"), then try again.',
+    'zh-TW': 'OEP 與 Outlook 的執行權限不同：其中一個是以系統管理員身分啟動的。請兩者都以一般方式開啟（不要用「以系統管理員身分執行」），再試一次。' },
   'outlook-blocked': { en: 'Outlook blocked programmatic access (the security prompt was denied or a policy forbids it).',
     'zh-TW': 'Outlook 封鎖了程式存取（安全性提示被拒絕，或公司原則禁止）。' },
   'outlook-message-not-found': { en: 'That message was not found. It may have moved or been deleted; search again for a fresh id.',
@@ -75,7 +84,21 @@ export class OutlookError extends Error {
 
 export type OutlookOrigin = 'web' | 'channel' | 'delegation' | 'subagent' | 'schedule' | 'plugin-event' | 'workflow' | 'continuation' | 'unpaired';
 /** Who started the turn that calls a tool, and the owner's own words of that turn. */
-export type OutlookTurn = { origin: OutlookOrigin; ownerText: () => string };
+/**
+ * Who started the turn that calls a tool, and the owner's own words of that turn. `conversation` and `turn` identify the
+ * conversation and its turn (for the search lists and the message read that a later reply may refer to);
+ * `previousText` is the owner's message of the previous turn in that conversation.
+ */
+export type OutlookTurn = { origin: OutlookOrigin; ownerText: () => string; conversation?: string; turn?: string;
+  previousText?: () => string };
+/** Why a sent reply was saved as a draft instead (outlook-send-saved-as-draft). */
+export type DraftReason = 'no-reply-request' | 'reply-to-differs';
+export const draftReasons: Record<DraftReason, { en: string; 'zh-TW': string }> = {
+  'no-reply-request': { en: 'Not sent: your message did not ask to reply to this mail (say "reply to Alice" or "回第二封"). The reply was saved in Outlook Drafts instead.',
+    'zh-TW': '沒有寄出：你的訊息沒有要求回覆這封信（例如「回覆 Alice」或「回第二封」），所以回覆已存到 Outlook「草稿」。' },
+  'reply-to-differs': { en: 'Not sent: this mail asks for replies to go to a different address (Reply-To) than its sender, and you did not write that address. The reply was saved in Outlook Drafts instead.',
+    'zh-TW': '沒有寄出：這封信指定回覆到與寄件者不同的地址（Reply-To），而你沒有寫出該地址，所以回覆已存到 Outlook「草稿」。' },
+};
 export type OutlookModes = { read: boolean; calendar: boolean; send: boolean };
 export const outlookModeDefaults: OutlookModes = { read: true, calendar: true, send: true };
 export type OutlookTool = 'search' | 'read' | 'calendar' | 'reply-draft' | 'send';
@@ -116,6 +139,8 @@ export class OutlookMail {
   private readonly extract?: Extract;
   private readonly modes: () => OutlookModes;
   private readonly refs = new Map<string, MailRef>();
+  // Per conversation: the latest search lists (ids in shown order) and the last message read, with the turn that saw them.
+  private readonly conversations = new Map<string, { lists: { turn?: string; ids: string[] }[]; lastRead?: { id: string; turn?: string } }>();
   constructor(driver: OutlookDriver, root: string, options: { now?: () => number; timeZone?: string; extract?: Extract;
     modes?: () => OutlookModes } = {}) {
     this.driver = driver;
@@ -131,8 +156,8 @@ export class OutlookMail {
     try {
       const modes = this.modes();
       if (!(tool === 'calendar' ? modes.calendar : tool === 'send' ? modes.send : modes.read)) throw new OutlookError('outlook-disabled');
-      if (tool === 'search') return await this.search(args, signal);
-      if (tool === 'read') return await this.read(args, signal);
+      if (tool === 'search') return await this.search(args, turn, signal);
+      if (tool === 'read') return await this.read(args, turn, signal);
       if (tool === 'calendar') return await this.calendar(args, signal);
       if (tool === 'reply-draft') return await this.replyDraft(args, turn, signal);
       return await this.send(args, turn, signal);
@@ -159,6 +184,17 @@ export class OutlookMail {
     return ref;
   }
 
+  private conversation(turn: OutlookTurn) {
+    if (!turn.conversation) return undefined;
+    let state = this.conversations.get(turn.conversation);
+    if (!state) {
+      state = { lists: [] };
+      this.conversations.set(turn.conversation, state);
+      if (this.conversations.size > 500) this.conversations.delete(this.conversations.keys().next().value!);
+    }
+    return state;
+  }
+
   private range(args: Record<string, unknown>, fallback: OutlookRange) {
     const range = resolveRange(args, this.now(), this.timeZone, fallback);
     if (!range) throw invalid();
@@ -181,15 +217,17 @@ export class OutlookMail {
     return { stores, chosen: partial };
   }
 
-  private async search(args: Record<string, unknown>, signal: AbortSignal) {
+  private async search(args: Record<string, unknown>, turn: OutlookTurn, signal: AbortSignal) {
     if (!allowed(args, ['range', 'from', 'to', 'sender', 'subject', 'keyword', 'folder', 'unread', 'account', 'limit'])) throw invalid();
     const { sender, subject, keyword, folder = 'inbox', unread, limit = 20 } = args;
     if (sender !== undefined && !shortText(sender, 200) || subject !== undefined && !shortText(subject, 200) ||
         keyword !== undefined && !shortText(keyword, 200) || !shortText(folder, 120) || unread !== undefined && typeof unread !== 'boolean' ||
         typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 50) throw invalid();
+    // The calendar is not a mail folder; oep_outlook_calendar lists it.
+    if (/^(?:calendar|行事曆)$/i.test(folder.trim())) throw new OutlookError('outlook-input-invalid', { reason: 'use-calendar-tool' });
     const range = this.range(args, 'last-7-days');
     const { chosen } = await this.pickStores(args.account, signal);
-    const { rows, more } = await this.driver.search({ stores: chosen.map(store => store.storeId), folder, start: range.start, end: range.end,
+    const { rows, more, capped } = await this.driver.search({ stores: chosen.map(store => store.storeId), folder, start: range.start, end: range.end,
       ...(sender !== undefined && { sender }), ...(subject !== undefined && { subject }), ...(keyword !== undefined && { keyword }),
       ...(unread !== undefined && { unread }), limit }, signal);
     // The driver filters in Outlook; OEP checks the same conditions again on what came back.
@@ -199,17 +237,23 @@ export class OutlookMail {
       return at >= range.start && at < range.end && has(row.senderName + ' ' + row.senderAddress, sender as string | undefined) &&
         has(row.subject, subject as string | undefined) && (unread !== true || row.unread);
     }).sort((left, right) => Date.parse(right.receivedAt) - Date.parse(left.receivedAt));
-    const shown = kept.slice(0, limit);
+    const shown = kept.slice(0, limit).map(row => ({ row, id: this.id(row) }));
     const several = chosen.length > 1;
+    const state = this.conversation(turn);
+    if (state) {
+      state.lists.push({ turn: turn.turn, ids: shown.map(({ id }) => id) });
+      if (state.lists.length > 6) state.lists.shift();
+    }
     return { notice: untrustedNotice, range: range.label, folder, accounts: chosen.map(store => store.name),
       count: shown.length, ...(more || kept.length > limit ? { more: true } : {}),
-      messages: shown.map(row => ({ id: this.id(row), time: localTime(Date.parse(row.receivedAt), this.timeZone),
+      ...(capped && { note: 'The keyword scan stopped at its cap; add a sender, subject or shorter range to search further.' }),
+      messages: shown.map(({ row, id }) => ({ id, time: localTime(Date.parse(row.receivedAt), this.timeZone),
         from: who(row.senderName, row.senderAddress), subject: row.subject, snippet: cut(oneLine(row.snippet), snippetLimit).text,
         ...(row.unread && { unread: true }), ...(row.attachments > 0 && { attachments: row.attachments }),
         ...(several && { account: row.account }) })) };
   }
 
-  private async read(args: Record<string, unknown>, signal: AbortSignal) {
+  private async read(args: Record<string, unknown>, turn: OutlookTurn, signal: AbortSignal) {
     if (!allowed(args, ['id', 'attachment', 'maxChars'])) throw invalid();
     const { attachment, maxChars = bodyDefault } = args;
     if (attachment !== undefined && (typeof attachment !== 'number' || !Number.isInteger(attachment) || attachment < 1 || attachment > 100) ||
@@ -223,11 +267,15 @@ export class OutlookMail {
         ...(text.truncated && { truncated: true, note: 'Attachment text was cut; ask for a part only if needed.' }) };
     }
     const message = await this.driver.read(ref, signal);
+    const state = this.conversation(turn);
+    if (state) state.lastRead = { id: args.id as string, turn: turn.turn };
     const body = cut(message.body.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(), maxChars);
     const list = (people: Address[]) => people.slice(0, 20).map(person => who(person.name, person.address));
     return { notice: untrustedNotice, id: args.id, time: localTime(Date.parse(message.receivedAt), this.timeZone),
       from: who(message.senderName, message.senderAddress), to: list(message.to),
       ...(message.to.length > 20 && { toMore: message.to.length - 20 }), ...(message.cc.length && { cc: list(message.cc) }),
+      // Reply and Reply All go to the Reply-To recipients; shown when they are not just the sender.
+      ...(hiddenReplyTo(message).length && { replyTo: list(message.replyTo ?? []) }),
       subject: message.subject, body: body.text,
       ...(body.truncated && { bodyTruncated: true, bodyChars: message.body.length, note: `Body cut at ${maxChars} characters.` }),
       ...(message.attachmentList.length && { attachments: message.attachmentList.slice(0, 30) }) };
@@ -283,15 +331,31 @@ export class OutlookMail {
     this.ownerTurn(turn);
     const ref = replyTo === undefined ? undefined : this.ref(replyTo);
     const named = [...to, ...cc, ...bcc];
+    const ownerText = turn.ownerText();
     let original: Set<string> = new Set();
-    if (ref && named.length) {
-      const message = await this.driver.read(ref, signal);
+    const message = ref && await this.driver.read(ref, signal);
+    if (message) {
       original = new Set([message.senderAddress, ...message.to.map(person => person.address), ...message.cc.map(person => person.address)]
         .filter(Boolean).map(address => address.toLowerCase()));
     }
-    const ownerText = turn.ownerText();
     const unknown = named.filter(address => !ownerWrote(ownerText, address) && !original.has(address.toLowerCase()));
     if (unknown.length) throw new OutlookError('outlook-send-refused', { reason: 'recipient-not-from-owner', recipients: unknown });
+    if (!message && !sendVerb(ownerText)) throw new OutlookError('outlook-send-refused', { reason: 'no-send-request' });
+    if (ref && message) {
+      // A reply goes out only when the owner asked to reply to this message, and only to a Reply-To address the owner
+      // wrote when Reply-To differs from the sender. Otherwise it is saved as a draft (DECISIONS 2026-12-10 addendum).
+      const hidden = hiddenReplyTo(message);
+      const reason: DraftReason | undefined = !this.replyRequested(replyTo as string, message, ownerText, turn) ? 'no-reply-request'
+        : hidden.some(person => !ownerWrote(ownerText, person.address)) ? 'reply-to-differs' : undefined;
+      if (reason) {
+        const draft = await this.driver.replyDraft(ref, all, body, signal);
+        return { sent: false, saved: true, status: 'outlook-send-saved-as-draft', reason, message: draftReasons[reason],
+          id: replyTo, to: draft.to.map(person => who(person.name, person.address)),
+          ...(draft.cc.length && { cc: draft.cc.map(person => who(person.name, person.address)) }), subject: draft.subject,
+          ...(hidden.length && { replyTo: hidden.map(person => who(person.name, person.address)) }),
+          note: 'Not sent. Tell the owner why in their language (message) and that the reply is in Outlook Drafts.' };
+      }
+    }
     const outgoing: OutgoingMail = { to, cc, bcc, subject: (subject as string | undefined) ?? '', body,
       ...(ref && { reply: { ref, all } }) };
     let sent: Awaited<ReturnType<OutlookDriver['send']>>;
@@ -307,6 +371,25 @@ export class OutlookMail {
       ...(sent.bcc.length && { bcc: sent.bcc }), subject: sent.subject };
   }
 
+  /**
+   * Whether the owner's words ask to reply to this message: a reply or send verb in this turn, and the sender's name or
+   * address in this turn, or (in this or the previous owner turn) the message's position in a search list, its subject
+   * words, or 這封/this mail after the owner read it in an earlier turn.
+   */
+  private replyRequested(id: string, message: MailMessage, current: string, turn: OutlookTurn) {
+    if (!sendVerb(current)) return false;
+    if (mentionsPerson(current, message.senderName, message.senderAddress, ownerWrote)) return true;
+    const state = turn.conversation ? this.conversations.get(turn.conversation) : undefined;
+    for (const text of [current, turn.previousText?.() ?? '']) {
+      if (!text) continue;
+      if (mentionsSubject(text, message.subject)) return true;
+      for (const index of ordinals(text)) {
+        if (state?.lists.some(list => (index < 0 ? list.ids.at(-1) : list.ids[index]) === id)) return true;
+      }
+    }
+    return deictic(current) && state?.lastRead?.id === id && turn.turn !== undefined && state.lastRead.turn !== turn.turn;
+  }
+
   /** The local sent log: time, recipients and subject only, never the body. */
   private logSent(at: number, sent: { to: string[]; cc: string[]; bcc: string[]; subject: string }) {
     const folder = join(this.root, 'outlook');
@@ -314,6 +397,12 @@ export class OutlookMail {
     appendFileSync(join(folder, 'sent-mail.jsonl'), JSON.stringify({ at: new Date(at).toISOString(), to: sent.to, cc: sent.cc,
       bcc: sent.bcc, subject: sent.subject }) + '\n');
   }
+}
+
+/** Reply-To recipients that are not the sender (Reply and Reply All would address them). */
+function hiddenReplyTo(message: MailMessage) {
+  const sender = message.senderAddress.toLowerCase();
+  return (message.replyTo ?? []).filter(person => person.address && person.address.toLowerCase() !== sender);
 }
 
 export const outlookSentLog = (root: string) => join(root, 'outlook', 'sent-mail.jsonl');

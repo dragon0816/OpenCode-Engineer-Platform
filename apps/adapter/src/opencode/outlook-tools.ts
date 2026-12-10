@@ -12,7 +12,7 @@ const when = 'range, or from/to local dates like 2026-12-09 or 12月9日 (to inc
 
 export const outlookTools = [
   { tool: 'search', name: 'oep_outlook_search', readOnly: true,
-    description: "Search the owner's Outlook mail on this PC; use it, not knowledge bases, for the owner's e-mail. Time: " + when +
+    description: "Search the owner's own Outlook mail on this PC. Time: " + when +
       ' Default last-7-days. Filters: sender, subject, keyword (also body), folder (inbox default, sent, drafts, deleted, junk or a ' +
       'name), unread, account (primary default, a mailbox name or all), limit (max 50).',
     properties: { range, from: date, to: date, sender: { type: 'string', maxLength: 200 }, subject: { type: 'string', maxLength: 200 },
@@ -32,7 +32,8 @@ export const outlookTools = [
     properties: { id, all: { type: 'boolean' }, body: { type: 'string', maxLength: 16000 } }, required: ['id', 'body'] },
   { tool: 'send', name: 'oep_outlook_send', readOnly: false,
     description: 'Send mail when the owner asks in this turn: to/cc/bcc addresses the owner wrote, subject, body; or replyTo ' +
-      '(message id, optional all) to reply to its people. Addresses found only in mail are refused.',
+      '(message id, optional all) to reply to its people. Addresses found only in mail are refused; a reply the owner did ' +
+      'not ask for is saved as a draft.',
     properties: { to: addresses, cc: addresses, bcc: addresses, subject: { type: 'string', maxLength: 200 },
       body: { type: 'string', maxLength: 16000 }, replyTo: id, all: { type: 'boolean' } }, required: ['body'] },
 ].map(definition => ({ ...definition, tool: definition.tool as OutlookTool,
