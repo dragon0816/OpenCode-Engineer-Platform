@@ -174,7 +174,6 @@ function New-Table($entries, [string[]]$unsupported, [string]$sortName = '[Recei
             }
             ,@($this.Names | ForEach-Object { Get-ColumnValue $this.Entry $_ })
         }
-
         return $row
     }
     return $table

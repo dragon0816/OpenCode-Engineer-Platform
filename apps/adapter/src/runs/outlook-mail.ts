@@ -15,10 +15,13 @@ import { deictic, mentionsPerson, mentionsSubject, ordinals, sendVerb } from './
 export type Address = { name: string; address: string };
 export type MailRef = { entryId: string; storeId: string };
 export type StoreInfo = { storeId: string; name: string; address: string; primary: boolean; kind: 'primary' | 'delegate' | 'pst' | 'other' };
+/** A search row. `hasAttachments` is Outlook's attachment flag (PR_HASATTACH), not a count: search reads it from a folder
+ * Table without opening the message. */
 export type MailRow = MailRef & { receivedAt: string; senderName: string; senderAddress: string; subject: string; unread: boolean;
-  attachments: number; snippet: string; account: string; folder: string };
-/** `replyTo` holds the message's Reply-To recipients (Outlook's ReplyRecipients), which Reply and Reply All address. */
-export type MailMessage = MailRow & { to: Address[]; cc: Address[]; replyTo?: Address[]; body: string;
+  hasAttachments: boolean; snippet: string; account: string; folder: string };
+/** `replyTo` holds the message's Reply-To recipients (Outlook's ReplyRecipients), which Reply and Reply All address.
+ * `attachments` is the real count of a read message. */
+export type MailMessage = MailRow & { attachments: number; to: Address[]; cc: Address[]; replyTo?: Address[]; body: string;
   attachmentList: { index: number; name: string; size: number }[] };
 export type CalendarEvent = { subject: string; start: string; end: string; allDay: boolean; location: string; organizer: string;
   recurring: boolean; busy: string; snippet: string };
@@ -249,7 +252,7 @@ export class OutlookMail {
       ...(capped && { note: 'The keyword scan stopped at its cap; add a sender, subject or shorter range to search further.' }),
       messages: shown.map(({ row, id }) => ({ id, time: localTime(Date.parse(row.receivedAt), this.timeZone),
         from: who(row.senderName, row.senderAddress), subject: row.subject, snippet: cut(oneLine(row.snippet), snippetLimit).text,
-        ...(row.unread && { unread: true }), ...(row.attachments > 0 && { attachments: row.attachments }),
+        ...(row.unread && { unread: true }), ...(row.hasAttachments === true && { hasAttachments: true }),
         ...(several && { account: row.account }) })) };
   }
 

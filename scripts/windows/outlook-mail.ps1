@@ -384,8 +384,7 @@ function Search-OutlookMail($session, $plan, [Globalization.CultureInfo]$culture
                     if (!$snippet) { $snippet = Get-RowBodySnippet $session $entryId ([string]$storeId) $bodyText }
                     $rows.Add(@{ entryId = $entryId; storeId = [string]$storeId; receivedAt = (ConvertTo-PlanTime $record['received'])
                         senderName = $senderName; senderAddress = $senderAddress; subject = $subject; unread = $unread
-                        attachments = $(if ([bool]$record['hasAttachments']) { 1 } else { 0 })
-                        snippet = $snippet; account = $account; folder = $folderName })
+                        hasAttachments = [bool]$record['hasAttachments']; snippet = $snippet; account = $account; folder = $folderName })
                     $kept++
                 } catch {
                     if ((Get-FailureCode $_) -in @('outlook-blocked', 'outlook-security-prompt')) { throw }
@@ -419,7 +418,7 @@ function Read-OutlookMail($session, $plan) {
     $store = $item.Parent.Store
     return @{ entryId = [string]$item.EntryID; storeId = [string]$plan.storeId; receivedAt = (ConvertTo-PlanTime $item.ReceivedTime)
         senderName = [string]$item.SenderName; senderAddress = (Get-SenderAddress $item); subject = [string]$item.Subject
-        unread = [bool]$item.UnRead; attachments = $index; snippet = ''; account = [string]$store.DisplayName
+        unread = [bool]$item.UnRead; hasAttachments = ($index -gt 0); attachments = $index; snippet = ''; account = [string]$store.DisplayName
         folder = [string]$item.Parent.Name; to = (Get-People $item 1); cc = (Get-People $item 2); replyTo = (Get-ReplyRecipients $item)
         body = (Get-Text $item.Body 60000); attachmentList = $attachments.ToArray() }
 }

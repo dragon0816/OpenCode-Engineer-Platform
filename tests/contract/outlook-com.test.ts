@@ -51,8 +51,9 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.equal(result.plainBodyReads, withoutPreview.length, 'one Body read per kept row without a preview');
       assert.equal(result.primaryPlain.data.rows.length, 4);
       assert.equal(result.primaryPlainBodyReads, 0, 'rows with a preview read no message body');
-      assert.deepEqual(result.plain.data.rows.filter((row: Result) => row.storeId === 'store-primary').map((row: Result) => row.attachments),
-        [1, 1, 1, 1], 'the attachment flag column');
+      assert.deepEqual(result.plain.data.rows.filter((row: Result) => row.storeId === 'store-primary').map((row: Result) => row.hasAttachments),
+        [true, true, true, true], 'the attachment flag column');
+      assert.ok(result.plain.data.rows.every((row: Result) => !('attachments' in row)), 'search rows carry a flag, not a count');
       assert.deepEqual(result.keyword.data.rows.map((row: Result) => row.subject), ['明天下午的測試排程']);
       assert.deepEqual(result.read.data.to, [{ name: 'Owner Example', address: 'owner@example.com' }], 'Exchange recipient resolved to SMTP');
       assert.deepEqual(result.read.data.cc, [{ name: 'Bob Synthetic', address: 'bob@example.org' }]);
@@ -79,8 +80,8 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.deepEqual(result.multi.data.rows.map((row: Result) => row.entryId), ['entry-f', 'entry-h']);
       // A store whose Table lacks the optional columns (sender type, message class, preview, attachment flag) still
       // searches; its snippets come from Body. Its Sort refuses '[ReceivedTime]', so the unbracketed retry sorts it.
-      assert.deepEqual(result.delegate.data.rows.map((row: Result) => [row.entryId, row.senderAddress, row.snippet, row.attachments]),
-        [['entry-h', 'customer@example.org', 'Any news?', 0], ['entry-g', 'customer@example.org', 'Delivery date?', 0]]);
+      assert.deepEqual(result.delegate.data.rows.map((row: Result) => [row.entryId, row.senderAddress, row.snippet, row.hasAttachments]),
+        [['entry-h', 'customer@example.org', 'Any news?', false], ['entry-g', 'customer@example.org', 'Delivery date?', false]]);
       assert.ok(result.log.includes('tablesort-refused:[ReceivedTime]') && result.log.includes('tablesort:ReceivedTime'), 'sort fallback ran');
       // Report items (a bounce and a read receipt) are not mail; a meeting request, a post and a signed message are. The
       // signed message has no preview, so its snippet (whitespace collapsed) comes from its one Body read. A row that

@@ -50,8 +50,8 @@ try {
         $(if ($smokeResult.more) { ', more not listed' } else { '' }))
     foreach ($row in ($smokeRows | Select-Object -First $Rows)) {
         $local = ([datetime]::Parse($row.receivedAt, [Globalization.CultureInfo]::InvariantCulture)).ToLocalTime()
-        Write-Output ("  {0:HH:mm}  from {1}  subject {2} ({3} chars)  attachments {4}" -f $local, (Hide-Address $row.senderAddress),
-            (Hide-Text $row.subject 2), $row.subject.Length, $row.attachments)
+        Write-Output ("  {0:HH:mm}  from {1}  subject {2} ({3} chars)  has attachments {4}" -f $local, (Hide-Address $row.senderAddress),
+            (Hide-Text $row.subject 2), $row.subject.Length, $row.hasAttachments)
     }
     # Timing of the heaviest common search: every mailbox except PST files ("all"), the last 7 days, limit 50. OEP's
     # technical timeout per operation is 45 s. Only the count and the time are printed.
