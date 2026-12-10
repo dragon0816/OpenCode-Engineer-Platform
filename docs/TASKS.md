@@ -2564,3 +2564,10 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   could show a short spelling of an excluded folder), or keep refusing them before consent (current).
 - [ ] Gemini worktree runs: 7 `isolation-unavailable` failures not reproduced in a Claude worktree; cause not confirmed
   (see the final report of this branch; not `.phase0` junctions, not the worktree path, not a missing `OEP_PYTHON`).
+  - 2026-12-10 Gemini final re-check (independent, all six second-review findings CLOSED, no new bypass): the AppContainer
+    is created and Python starts, but inside it `_ctypes` / `_ssl` fail DLL initialisation (`libffi-8.dll` /
+    `libcrypto-3.dll` from the staged `DLLs`), so `bootstrap.py` never reports ready. Gemini's shell runs at Medium
+    integrity with BFE/MpsSvc running, and its `%TEMP%` carries an extra sandbox-group ACL; the staged copy under that
+    `%TEMP%` is the likely difference. Environment-specific; decide later whether the stage should live outside `%TEMP%`.
+- [ ] Optional: a confidential-project or schedule/delegation turn writing inside its OWN project gets
+  `project-write-unavailable` instead of the uniform gate code (no cross-project leak; Gemini informational note).
