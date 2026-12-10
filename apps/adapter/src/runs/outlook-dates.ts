@@ -3,7 +3,7 @@
 
 export type LocalDay = { year: number; month: number; day: number };
 export const outlookRanges = ['today', 'yesterday', 'tomorrow', 'this-week', 'last-week', 'next-7-days', 'last-7-days',
-  'last-30-days', 'this-month', 'last-month'] as const;
+  'last-30-days', 'this-month', 'last-month', 'last-365-days'] as const;
 export type OutlookRange = typeof outlookRanges[number];
 export type ResolvedRange = { start: number; end: number; label: { from: string; to: string; timeZone: string } };
 
@@ -107,6 +107,7 @@ export function resolveRange(input: { range?: unknown; from?: unknown; to?: unkn
       'this-week': [addDays(today, -weekday), addDays(today, 6 - weekday)],
       'last-week': [addDays(today, -weekday - 7), addDays(today, -weekday - 1)],
       'next-7-days': [today, addDays(today, 6)], 'last-7-days': [addDays(today, -6), today], 'last-30-days': [addDays(today, -29), today],
+      'last-365-days': [addDays(today, -364), today],
       'this-month': [monthStart, addDays({ ...addDays(monthStart, 32), day: 1 }, -1)],
       'last-month': [{ ...addDays(monthStart, -1), day: 1 }, addDays(monthStart, -1)],
     };

@@ -1,0 +1,423 @@
+{
+ "comment": "Synthetic Siguard-like mailbox (field report TP401555): 17 hits in 6 threads across Inbox, Sent Items, Drafts and Deleted Items, plus 2 messages without the keyword. Everything is invented; addresses use example domains.",
+ "messages": [
+  {
+   "id": "siguard-01",
+   "thread": 1,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-02T02:00:00Z",
+   "from": {
+    "name": "Vendor Contact",
+    "address": "contact@vendor.example.com"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "Siguard rollout plan",
+   "body": "Please find the synthetic rollout plan.",
+   "conversationId": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1"
+  },
+  {
+   "id": "siguard-02",
+   "thread": 1,
+   "hit": true,
+   "folder": "Sent Items",
+   "time": "2026-11-03T02:00:00Z",
+   "from": {
+    "name": "Owner Example",
+    "address": "owner@example.com"
+   },
+   "to": [
+    {
+     "name": "Vendor Contact",
+     "address": "contact@vendor.example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "RE: Siguard rollout plan",
+   "body": "Thanks, reviewing it.",
+   "conversationId": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1"
+  },
+  {
+   "id": "siguard-03",
+   "thread": 1,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-04T02:00:00Z",
+   "from": {
+    "name": "Vendor Contact",
+    "address": "contact@vendor.example.com"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "RE: RE: Siguard rollout plan",
+   "body": "Updated dates attached.",
+   "conversationId": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1"
+  },
+  {
+   "id": "siguard-04",
+   "thread": 1,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-05T02:00:00Z",
+   "from": {
+    "name": "Vendor Contact",
+    "address": "contact@vendor.example.com"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [
+    {
+     "name": "Peer Synthetic",
+     "address": "peer@example.org"
+    }
+   ],
+   "subject": "[External] RE: Siguard rollout plan",
+   "body": "Final synthetic version.",
+   "conversationId": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1"
+  },
+  {
+   "id": "siguard-05",
+   "thread": 2,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-06T02:00:00Z",
+   "from": {
+    "name": "Peer Synthetic",
+    "address": "peer@example.org"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "Q4 security review",
+   "body": "The Siguard findings are in section 3.",
+   "conversationId": "B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2"
+  },
+  {
+   "id": "siguard-06",
+   "thread": 2,
+   "hit": true,
+   "folder": "Sent Items",
+   "time": "2026-11-07T02:00:00Z",
+   "from": {
+    "name": "Owner Example",
+    "address": "owner@example.com"
+   },
+   "to": [
+    {
+     "name": "Peer Synthetic",
+     "address": "peer@example.org"
+    }
+   ],
+   "cc": [],
+   "subject": "RE: Q4 security review",
+   "body": "I checked the Siguard part.",
+   "conversationId": "B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2"
+  },
+  {
+   "id": "siguard-07",
+   "thread": 2,
+   "hit": true,
+   "folder": "Deleted Items",
+   "time": "2026-11-08T02:00:00Z",
+   "from": {
+    "name": "Peer Synthetic",
+    "address": "peer@example.org"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "FW: Q4 security review",
+   "body": "Forwarding the Siguard-2 notes.",
+   "conversationId": "B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2B2"
+  },
+  {
+   "id": "siguard-08",
+   "thread": 3,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-09T02:00:00Z",
+   "from": {
+    "name": "Siguard Bot",
+    "address": "siguard-noreply@example.com"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "Firmware sync",
+   "body": "Nightly synthetic build finished.",
+   "conversationId": ""
+  },
+  {
+   "id": "siguard-09",
+   "thread": 3,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-10T02:00:00Z",
+   "from": {
+    "name": "Build Service",
+    "address": "siguard-noreply@example.com"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "AW: Firmware sync",
+   "body": "Second synthetic build finished.",
+   "conversationId": ""
+  },
+  {
+   "id": "siguard-10",
+   "thread": 3,
+   "hit": true,
+   "folder": "Drafts",
+   "time": "2026-11-11T02:00:00Z",
+   "from": {
+    "name": "Owner Example",
+    "address": "owner@example.com"
+   },
+   "to": [
+    {
+     "name": "Siguard Team",
+     "address": "team.synthetic@example.org"
+    }
+   ],
+   "cc": [],
+   "subject": "WG: Firmware sync",
+   "body": "Draft note about the builds.",
+   "conversationId": ""
+  },
+  {
+   "id": "siguard-11",
+   "thread": 4,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-12T02:00:00Z",
+   "from": {
+    "name": "Lab Coordinator",
+    "address": "lab@example.org"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "Lab booking for Siguard",
+   "body": "Lab 3 is free on Friday.",
+   "conversationId": "C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4"
+  },
+  {
+   "id": "siguard-12",
+   "thread": 4,
+   "hit": true,
+   "folder": "Sent Items",
+   "time": "2026-11-13T02:00:00Z",
+   "from": {
+    "name": "Owner Example",
+    "address": "owner@example.com"
+   },
+   "to": [
+    {
+     "name": "Lab Coordinator",
+     "address": "lab@example.org"
+    }
+   ],
+   "cc": [],
+   "subject": "*EXT* RE: Lab booking for Siguard",
+   "body": "Booked, thanks.",
+   "conversationId": "C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4C4"
+  },
+  {
+   "id": "siguard-13",
+   "thread": 5,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-14T02:00:00Z",
+   "from": {
+    "name": "Vendor Contact",
+    "address": "contact@vendor.example.com"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [
+    {
+     "name": "Siguard PM",
+     "address": "pm.synthetic@example.org"
+    }
+   ],
+   "subject": "[外部] 供應商會議",
+   "body": "下週二下午開會。",
+   "conversationId": "D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5"
+  },
+  {
+   "id": "siguard-14",
+   "thread": 5,
+   "hit": true,
+   "folder": "Sent Items",
+   "time": "2026-11-15T02:00:00Z",
+   "from": {
+    "name": "Owner Example",
+    "address": "owner@example.com"
+   },
+   "to": [
+    {
+     "name": "Vendor Contact",
+     "address": "contact@vendor.example.com"
+    }
+   ],
+   "cc": [
+    {
+     "name": "Siguard PM",
+     "address": "pm.synthetic@example.org"
+    }
+   ],
+   "subject": "RE: [外部] 供應商會議",
+   "body": "收到，會準時參加。",
+   "conversationId": "D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5"
+  },
+  {
+   "id": "siguard-15",
+   "thread": 5,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-16T02:00:00Z",
+   "from": {
+    "name": "Peer Synthetic",
+    "address": "peer@example.org"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "FWD: RE: [外部] 供應商會議",
+   "body": "請參考 Siguard 的會議記錄。",
+   "conversationId": "D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5"
+  },
+  {
+   "id": "siguard-16",
+   "thread": 6,
+   "hit": true,
+   "folder": "Inbox",
+   "time": "2026-11-17T02:00:00Z",
+   "from": {
+    "name": "Peer Synthetic",
+    "address": "peer@example.org"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    },
+    {
+     "name": "Siguard Finance",
+     "address": "finance.synthetic@example.org"
+    }
+   ],
+   "cc": [],
+   "subject": "Budget numbers",
+   "body": "Synthetic numbers for the quarter.",
+   "conversationId": ""
+  },
+  {
+   "id": "siguard-17",
+   "thread": 6,
+   "hit": true,
+   "folder": "Deleted Items",
+   "time": "2026-11-18T02:00:00Z",
+   "from": {
+    "name": "Peer Synthetic",
+    "address": "peer@example.org"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "Re:  budget   NUMBERS",
+   "body": "Old Siguard budget copy.",
+   "conversationId": ""
+  },
+  {
+   "id": "siguard-18",
+   "thread": 0,
+   "hit": false,
+   "folder": "Inbox",
+   "time": "2026-11-19T02:00:00Z",
+   "from": {
+    "name": "Peer Synthetic",
+    "address": "peer@example.org"
+   },
+   "to": [
+    {
+     "name": "Owner Example",
+     "address": "owner@example.com"
+    }
+   ],
+   "cc": [],
+   "subject": "Sigma report",
+   "body": "Nothing about the keyword here.",
+   "conversationId": ""
+  },
+  {
+   "id": "siguard-19",
+   "thread": 0,
+   "hit": false,
+   "folder": "Sent Items",
+   "time": "2026-11-20T02:00:00Z",
+   "from": {
+    "name": "Owner Example",
+    "address": "owner@example.com"
+   },
+   "to": [
+    {
+     "name": "Peer Synthetic",
+     "address": "peer@example.org"
+    }
+   ],
+   "cc": [],
+   "subject": "Guard rota",
+   "body": "Weekend rota only.",
+   "conversationId": ""
+  }
+ ]
+}

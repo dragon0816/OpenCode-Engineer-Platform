@@ -2604,3 +2604,43 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   is sent. Not done here: this PC's Outlook was not used (real mail must not be touched).
 - [ ] Owner decides: wire the Outlook driver into the Telegram service (the Outlook tools are not offered on Telegram
   today, see DECISIONS "Open"); give project assistants a copy of the helper (today Main only).
+## 2026-12-10 · Outlook mail threads and new drafts (field report TP401555, branch `t3/outlook-thread-drafts`)
+
+- [x] Dialog probe: only the Object Model Guard prompt (English or Chinese wording, or its Allow/Deny layout) is
+  `outlook-security-prompt`; Reminders, Send/Receive progress and other dialogs are `outlook-timeout`. Tests with
+  synthetic window texts. [Decision](DECISIONS.md#2026-12-10--outlook-mail-threads-new-drafts-and-resumable-keyword-search-field-report-tp401555-branch-t3outlook-thread-drafts)
+- [x] Keyword search through the content index (`ci_startswith`) or a store-side `LIKE`, Body scan only when the store
+  refuses both; keyword also matches sender address and To/Cc names; searches stop within a 30 s slice or at the
+  300-body cap and return rows with a one-time `continuation`; a search killed by the technical timeout returns its
+  progress.
+- [x] `oep_outlook_threads` (grouped by conversation id or normalised subject, latest message id per thread) and
+  `oep_outlook_draft` (new draft, recipients the owner wrote, messages attached as .msg or embedded, never sent);
+  `oep_outlook_send` with `draft` sends a saved draft only on the owner's request. Routing for 信件串/附到草稿/草稿/mail
+  thread. Tests: synthetic Siguard mailbox (17 hits → 6 threads → 1 draft with 6 attachments, never sent) at contract
+  and adapter e2e level, resumable scan (3 calls of at most 300 bodies), dialog classification, routing.
+- [ ] **Owner live check on TP401555 (classic Outlook open, build with this branch):** in desktop chat repeat
+  「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，並且填好收件人 <name> <address>」
+  and compare with the other agent's result: 17 messages, 6 threads, one draft in Drafts with To filled in and 6
+  attachments (open each .msg), nothing sent. Note the time of the thread search, whether a `continuation` was needed,
+  and whether any thread count differs (OEP groups by Outlook's conversation id first; the other agent grouped by
+  subject only). Also: with a Reminders window open, a slow search must report `outlook-timeout` or partial rows, never
+  `outlook-security-prompt`; then ask 「把剛剛的草稿寄出去」 only if you want the test draft sent.
+- [ ] Follow-ups: local file attachments for `oep_outlook_draft` (needs a binary read through the outside-path card);
+  the Office Skill's Outlook section could mention threads and drafts (bundled refresh marker).
+- [x] Review fixes (2026-12-11, branch `t3/outlook-thread-drafts-fixes`): sending a draft refuses empty, non-SMTP or
+  unreadable recipients and re-checks the SMTP addresses after `ResolveAll()` in the script; continuations and saved
+  drafts are scoped to conversation, origin and assistant; a new draft remembers only the owner's addresses and warns
+  when Outlook changed one; negated send verbs (don't send, 不要寄, 先不寄 …) never send; display names lose `;` and `\`;
+  dialog-probe Chinese patterns cross line breaks; localized Drafts folders use the last change time; the per-mailbox row
+  limit survives continuations; the Outlook settings browser test waits for the loaded marker. Each with a regression
+  test. [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
+- [x] Re-check fixes (2026-12-11, branch `t3/outlook-thread-drafts-fixes2`): a resumed search whose first row is
+  filtered out no longer fails; drafts and search lists are scoped by origin too, and a turn without a conversation or
+  assistant shares nothing; a clause-level rule blocks any negated send verb (「先別急著寄出」, "send this draft later?
+  no") while reply content after 說/saying still sends; the fake driver trims addresses. Each with a regression test.
+  [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)
+- [x] Third fix round (2026-12-11, branch `t3/outlook-thread-drafts-fixes3`): the send-intent rule became message-level
+  — an explicit send verb outside quotes and reply content, and no negation, deferral or cancellation word (不要, 晚點,
+  取消, not yet, nah, cancel …) anywhere; refusals ask for a clear 「寄出」. Table test "round 3" covers every proved
+  bypass, the positives and the accepted over-blocks.
+  [Decision](DECISIONS.md#2026-12-10--outlook-threads-and-drafts-review-fixes-added-2026-12-11-branch-t3outlook-thread-drafts-fixes)

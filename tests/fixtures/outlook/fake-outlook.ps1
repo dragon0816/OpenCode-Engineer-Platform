@@ -8,6 +8,8 @@ class FakeCollection : System.Collections.IEnumerable {
     [System.Collections.Generic.List[object]]$Values = [System.Collections.Generic.List[object]]::new()
     [int]$Count = 0
     [scriptblock]$Factory
+    # Optional: what ResolveAll does to the recipients (an address-book lookup filling in an unresolved name).
+    [scriptblock]$Resolver
     [object] Item([int]$index) { return $this.Values[$index - 1] }
     [object] Add([object]$value) {
         $entry = $value
@@ -16,8 +18,14 @@ class FakeCollection : System.Collections.IEnumerable {
         $this.Count = $this.Values.Count
         return $entry
     }
-    [bool] ResolveAll() { return $true }
+    [bool] ResolveAll() { if ($null -ne $this.Resolver) { & $this.Resolver $this }; return $true }
     [System.Collections.IEnumerator] GetEnumerator() { return $this.Values.GetEnumerator() }
+}
+
+# A recipient list whose enumeration fails, as a MAPI error while Outlook lists the recipients.
+class FakeBrokenCollection : System.Collections.IEnumerable {
+    [int]$Count = 1
+    [System.Collections.IEnumerator] GetEnumerator() { throw 'Synthetic MAPI failure while listing recipients' }
 }
 
 # A restricted Items collection: enumerable, and restrictable again (the script applies a DASL Restrict to the result).
@@ -27,6 +35,20 @@ class FakeItems : System.Collections.IEnumerable {
     [int]$Count = 0
     [object] Restrict([string]$filter) { return & $this.Restrictor $this.Entries $filter }
     [System.Collections.IEnumerator] GetEnumerator() { return ([System.Collections.IEnumerable]$this.Entries).GetEnumerator() }
+}
+
+# A new mail's Attachments: Add(source, type, position, displayName) as Outlook takes it; $Adder checks and builds the entry.
+class FakeAttachments : System.Collections.IEnumerable {
+    [System.Collections.Generic.List[object]]$Values = [System.Collections.Generic.List[object]]::new()
+    [int]$Count = 0
+    [scriptblock]$Adder
+    [object] Add([object]$source, [int]$type, [int]$position, [string]$name) {
+        $entry = & $this.Adder $source $type $name
+        $this.Values.Add($entry)
+        $this.Count = $this.Values.Count
+        return $entry
+    }
+    [System.Collections.IEnumerator] GetEnumerator() { return $this.Values.GetEnumerator() }
 }
 
 $culture = [Globalization.CultureInfo]::GetCultureInfo($Culture)
@@ -65,6 +87,9 @@ function New-Mail([string]$id, [datetime]$utc, [string]$name, [string]$smtp, [bo
         Attachments = (New-Collection @([pscustomobject]@{ FileName = 'notes.txt'; Size = 12 }) $null)
         BodyFormat = 2; HTMLBody = '<html><body class="x"><p>original</p></body></html>'; Parent = $null }
     $item | Add-Member NoteProperty SenderEmailAddress $(if ($exchange) { $item.Sender.Address } else { $smtp })
+    $item | Add-Member NoteProperty LastModificationTime $item.ReceivedTime
+    $item | Add-Member NoteProperty DisplayTo 'Owner Example'
+    $item | Add-Member NoteProperty DisplayCc 'Bob Synthetic'
     $item | Add-Member NoteProperty ReadState $unread
     # Search must not read Body (it is the slow part on a real mailbox); the harness counts every read.
     $item | Add-Member ScriptProperty Body { $script:bodyReads++; $this.BodyText }
@@ -118,11 +143,18 @@ function New-Items($entries, [string]$kind) {
     return $items
 }
 
+# An entry's time for the filter and sort: drafts are filtered by LastModificationTime (they have no received time).
+function Get-EntryTime($entry, [string]$name) {
+    if ($name -ceq 'LastModificationTime' -and $entry.PSObject.Properties['LastModificationTime']) { return $entry.LastModificationTime }
+    return $entry.ReceivedTime
+}
+
 function Select-JetMail($entries, [string]$filter) {
-    $from = Read-FilterTime $filter 'ReceivedTime' '>='
-    $to = Read-FilterTime $filter 'ReceivedTime' '<'
+    $name = $(if ($filter.StartsWith('[LastModificationTime]')) { 'LastModificationTime' } else { 'ReceivedTime' })
+    $from = Read-FilterTime $filter $name '>='
+    $to = Read-FilterTime $filter $name '<'
     $unreadOnly = $filter.EndsWith(' AND [UnRead] = True')
-    return ,@($entries | Where-Object { $_.ReceivedTime -ge $from -and $_.ReceivedTime -lt $to -and (!$unreadOnly -or $_.ReadState) })
+    return ,@($entries | Where-Object { $time = Get-EntryTime $_ $name; $time -ge $from -and $time -lt $to -and (!$unreadOnly -or $_.ReadState) })
 }
 
 # Folder.GetTable: rows in no particular order until Sort, the columns the script adds (a folder can refuse some, as a
@@ -130,9 +162,11 @@ function Select-JetMail($entries, [string]$filter) {
 # $sortName is the one spelling of ReceivedTime the store's Sort accepts (some stores refuse the bracketed name). An entry
 # with a Fault makes GetValues throw: 'denied' (E_ACCESSDENIED), 'prompt' (the object model guard's busy reply) or any other
 # value (a generic failure of that one row).
-function New-Table($entries, [string[]]$unsupported, [string]$sortName = '[ReceivedTime]') {
+# $refuse lists filters the store rejects, as a store without a content index or one that cannot evaluate a body LIKE does:
+# 'ci' (ci_startswith) and 'bodylike' (LIKE on urn:schemas:httpmail:textdescription).
+function New-Table($entries, [string[]]$unsupported, [string]$sortName = '[ReceivedTime]', [string[]]$refuse = @()) {
     $table = [pscustomobject]@{ Entries = @($entries); Names = [Collections.Generic.List[string]]::new(); Unsupported = @($unsupported)
-        Sorted = $false; Index = 0; SortName = $sortName }
+        Sorted = $false; Index = 0; SortName = $sortName; Refuse = @($refuse) }
     $columns = [pscustomobject]@{ Table = $table }
     $columns | Add-Member ScriptMethod RemoveAll { $this.Table.Names.Clear() }
     $columns | Add-Member ScriptMethod Add {
@@ -145,18 +179,26 @@ function New-Table($entries, [string[]]$unsupported, [string]$sortName = '[Recei
     $table | Add-Member ScriptProperty EndOfTable { $this.Index -ge $this.Entries.Count }
     $table | Add-Member ScriptMethod Sort {
         param($property, $descending)
-        if ($property -cne $this.SortName) {
+        $timeName = 'ReceivedTime'
+        if ($property -ceq '[LastModificationTime]') { $timeName = 'LastModificationTime' }
+        elseif ($property -cne $this.SortName) {
             $script:log.Add("tablesort-refused:$property")
             throw [Runtime.InteropServices.COMException]::new('The property is unknown.', -2147352567)
         }
         $script:log.Add("tablesort:$property")
-        $this.Entries = @($this.Entries | Sort-Object ReceivedTime -Descending:([bool]$descending))
+        $this.Entries = @($this.Entries | Sort-Object { Get-EntryTime $_ $timeName } -Descending:([bool]$descending))
         $this.Sorted = $true
     }
     $table | Add-Member ScriptMethod Restrict {
         param($filter)
         $script:log.Add("restrict:$filter")
-        return (New-Table (Select-DaslMail $this.Entries $filter) $this.Unsupported $this.SortName)
+        if ($this.Refuse -contains 'ci' -and $filter.Contains(' ci_startswith ')) {
+            throw [Runtime.InteropServices.COMException]::new('The query is not supported by this store.', -2147352567)
+        }
+        if ($this.Refuse -contains 'bodylike' -and $filter.Contains('"urn:schemas:httpmail:textdescription" LIKE ')) {
+            throw [Runtime.InteropServices.COMException]::new('The property cannot be used in a filter.', -2147352567)
+        }
+        return (New-Table (Select-DaslMail $this.Entries $filter) $this.Unsupported $this.SortName $this.Refuse)
     }
     $table | Add-Member ScriptMethod GetNextRow {
         if (!$this.Sorted) { throw 'Sort the table before reading rows' }
@@ -195,6 +237,15 @@ function Get-ColumnValue($entry, [string]$name) {
         }
         'http://schemas.microsoft.com/mapi/proptag/0x0E1B000B' { return [bool]$entry.Attachments.Count }
         'http://schemas.microsoft.com/mapi/proptag/0x3FD9001F' { if ($entry.PSObject.Properties['Preview']) { return $entry.Preview } return [DBNull]::Value }
+        'http://schemas.microsoft.com/mapi/proptag/0x0E04001F' { if ($entry.PSObject.Properties['DisplayTo']) { return $entry.DisplayTo } return [DBNull]::Value }
+        'http://schemas.microsoft.com/mapi/proptag/0x0E03001F' { if ($entry.PSObject.Properties['DisplayCc']) { return $entry.DisplayCc } return [DBNull]::Value }
+        'http://schemas.microsoft.com/mapi/proptag/0x0070001F' { if ($entry.PSObject.Properties['ConversationTopic']) { return $entry.ConversationTopic } return [DBNull]::Value }
+        'http://schemas.microsoft.com/mapi/proptag/0x30130102' {
+            # Binary, as a Table returns it for a property added by its schema name.
+            if ($entry.PSObject.Properties['ConversationIdBytes'] -and $entry.ConversationIdBytes) { return ,[byte[]]$entry.ConversationIdBytes }
+            return [DBNull]::Value
+        }
+        'LastModificationTime' { return (Get-EntryTime $entry 'LastModificationTime') }
         default { throw "Unknown column: $name" }
     }
 }
@@ -219,20 +270,26 @@ function Select-DaslMail($entries, [string]$filter) {
     if (!$filter.StartsWith('@SQL=')) { throw "Not a DASL filter: $filter" }
     $rest = $filter.Substring(5)
     $literal = "'(?:[^']|'')*'"
-    $property = '"(?:urn:schemas:httpmail:subject|urn:schemas:httpmail:fromname|urn:schemas:httpmail:fromemail|http://schemas\.microsoft\.com/mapi/proptag/0x5D01001F)"'
-    $condition = "$property LIKE $literal"
+    $property = '"(?:urn:schemas:httpmail:subject|urn:schemas:httpmail:fromname|urn:schemas:httpmail:fromemail|urn:schemas:httpmail:displayto|urn:schemas:httpmail:displaycc|urn:schemas:httpmail:textdescription|http://schemas\.microsoft\.com/mapi/proptag/0x5D01001F)"'
+    $condition = "$property (?:LIKE|ci_startswith) $literal"
     $term = "(?:$condition|\($condition(?: OR $condition)*\))"
     if ($rest -notmatch "^$term(?: AND $term)*$") { throw "Malformed DASL filter: $rest" }
     $terms = [regex]::Matches($rest, "\G(?: AND )?($term)")
     $tests = [Collections.Generic.List[object]]::new()
     foreach ($match in $terms) {
-        $tests.Add(@([regex]::Matches($match.Groups[1].Value, "(""[^""]+"") LIKE ($literal)") | ForEach-Object {
-            $value = $_.Groups[2].Value
+        $tests.Add(@([regex]::Matches($match.Groups[1].Value, "(""[^""]+"") (LIKE|ci_startswith) ($literal)") | ForEach-Object {
+            $value = $_.Groups[3].Value
             $value = $value.Substring(1, $value.Length - 2).Replace("''", "'")
+            if ($_.Groups[2].Value -ceq 'ci_startswith') {
+                # Content index: a word (or phrase) that starts with the value; the index has no substring match.
+                if (!$value -or $value.Contains('%')) { throw "Unexpected ci_startswith value: $value" }
+                @{ property = $_.Groups[1].Value.Trim('"'); value = $value; word = $true }
+                return
+            }
             if (!$value.StartsWith('%') -or !$value.EndsWith('%') -or $value.Length -lt 3) { throw "Unexpected LIKE pattern: $value" }
             $inner = $value.Substring(1, $value.Length - 2)
             if ($inner.Contains('%')) { throw "A wildcard inside a user value: $value" }
-            @{ property = $_.Groups[1].Value.Trim('"'); value = $inner }
+            @{ property = $_.Groups[1].Value.Trim('"'); value = $inner; word = $false }
         }))
     }
     $field = {
@@ -241,6 +298,10 @@ function Select-DaslMail($entries, [string]$filter) {
             'urn:schemas:httpmail:subject' { [string]$entry.Subject }
             'urn:schemas:httpmail:fromname' { [string]$entry.SenderName }
             'urn:schemas:httpmail:fromemail' { [string]$entry.SenderEmailAddress }
+            'urn:schemas:httpmail:displayto' { if ($entry.PSObject.Properties['DisplayTo']) { [string]$entry.DisplayTo } else { '' } }
+            'urn:schemas:httpmail:displaycc' { if ($entry.PSObject.Properties['DisplayCc']) { [string]$entry.DisplayCc } else { '' } }
+            # The store evaluates the body itself: this is not a Body read through the object model.
+            'urn:schemas:httpmail:textdescription' { [string]$entry.BodyText }
             default { [string]$entry.Sender.Smtp }
         }
     }
@@ -249,7 +310,9 @@ function Select-DaslMail($entries, [string]$filter) {
         foreach ($group in $tests) {
             $any = $false
             foreach ($test in @($group)) {
-                if ((& $field $entry $test.property).IndexOf($test.value, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $any = $true }
+                $text = & $field $entry $test.property
+                if ($test.word) { if ($text -match ('(?i)(?<![\p{L}\p{N}])' + [regex]::Escape($test.value))) { $any = $true } }
+                elseif ($text.IndexOf($test.value, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $any = $true }
             }
             if (!$any) { return $false }
         }
@@ -258,14 +321,14 @@ function Select-DaslMail($entries, [string]$filter) {
     return ,$found
 }
 
-function New-Folder([string]$name, $entries, [string[]]$unsupported = @(), [string]$sortName = '[ReceivedTime]') {
+function New-Folder([string]$name, $entries, [string[]]$unsupported = @(), [string]$sortName = '[ReceivedTime]', [string[]]$refuse = @()) {
     $folder = [pscustomobject]@{ Name = $name; Items = (New-Items $entries $name); Folders = (New-Collection @() $null); Unsupported = $unsupported
-        SortName = $sortName }
+        SortName = $sortName; Refuse = $refuse }
     $folder | Add-Member ScriptMethod GetTable {
         param($filter, $contents)
         $script:log.Add("gettable:$filter")
         if ($contents -ne 0) { throw 'Expected olUserItems' }
-        return (New-Table (Select-JetMail $this.Items.Entries $filter) $this.Unsupported $this.SortName)
+        return (New-Table (Select-JetMail $this.Items.Entries $filter) $this.Unsupported $this.SortName $this.Refuse)
     }
     foreach ($entry in @($entries)) { if ($entry.PSObject.Properties['Parent']) { $entry.Parent = $folder } }
     return $folder
@@ -294,8 +357,10 @@ $bulkMail = foreach ($index in 1..1500) {
     $wanted = $index % 500 -eq 0
     $name = $(if ($wanted) { 'Target Person' } else { "Bulk Sender $index" })
     $smtp = $(if ($wanted) { 'target@example.org' } else { "bulk$index@example.org" })
+    # Two bodies carry 'needle-bulk' for the resumable body scan (the Bulk folder refuses keyword filters).
+    $bodyText = $(if ($index -in @(1150, 900)) { "Routine notice number $index with needle-bulk inside." } else { "Routine notice number $index." })
     $item = [pscustomobject]@{ EntryID = "bulk-$index"; ReceivedTime = (& $utc '2026-12-09T00:00:00Z').AddSeconds($index).ToLocalTime()
-        SenderName = $name; SenderEmailType = 'EX'; Subject = "Bulk notice $index"; BodyText = "Routine notice number $index."
+        SenderName = $name; SenderEmailType = 'EX'; Subject = "Bulk notice $index"; BodyText = $bodyText
         Preview = "Routine notice`r`n  number $index."; Sender = (New-Entry $name $smtp $true); Attachments = $shared; ReadState = $false; Parent = $null }
     # The wanted sender's messages have no PR_SENDER_SMTP_ADDRESS, so they resolve through GetExchangeUser (once, cached).
     if ($wanted) { $item | Add-Member NoteProperty SmtpColumn '' }
@@ -349,17 +414,48 @@ $events = @(
     [pscustomobject]@{ Subject = 'Yesterday review'; Start = (& $utc '2026-12-09T06:00:00Z').ToLocalTime(); End = (& $utc '2026-12-09T07:00:00Z').ToLocalTime()
         AllDayEvent = $false; Location = ''; Organizer = 'Alice'; IsRecurring = $false; BusyStatus = 2; Body = '' }
 )
+# The Siguard-like mailbox (tests/fixtures/outlook/siguard-mailbox.json, November 2026, outside the other searches' dates):
+# 17 keyword hits in 6 threads across Inbox, Sent Items, Drafts and Deleted Items. Drafts have no received time.
+function New-SiguardMail($message) {
+    $time = (& $utc $message.time).ToLocalTime()
+    $draft = $message.folder -ceq 'Drafts'
+    $people = @(@($message.to | ForEach-Object { New-Recipient $_.name $_.address 1 $false }) + @($message.cc | ForEach-Object { New-Recipient $_.name $_.address 2 $false }))
+    $item = [pscustomobject]@{ EntryID = $message.id; ReceivedTime = $(if ($draft) { [datetime]::new(4501, 1, 1) } else { $time })
+        LastModificationTime = $time; SenderName = $message.from.name; SenderEmailType = 'SMTP'; SenderEmailAddress = $message.from.address
+        Sender = (New-Entry $message.from.name $message.from.address $false); Subject = $message.subject; BodyText = $message.body
+        Preview = $message.body; DisplayTo = (@($message.to | ForEach-Object { $_.name }) -join '; ')
+        DisplayCc = (@($message.cc | ForEach-Object { $_.name }) -join '; '); ConversationIdBytes = $null; ReadState = $false
+        Recipients = (New-Collection $people $null); Attachments = (New-Collection @() $null); ReplyRecipients = (New-Collection @() $null)
+        Sent = !$draft; Parent = $null; MessageClass = 'IPM.Note'; FolderName = $message.folder }
+    if ($message.conversationId) {
+        $hex = [string]$message.conversationId
+        $item.ConversationIdBytes = [byte[]]@(for ($at = 0; $at -lt $hex.Length; $at += 2) { [Convert]::ToByte($hex.Substring($at, 2), 16) })
+    }
+    $item | Add-Member ScriptProperty Body { $script:bodyReads++; $this.BodyText }
+    $item | Add-Member ScriptProperty UnRead { $this.ReadState } { throw 'UnRead must never be set' }
+    return $item
+}
+$siguardJson = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'siguard-mailbox.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+$siguardMail = @($siguardJson.messages | ForEach-Object { New-SiguardMail $_ })
+$siguardIn = { param($name) @($siguardMail | Where-Object { $_.FolderName -ceq $name }) }
+$inboxMail = @($inboxMail) + @(& $siguardIn 'Inbox')
 $inbox = New-Folder 'Inbox' $inboxMail
-$bulk = New-Folder 'Bulk' $bulkMail
+$sentFolder = New-Folder 'Sent Items' (& $siguardIn 'Sent Items')
+$draftsFolder = New-Folder 'Drafts' (& $siguardIn 'Drafts')
+$deletedFolder = New-Folder 'Deleted Items' (& $siguardIn 'Deleted Items')
+# The Bulk folder refuses keyword filters (no content index and no body LIKE), so a keyword scans its rows in PowerShell.
+$bulk = New-Folder 'Bulk' $bulkMail @() '[ReceivedTime]' @('ci', 'bodylike')
 $calendar = New-Folder 'Calendar' $events
-function New-Store([string]$id, [string]$name, [int]$type, [string]$path, $folders) {
-    $store = [pscustomobject]@{ StoreID = $id; DisplayName = $name; ExchangeStoreType = $type; FilePath = $path; Folders = $folders }
+function New-Store([string]$id, [string]$name, [int]$type, [string]$path, $folders, [bool]$indexed = $false) {
+    $store = [pscustomobject]@{ StoreID = $id; DisplayName = $name; ExchangeStoreType = $type; FilePath = $path; Folders = $folders
+        IsInstantSearchEnabled = $indexed }
     $store | Add-Member ScriptMethod GetDefaultFolder { param($kind) if ($this.Folders.ContainsKey([int]$kind)) { $this.Folders[[int]$kind] } else { throw 'No such folder' } }
     $store | Add-Member NoteProperty Root ([pscustomobject]@{ Name = 'root'; Folders = (New-Collection @() $null) })
     $store | Add-Member ScriptMethod GetRootFolder { $this.Root }
     return $store
 }
-$primaryStore = New-Store 'store-primary' 'owner@example.com' 0 '' @{ 6 = $inbox; 9 = $calendar }
+# The primary mailbox has Outlook's content index (Instant Search); the delegate mailbox and the PST do not.
+$primaryStore = New-Store 'store-primary' 'owner@example.com' 0 '' @{ 6 = $inbox; 9 = $calendar; 5 = $sentFolder; 16 = $draftsFolder; 3 = $deletedFolder } $true
 [void]$primaryStore.Root.Folders.Add($bulk)
 foreach ($extra in @((New-Folder 'Mixed' $mixedMail), (New-Folder 'Locked' $lockedMail), (New-Folder 'Prompt' $promptMail),
     (New-Folder 'Flaky' $flakyMail))) { [void]$primaryStore.Root.Folders.Add($extra) }
@@ -374,19 +470,64 @@ $session = [pscustomobject]@{ DefaultStore = $primaryStore; Stores = $stores
     Accounts = @([pscustomobject]@{ SmtpAddress = 'owner@example.com'; DeliveryStore = $primaryStore }) }
 $session | Add-Member ScriptMethod GetItemFromID {
     param($entryId, $storeId)
-    $found = @(@($inboxMail) + @($delegateMail) + @($bulkMail) + @($mixedMail) + @($flakyMail) | Where-Object { $_.EntryID -ceq $entryId })
+    $found = @(@($inboxMail) + @($delegateMail) + @($bulkMail) + @($mixedMail) + @($flakyMail) + @($siguardMail) + @($script:created) |
+        Where-Object { $_.EntryID -ceq $entryId })
     if (!$found.Count) { throw [Runtime.InteropServices.COMException]::new('The operation failed.', -2147221233) }
     return $found[0]
 }
 $created = [Collections.Generic.List[object]]::new()
 $app = [pscustomobject]@{ Session = $session }
+# Attachments of a new mail: Add(source, type, position, displayName), as Outlook takes them. A file (olByValue = 1) must
+# exist and be an Outlook message file the harness wrote; an embedded item (olEmbeddeditem = 5) is an item object.
+function New-Attachments {
+    $attachments = [FakeAttachments]::new()
+    $attachments.Adder = {
+        param($source, $type, $name)
+        if ([int]$type -eq 1) {
+            if (!(Test-Path -LiteralPath ([string]$source))) { throw 'Attachment file missing' }
+            if (([IO.File]::ReadAllText([string]$source)) -notmatch '^SYNTHETIC-MSG ') { throw 'Not a saved message' }
+            $script:log.Add('attach-file:' + $name)
+        } elseif ([int]$type -eq 5) {
+            if ($null -eq $source -or !$source.PSObject.Properties['EntryID']) { throw 'Not an Outlook item' }
+            $script:log.Add('attach-item:' + $name)
+        } else { throw "Unexpected attachment type $type" }
+        [pscustomobject]@{ DisplayName = [string]$name; FileName = [string]$name; Type = [int]$type }
+    }
+    return ,$attachments
+}
+
+# A recipient from '"Name" <address>' or a bare address, as Outlook parses a one-off entry.
+function New-TypedRecipient([string]$text) {
+    $name = $text
+    $address = $text
+    if ($text -match '^"([^"]*)" <([^<>]+)>$') { $name = $Matches[1]; $address = $Matches[2] }
+    return [pscustomobject]@{ Name = $name; Address = $address; Type = 1; AddressEntry = [pscustomobject]@{ AddressEntryUserType = 30; Address = $address } }
+}
+
 $app | Add-Member ScriptMethod CreateItem {
     param($kind)
-    $mail = [pscustomobject]@{ Subject = ''; Body = ''; Recipients = (New-Collection @() { param($address) [pscustomobject]@{ Name = $address
-        Address = $address; Type = 1; AddressEntry = [pscustomobject]@{ AddressEntryUserType = 30; Address = $address } } }) }
-    $mail | Add-Member ScriptMethod Send { $script:log.Add('send:' + $this.Subject) }
+    $mail = [pscustomobject]@{ Subject = ''; Body = ''; HTMLBody = ''; EntryID = ''; Sent = $false; MessageClass = 'IPM.Note'; Parent = $null
+        Recipients = (New-Collection @() { param($text) New-TypedRecipient $text }); Attachments = (New-Attachments) }
+    $mail | Add-Member ScriptMethod Send { $script:log.Add('send:' + $this.Subject); $this.Sent = $true }
+    $mail | Add-Member ScriptMethod Save {
+        $script:log.Add('save:' + $this.Subject)
+        if (!$this.EntryID) { $this.EntryID = 'draft-' + ($script:created.IndexOf($this) + 1) }
+        $this.Parent = $script:draftsFolder
+    }
     $script:created.Add($mail)
     return $mail
+}
+$script:draftsFolder = $draftsFolder
+$draftsFolder | Add-Member NoteProperty Store $primaryStore -Force
+# Siguard messages save as .msg (a small synthetic file); siguard-12 refuses SaveAs, so it is attached as an embedded item.
+foreach ($mail in $siguardMail) {
+    $mail | Add-Member ScriptMethod SaveAs {
+        param($path, $type)
+        if ([int]$type -ne 9) { throw 'Expected olMSGUnicode' }
+        if ($this.EntryID -ceq 'siguard-12') { throw [Runtime.InteropServices.COMException]::new('The operation failed.', -2147467259) }
+        [IO.File]::WriteAllText([string]$path, 'SYNTHETIC-MSG ' + $this.EntryID)
+        $script:log.Add('saveas:' + [IO.Path]::GetFileName([string]$path))
+    }
 }
 
 function Invoke-Fake($plan) {
@@ -456,6 +597,125 @@ $results.bulkLookups = $script:exchangeLookups - $lookups
 $watch.Restart()
 $results.bulkKeyword = (& $search @{ folder = 'Bulk'; keyword = 'no-such-needle' })
 $results.bulkKeywordMs = $watch.ElapsedMilliseconds
+# Keyword modes. The Siguard keyword (Latin) on the indexed primary mailbox uses the content index in all four folders and
+# reads no message body; the same search without the index uses a store-side LIKE; a CJK keyword uses LIKE even on an
+# indexed store (the index matches words, not substrings).
+$siguardPlan = @{ folders = @('inbox', 'sent', 'drafts', 'deleted'); keyword = 'Siguard'; start = '2025-12-10T16:00:00.000Z'
+    end = '2026-12-10T16:00:00.000Z'; limit = 300; threads = $true }
+$reads = $script:bodyReads
+$results.siguardIndex = (& $search $siguardPlan)
+$results.siguardIndexBodyReads = $script:bodyReads - $reads
+$primaryStore.IsInstantSearchEnabled = $false
+$reads = $script:bodyReads
+$results.siguardLike = (& $search $siguardPlan)
+$results.siguardLikeBodyReads = $script:bodyReads - $reads
+$primaryStore.IsInstantSearchEnabled = $true
+$reads = $script:bodyReads
+$results.siguardCjk = (& $search @{ folders = @('inbox', 'sent', 'drafts', 'deleted'); keyword = '供應商'; start = '2025-12-10T16:00:00.000Z'
+    end = '2026-12-10T16:00:00.000Z'; limit = 300 })
+$results.siguardCjkBodyReads = $script:bodyReads - $reads
+# The resumable body scan: the Bulk folder refuses keyword filters, so 'needle-bulk' scans bodies, at most 300 per call;
+# each call returns what it found with a cursor, and the next call continues after the last row read.
+$scanPlan = @{ folder = 'Bulk'; keyword = 'needle-bulk'; start = '2026-12-09T00:13:00.000Z'; end = '2026-12-09T16:00:00.000Z'; limit = 50 }
+$scanCalls = [Collections.Generic.List[object]]::new()
+$cursor = $null
+for ($call = 0; $call -lt 6; $call++) {
+    $scanStep = @{} + $scanPlan
+    if ($null -ne $cursor) { $scanStep.cursor = $cursor }
+    $reads = $script:bodyReads
+    $answer = & $search $scanStep
+    if (!$answer.ok) { $scanCalls.Add(@{ ok = $false; error = $answer.error; text = $answer.text }); break }
+    $data = $answer.data
+    $scanCalls.Add(@{ ok = $answer.ok; rows = @($data['rows'] | ForEach-Object { $_.entryId }); partial = [bool]$data['partial']
+        capped = [bool]$data['capped']; modes = $data['modes']; bodyReads = $script:bodyReads - $reads; cursor = $data['cursor'] })
+    if (!$data['partial']) { break }
+    $cursor = $data['cursor']
+}
+$results.scanCalls = $scanCalls.ToArray()
+# A time slice that has already passed stops before the first folder: no rows, partial, and a cursor at that folder.
+$results.budgetStop = (& $search ($scanPlan + @{ budgetMs = 1 }))
+# A new draft with the six threads' latest messages attached (the Siguard scenario), saved and never sent. The .msg files
+# are written to the stage's draft-attachments folder and deleted afterwards; siguard-12 refuses SaveAs and is embedded.
+$latest = @('siguard-17', 'siguard-15', 'siguard-12', 'siguard-10', 'siguard-07', 'siguard-04')
+$results.newDraft = (Invoke-Fake @{ operation = 'draft'; subject = 'Siguard mail threads'; body = 'Latest message of each thread attached.'
+    html = $false; to = @(@{ name = 'Synthetic Recipient'; address = 'recipient@example.com' }); cc = @(); bcc = @()
+    messages = @($latest | ForEach-Object { @{ entryId = $_; storeId = 'store-primary' } }) })
+$results.newDraftFolderLeft = (Test-Path -LiteralPath (Join-Path $Stage 'draft-attachments'))
+$results.newDraftSent = [bool]($script:created | Where-Object { $_.Subject -ceq 'Siguard mail threads' } | Select-Object -First 1).Sent
+$results.embeddedOnly = (Invoke-Fake @{ operation = 'draft'; subject = 'Embedded'; body = 'x'; html = $true; to = @(); cc = @(); bcc = @()
+    messages = @(@{ entryId = 'siguard-12'; storeId = 'store-primary' }) })
+$results.sendDraft = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'draft-2'; storeId = 'store-primary'; expected = @('recipient@example.com') })
+$results.sendSentItem = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'siguard-02'; storeId = 'store-primary'; expected = @('lab@example.org') })
+# Review fixes (2026-12-11). A draft with an unresolved display name: ResolveAll would fill in an address-book address the
+# owner never wrote, so after resolving, send-draft reads the addresses again and refuses. Without plan.expected it refuses too.
+$unresolved = $app.CreateItem(0)
+$unresolved.Subject = 'Unresolved recipient'
+$unresolved.EntryID = 'draft-unresolved'
+$unresolved.Parent = $draftsFolder
+[void]$unresolved.Recipients.Values.Add([pscustomobject]@{ Name = 'Synthetic Recipient'; Address = 'recipient@example.com'; Type = 1
+    AddressEntry = [pscustomobject]@{ AddressEntryUserType = 30; Address = 'recipient@example.com' } })
+[void]$unresolved.Recipients.Values.Add([pscustomobject]@{ Name = 'Mallory'; Address = ''; Type = 1; AddressEntry = $null })
+$unresolved.Recipients.Count = 2
+$unresolved.Recipients.Resolver = {
+    param($recipients)
+    foreach ($entry in $recipients.Values) {
+        if (!$entry.Address) { $entry.Address = 'mallory@example.net'; $entry.AddressEntry = [pscustomobject]@{ AddressEntryUserType = 30; Address = 'mallory@example.net' } }
+    }
+}
+$results.sendUnresolved = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'draft-unresolved'; storeId = 'store-primary'; expected = @('recipient@example.com') })
+$results.sendWithoutExpected = (Invoke-Fake @{ operation = 'send-draft'; entryId = 'draft-unresolved'; storeId = 'store-primary' })
+$results.unresolvedSent = [bool]$unresolved.Sent
+# A message whose recipient list fails to load: read says the recipients are incomplete (OEP then never sends it).
+$broken = New-Mail 'entry-broken-recipients' (& $utc '2020-01-01T00:00:00Z') 'Alice Synthetic' 'alice@example.org' $false 'Broken list' 'x' $false
+$broken.Recipients = [FakeBrokenCollection]::new()
+$broken.Parent = $inbox
+$script:created.Add($broken)
+$results.readBroken = (Invoke-Fake @{ operation = 'read'; entryId = 'entry-broken-recipients'; storeId = 'store-primary' })
+# Display names lose quotes, angle brackets, semicolons, backslashes and control characters before Recipients.Add.
+$results.oddName = (Invoke-Fake @{ operation = 'draft'; subject = 'Odd name'; body = 'x'; html = $false
+    to = @(@{ name = "Evil; x\y`tz"; address = 'recipient@example.com' }); cc = @(); bcc = @(); messages = @() })
+# A zh-TW mailbox whose default Drafts folder has a localized name (CAO-GAO): found by the default folder's EntryID, so
+# its drafts are dated by their last change (their ReceivedTime is far in the future).
+$zhName = [string][char]0x8349 + [string][char]0x7A3F
+$zhDrafts = New-Folder $zhName @($siguardJson.messages | Where-Object { $_.folder -ceq 'Drafts' } | ForEach-Object { New-SiguardMail $_ })
+$zhDrafts | Add-Member NoteProperty EntryID 'folder-zh-drafts'
+$zhStore = New-Store 'store-zh' 'Synthetic zh mailbox' 0 '' @{ 16 = $zhDrafts } $false
+[void]$zhStore.Root.Folders.Add($zhDrafts)
+$session.Stores = @($stores) + @($zhStore)
+$results.localizedDrafts = (& $search @{ stores = @('store-zh'); folder = $zhName; start = '2025-12-10T16:00:00.000Z'; end = '2026-12-10T16:00:00.000Z'; limit = 50 })
+$results.localizedDraftIds = @($siguardJson.messages | Where-Object { $_.folder -ceq 'Drafts' } | ForEach-Object { $_.id })
+# The per-mailbox row cap carries over a continuation: with limit 1, the third call of the resumable scan finds the row
+# limit already reached (bulk-1150 was kept by the second call) and reports more instead of returning bulk-900.
+function Invoke-LimitedScan([int]$limit) {
+    $calls = [Collections.Generic.List[object]]::new()
+    $cursor = $null
+    for ($call = 0; $call -lt 6; $call++) {
+        $scanStep = @{} + $scanPlan
+        $scanStep.limit = $limit
+        if ($null -ne $cursor) { $scanStep.cursor = $cursor }
+        $answer = & $search $scanStep
+        if (!$answer.ok) { $calls.Add(@{ ok = $false; error = $answer.error; text = $answer.text }); break }
+        $data = $answer.data
+        $calls.Add(@{ ok = $true; rows = @($data['rows'] | ForEach-Object { $_.entryId }); partial = [bool]$data['partial']
+            more = [bool]$data['more']; cursor = $data['cursor'] })
+        if (!$data['partial']) { break }
+        $cursor = $data['cursor']
+    }
+    return , $calls.ToArray()
+}
+$results.limitedCalls = Invoke-LimitedScan 1
+# Re-check fix 1: a continuation that resumes with kept = 1 (a row kept by an earlier call) and no rows of its own, whose
+# first row is filtered out (bulk-1200: the keyword is not in its body). Its cursor bookkeeping must not index the empty
+# row list of this call.
+$resumedStep = @{} + $scanPlan
+$resumedStep.limit = 2
+$resumedCursor = $results.limitedCalls[0].cursor
+$resumedStep.cursor = [pscustomobject]@{ store = $resumedCursor.store; folder = $resumedCursor.folder; before = $resumedCursor.before
+    seen = $resumedCursor.seen; kept = 1 }
+$resumedAnswer = & $search $resumedStep
+$results.resumed = @{ ok = $resumedAnswer.ok; error = $resumedAnswer['error']
+    rows = @($(if ($resumedAnswer.ok) { $resumedAnswer.data['rows'] | ForEach-Object { $_.entryId } }))
+    partial = $(if ($resumedAnswer.ok) { [bool]$resumedAnswer.data['partial'] } else { $false }) }
 $results.draftHtml = $script:replies[0].HTMLBody
 $results.log = $log.ToArray()
 ConvertTo-Json -InputObject $results -Depth 10 -Compress

@@ -3551,8 +3551,9 @@ export class ChatService {
           const ownerText = () => [input.text, ...(!channel && !delegation && !task && this.store.runStore === 'web'
             ? this.store.routedMessages().merges(run.id).map(({ input: merged }) => merged.text) : [])].join('\n');
           const previousText = () => this.ownerTurns.get(session.id)?.filter(entry => entry.run !== run.id).at(-1)?.text ?? '';
+          // Continuations and saved drafts are scoped to this conversation, origin and assistant.
           const answer = await this.outlook.invoke(mailTool, args, { origin, ownerText, conversation: session.id, turn: run.id,
-            previousText }, toolSignal);
+            previousText, caller: scope.agentID }, toolSignal);
           // A failure the terminal can work around points at the Skill's PowerShell fallback (owner decision 2026-12-10).
           // Only failures of Outlook itself: a refused send or recipient stays refused.
           const result = answer.isError && outlookFallbackCodes.has(String(answer.error)) && allowedModelTool(scope.permissions, terminalTool)
