@@ -14,7 +14,8 @@ import { discoverRemoteMcp } from '../../apps/adapter/src/opencode/remote-mcp-br
 import { ToolTickets } from '../../apps/adapter/src/opencode/tool-tickets.ts';
 import { fileReadArgs, fileWriteArgs } from '../../apps/adapter/src/runs/controlled-files.ts';
 import { conversationPathGrants, coveringGrant, excludedOutsidePath, installRoot, insidePath, localUncHost, OutsidePathError,
-  outsidePathAskable, outsidePathTarget, pinnedGrantLocation, projectRelative, samePath, writeOutsidePath } from '../../apps/adapter/src/runs/outside-paths.ts';
+  outsidePathAskable, outsidePathGate, outsidePathTarget, pinnedGrantLocation, plainWindowsPath, projectRelative, readOutsidePath, resolvedOrRefused,
+  samePath, writeOutsidePath } from '../../apps/adapter/src/runs/outside-paths.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -531,4 +532,136 @@ test('the review bypasses fail end to end: no card, no file, case-insensitive De
       rmSync(shared, { recursive: true, force: true });
     }
   }
+});
+
+// Second review 2026-12-10 (Gemini re-check): hard links on read, this PC's own adapter addresses, the share-name part of
+// a UNC path, the order of the checks before a card (no project or 機密 oracle), fail-closed resolution, and the narrower
+// 8.3 rule backed by the real-location check at use. Synthetic paths and documentation addresses only.
+const refusalCode = (promise: Promise<unknown>) =>
+  promise.then(() => 'none', (error: unknown) => error instanceof OutsidePathError ? error.code : String(error));
+
+test('second review: a hard link is not read, and the read uses one handle', { skip: process.platform !== 'win32' }, async () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'oep-outside-link-')));
+  try {
+    const granted = join(base, 'granted');
+    const data = join(base, 'oep-data');
+    // Another assistant's 機密專案 inside the granted folder, and one elsewhere reached through a junction.
+    const confidential = join(granted, 'confidential-project');
+    const remote = join(base, 'remote-confidential');
+    for (const folder of [granted, data, confidential, remote]) mkdirSync(folder);
+    writeFileSync(join(remote, 'plan.txt'), 'synthetic remote confidential');
+    const refused = [confidential, remote];
+    writeFileSync(join(data, 'web.sqlite'), 'synthetic data SECRET-DATA-1');
+    writeFileSync(join(confidential, 'plan.txt'), 'synthetic confidential SECRET-PLAN-2');
+    writeFileSync(join(granted, 'plain.txt'), 'synthetic plain');
+    // A hard link made earlier inside a granted folder, to OEP data or to another assistant's 機密專案 file.
+    linkSync(join(data, 'web.sqlite'), join(granted, 'data-link.txt'));
+    linkSync(join(confidential, 'plan.txt'), join(granted, 'plan-link.txt'));
+    const read = [{ path: granted, access: 'read' as const }];
+    for (const name of ['data-link.txt', 'plan-link.txt']) {
+      const path = join(granted, name);
+      // The real location of a hard link is the link itself, so only the link count shows what it is.
+      const covered = await coveringGrant(path, 'read', read, [data], [], refused);
+      assert.equal(covered?.real, path, name);
+      assert.equal(await refusalCode(readOutsidePath(path, covered!.real, [data], refused)), 'outside-path-not-file', name);
+    }
+    const plain = await readOutsidePath(join(granted, 'plain.txt'), join(granted, 'plain.txt'), [data]);
+    assert.equal((plain as { text?: string }).text, 'synthetic plain');
+    // A folder is still listed through the same handle-first path; a 機密專案 folder inside it is left out like OEP's.
+    // (A junction is listed under its own name, as before; what it leads to is checked when it is read.)
+    symlinkSync(remote, join(granted, 'into-confidential'), 'junction');
+    const listing = await readOutsidePath(granted, granted, [data], refused);
+    assert.deepEqual(listing.kind === 'folder' && listing.entries, ['data-link.txt', 'into-confidential', 'plain.txt', 'plan-link.txt']);
+    // A read inside another assistant's 機密專案, directly or through a junction, is refused like an OEP folder, not as a
+    // project, so the answer does not say a confidential project is there.
+    for (const path of [join(confidential, 'plan.txt'), join(granted, 'into-confidential', 'plan.txt')]) {
+      assert.equal(await refusalCode(coveringGrant(path, 'read', read, [data], [], refused)), 'outside-path-refused', path);
+    }
+    // 5a: a path that cannot be resolved at the last check fails closed.
+    assert.equal(await refusalCode(resolvedOrRefused(join(base, 'missing.txt'))), 'outside-path-refused');
+    assert.equal(await resolvedOrRefused(join(granted, 'plain.txt')), join(granted, 'plain.txt'));
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('second review: this PC\'s own adapter addresses, and share names Windows reads as another share', () => {
+  const interfaces = { Synthetic: [
+    { address: '192.0.2.8', netmask: '255.255.255.0', family: 'IPv4', mac: '00:00:00:00:00:00', internal: false, cidr: '192.0.2.8/24' },
+    { address: '2001:db8::8', netmask: 'ffff:ffff::', family: 'IPv6', mac: '00:00:00:00:00:00', internal: false, cidr: '2001:db8::8/32', scopeid: 0 },
+  ] } as unknown as ReturnType<typeof import('node:os').networkInterfaces>;
+  // 2: every spelling of this PC's own address is this PC; a neighbour on the same network is not.
+  for (const host of ['192.0.2.8', '0xc0.0.2.8', '0300.0.2.8', '192.0.520', '3221225992', '192.0.2.8.', '[2001:db8::8]', '2001:0db8:0:0::8',
+    '[2001:db8::8%3]', '::ffff:192.0.2.8', '::ffff:127.0.0.1', '::1']) assert.equal(localUncHost(host, interfaces), true, host);
+  for (const host of ['192.0.2.9', '198.51.100.8', '2001:db8::9', 'fileserver']) assert.equal(localUncHost(host, interfaces), false, host);
+  assert.equal(localUncHost('192.0.2.8', {}), false, 'without that adapter the address is another computer');
+  // 4: the share-name part: `.`/`..`, a trailing dot or space, and admin shares spelled with one.
+  for (const raw of ['\\\\server\\c$.\\a', '\\\\server\\c$ \\a', '\\\\server\\..\\c$\\a', '\\\\server\\.\\a', '\\\\server\\ADMIN$.\\x',
+    '\\\\server\\IPC$ \\x', '\\\\server\\share.\\a.txt', '\\\\server\\share \\a.txt', '//server/c$./a']) {
+    assert.equal(outsidePathTarget(raw), undefined, raw);
+    assert.equal(plainWindowsPath(raw), undefined, raw);
+  }
+  assert.equal(outsidePathTarget('\\\\server\\share\\a.txt'), '\\\\server\\share\\a.txt');
+  assert.equal(outsidePathTarget('\\\\server\\share$\\a.txt'), '\\\\server\\share$\\a.txt');
+});
+
+test('second review: the checks before a card run in an order that reveals no project or 機密專案', () => {
+  const folders = { roots: ['C:\\Synthetic\\oep-data'], own: ['C:\\Synthetic\\own'], bound: ['C:\\Synthetic\\own', 'C:\\Synthetic\\public',
+    'C:\\Synthetic\\secret'] };
+  const web = { askable: true, callerConfidential: false };
+  const gate = (path: string, access: 'read' | 'write', turn = web) => outsidePathGate(path, access, turn, folders);
+  // Scheduled or delegated turns, and a 機密專案 assistant, get one answer for every path, before anything about it.
+  for (const path of ['C:\\Synthetic\\secret\\plan.txt', 'C:\\Synthetic\\public\\a.txt', 'C:\\Synthetic\\oep-data\\web.sqlite', 'E:\\free.txt']) {
+    for (const access of ['read', 'write'] as const) {
+      assert.equal(gate(path, access, { askable: false, callerConfidential: false }), 'outside-path-unavailable', path);
+      assert.equal(gate(path, access, { askable: false, callerConfidential: true }), 'outside-path-unavailable', path);
+      assert.equal(gate(path, access, { askable: true, callerConfidential: true }), 'project-folder-invalid', path);
+    }
+  }
+  // A public assistant: another assistant's 機密專案 and public project are asked alike (no card-versus-refusal oracle);
+  // the 機密專案 is refused at use as outside-path-refused (see the hard-link test).
+  assert.equal(gate('C:\\Synthetic\\secret\\plan.txt', 'read'), undefined);
+  assert.equal(gate('C:\\Synthetic\\public\\a.txt', 'read'), undefined);
+  // Writes into any bound project get one answer, whatever its classification; the own project keeps its answers.
+  assert.equal(gate('C:\\Synthetic\\secret\\plan.txt', 'write'), 'project-write-unavailable');
+  assert.equal(gate('C:\\Synthetic\\public\\a.txt', 'write'), 'project-write-unavailable');
+  assert.equal(gate('C:\\Synthetic\\own\\main.ts', 'write'), 'project-write-unavailable');
+  assert.equal(gate('C:\\Synthetic\\own\\main.ts', 'read'), 'outside-path-project');
+  assert.equal(gate('C:\\Synthetic\\oep-data\\web.sqlite', 'read'), 'outside-path-refused');
+  assert.equal(gate('E:\\shared\\.env', 'write'), 'outside-path-refused');
+  assert.equal(gate('E:\\free.txt', 'write'), undefined);
+});
+
+test('second review: the 8.3 rule refuses only valid short-name spellings, and the real location catches short names', async () => {
+  // Names with a space or a character an 8.3 name never holds cannot be short names: the Gateway route asks about them.
+  for (const raw of ['E:\\docs\\my ~1.txt', 'E:\\docs\\a+b~1.txt', 'E:\\docs\\x;y~2', 'E:\\docs\\my[1]~1.md']) {
+    assert.equal(outsidePathTarget(raw), raw, raw);
+    // The external helper's card keeps the strict rule: its grant goes to the helper without a check at use.
+    assert.equal(plainWindowsPath(raw), undefined, raw);
+  }
+  // Valid 8.3 spellings stay refused before consent on both routes (lookups ignore case, so `report~1.doc` can be the
+  // short name of `Report final.docx`).
+  for (const raw of ['E:\\docs\\report~1.doc', 'E:\\docs\\v1~2.txt', 'E:\\docs\\draft~1.md', 'E:\\docs\\notes~2', 'E:\\OEP-AD~1\\ENV~1',
+    'E:\\shared\\CREDEN~1.JSO']) {
+    assert.equal(outsidePathTarget(raw), undefined, raw);
+    assert.equal(plainWindowsPath(raw), undefined, raw);
+  }
+  if (process.platform !== 'win32') return;
+  // The line that refuses a short name at use is the real-location check: given a grant on the folder, a short name of
+  // a secret-bearing file or of OEP's data folder resolves to its long name and meets the exclusions there. Skipped
+  // when this volume makes no 8.3 names.
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'oep-outside-short-')));
+  try {
+    const data = join(base, 'oep-data-folder');
+    mkdirSync(data);
+    writeFileSync(join(data, 'web.sqlite'), 'synthetic data');
+    writeFileSync(join(base, 'credentials.json'), '{"synthetic":true}');
+    const grants = [{ path: base, access: 'read' as const }, { path: base, access: 'write' as const }];
+    const shortFile = join(base, 'CREDEN~1.JSO');
+    const shortData = join(base, 'OEP-DA~1', 'web.sqlite');
+    if (!existsSync(shortFile) || !existsSync(shortData)) return;
+    for (const access of ['read', 'write'] as const) {
+      assert.equal(await refusalCode(coveringGrant(shortFile, access, grants, [data])), 'outside-path-refused', access);
+      assert.equal(await refusalCode(coveringGrant(shortData, access, grants, [data])), 'outside-path-refused', access);
+    }
+    assert.equal(readFileSync(join(base, 'credentials.json'), 'utf8'), '{"synthetic":true}');
+  } finally { rmSync(base, { recursive: true, force: true }); }
 });

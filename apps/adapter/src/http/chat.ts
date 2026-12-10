@@ -91,7 +91,7 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
-import { conversationPathGrants, coveringGrant, excludedOutsidePath, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathTarget,
+import { conversationPathGrants, coveringGrant, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathGate, outsidePathTarget,
   type PathAccess, pathKey, pinnedGrantLocation, plainWindowsPath, projectRelative, readOutsidePath, samePath, withRealRoots,
   writeOutsidePath } from '../runs/outside-paths.ts';
 import { keptDelegationReply, redactLocalPaths, usablePathRoots } from '../runs/local-path-redaction.ts';
@@ -3401,35 +3401,37 @@ export class ChatService {
       // the conversation. Scheduled, delegated and sub-agent turns keep refusing, because nobody is there to answer.
       const outsideRoots = [this.root, installRoot];
       let askedOutside: string | undefined;
-      // Project folders the outside route never enters, as given and resolved: for a write every bound project (project
-      // files change through the terminal or a project change); for a read this assistant's own project (read with
-      // projectPath) and any 機密專案.
-      const outsideProjects = async (access: PathAccess) => {
+      // Project folders the outside route never enters, as given and resolved (second review 2026-12-10): `own` is this
+      // assistant's project (read it with projectPath), `bound` every bound project (a write never goes there: project
+      // files change through the terminal or a project change), and `refused` every other assistant's 機密專案, which a
+      // read reaches only after a card and is then refused like an OEP folder, so the answer does not reveal it.
+      const outsideFolders = async () => {
         const folders = this.ledger.assistantProjects;
-        const own = folders?.get(scope.agentID)?.path;
+        const ownPath = folders?.get(scope.agentID)?.path;
         const bound = folders?.boundPaths() ?? [];
-        return withRealRoots(access === 'write' ? bound : [...own ? [own] : [],
-          ...bound.filter(path => folders?.classificationForPath(path) === 'confidential')]);
+        const others = bound.filter(path => !ownPath || !samePath(path, ownPath));
+        return { roots: await withRealRoots(outsideRoots), own: await withRealRoots(ownPath ? [ownPath] : []), bound: await withRealRoots(bound),
+          refused: await withRealRoots(others.filter(path => folders?.classificationForPath(path) === 'confidential')) };
       };
       const outside = async (access: PathAccess, path: string, content?: string) => {
-        if (excludedOutsidePath(path, await withRealRoots(outsideRoots))) {
-          return { isError: true, error: 'outside-path-refused', message: outsideRefusedNote };
-        }
-        if ((await outsideProjects(access)).some(project => insidePath(path, project))) return outsideInProject(access);
-        // A scheduled instruction runs without a task policy but with its schedule's `current` check.
-        if (!outsidePathAskable({ origin: scope.origin, task: Boolean(task || current), delegated: Boolean(delegation) })) {
-          return { isError: true, error: 'outside-path-unavailable', message: outsideUnavailableNote };
-        }
-        // A 機密專案 keeps its earlier behaviour: nothing outside the project is read or written.
-        if (!liveScope() || this.ledger.assistantProjects?.get(scope.agentID)?.classification === 'confidential') {
-          return { isError: true, error: 'project-folder-invalid' };
-        }
+        // Who may ask is decided before anything about the path, so a scheduled or delegated turn, or a 機密專案 assistant,
+        // learns nothing about which paths are projects or confidential. A scheduled instruction runs without a task
+        // policy but with its schedule's `current` check.
+        const askable = outsidePathAskable({ origin: scope.origin, task: Boolean(task || current), delegated: Boolean(delegation) });
+        const callerConfidential = !liveScope() || this.ledger.assistantProjects?.get(scope.agentID)?.classification === 'confidential';
+        const folders = askable && !callerConfidential ? await outsideFolders() : { roots: [], own: [], bound: [], refused: [] };
+        const gate = outsidePathGate(path, access, { askable, callerConfidential }, folders);
+        if (gate === 'outside-path-unavailable') return { isError: true, error: gate, message: outsideUnavailableNote };
+        if (gate === 'project-folder-invalid') return { isError: true, error: gate };
+        if (gate === 'outside-path-refused') return { isError: true, error: gate, message: outsideRefusedNote };
+        if (gate) return outsideInProject(access);
         const turns = this.store.turns(session.id);
         try {
-          const covered = await coveringGrant(path, access, conversationPathGrants(turns, run.id), outsideRoots, await outsideProjects(access));
+          const covered = await coveringGrant(path, access, conversationPathGrants(turns, run.id), outsideRoots,
+            access === 'write' ? folders.bound : folders.own, access === 'write' ? [] : folders.refused);
           if (covered) {
             if (!liveScope()) return { isError: true, error: 'project-folder-invalid' };
-            return access === 'read' ? await readOutsidePath(path, covered.real, outsideRoots)
+            return access === 'read' ? await readOutsidePath(path, covered.real, outsideRoots, folders.refused)
               : await writeOutsidePath(path, covered.real, content ?? '');
           }
         } catch (error) {
