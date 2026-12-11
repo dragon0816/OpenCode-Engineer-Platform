@@ -129,6 +129,13 @@ test('Teams on the fake page: sign in once, list chats, read, search, meetings, 
   assert.deepEqual(found.results.map((result: Json) => result.text), ['Project Falcon budget review is tomorrow.',
     'Please review the Project Falcon test plan by Friday. My address is alice.synthetic@example.com.', 'Project Falcon kickoff slides are in the shared folder.']);
   assert.equal(found.results[0].chat, 'Project Falcon team');
+  // The live results page (DECISIONS "Teams trigger, shown times and message rows"): rows of the all-messages treegrid,
+  // the conversation from the row header, the sender from the card content and a date text without <time>, read like the
+  // chat list's times; the people carousel's avatar wrappers are not results.
+  assert.deepEqual(found.results.map((result: Json) => [result.time, result.chat, result.from]), [
+    ['2026-12-11 07:00', 'Project Falcon team', 'Bob Example <bob.example@example.org>'],
+    ['2026-12-10', 'Alice Synthetic', 'Alice Synthetic <alice.synthetic@example.com>'],
+    ['2026-12-09', 'Project Falcon team', 'Bob Example <bob.example@example.org>']], JSON.stringify(found));
   const byBob = await teams().invoke('search', { query: 'falcon', person: 'Bob', range: 'yesterday' }, turn, signal()) as Json;
   assert.equal(byBob.count, 0);
   const byBobWeek = await teams().invoke('search', { query: 'falcon', person: 'Bob' }, turn, signal()) as Json;
@@ -429,7 +436,7 @@ const datedChats: FakeChat[] = [
 ];
 const datedLast = ['2026-12-11 08:00', '2026-12-11 07:00', '2026-12-10', '2026-12-11 05:00', '2026-12-08', '2026-11-24', '2025-11-06'];
 
-test('Teams on the real structure in both UI languages, the legacy structure, collapsed folders and authors beside the message', { timeout: 300_000 }, async t => {
+test('Teams on the real structure in both UI languages, the legacy structure, collapsed folders and the probed message rows', { timeout: 300_000 }, async t => {
   const { fake, teams, signIn, restart } = await setup(t, { extraChats: datedChats }, { stepMs: 4_000 });
   await signIn();
 
@@ -448,13 +455,32 @@ test('Teams on the real structure in both UI languages, the legacy structure, co
   const found = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
   assert.equal(found.count, 3, JSON.stringify(found));
 
-  // The author and time beside the message element, in its row (the live pane's inner order was not probed).
+  // The probed message pane (DECISIONS "Teams trigger, shown times and message rows"): rows under the runway with nested
+  // avatar wrappers, [author, time] with an avatar and [time, author] without one, date dividers, parts keyed by the message
+  // id. The follow-up by the same person and the owner's own messages (no avatar, swapped header) keep their own authors.
   fake.state.language = 'en';
-  fake.state.layout = 'outer-header';
+  const week = await teams().invoke('read', { chat: 'Alice Synthetic' }, turn, signal()) as Json;
+  assert.equal(week.isError, undefined, JSON.stringify(week));
+  const aliceWeek = fakeChats[0].messages.filter(message => Date.parse(message.at) >= Date.parse('2026-12-05T00:00:00+08:00'));
+  assert.deepEqual(week.messages.map((message: Json) => message.from.replace(/ <.*>$/, '')), aliceWeek.map(message => message.author));
+  assert.deepEqual(week.messages.map((message: Json) => message.text), aliceWeek.map(message => message.text));
+  // An attachment-only message (empty text, a file grid beside the body) is listed with its file, from its own author.
+  const meeting = await teams().invoke('read', { chat: 'Weekly sync', range: 'yesterday' }, turn, signal()) as Json;
+  assert.deepEqual(meeting.messages?.map((message: Json) => [message.from, message.text]), [['Carol Sample', 'Meeting notes: lab move approved, owners Bob and Carol.'],
+    ['Bob Example <bob.example@example.org>', 'Recording will be shared after review.'], ['Carol Sample', '[attachment] Synthetic lab layout.pdf']], JSON.stringify(meeting));
+  // A message without its own author element is from an unknown author, never from the message before it.
+  fake.state.layout = 'no-author';
   await restart();
-  const outer = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
-  assert.deepEqual(outer.messages?.map((message: Json) => message.from), Array(3).fill('Alice Synthetic <alice.synthetic@example.com>'), JSON.stringify(outer));
-  assert.equal(outer.messages[0].time, '2026-12-10 08:00');
+  const authorless = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
+  assert.deepEqual(authorless.messages?.map((message: Json) => message.from), ['Alice Synthetic <alice.synthetic@example.com>', '(unknown author)',
+    'Alice Synthetic <alice.synthetic@example.com>'], JSON.stringify(authorless));
+  assert.equal(authorless.messages[0].time, '2026-12-10 08:00');
+  // A row that is neither a message nor a date divider: nothing is read rather than misattributed.
+  fake.state.layout = 'system-row';
+  await restart();
+  const unknownRow = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal());
+  assert.equal(unknownRow.error, 'teams-layout-unrecognized', JSON.stringify(unknownRow));
+  assert.deepEqual(unknownRow.detail, { missing: 'message-row' });
 
   // Every folder collapsed: the chats are hidden, which is said rather than answered as "no chats".
   fake.state.layout = 'collapsed';

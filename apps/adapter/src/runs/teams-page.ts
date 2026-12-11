@@ -20,9 +20,10 @@
 // DECISIONS "Teams selectors for the real page"): the chat list is a Fluent tree (`simple-collab-dnd-rail`) of folders,
 // sections, chats and channels; chat rows are `[data-item-type="chat"]`; list times are `<time>` elements without a
 // `datetime` (their shown text is parsed by teams-time.ts); the app bar's buttons carry bare app ids, so the Chat button is
-// found by its label (en and zh-TW); there is no `[role="main"]`. The older candidates stay as fallbacks. The fake page in
-// tests/fixtures/teams mirrors the probed structure (its default) and the older one; the message pane's inner structure
-// and the search results page were not probed, so their candidates are still unverified on the live page.
+// found by its label (en and zh-TW); there is no `[role="main"]`. The older candidates stay as fallbacks. A second
+// structure probe (DECISIONS "Teams trigger, shown times and message rows") covered the message pane (rows under the
+// runway, parts keyed by the message id) and the search results page. The fake page in tests/fixtures/teams mirrors the
+// probed structures (its default) and the older one.
 
 /** Where the driver opens Teams. The account may redirect to another Teams host (teams.cloud.microsoft). */
 export const teamsStartUrl = 'https://teams.microsoft.com/v2/';
@@ -62,18 +63,36 @@ export const teamsSelectors = {
   messagePane: ['[data-tid="message-pane-list-viewport"]', '[role="main"] [role="list"][aria-label*="message" i]',
     '[role="main"] [role="list"][aria-label*="訊息"]'],
   message: ['[data-tid="chat-pane-message"]', '[data-tid="chat-pane-item"]', '[role="listitem"]'],
+  // The live pane's rows (second structure probe): each top-level chat-pane-item sits alone in a plain wrapper under the
+  // runway; a nested chat-pane-item (with data-person-mri) is the sender's avatar, never a row. Date dividers are
+  // "chat-pane-item > [role=heading] > [id^=divider-]". A message body's text is its [data-ask-copilot-content].
+  messageRow: ['[data-tid="message-pane-list-runway"] > div > [data-tid="chat-pane-item"]'],
+  divider: ['[role="heading"] > [id^="divider-"]', '[id^="divider-"]'],
+  bodyText: ['[data-ask-copilot-content]'],
   author: ['[data-tid="message-author-name"]', '[data-tid="message-author"]'],
   time: ['time[datetime]'],
   body: ['[data-tid="message-body-content"]', '[id^="content-"]', '[data-tid="message-body"]'],
-  // Search: the box in the title bar, the results list and its "no results" state. The results candidates are not verified
-  // on the live page (not probed yet).
+  // Search: the box in the title bar, the results list and its "no results" state. The live results page (second structure
+  // probe; the URL stays the same) has a real `[role=main] > [data-tid=search-content]`; on its All tab the message results
+  // are the rows of `[role=treegrid][data-tid=all-messages]`: a rowheader (the conversation name in
+  // `[data-tid=message-app-card-header] span[title]`) and three gridcells (the sender and a date text without `<time>` in
+  // `[id^=serp-message-card-content-]`, the snippet, attachments). `[data-tid=search-message-card]` is a person's avatar
+  // wrapper, not a result. Typing opens a suggestion popup (`[data-tid=ms-searchux-popup]`), whose changes never count as
+  // an answer. The live "no results" page was not probed: its candidates are unchanged.
   searchBox: ['#ms-searchux-input', '[data-tid="AUTOSUGGEST_INPUT"]', 'input[type="search"]',
     'input[role="combobox"][aria-label*="Search" i]', 'input[aria-label*="搜尋"]'],
-  searchResults: ['[data-tid="search-results-list"]', '[role="main"] [role="list"][aria-label*="result" i]',
+  searchResults: ['[role="main"] [data-tid="search-content"] [role="treegrid"][data-tid="all-messages"]', '[data-tid="all-messages"]',
+    '[data-tid="search-results-list"]', '[role="main"] [role="list"][aria-label*="result" i]',
     '[role="main"] [role="list"][aria-label*="結果"]', '[data-tid="app-layout-area--main"] [role="list"][aria-label*="result" i]',
     '[data-tid="app-layout-area--main"] [role="list"][aria-label*="結果"]'],
-  searchResult: ['[data-tid="search-result-message"]', '[role="listitem"]'],
-  resultChat: ['[data-tid="search-result-chat-name"]', '[data-tid="search-result-thread-name"]'],
+  searchResult: ['[role="row"]', '[data-tid="search-result-message"]', '[role="listitem"]'],
+  resultChat: ['[role="rowheader"] [data-tid="message-app-card-header"] span[title]', '[data-tid="search-result-chat-name"]',
+    '[data-tid="search-result-thread-name"]'],
+  resultAuthor: ['[id^="serp-message-card-content-"] > div > span > span', '[data-tid="message-author-name"]', '[data-tid="message-author"]'],
+  // The live result's date is text only (parsed like the chat list's times); older layouts carry `time[datetime]`.
+  resultTime: ['time[datetime]', '[id^="serp-message-card-content-"] > span'],
+  resultBody: [':scope > [role="gridcell"]:nth-child(3)', '[data-tid="message-body-content"]', '[id^="content-"]', '[data-tid="message-body"]'],
+  suggestions: ['[data-tid="ms-searchux-popup"]', '[role="listbox"]'],
   searchEmpty: ['[data-tid="search-no-results"]'],
   // A chat with no messages yet: its message pane shows a placeholder instead of rows.
   chatEmpty: ['[data-tid="message-pane-empty-state"]', '[data-tid="chat-empty-state"]', '[data-tid="new-chat-empty-state"]'],
@@ -258,8 +277,38 @@ const program = String.raw`(S, K, op, args) => {
     const pane = first(S.messagePane);
     if (!pane) return { missing: 'message-pane' };
     const titleElement = first(S.paneTitle);
-    // The message's own row (chat-pane-item) when it holds only this message: the author and time may sit beside the message
-    // element there rather than inside it (the live pane's inner structure was not probed).
+    // The live pane (second structure probe): top-level rows under the runway; nested chat-pane-items are avatar wrappers.
+    // A message's author, time, body and attachments are found by its message id (data-mid), never by their order in the
+    // row (avatar rows show [author, time], rows without an avatar [time, author]). Date dividers are skipped; a row that is
+    // neither a message nor a divider is a layout OEP does not know, so nothing is read rather than misattributed.
+    const runwayRows = all(S.messageRow, pane).filter(row => !row.hasAttribute('data-person-mri'));
+    if (runwayRows.length) {
+      const keyed = [];
+      for (const row of runwayRows) {
+        const elements = all(['[data-tid="chat-pane-message"]'], row);
+        if (!elements.length) {
+          if (first(S.divider, row)) continue;
+          return { missing: 'message-row' };
+        }
+        for (const message of elements) {
+          const id = message.getAttribute('data-mid') || (message.id.startsWith('message-body-') ? message.id.slice('message-body-'.length) : '');
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return { missing: 'message-id' };
+          const part = prefix => row.querySelector('[id="' + prefix + id + '"]');
+          const author = part('author-');
+          const time = part('timestamp-');
+          const content = part('content-');
+          const attachments = part('attachments-');
+          const body = content ? first(S.bodyText, content) || content : null;
+          const text = block(body) || (attachments ? '[attachment] ' + line(attachments) : '');
+          keyed.push({ author: line(author), address: addressOf(author), at: time ? time.getAttribute('datetime') || '' : '',
+            shown: line(time), text: text.slice(0, 8000), bodied: Boolean(content || attachments), keyed: true });
+        }
+      }
+      // Only dividers (a new chat): the placeholder rules below decide between an empty chat and unknown content.
+      if (keyed.length) return { title: titleElement ? line(titleElement) : undefined, messages: keyed, content: true, top: pane.scrollTop };
+    }
+    // Panes without the runway (older layouts): the message's own row (chat-pane-item) when it holds only this message; the
+    // author and time may sit beside the message element there rather than inside it.
     const rowOf = message => {
       const row = message.parentElement && message.parentElement.closest('[data-tid="chat-pane-item"]');
       return row && pane.contains(row) && all(S.message, row).length === 1 ? row : message;
@@ -297,10 +346,11 @@ const program = String.raw`(S, K, op, args) => {
   };
   const sameQuery = (box, query) => Boolean(box) && String(box.value).replace(/\s+/g, ' ').trim() === String(query).replace(/\s+/g, ' ').trim();
   const BUSY = '[aria-busy="true"]';
-  // The main area or the results list is (or holds) a visible busy mark or a loading indicator: the search still runs, and
-  // what shows meanwhile may still be the earlier answer.
+  // The main area or the results list is (or holds, or sits inside) a visible busy mark or a loading indicator: the search
+  // still runs, and what shows meanwhile may still be the earlier answer. Inside counts because the live results page has
+  // its own [role=main] within the layout's main area, which may carry the busy mark.
   const busy = roots => roots.some(root => root && ([BUSY, ...S.loading].some(selector => {
-    try { return root.matches(selector) && visible(root); } catch { return false; }
+    try { const marked = root.closest(selector); return Boolean(marked) && visible(marked); } catch { return false; }
   }) || all([BUSY, ...S.loading], root).length > 0));
   if (op === 'search') {
     const box = first(S.searchBox);
@@ -322,7 +372,7 @@ const program = String.raw`(S, K, op, args) => {
     const record = { query: String(args.query), sign: answer().sign, changes: 0, last: Date.now(), observer: null };
     const ignored = node => {
       const element = node && (node.nodeType === 1 ? node : node.parentElement);
-      return !element || element === box || Boolean(element.closest('[role="listbox"]'));
+      return !element || element === box || S.suggestions.some(selector => Boolean(element.closest(selector)));
     };
     record.observer = new MutationObserver(list => {
       const area = main();
@@ -356,11 +406,13 @@ const program = String.raw`(S, K, op, args) => {
     // A results list with content but no row OEP knows is a layout OEP does not know (the driver reports it at its deadline).
     if (!rows.length) return { pending: true, unmatched: line(region).length > 0 };
     const results = rows.map(result => {
-      const time = stamp(result);
-      const body = first(S.body, result);
-      const author = first(S.author, result);
-      return { author: line(author), address: addressOf(author), at: time.at, shown: time.shown, chat: line(first(S.resultChat, result)),
-        text: block(body).slice(0, 2000), bodied: Boolean(body) };
+      const timeElement = first(S.resultTime, result);
+      const dated = timeElement && timeElement.matches('time[datetime]');
+      const body = first(S.resultBody, result);
+      const author = first(S.resultAuthor, result);
+      const chat = first(S.resultChat, result);
+      return { author: line(author), address: addressOf(author), at: dated ? timeElement.getAttribute('datetime') || '' : '', shown: line(timeElement),
+        chat: line(chat) || (chat ? String(chat.getAttribute('title') || '').trim() : ''), text: block(body).slice(0, 2000), bodied: Boolean(body) };
     });
     return { results };
   }
@@ -393,6 +445,9 @@ export function teamsSignedInProbe(extraHosts: readonly string[] = []) {
 
 export type ProbeResult = { host: string; ready: string; shell: boolean; blocked: boolean; signIn: boolean; loading: boolean };
 export type ChatItem = { key: string; title: string; titled: boolean; preview: string; at: string; shown: string; meeting: boolean; unread: boolean };
-/** `address`: the author's e-mail address when the page shows one with the author (empty otherwise). */
-export type PageMessage = { author: string; address?: string; at: string; shown: string; text: string; bodied: boolean };
+/**
+ * `address`: the author's e-mail address when the page shows one with the author (empty otherwise). `keyed`: the parts
+ * were found by the message's own id (the live pane), so an empty author is unknown, never the previous message's author.
+ */
+export type PageMessage = { author: string; address?: string; at: string; shown: string; text: string; bodied: boolean; keyed?: boolean };
 export type PageResult = PageMessage & { chat: string };

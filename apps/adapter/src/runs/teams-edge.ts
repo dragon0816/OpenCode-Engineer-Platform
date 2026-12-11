@@ -18,6 +18,8 @@ import { edgeViewport, WebEdge, WebEdgeError, type EdgeLease, type EdgeTab, type
 import { teamsHosts, teamsPageScript, teamsSignedInProbe, teamsStartUrl, type ChatItem, type PageMessage, type PageResult,
   type ProbeResult, type TeamsOperation } from './teams-page.ts';
 import { TeamsError, teamsOperationMs, type TeamsDriver, type TeamsSignIn } from './teams-web.ts';
+import { systemTimeZone } from './outlook-dates.ts';
+import { parseShownTime } from './teams-time.ts';
 
 export type EdgeTeamsOptions = {
   profile: string;
@@ -392,12 +394,14 @@ async function alive(tab: EdgeTab, signal: AbortSignal) {
  * names the part the rows lack (`<landmark>-time`, `<landmark>-body`). No rows in a container that shows something is the
  * landmark itself.
  */
-function checkRows(rows: { at: string; bodied: boolean }[], landmark: string, content = false) {
+function checkRows(rows: { at: string; shown?: string; bodied: boolean }[], landmark: string, content = false) {
   if (!rows.length) {
     if (content) throw unrecognized(landmark);
     return;
   }
-  const timed = (row: { at: string }) => Number.isFinite(Date.parse(row.at));
+  // A datetime, or a shown date text Teams uses (the live search results show only text).
+  const now = Date.now(), zone = systemTimeZone();
+  const timed = (row: { at: string; shown?: string }) => Number.isFinite(Date.parse(row.at)) || Boolean(row.shown && parseShownTime(row.shown, now, zone));
   const good = rows.filter(row => timed(row) && row.bodied).length;
   if (good * 2 >= rows.length) return;
   const untimed = rows.filter(row => !timed(row)).length;

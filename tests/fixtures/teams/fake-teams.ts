@@ -11,8 +11,13 @@
 //   `data-fui-tree-item-value`, titles `span[role=text][id^=title-chat-list-item]`, times as `<time>` without `datetime`
 //   showing en or zh-TW text, no preview or unread marker, the header `h2[data-tid=chat-title]`, the message pane's
 //   data-tids, the search box in `form[role=search]` and a compose box with a send button (never to be pressed). The
-//   message pane's inner order and the search results page were not probed: they are synthetic here. Only structure comes
-//   from the probe: every id, key, name and text is invented.
+//   message pane follows the second structure probe: each top-level `chat-pane-item` alone in a plain wrapper under the
+//   runway, a nested `chat-pane-item[data-person-mri]` avatar wrapper in rows with an avatar, the header [author, time]
+//   with an avatar and [time, author] without one (the owner's own messages and a follow-up by the same person), parts
+//   keyed by the message id (`message-body-<mid>`, `content-<mid>`, `author-<mid>`, `timestamp-<mid>`,
+//   `attachments-<mid>`), the body text in `[data-ask-copilot-content]`, a date divider row per day and an
+//   attachment-only message; the chat title's name sits in `ul[data-tid=chat-topic-menu]` inside the h2. Only structure
+//   comes from the probes: every id, key, mri, name and text is invented.
 // - legacy: the synthetic structure the tools were first written against (kept as the fallback candidates' test).
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -22,7 +27,8 @@ import type { AddressInfo } from 'node:net';
 export const fakeTeamsNow = Date.parse('2026-12-11T02:00:00Z');
 const hours = (value: number) => new Date(fakeTeamsNow - value * 3_600_000).toISOString();
 
-export type FakeMessage = { author: string; at: string; text: string; sameAuthor?: boolean };
+/** `attachment`: a file shown with the message (the text may be empty: an attachment-only message). */
+export type FakeMessage = { author: string; at: string; text: string; sameAuthor?: boolean; attachment?: string };
 /** A synthetic address placed so that a cut at 1500 characters falls right after its '@'. */
 export const longAddressText = 'Synthetic padding text. '.repeat(62).slice(0, 1482) + ' bob.longaddress@example.org';
 /** Synthetic addresses the fake page shows as the author's hover title (Teams shows only the name otherwise). */
@@ -47,6 +53,7 @@ export const fakeChats: FakeChat[] = [
   { key: '19:meeting-weekly-sync', title: 'Weekly sync', meeting: true, messages: [
     { author: 'Carol Sample', at: hours(23), text: 'Meeting notes: lab move approved, owners Bob and Carol.' },
     { author: 'Bob Example', at: hours(22.5), text: 'Recording will be shared after review.' },
+    { author: 'Carol Sample', at: hours(22), text: '', attachment: 'Synthetic lab layout.pdf' },
   ] },
   { key: '19:synthetic-bob', title: 'Bob Example', messages: [
     { author: 'Bob Example', at: hours(400), text: 'Old synthetic message outside every default range.' },
@@ -61,11 +68,13 @@ export type FakeTeamsState = {
    * tree-headers: the chat rows lost their data-tid and the list has untitled tree headers ("Pinned", "Recent");
    * decoy: a "Chat" button outside the app bar comes first and the app bar's Chat button has no data-tid; join-rows:
    * chat rows are not tree items and a meeting chat's row carries a Join button; collapsed (real): every folder of the chat
-   * list is collapsed; outer-header (real): a message's author and time sit in its row beside the message element.
+   * list is collapsed; no-author (real): the follow-up message "Also bring…" has no author element; system-row (real): the
+   * message pane has a row that is neither a message nor a date divider.
    * In the real structure the folders and the outside "Chat…" button are always there, so tree-headers and decoy look like
    * normal, and join-rows only adds the Join button.
    */
-  layout: 'normal' | 'changed' | 'no-times' | 'unknown-items' | 'unknown-rows' | 'tree-headers' | 'decoy' | 'join-rows' | 'collapsed' | 'outer-header';
+  layout: 'normal' | 'changed' | 'no-times' | 'unknown-items' | 'unknown-rows' | 'tree-headers' | 'decoy' | 'join-rows' | 'collapsed' | 'no-author' |
+    'system-row';
   /** real: the probed live structure (default); legacy: the first synthetic structure. */
   structure: 'real' | 'legacy';
   /** The UI language of the real structure: labels and the chat list's shown times. */
@@ -155,7 +164,8 @@ const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, l
 const real = structure === 'real';
 const zh = language === 'zh-TW';
 const header = document.getElementById('header');
-const authorHtml = name => '<span data-tid="message-author-name"' + (addresses[name] ? ' title="' + esc(addresses[name]) + '"' : '') + '>' + esc(name) + '</span>';
+const authorHtml = (name, mid) => '<span data-tid="message-author-name"' + (mid ? ' id="author-' + mid + '" dir="auto"' : '') +
+  (addresses[name] ? ' title="' + esc(addresses[name]) + '"' : '') + '>' + esc(name) + '</span>';
 const side = document.getElementById('side');
 const content = document.getElementById('content');
 const esc = text => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -255,25 +265,41 @@ function showList() {
   // A Join button that does something on the server: the read-only tools must never press it.
   for (const button of side.querySelectorAll('.join')) button.addEventListener('click', () => fetch('/joined', { method: 'POST' }));
 }
-// The real structure's message row: chat-pane-item > chat-pane-message (author and time inside it, or beside it in the row
-// for outer-header) and the body [id^=content-]. Synthetic: the live pane's inner order was not probed.
-let messageCount = 0;
+// The real structure's message row (second structure probe): wrapper > chat-pane-item > div[data-testid] > [a screen-reader
+// heading, div#menur… > div > [header, body]]. The header is [author, time] in rows with an avatar and [time, author] in
+// rows without one (the owner's own messages, a follow-up by the same person); the body holds the avatar wrapper (a nested
+// chat-pane-item with data-person-mri) and the message group, whose parts carry its message id.
 function realMessageHtml(message) {
   if (layout === 'unknown-rows') return '<div class="row-v3">' + esc(message.author) + ': ' + esc(message.text) + '</div>';
-  const id = 'synthetic' + (++messageCount);
-  const head = (message.sameAuthor ? '' : authorHtml(message.author) + ' ') + time(message.at);
-  const outer = layout === 'outer-header';
-  return '<div data-tid="chat-pane-item"><div>' + (message.sameAuthor ? '' : '<div data-tid="message-avatar" aria-hidden="true"></div>') +
-    (outer ? '<div>' + head + '</div>' : '') + '<div data-tid="chat-pane-message" data-mid="' + id + '">' + (outer ? '' : '<div>' + head + '</div>') +
-    '<div id="content-' + id + '" data-message-content="true"><div><p>' + esc(message.text) + '</p></div></div>' +
-    '<button type="button" data-tid="message-actions-menu-hidden-button" aria-label="More options">…</button></div></div></div>';
+  const mid = String(Date.parse(message.at));
+  const avatar = message.author !== 'Synthetic Owner' && !message.sameAuthor;
+  const missingAuthor = layout === 'no-author' && message.text.startsWith('Also bring');
+  const author = missingAuthor ? '' : '<div><div><div>' + authorHtml(message.author, mid) + '</div></div></div>';
+  const clock = esc(message.at.slice(11, 16));
+  const stamp = layout === 'no-times' ? '<span>' + clock + '</span>' :
+    '<time id="timestamp-' + mid + '" datetime="' + message.at + '" aria-label="Synthetic time ' + clock + '" title="Synthetic time ' + clock + '">' + clock + '</time>';
+  const head = '<div>' + (avatar ? author + stamp : stamp + author) + '</div>';
+  const avatarHtml = avatar ? '<div data-tid="chat-pane-item" data-person-mri="8:orgid:synthetic-' + esc(message.author.split(' ')[0].toLowerCase()) +
+    '"><span data-tid="message-avatar" aria-hidden="true"></span></div>' : '';
+  const body = '<div id="content-' + mid + '" data-message-content="true" dir="auto" aria-label="' + esc(message.text.slice(0, 30)) + '">' +
+    '<div data-ask-copilot-content="true">' + (message.text ? '<p>' + esc(message.text) + '</p>' : '') + '</div></div>';
+  const files = message.attachment ? '<div data-tid="file-attachment-grid" id="attachments-' + mid + '"><div><span>' + esc(message.attachment) + '</span></div></div>' : '';
+  return '<div><div data-tid="chat-pane-item"><div data-testid="synthetic-message-row"><div role="heading" aria-level="4" dir="auto">Synthetic summary</div>' +
+    '<div id="menur-m' + mid + '"><div>' + head + '<div><i role="none" aria-hidden="true"></i>' + avatarHtml +
+    '<div role="group" data-tid="chat-pane-message" id="message-body-' + mid + '" data-mid="' + mid + '" tabindex="0">' +
+    '<button type="button" data-tid="message-actions-menu-hidden-button" aria-label="More options">…</button>' + body + files + '</div>' +
+    '<i role="none" aria-hidden="true"></i></div></div></div></div></div></div>';
 }
+// A date divider row of the real pane: chat-pane-item > div[role=heading] > div#divider-….
+let dividerCount = 0;
+const dividerHtml = label => '<div><div data-tid="chat-pane-item"><div role="heading" aria-level="3" aria-labelledby="divider-synthetic-' + (++dividerCount) +
+  '"><div id="divider-synthetic-' + dividerCount + '">' + esc(label) + '</div></div></div></div>';
 function messageHtml(message) {
   if (real) return realMessageHtml(message);
   if (layout === 'unknown-rows') return '<div class="row-v3">' + esc(message.author) + ': ' + esc(message.text) + '</div>';
   return '<div role="listitem" data-tid="chat-pane-item"><div class="msg" data-tid="chat-pane-message">' +
     (message.sameAuthor ? '' : authorHtml(message.author) + ' ') + time(message.at) +
-    '<div data-tid="message-body-content" id="content-' + Math.random().toString(16).slice(2) + '">' + esc(message.text) + '</div></div></div>';
+    '<div data-tid="message-body-content" id="content-' + Math.random().toString(16).slice(2) + '">' + esc(message.text || message.attachment || '') + '</div></div></div>';
 }
 function openChat(key) {
   const chat = chats.find(entry => entry.key === key);
@@ -281,8 +307,10 @@ function openChat(key) {
   const placeholder = chat.messages.length ? '' : '<p class="placeholder">No messages yet. Say hello to start the conversation.</p>';
   const images = beacons.map(url => '<img alt="" width="1" height="1" src="' + esc(url) + '">').join('');
   if (real) {
-    header.innerHTML = '<div data-tid="entity-header"><div data-tid="chat-header-emblem"></div><h2 data-tid="chat-title"><span>' + esc(chat.title) +
-      '</span></h2><div data-tid="chat-topic-menu"></div></div>';
+    // The h2 has no text of its own: the name sits in the topic menu's participant span.
+    header.innerHTML = '<div data-tid="entity-header"><div data-tid="chat-header-emblem"></div><h2 data-tid="chat-title"><div>' +
+      '<ul role="list" data-tid="chat-topic-menu"><li role="listitem" data-tid="chat-topic-menu-list-item"><div data-person-mri="8:orgid:synthetic-topic">' +
+      '<span data-tid="participant-synthetic"><span id="chat-topic-person-0">' + esc(chat.title) + '</span></span></div></li></ul></div></h2></div>';
     content.innerHTML = '<div data-tid="message-pane-layout"><div data-tid="message-pane-body"><div data-tid="chat-pane-message-list">' +
       '<div id="viewport" data-tid="message-pane-list-viewport"><div data-tid="message-pane-list-runway" id="messages"></div>' + placeholder + '</div></div></div>' +
       '<div data-tid="message-pane-footer"><div data-tid="chat-pane-compose-message-footer"><div data-tid="ckeditor" role="textbox" contenteditable="true"></div>' +
@@ -294,10 +322,24 @@ function openChat(key) {
       '<div role="list" aria-label="Chat messages" id="messages"></div>' + placeholder + '</div>' + images;
   }
   const viewport = document.getElementById('viewport');
-  // The real pane starts with a date divider row that holds no message.
-  const divider = real && layout !== 'unknown-rows' ? '<div data-tid="chat-pane-item"><div role="heading" aria-level="3">Synthetic divider</div></div>' : '';
+  // The real pane has a date divider row before each day's first message (and one in a new chat); system-row adds a row
+  // that is neither a message nor a divider.
+  const realRows = list => {
+    if (layout === 'unknown-rows') return list.map(messageHtml).join('');
+    let day = '';
+    const rows = list.map(message => {
+      const next = new Date(Date.parse(message.at) + 8 * 3600000).toISOString().slice(0, 10);
+      const divider = next === day ? '' : dividerHtml('Synthetic ' + next);
+      day = next;
+      return divider + messageHtml(message);
+    });
+    if (!list.length) rows.push(dividerHtml('Synthetic today'));
+    if (layout === 'system-row') rows.push('<div><div data-tid="chat-pane-item"><div data-testid="synthetic-event"><span>Synthetic event</span></div></div></div>');
+    return rows.join('');
+  };
   const render = () => {
-    document.getElementById('messages').innerHTML = divider + chat.messages.slice(chat.messages.length - shown).map(messageHtml).join('');
+    const list = chat.messages.slice(chat.messages.length - shown);
+    document.getElementById('messages').innerHTML = real ? realRows(list) : list.map(messageHtml).join('');
   };
   render();
   viewport.scrollTop = viewport.scrollHeight;
@@ -316,8 +358,22 @@ function openChat(key) {
   });
 }
 (document.getElementById('chat-app') || document.querySelector('[data-synthetic="chat-app"]')).addEventListener('click', () => listDelay ? setTimeout(showList, listDelay) : showList());
-document.getElementById('ms-searchux-input').addEventListener('keydown', event => {
+// Typing opens the suggestion popup under the search box (real structure); Enter closes it and shows the results page.
+const searchBox = document.getElementById('ms-searchux-input');
+const closePopup = () => {
+  const popup = document.querySelector('[data-tid="ms-searchux-popup"]');
+  if (popup) popup.remove();
+  searchBox.setAttribute('aria-expanded', 'false');
+};
+if (real) searchBox.addEventListener('input', () => {
+  closePopup();
+  searchBox.insertAdjacentHTML('afterend', '<div data-tid="ms-searchux-popup"><div role="group" data-tid="AUTOSUGGEST_GROUP_MESSAGES">' +
+    '<div role="option" data-tid="AUTOSUGGEST_SUGGESTION_MESSAGES-synthetic">Synthetic suggestion</div></div></div>');
+  searchBox.setAttribute('aria-expanded', 'true');
+});
+searchBox.addEventListener('keydown', event => {
   if (event.key !== 'Enter') return;
+  if (real) closePopup();
   const query = event.target.value.toLowerCase();
   // The earlier answer drawn again as fresh nodes before this search answers (a React re-render).
   // Drawn from the page's own copy of that answer, like React does, never from the DOM (which can carry OEP's marks).
@@ -327,38 +383,81 @@ document.getElementById('ms-searchux-input').addEventListener('keydown', event =
     side.innerHTML = '<p>Search (synthetic)</p>';
     if (header) header.innerHTML = '';
     const found = chats.flatMap(chat => chat.messages.filter(message => message.text.toLowerCase().includes(query)).map(message => ({ chat, message })));
-    if (searchRender === 'reuse') return reuse(found);
+    if (searchRender === 'reuse') return reuse(found, query);
+    if (real) {
+      content.innerHTML = lastAnswer = searchPage(found.length ? '<div role="treegrid" data-tid="all-messages">' + found.map(({ chat, message }) =>
+        layout === 'unknown-rows' ? '<div class="row-v3">' + esc(message.text) + '</div>' : '<div>' + realCard(chat, message, query) + '</div>').join('') + '</div>' : noResults);
+      return;
+    }
     content.innerHTML = lastAnswer = found.length ? '<div data-tid="search-results-list" role="list" aria-label="Search results">' + found.map(({ chat, message }) =>
       layout === 'unknown-rows' ? '<div class="row-v3">' + esc(message.text) + '</div>' :
       '<div role="listitem" data-tid="search-result-message">' + resultInner(chat, message) + '</div>').join('') + '</div>' : noResults;
   }, searchDelay);
 });
+// The real results page (second structure probe): header and tabs, then [role=main] > search-content with a people carousel
+// (person wrappers named search-message-card, not results), the message results treegrid and a files group.
+const searchPage = inner => '<div data-tid="slot-measurer"><div><div data-tid="search-header"><div><div><div role="tablist">' +
+  '<button role="tab" data-tid="all-tab" aria-selected="true">All</button><button role="tab" data-tid="messages-tab" aria-selected="false">Messages</button>' +
+  '</div></div></div></div><div><div role="main"><div data-tid="search-content"><div><div data-tid="search-all-page-outer"><div><div>' +
+  '<div data-tid="people-carousel"><div data-tid="search-people-card"><div data-tid="search-message-card" data-person-mri="8:orgid:synthetic-person">' +
+  '<span>Synthetic person</span></div></div></div>' + inner +
+  '<ul role="group" data-tid="all-files"><li data-tid="serp-file-preview-summary">Synthetic file</li></ul>' +
+  '</div></div></div></div></div></div></div></div></div>';
+// The query's words marked as Teams marks them (span[data-tid=highlighted]); no regular expression, so nothing to escape.
+const highlighted = (text, query) => {
+  const lower = text.toLowerCase();
+  let out = '', at = 0;
+  for (let found = query ? lower.indexOf(query) : -1; found >= 0; found = lower.indexOf(query, at)) {
+    out += esc(text.slice(at, found)) + '<span data-tid="highlighted">' + esc(text.slice(found, found + query.length)) + '</span>';
+    at = found + query.length;
+  }
+  return out + esc(text.slice(at));
+};
+// One message result: search-card > search-layout > div > row (rowheader + 3 gridcells). The date is text only.
+let cardCount = 0;
+const realCard = (chat, message, query) => {
+  const card = 'synthetic-' + (++cardCount);
+  const avatar = name => '<div data-tid="search-message-card" data-person-mri="8:orgid:synthetic-' + esc(name.split(' ')[0].toLowerCase()) +
+    '"><span data-tid="message-card-avatar" aria-hidden="true"></span></div>';
+  return '<div data-tid="search-card"><div data-tid="search-layout"><div><div role="row" aria-level="1" aria-label="Synthetic result ' + card + '">' +
+    '<div role="rowheader"><div data-tid="message-app-card-header"><div><span title="' + esc(chat.title) + '">' + esc(chat.title) + '</span>' +
+    '<div><div>' + avatar(chat.title) + '<span>' + (chat.group ? 'Group chat' : chat.meeting ? 'Meeting chat' : 'Chat') + '</span></div></div></div></div></div>' +
+    '<div role="gridcell"><div><div>' + avatar(message.author) + '</div><div><div id="serp-message-card-content-' + card + '"><div><span>' +
+    '<span' + (addresses[message.author] ? ' title="' + esc(addresses[message.author]) + '"' : '') + '>' + esc(message.author) + '</span></span></div>' +
+    '<span>' + esc(listText(message.at)) + '</span></div></div></div></div>' +
+    '<div role="gridcell"><span><span>' + highlighted(message.text, query) + '</span></span></div>' +
+    '<div role="gridcell"></div></div></div></div></div>';
+};
 let lastAnswer = '';
 const noResults = '<div data-tid="search-no-results">We didn\\'t find any results for this search.</div>';
 const resultInner = (chat, message) => authorHtml(message.author) + ' ' + time(message.at) +
   ' <span data-tid="search-result-chat-name">' + esc(chat.title) + '</span><div data-tid="message-body-content">' + esc(message.text) + '</div>';
 // The same nodes stay: rows are updated in place, and a second "no results" leaves the first one's node untouched.
-function reuse(found) {
+function reuse(found, query) {
   content.removeAttribute('aria-busy');
   if (!found.length) {
-    if (!content.querySelector('[data-tid="search-no-results"]')) content.innerHTML = noResults;
+    if (!content.querySelector('[data-tid="search-no-results"]')) content.innerHTML = real ? searchPage(noResults) : noResults;
     return;
   }
-  let list = content.querySelector('[data-tid="search-results-list"]');
+  const listSelector = real ? '[data-tid="all-messages"]' : '[data-tid="search-results-list"]';
+  let list = content.querySelector(listSelector);
   if (!list) {
-    content.innerHTML = '<div data-tid="search-results-list" role="list" aria-label="Search results"></div>';
-    list = content.firstElementChild;
+    content.innerHTML = real ? searchPage('<div role="treegrid" data-tid="all-messages"></div>') :
+      '<div data-tid="search-results-list" role="list" aria-label="Search results"></div>';
+    list = content.querySelector(listSelector);
   }
   const rows = [...list.children];
   found.forEach(({ chat, message }, index) => {
     let row = rows[index];
     if (!row) {
       row = document.createElement('div');
-      row.setAttribute('role', 'listitem');
-      row.setAttribute('data-tid', 'search-result-message');
+      if (!real) {
+        row.setAttribute('role', 'listitem');
+        row.setAttribute('data-tid', 'search-result-message');
+      }
       list.append(row);
     }
-    row.innerHTML = resultInner(chat, message);
+    row.innerHTML = real ? realCard(chat, message, query) : resultInner(chat, message);
   });
   for (const row of rows.slice(found.length)) row.remove();
 }
