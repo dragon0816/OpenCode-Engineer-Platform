@@ -47,7 +47,9 @@ test('Outlook switches in Settings start on, save per switch and survive a reloa
       try {
         await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
         await page.command('Page.navigate', { url: app.pairURL() });
-        await page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
+        // 「已連線」 appears once the page has its pairing token. Settings opened before that send their requests without the
+        // token and show 「無法驗證這次操作」 (#open-capabilities is never disabled, so it is no readiness signal).
+        await page.ready("location.hash === '' && /^(?:已連線|Connected)$/.test(document.querySelector('#connection').textContent.trim())");
         assert.deepEqual(await modes(), { read: true, calendar: true, send: true });
         for (const locale of ['zh-TW', 'en'] as const) {
           await selectLocale(page, locale);
@@ -72,7 +74,7 @@ test('Outlook switches in Settings start on, save per switch and survive a reloa
           await page.ready(`document.querySelector('#outlook-status').textContent === ${JSON.stringify(saved)}`);
           assert.deepEqual(await modes(), { read: true, calendar: true, send: false });
           await run('window.oepBeforeReload = true; location.reload();');
-          await page.ready("!window.oepBeforeReload && location.hash === '' && !document.querySelector('#open-capabilities').disabled");
+          await page.ready("!window.oepBeforeReload && location.hash === '' && /^(?:已連線|Connected)$/.test(document.querySelector('#connection').textContent.trim())");
           await openSection();
           // The switches start unchecked until load() has the saved modes: wait for its marker, not just send === false.
           await page.ready("document.querySelector('#outlook-modes').dataset.loaded === 'true' && " +
