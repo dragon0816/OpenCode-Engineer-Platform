@@ -6073,3 +6073,21 @@ page (message pane of a 1:1 chat, search results page; no user content recorded,
 they now refuse with `message-row`, so a probe of such a row is the next step if the owner sees it); the live "no results"
 page and a results page without message results (they still time out as `search-results` rather than answer "none");
 the search date text formats beyond the chat list's; zh-TW for both.
+
+## 2026-12-11 · Never rebuild a shipped version number (owner decision)
+
+**Problem.** The first OEP 1.0.59 build (from `aa80e76`) was installed on the company test PC. The Teams real-page fixes
+were then built again under the same version number 1.0.59 (from `0c94e6d`). That second build could not be installed
+over the first: `scripts/windows/Install-OEPDesktop.ps1` refuses a package whose version equals the installed one while
+its manifest SHA-256 differs (「同版本修復須使用原版發行套件。」). The guard is correct: a same-version install is a repair
+and must use the original package.
+
+**Decision.** A version number, once a build of it has left the build machine (installed on any test or user PC, or
+handed to anyone), is never built again. Any changed build gets a new version number, even when the change is small or
+only a rebuild of a newer commit. The second 1.0.59 build is withdrawn. Owner follow-up the same day: the Teams fixes, the features
+planned for 1.0.60 and self-contained Applications ship together as one release, OEP 1.0.60.
+
+**Rejected alternatives.** Loosening the installer guard to accept a same-version package with a different hash (it
+would make a repair silently install different code and break the rollback/repair guarantees); asking testers to
+uninstall before installing the rebuild (loses the upgrade path being tested and risks data handling mistakes); using a
+suffix such as 1.0.59.1 (the installer, updater and help `applies-to` compare three-part versions).
