@@ -10,10 +10,20 @@ const api = '/api/agent-plugins';
 /** The largest plugin ZIP OEP accepts, the same as the installed-size limit (DECISIONS 2026-12-10). */
 const zipLimit = 512 * 1024 * 1024;
 
-/** A size in MiB or KiB, as the install dialog and the size error show it. */
-export function sizeText(bytes) {
+function roundedSize(bytes) {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MiB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KiB`;
+}
+
+/**
+ * A size in MiB or KiB, as the install dialog and the size error show it. Given the `limit` it is over, a size that would
+ * read the same as the limit (512 MiB + 1 B) gets one decimal place, rounded up, so it never reads as equal.
+ */
+export function sizeText(bytes, limit) {
+  const text = roundedSize(bytes);
+  if (limit === undefined || bytes <= limit || text !== roundedSize(limit)) return text;
+  if (bytes >= 1024 * 1024) return `${(Math.ceil(bytes / 1024 / 1024 * 10) / 10).toFixed(1)} MiB`;
+  return `${(Math.ceil(bytes / 1024 * 10) / 10).toFixed(1)} KiB`;
 }
 
 /** A status line with a progress bar: `value` from 0 to 1, or undefined while the length of the work is unknown. */
@@ -508,7 +518,7 @@ export function bindAgentPlugins(view) {
   /** Uploads a plugin ZIP with a progress bar, then shows a busy line while OEP checks and unpacks it. */
   function previewZip(input, target) {
     if (input.size > zipLimit) {
-      setText(status, message('agentPlugins.too-large', { file: input.name, size: sizeText(input.size), limit: sizeText(zipLimit) }));
+      setText(status, message('agentPlugins.too-large', { file: input.name, size: sizeText(input.size, zipLimit), limit: sizeText(zipLimit) }));
       return;
     }
     return previewWith(() => uploadWithProgress(target ? `${api}/${encodeURIComponent(target)}/update` : api + '/preview', input, {

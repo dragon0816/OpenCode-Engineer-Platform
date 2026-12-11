@@ -449,3 +449,16 @@ test('a plugin without a manifest keeps its name through 匯出 and 從 ZIP 安�
     second.store.close();
   }
 });
+
+test('a ZIP just over the limit never shows the same size as the limit in the 512 MiB message', async () => {
+  if (!('localStorage' in globalThis)) Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } });
+  const { sizeText } = await import(new URL('../../apps/web/src/agent-plugins.js', import.meta.url).href) as { sizeText(bytes: number, limit?: number): string };
+  const limit = pluginLimits.archiveBytes;
+  assert.equal(sizeText(limit), '512 MiB');
+  assert.equal(sizeText(limit + 1, limit), '512.1 MiB');
+  assert.equal(sizeText(limit + 60 * 1024, limit), '512.1 MiB');
+  assert.equal(sizeText(limit + mebibyte, limit), '513 MiB');
+  assert.equal(sizeText(limit, limit), '512 MiB', 'at the limit is not over it');
+  assert.equal(sizeText(130 * mebibyte), '130 MiB', 'other sizes keep their rounding');
+  assert.equal(sizeText(1025, 1024), '1.1 KiB');
+});
