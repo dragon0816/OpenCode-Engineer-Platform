@@ -2696,3 +2696,7 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
   small chat lists, `EdgeTab.send` abort signal for every Teams command, empty new chat placeholder, lowercased probe
   hosts. Regression tests in `tests/e2e/teams-edge.test.ts` (cold read, round 2, re-render, frozen page) and
   `tests/contract/teams-web.test.ts` (shared deadline).
+- [x] Third review round (branch `t3/teams-readonly-tools-fixes3`, DECISIONS 「Teams read-only tools: third review round」):
+  no answer while the search is busy (slow search with the earlier rows kept), search record and observer removed after
+  every search (`disarm`), results settle across batches, a read cut at the deadline is `partial`. Regression tests in
+  `tests/e2e/teams-edge.test.ts` (round 3) and `tests/contract/teams-web.test.ts` (two batches, partial read).

@@ -5819,3 +5819,27 @@ has a fake-page or contract test that fails on head `d406d88`.
 - **Meeting times stay on the Outlook calendar (confirmed by the owner, no change).** `oep_teams_meetings` keeps taking
   times from Outlook calendar events whose location says Teams, under the Outlook calendar switch, with the meeting chats
   of the Teams chat list as the fallback without times. The Teams calendar page is not driven.
+
+## 2026-12-11 · Teams read-only tools: third review round (branch `t3/teams-readonly-tools-fixes3`)
+
+A Gemini re-check of round 2 proved four more findings; each has a fake-page or contract test that fails on head `772beba`.
+
+- **A busy search is never answered (amends "Fresh search results without DOM marks").** `results` is `pending` while the
+  main area or the results list is, or holds, a visible `[aria-busy="true"]` or `teamsSelectors.loading` element. Before,
+  Teams' busy mark set at Enter counted as the change after Enter, so a search slower than 4 s that kept the earlier rows
+  in place met the 4 s quiet rule and returned the previous query's rows. This closes the round 2 "known limit" for pages
+  that mark the search busy; a page that redraws the earlier answer without any busy mark and answers after more than 4 s
+  is still the remaining limit. Risk: a permanent busy mark inside the main area would make every search `teams-slow`
+  (not seen on the fake page; not verified on the live page).
+- **The search record is removed after every search.** `arm` first disconnects and deletes any earlier record (also when
+  its own checks then fail), and a new `disarm` operation disconnects the observer and deletes the record whatever the page
+  shows. `EdgeTeamsDriver.search` calls it in a `finally` (`TeamsPage.disarm`), which never throws; when the operation
+  signal has already ended it is sent with its own 1 s signal and not awaited, so it never extends the budget (CDP runs it
+  before the next operation's commands on the same tab). Rejected: an id per record (ordering on the one tab already
+  keeps a late `disarm` from removing the next search's record).
+- **Results settle only on a real answer.** `settledResults` polls again on `pending` (more rows just arrived, or busy
+  again) until the search step's end instead of returning the first, partial batch; only a lost record or a missing
+  landmark stops it early with what it has.
+- **A read whose scroll-back wait ends at the deadline is `partial`.** When the wait for older messages returns nothing and
+  the operation signal ended or no time is left, the read is marked `partial`; a wait that ends with time left still
+  means the chat has nothing older.
