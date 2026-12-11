@@ -105,6 +105,14 @@ test('ZIP archives are read from the plugin root and refuse symlinks, traversal 
   const link = zipSync({ 'p/.claude-plugin/plugin.json': [new TextEncoder().encode('{"name":"p"}'), {}],
     'p/skills': [new TextEncoder().encode('/etc'), { os: 3, attrs: (0o120777 << 16) >>> 0 }] });
   assert.equal(reason(() => readPluginZip(link, 'p.zip')), 'Symlinks and junctions are not supported in a plugin: p/skills');
+  // macOS's Archive Utility and zip record host 19 (OS X), with the same POSIX mode bits.
+  const macLink = zipSync({ 'p/.claude-plugin/plugin.json': [new TextEncoder().encode('{"name":"p"}'), {}],
+    'p/skills': [new TextEncoder().encode('/etc'), { os: 19, attrs: (0o120755 << 16) >>> 0 }] });
+  assert.equal(reason(() => readPluginZip(macLink, 'p.zip')), 'Symlinks and junctions are not supported in a plugin: p/skills');
+  // A host that carries no POSIX mode (0, MS-DOS) is not read as one, whatever its high bits hold.
+  const dos = zipSync({ 'p/.claude-plugin/plugin.json': [new TextEncoder().encode('{"name":"p"}'), {}],
+    'p/notes.md': [new TextEncoder().encode('Notes.'), { os: 0, attrs: (0o120777 << 16) >>> 0 }] });
+  assert.deepEqual([...readPluginZip(dos, 'p.zip').files.keys()], ['.claude-plugin/plugin.json', 'notes.md']);
   assert.match(reason(() => readPluginZip(zipSync({ 'p/../escape.md': new Uint8Array(1) }), 'p.zip')), /Path contains "\.\."/);
   assert.match(reason(() => readPluginZip(zipSync({ 'p/A.md': new Uint8Array(1), 'p/a.md': new Uint8Array(1) }), 'p.zip')),
     /^Duplicate path: p\/A\.md and p\/a\.md/);

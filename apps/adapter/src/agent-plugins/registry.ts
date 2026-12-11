@@ -113,6 +113,10 @@ export class AgentPluginRegistry {
   /** Background hashing of large files after start-up, per stored copy. */
   private readonly checking = new Map<string, Promise<void>>();
   private timers: NodeJS.Timeout[] = [];
+  /** Exported ZIPs waiting for their one download (see holdExport), by ticket. */
+  private readonly exports = new Map<string, { file: string; filename: string; bytes: number; owner: string; timer: NodeJS.Timeout }>();
+  /** How long an exported ZIP waits for its download before it is removed. */
+  exportHoldMs = 2 * 60_000;
   /**
    * Called after a plugin's installed parts changed, so bindings.ts refreshes what agents get. `consent` is true when the
    * change was the owner's confirmation of a preview (install, update, 信任目前版本) or a 回退: then a plugin server's
@@ -338,13 +342,18 @@ export class AgentPluginRegistry {
     source: PluginSource | ((digest: string) => PluginSource), expectName?: string): Work<ReturnType<AgentPluginRegistry['createPreview']>> {
     mkdirSync(this.staging, { recursive: true });
     const target = join(this.staging, 'preview-' + randomUUID());
+    // Cleaned up in `finally`, not `catch`: a cancelled request closes this Work with return(), which skips `catch`.
+    let created = false;
     try {
       const staged = yield* stage(target);
-      return this.createPreview(owner, staged, fallbackName(staged.name), source, { expectName });
-    } catch (error) {
-      for (const [token, preview] of this.previews) if (preview.staged === target) this.previews.delete(token);
-      removeTree(target);
-      throw error;
+      const preview = this.createPreview(owner, staged, fallbackName(staged.name), source, { expectName });
+      created = true;
+      return preview;
+    } finally {
+      if (!created) {
+        for (const [token, preview] of this.previews) if (preview.staged === target) this.previews.delete(token);
+        removeTree(target);
+      }
     }
   }
 
@@ -763,6 +772,39 @@ export class AgentPluginRegistry {
     return { file, filename, bytes: statSync(file).size };
   }
 
+  /**
+   * Keeps an exported ZIP for one download by the same browser session (`owner`), so the browser streams it to disk
+   * instead of holding up to 512 MiB in the page. Returns the ticket; the file is removed after the download, or after
+   * exportHoldMs when nobody fetches it.
+   */
+  holdExport(exported: { file: string; filename: string; bytes: number }, owner: string) {
+    // At most four unfetched exports stay on disk, as with previews: the oldest goes first.
+    while (this.exports.size >= 4) {
+      const [oldest, held] = this.exports.entries().next().value!;
+      this.exports.delete(oldest);
+      clearTimeout(held.timer);
+      rmSync(held.file, { force: true });
+    }
+    const ticket = randomUUID();
+    const timer = setTimeout(() => {
+      this.exports.delete(ticket);
+      rmSync(exported.file, { force: true });
+    }, this.exportHoldMs);
+    timer.unref();
+    this.exports.set(ticket, { ...exported, owner, timer });
+    return ticket;
+  }
+
+  /** The held export for `ticket`, once, and only for the session that made it; the caller sends and removes the file. */
+  takeExport(ticket: string, owner: string) {
+    const held = this.exports.get(ticket);
+    if (!held || held.owner !== owner) throw new AgentPluginError('not-found');
+    this.exports.delete(ticket);
+    clearTimeout(held.timer);
+    const { file, filename, bytes } = held;
+    return { file, filename, bytes };
+  }
+
   private guardSync<T>(name: string, work: () => T) {
     const key = name.toLowerCase();
     if (this.busy.has(key)) throw new AgentPluginError('busy');
@@ -847,6 +889,11 @@ export class AgentPluginRegistry {
   close() {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
+    for (const { file, timer } of this.exports.values()) {
+      clearTimeout(timer);
+      rmSync(file, { force: true });
+    }
+    this.exports.clear();
   }
 
   // Recovery ---------------------------------------------------------------------------------------------------------------

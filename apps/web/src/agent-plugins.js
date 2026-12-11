@@ -10,10 +10,20 @@ const api = '/api/agent-plugins';
 /** The largest plugin ZIP OEP accepts, the same as the installed-size limit (DECISIONS 2026-12-10). */
 const zipLimit = 512 * 1024 * 1024;
 
-/** A size in MiB or KiB, as the install dialog and the size error show it. */
-export function sizeText(bytes) {
+function roundedSize(bytes) {
   if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MiB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KiB`;
+}
+
+/**
+ * A size in MiB or KiB, as the install dialog and the size error show it. Given the `limit` it is over, a size that would
+ * read the same as the limit (512 MiB + 1 B) gets one decimal place, rounded up, so it never reads as equal.
+ */
+export function sizeText(bytes, limit) {
+  const text = roundedSize(bytes);
+  if (limit === undefined || bytes <= limit || text !== roundedSize(limit)) return text;
+  if (bytes >= 1024 * 1024) return `${(Math.ceil(bytes / 1024 / 1024 * 10) / 10).toFixed(1)} MiB`;
+  return `${(Math.ceil(bytes / 1024 * 10) / 10).toFixed(1)} KiB`;
 }
 
 /** A status line with a progress bar: `value` from 0 to 1, or undefined while the length of the work is unknown. */
@@ -381,22 +391,28 @@ export function bindAgentPlugins(view) {
     }
   }
 
-  /** 匯出: the plugin's own files as a ZIP (no settings or secrets), saved with the browser's or the desktop app's download. */
+  /**
+   * 匯出: the plugin's own files as a ZIP (no settings or secrets), saved with the browser's or the desktop app's download.
+   * OEP writes the ZIP and answers with a one-time link for this session; the download streams it to disk, so a 512 MiB
+   * plugin is never held in the page.
+   */
   async function exportPlugin(plugin) {
     if (busy) return;
     busy = true;
     progressLine(status, message('agentPlugins.exporting'));
     try {
-      const { name, blob } = await request(`${api}/${encodeURIComponent(plugin.name)}/export`, { data: {}, download: true });
+      const { download, filename } = await request(`${api}/${encodeURIComponent(plugin.name)}/export`, { data: { link: true } });
       const link = element('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = name;
+      link.href = download;
+      link.download = filename;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      status.dataset.exported = name;
-      setText(status, message('agentPlugins.exported', { file: name }));
-    } catch (error) { setText(status, errorText(error)); }
-    finally {
+      status.dataset.exported = filename;
+      setText(status, message('agentPlugins.exported', { file: filename }));
+    } catch (error) {
+      setText(status, errorText(error));
+      // The stored copy changed: OEP marked the plugin, so its card stops showing 「Ready」.
+      if (error.detail?.code === 'agent-plugin-integrity-failed') void refresh();
+    } finally {
       busy = false;
       doneLine(status);
     }
@@ -528,7 +544,7 @@ export function bindAgentPlugins(view) {
   /** Uploads a plugin ZIP with a progress bar, then shows a busy line while OEP checks and unpacks it. */
   function previewZip(input, target) {
     if (input.size > zipLimit) {
-      setText(status, message('agentPlugins.too-large', { file: input.name, size: sizeText(input.size), limit: sizeText(zipLimit) }));
+      setText(status, message('agentPlugins.too-large', { file: input.name, size: sizeText(input.size, zipLimit), limit: sizeText(zipLimit) }));
       return;
     }
     return previewWith(() => uploadWithProgress(target ? `${api}/${encodeURIComponent(target)}/update` : api + '/preview', input, {

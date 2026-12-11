@@ -6,11 +6,18 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { request as httpRequest } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { deflateRawSync } from 'node:zlib';
 import { unzipSync, zipSync } from 'fflate';
 import { AgentPluginError, pluginLimits, readPluginZip } from '../../apps/adapter/src/agent-plugins/files.ts';
+import { serveAgentPlugins } from '../../apps/adapter/src/agent-plugins/http.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { workbenchListener, workbenchRequestCeilingMs } from '../../apps/adapter/src/main.ts';
 import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
 import { projects, WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -148,6 +155,112 @@ test('a preview is staged on disk and installing renames it into place, read-onl
   } finally { store.close(); }
 });
 
+test('a preview cancelled while it is staged removes its staging folder', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  // Large enough that staging takes several 20 ms steps, so the cancellation is seen part-way through.
+  writePlugin(source, { dataBytes: 48 * mebibyte });
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const registry = store.agentPluginRegistry(root);
+    const staging = join(root, 'agent-plugins', '.staging');
+    const cancelled = AbortSignal.abort();
+    assert.equal(await reason(() => registry.previewFolderAsync(source, 'owner', undefined, cancelled)), 'The operation was cancelled');
+    assert.deepEqual(readdirSync(staging), []);
+    const file = registry.uploadFile();
+    writeFileSync(file, zipSync({ 'synthetic-data/.claude-plugin/plugin.json': readFileSync(join(source, '.claude-plugin', 'plugin.json')),
+      'synthetic-data/data/table.bin': [readFileSync(join(source, 'data', 'table.bin')), { level: 0 }] }));
+    assert.equal(await reason(() => registry.previewZipFile(file, 'synthetic-data.zip', 'owner', undefined, cancelled)), 'The operation was cancelled');
+    rmSync(file);
+    assert.deepEqual(readdirSync(staging), []);
+    // Nothing was left behind for a later preview to trip over.
+    assert.equal((await registry.previewFolderAsync(source, 'owner')).name, 'synthetic-data');
+  } finally { store.close(); }
+});
+
+/** Sends `data` in `parts` pieces spread over `ms`, and resolves with the status and body the server answered. */
+function trickle(port: number, path: string, type: string, data: Buffer, parts: number, ms: number) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const sent = httpRequest({ host: '127.0.0.1', port, path, method: 'POST', headers: { 'content-type': type, 'content-length': data.length } }, response => {
+      const chunks: Buffer[] = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('end', () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
+    });
+    // A server that closes after answering 408 can reset the rest of the upload: the answer is what counts.
+    sent.on('error', error => reject(error));
+    void (async () => {
+      const size = Math.ceil(data.length / parts);
+      for (let at = 0; at < data.length && !sent.destroyed; at += size) {
+        sent.write(data.subarray(at, at + size));
+        await delay(ms / parts);
+      }
+      if (!sent.destroyed) sent.end();
+    })();
+  });
+}
+
+test('a request answered before its body arrived is still closed at the body limit', { timeout: 10_000 }, async () => {
+  const listener = workbenchListener({ bodyTimeoutMs: 200 });
+  // As the page route does: answer at once without reading the body.
+  listener.handle = (_request, response) => { response.writeHead(200, { 'content-length': 2 }).end('ok'); };
+  await new Promise<void>(resolve => listener.server.listen(0, '127.0.0.1', resolve));
+  const { port } = listener.server.address() as AddressInfo;
+  const socket = connect(port, '127.0.0.1');
+  try {
+    const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
+    socket.on('error', () => {});
+    socket.on('data', () => {});
+    socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\na');
+    const outcome = await Promise.race([closed.then(() => 'closed'), delay(1_500).then(() => 'open')]);
+    assert.equal(outcome, 'closed', 'a body that never finishes must not keep the connection open');
+  } finally {
+    socket.destroy();
+    listener.server.close();
+    listener.server.closeAllConnections();
+  }
+});
+
+test('a slow ZIP upload is not cut off by the 30 s body limit, which still holds for other requests', { timeout: 60_000 }, async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  writePlugin(source);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const registry = store.agentPluginRegistry(root);
+  // A short body limit in place of 30 s, so the test stays fast; each upload below takes three times as long.
+  const listener = workbenchListener({ bodyTimeoutMs: 400 });
+  assert.equal(listener.server.requestTimeout, workbenchRequestCeilingMs);
+  assert.ok(workbenchRequestCeilingMs >= pluginLimits.archiveBytes / (150 * 1000) * 1000, 'a 512 MiB upload at 150 KB/s fits the ceiling');
+  listener.handle = (request, response) => {
+    const stop = new AbortController();
+    response.once('close', () => stop.abort());
+    const json = async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request as AsyncIterable<Buffer>) chunks.push(chunk);
+      return JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+    };
+    serveAgentPlugins(registry, request.url!, request, response, 'owner', json, async () => [], stop.signal).catch(error => {
+      if (!response.headersSent) response.writeHead(error instanceof HttpError ? error.status : 500).end(String(error));
+    });
+  };
+  await new Promise<void>(resolve => listener.server.listen(0, '127.0.0.1', resolve));
+  const { port } = listener.server.address() as AddressInfo;
+  try {
+    const zip = Buffer.from(zipSync({ 'synthetic-data/.claude-plugin/plugin.json': readFileSync(join(source, '.claude-plugin', 'plugin.json')),
+      'synthetic-data/data/table.bin': [readFileSync(join(source, 'data', 'table.bin')), { level: 0 }] }));
+    const uploaded = await trickle(port, '/api/agent-plugins/preview', 'application/octet-stream', zip, 12, 1_200);
+    assert.equal(uploaded.status, 200, uploaded.body);
+    assert.equal(JSON.parse(uploaded.body).name, 'synthetic-data');
+    // A JSON body that trickles in past the limit is still answered 408.
+    const slowJson = await trickle(port, '/api/agent-plugins/install', 'application/json', Buffer.from(JSON.stringify({ token: 'x'.repeat(30) })), 12, 1_200)
+      .catch((error: NodeJS.ErrnoException) => ({ status: 0, body: error.code ?? String(error) }));
+    assert.equal(slowJson.status, 408, slowJson.body);
+  } finally {
+    listener.server.close();
+    listener.server.closeAllConnections();
+    store.close();
+  }
+});
+
 /** Sets the uncompressed size a ZIP's central directory declares for the entry `name`. */
 function declareSize(zip: Uint8Array, name: string, size: number) {
   const view = Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);
@@ -262,6 +375,89 @@ test('匯出 writes only the plugin\'s own files, the same bytes every time, and
   }
 });
 
+test('匯出 of a stored copy with a missing, replaced or oversized file marks the plugin changed and answers 409', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  writePlugin(source);
+  const limits = { ...pluginLimits };
+  const cases: [string, (copy: string) => void][] = [
+    ['missing', copy => { chmodSync(join(copy, 'README.md'), 0o666); rmSync(join(copy, 'README.md')); }],
+    ['replaced by a folder', copy => { chmodSync(join(copy, 'README.md'), 0o666); rmSync(join(copy, 'README.md')); mkdirSync(join(copy, 'README.md')); }],
+    ['over the size limit', () => { Object.assign(pluginLimits, { totalBytes: mebibyte }); }],
+  ];
+  for (const [label, change] of cases) {
+    const folder = join(root, label.replace(/ /g, '-'));
+    const { store, registry } = storeWithBindings(folder);
+    try {
+      registry.install(registry.previewFolder(source, 'owner').token, 'owner');
+      change(registry.paths('synthetic-data').root);
+      // Through the route, as the 匯出 button calls it: 409 agent-plugin-integrity-failed, not a 500.
+      const request = { method: 'POST', headersDistinct: {} } as unknown as Parameters<typeof serveAgentPlugins>[2];
+      const failure = await serveAgentPlugins(registry, '/api/agent-plugins/synthetic-data/export', request, {} as Parameters<typeof serveAgentPlugins>[3],
+        'owner', async () => ({}), async () => [], new AbortController().signal).then(() => undefined, (error: unknown) => error);
+      assert.ok(failure instanceof HttpError, `${label}: ${String(failure)}`);
+      assert.deepEqual([failure.status, failure.detail.code], [409, 'agent-plugin-integrity-failed'], label);
+      Object.assign(pluginLimits, limits);
+      assert.equal(registry.list()[0].state, 'integrity-failed', label);
+      assert.deepEqual(readdirSync(join(folder, 'agent-plugins', '.staging')), [], label);
+    } finally {
+      Object.assign(pluginLimits, limits);
+      store.close();
+    }
+  }
+});
+
+test('匯出 with a link holds the ZIP for one download by the same session, and removes it when nobody fetches it', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  writePlugin(source);
+  const { store, registry } = storeWithBindings(root);
+  const staging = join(root, 'agent-plugins', '.staging');
+  const route = (path: string, method: string, owner: string, input: Record<string, unknown> = {}) => {
+    const chunks: Buffer[] = [];
+    let status = 0;
+    const response = new Writable({ write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); } }) as Writable & Record<string, unknown>;
+    Object.assign(response, { writeHead(code: number) { status = code; return response; }, setHeader() {}, getHeader() {}, headersSent: false });
+    const request = { method, headersDistinct: {} } as unknown as Parameters<typeof serveAgentPlugins>[2];
+    return serveAgentPlugins(registry, path, request, response as unknown as Parameters<typeof serveAgentPlugins>[3], owner, async () => input,
+      async () => [], new AbortController().signal).then(() => ({ status, body: Buffer.concat(chunks) }),
+      (error: unknown) => ({ status: error instanceof HttpError ? error.status : 500, body: Buffer.from(String(error)) }));
+  };
+  try {
+    registry.install(registry.previewFolder(source, 'owner').token, 'owner');
+    const held = await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: true });
+    assert.equal(held.status, 200, held.body.toString());
+    const { download, filename, bytes } = JSON.parse(held.body.toString()) as { download: string; filename: string; bytes: number };
+    assert.match(download, /^\/api\/agent-plugins\/-\/exports\/[a-f\d-]{36}$/);
+    assert.equal(filename, 'synthetic-data-1.2.0.zip');
+    assert.equal((await route(download, 'GET', 'another-session')).status, 404, 'only the session that asked');
+    const fetched = await route(download, 'GET', 'owner');
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.body.length, bytes);
+    assert.ok(Object.keys(unzipSync(fetched.body)).includes('synthetic-data/data/table.bin'));
+    assert.equal((await route(download, 'GET', 'owner')).status, 404, 'once');
+    assert.deepEqual(readdirSync(staging), []);
+    assert.equal((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: 'yes' })).status, 400);
+
+    // Unfetched links never keep more than four ZIPs on disk; the oldest link stops working.
+    const links: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      links.push((JSON.parse((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: true })).body.toString()) as { download: string }).download);
+    }
+    assert.equal(readdirSync(staging).length, 4);
+    assert.equal((await route(links[0]!, 'GET', 'owner')).status, 404);
+    for (const link of links.slice(2)) assert.equal((await route(link, 'GET', 'owner')).status, 200);
+    assert.deepEqual(readdirSync(staging), []);
+
+    registry.exportHoldMs = 50;
+    const unfetched = JSON.parse((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: true })).body.toString()) as { download: string };
+    assert.equal(readdirSync(staging).length, 1);
+    await delay(300);
+    assert.deepEqual(readdirSync(staging), []);
+    assert.equal((await route(unfetched.download, 'GET', 'owner')).status, 404);
+  } finally { store.close(); }
+});
+
 test('a plugin without a manifest keeps its name through 匯出 and 從 ZIP 安裝', async (t) => {
   const root = scratch(t);
   const source = join(root, 'notes-without-manifest');
@@ -283,4 +479,17 @@ test('a plugin without a manifest keeps its name through 匯出 and 從 ZIP 安�
     first.store.close();
     second.store.close();
   }
+});
+
+test('a ZIP just over the limit never shows the same size as the limit in the 512 MiB message', async () => {
+  if (!('localStorage' in globalThis)) Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } });
+  const { sizeText } = await import(new URL('../../apps/web/src/agent-plugins.js', import.meta.url).href) as { sizeText(bytes: number, limit?: number): string };
+  const limit = pluginLimits.archiveBytes;
+  assert.equal(sizeText(limit), '512 MiB');
+  assert.equal(sizeText(limit + 1, limit), '512.1 MiB');
+  assert.equal(sizeText(limit + 60 * 1024, limit), '512.1 MiB');
+  assert.equal(sizeText(limit + mebibyte, limit), '513 MiB');
+  assert.equal(sizeText(limit, limit), '512 MiB', 'at the limit is not over it');
+  assert.equal(sizeText(130 * mebibyte), '130 MiB', 'other sizes keep their rounding');
+  assert.equal(sizeText(1025, 1024), '1.1 KiB');
 });

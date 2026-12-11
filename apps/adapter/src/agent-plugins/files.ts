@@ -508,8 +508,8 @@ export function centralDirectory(source: ZipSource): CentralRecord[] {
     const name = flags & 0x800 ? utf8Names.decode(raw) : raw.toString('latin1');
     const record = { name, flags, method: central.readUInt16LE(cursor + 10), crc: central.readUInt32LE(cursor + 16),
       compressed: central.readUInt32LE(cursor + 20), size: central.readUInt32LE(cursor + 24), offset: central.readUInt32LE(cursor + 42),
-      // Only Unix-made archives (host 3) carry a file mode in the high 16 bits.
-      mode: host === 3 ? attributes >>> 16 : 0 };
+      // Unix-made (host 3) and macOS-made (host 19, OS X Darwin) archives carry a POSIX file mode in the high 16 bits.
+      mode: host === 3 || host === 19 ? attributes >>> 16 : 0 };
     if (record.compressed === 0xffffffff || record.size === 0xffffffff || record.offset === 0xffffffff) throw invalidPlugin('ZIP64 archives are not supported');
     records.push(record);
     cursor += 46 + nameLength + extra + comment;
@@ -766,22 +766,34 @@ export function* writePluginZip(root: string, entries: readonly FileEntry[], pre
   try {
     yield* writeZip(entries, prefix, fileSink(out), function* (path, recorded, bytes, each): Work<number> {
       const file = join(root, ...path.split('/'));
-      const stat = lstatSync(file, { bigint: true });
-      if (!stat.isFile()) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
-      const { fd, size } = openPlainFile(file, path, pluginLimits.totalBytes, stat);
+      const changed = () => new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+      // A stored file that is missing, replaced, of another type or too large is a changed stored copy, not a server error.
+      let opened: { fd: number; size: number };
       try {
-        if (size !== bytes) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+        const stat = lstatSync(file, { bigint: true });
+        if (!stat.isFile()) throw changed();
+        opened = openPlainFile(file, path, pluginLimits.totalBytes, stat);
+      } catch { throw changed(); }
+      const { fd, size } = opened;
+      try {
+        if (size !== bytes) throw changed();
         const hash = createHash('sha256');
         let crc = 0;
         let read = 0;
-        yield* streamFile(fd, size, path, chunk => {
-          hash.update(chunk);
-          crc = crc32(chunk, crc);
-          read += chunk.length;
-          each(chunk, read === size);
-        });
+        try {
+          yield* streamFile(fd, size, path, chunk => {
+            hash.update(chunk);
+            crc = crc32(chunk, crc);
+            read += chunk.length;
+            each(chunk, read === size);
+          });
+        } catch (error) {
+          // Shortened while it was read. Errors writing the export (a full disk) stay what they are.
+          if (error instanceof AgentPluginError && error.code === 'source-unavailable') throw changed();
+          throw error;
+        }
         if (!size) each(Buffer.alloc(0), true);
-        if (hash.digest('hex') !== recorded) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+        if (hash.digest('hex') !== recorded) throw changed();
         return crc;
       } finally { closeSync(fd); }
     });
