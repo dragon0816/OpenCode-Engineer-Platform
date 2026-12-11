@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { test } from 'node:test';
@@ -198,6 +198,27 @@ function trickle(port: number, path: string, type: string, data: Buffer, parts: 
     })();
   });
 }
+
+test('a request answered before its body arrived is still closed at the body limit', { timeout: 10_000 }, async () => {
+  const listener = workbenchListener({ bodyTimeoutMs: 200 });
+  // As the page route does: answer at once without reading the body.
+  listener.handle = (_request, response) => { response.writeHead(200, { 'content-length': 2 }).end('ok'); };
+  await new Promise<void>(resolve => listener.server.listen(0, '127.0.0.1', resolve));
+  const { port } = listener.server.address() as AddressInfo;
+  const socket = connect(port, '127.0.0.1');
+  try {
+    const closed = new Promise<void>(resolve => socket.once('close', () => resolve()));
+    socket.on('error', () => {});
+    socket.on('data', () => {});
+    socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\na');
+    const outcome = await Promise.race([closed.then(() => 'closed'), delay(1_500).then(() => 'open')]);
+    assert.equal(outcome, 'closed', 'a body that never finishes must not keep the connection open');
+  } finally {
+    socket.destroy();
+    listener.server.close();
+    listener.server.closeAllConnections();
+  }
+});
 
 test('a slow ZIP upload is not cut off by the 30 s body limit, which still holds for other requests', { timeout: 60_000 }, async (t) => {
   const root = scratch(t);
@@ -417,6 +438,16 @@ test('匯出 with a link holds the ZIP for one download by the same session, and
     assert.equal((await route(download, 'GET', 'owner')).status, 404, 'once');
     assert.deepEqual(readdirSync(staging), []);
     assert.equal((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: 'yes' })).status, 400);
+
+    // Unfetched links never keep more than four ZIPs on disk; the oldest link stops working.
+    const links: string[] = [];
+    for (let index = 0; index < 6; index++) {
+      links.push((JSON.parse((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: true })).body.toString()) as { download: string }).download);
+    }
+    assert.equal(readdirSync(staging).length, 4);
+    assert.equal((await route(links[0]!, 'GET', 'owner')).status, 404);
+    for (const link of links.slice(2)) assert.equal((await route(link, 'GET', 'owner')).status, 200);
+    assert.deepEqual(readdirSync(staging), []);
 
     registry.exportHoldMs = 50;
     const unfetched = JSON.parse((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: true })).body.toString()) as { download: string };

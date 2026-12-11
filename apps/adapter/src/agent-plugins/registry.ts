@@ -770,6 +770,13 @@ export class AgentPluginRegistry {
    * exportHoldMs when nobody fetches it.
    */
   holdExport(exported: { file: string; filename: string; bytes: number }, owner: string) {
+    // At most four unfetched exports stay on disk, as with previews: the oldest goes first.
+    while (this.exports.size >= 4) {
+      const [oldest, held] = this.exports.entries().next().value!;
+      this.exports.delete(oldest);
+      clearTimeout(held.timer);
+      rmSync(held.file, { force: true });
+    }
     const ticket = randomUUID();
     const timer = setTimeout(() => {
       this.exports.delete(ticket);

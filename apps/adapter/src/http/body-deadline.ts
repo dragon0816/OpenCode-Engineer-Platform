@@ -26,7 +26,10 @@ export function armBodyDeadline(request: IncomingMessage, response: ServerRespon
     lifts.delete(request);
   };
   lifts.set(request, clear);
-  response.once('close', clear);
+  // Not on the response's close: a keep-alive response ends before an unread body has arrived, and clearing then
+  // left a socket that trickles its body open forever. The request ends or closes once its body is in or the socket goes.
+  request.once('end', clear);
+  request.once('close', clear);
 }
 
 /** Lifts the body deadline for a request that streams a large body; the listener's own ceiling still applies. */
