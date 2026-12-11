@@ -2,7 +2,8 @@
 // step O1). One file per kind: what a colleague exports to a USB stick is what the Marketplace accepts and serves.
 // This module only names, detects, writes and reads the formats; each kind's install path stays where it was.
 import { createHash } from 'node:crypto';
-import { unzipSync, zipSync } from 'fflate';
+import { zipSync } from 'fflate';
+import { centralDirectory } from '../agent-plugins/files.ts';
 import { HttpError } from '../http/errors.ts';
 import { strictJSON } from '../plugins/package.ts';
 import { readSkillZip, readWorkflow, skillZipLimit } from '../runs/capability-library.ts';
@@ -83,12 +84,11 @@ export function contentDigest(files: ReadonlyMap<string, Uint8Array>) {
     .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([path, hash]) => `${hash}  ${path}\n`).join('')));
 }
 
-function zipNames(bytes: Uint8Array) {
-  const names: string[] = [];
-  // The filter sees each central directory entry and inflates nothing.
-  unzipSync(bytes, { filter: ({ name }) => { if (names.length < 10_000) names.push(name); return false; } });
-  return names;
-}
+/**
+ * The entry names, read from the central directory without inflating anything. ZIP64 is refused, so a crafted end record
+ * cannot declare billions of entries: the walk stops at the 16-bit count or the end of the file, whichever comes first.
+ */
+const zipNames = (bytes: Uint8Array) => centralDirectory(bytes).map(({ name }) => name);
 
 /** An OEP knowledge card file: not a package kind, but recognised so the message can say where it belongs. */
 export type DetectedKind = PackageKind | 'knowledge';

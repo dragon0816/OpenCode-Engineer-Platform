@@ -158,7 +158,7 @@ export function readPluginFolder(folder: string, options: { skipGit?: boolean } 
   return files;
 }
 
-type CentralRecord = { name: string; mode: number; crc: number };
+export type CentralRecord = { name: string; mode: number; crc: number };
 const utf8Names = new TextDecoder();
 
 /**
@@ -166,8 +166,9 @@ const utf8Names = new TextDecoder();
  * the archive exactly as fflate's unzipSync (0.8) does, so both see the same entries: the last end record within 65558
  * bytes of the end, the entry count at offset 8 (entries on this disk) and the directory offset at 16, and names decoded
  * the same way. An archive fflate would read through a ZIP64 record, or whose two entry counts differ, is refused.
+ * The walk is bounded by the 16-bit entry count and the file size. Also used for Skill ZIPs and capability-file detection.
  */
-function centralDirectory(bytes: Uint8Array): CentralRecord[] {
+export function centralDirectory(bytes: Uint8Array): CentralRecord[] {
   const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.length < 22) throw invalidPlugin('The file is not a ZIP archive');
   let end = view.length - 22;
