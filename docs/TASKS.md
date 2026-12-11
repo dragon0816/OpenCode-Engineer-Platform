@@ -14,7 +14,7 @@
 
 - [x] `test:e2e:kb-sources` 階段頁測試偶爾在「檢視原始資料」清單等不到 `synthetic-large-note.txt`。原因是測試的競態，不是 Teams 合併改壞產品：測試從 adapter 目錄確認轉換完成就打開面板，但網頁每 400 毫秒才輪詢一次，面板只列出網頁當下已知的檔案。把 `bi.status` 人為延遲 2 秒時，Teams 合併前的 `4f3313b` 4 次全失敗、錯誤相同；main `7c7adf4` 不延遲時 13 次完整執行只失敗 1 次。修正：先等網頁的第 2 階段檔案清單出現該次轉換，再開面板；逾時與斷言都未放寬。延遲 2 秒下修正後 3/3 通過。
 - [x] 同一輪驗證時，`test:e2e:outlook` 的設定頁瀏覽器測試整組跑 3 次失敗 2 次（單獨跑 3/3 通過）：重新整理後，測試在網頁取得配對權杖前就打開「設定」；記住的「本機工作台」分頁送出沒有 CSRF 的 host-grants 要求，顯示「無法驗證這次操作」。原因是測試等的 `#open-capabilities` 從不停用，等於沒等。Outlook 與 Teams 設定測試改等 `#connection` 顯示「已連線」；修正後 Outlook 整組 5/5、Teams 2/2 通過。
-- [ ] 產品邊界情況（未修，待決定）：網頁啟動完成前打開「設定 → 本機工作台」，會因缺少 CSRF 顯示「無法驗證這次操作」，且不會自動重試。要修需改共用的 `apps/web/src/api.js`（需要權杖的要求先等啟動完成）。
+- [x] 產品邊界情況（擁有者 2026-12-11 核准，1.0.60，分支 `t3/api-wait-for-pairing`）：網頁啟動完成前打開「設定 → 本機工作台」，會因缺少 CSRF 顯示「無法驗證這次操作」，且不會自動重試。已修：共用的 `apps/web/src/api.js` 讓需要權杖的要求先等配對完成（最多 15 秒，逾時或啟動失敗則照舊送出並顯示原錯誤）；不需要權杖的要求、`/api/pair` 與 `/api/bootstrap` 不等待。新增瀏覽器測試 `tests/e2e/pairing-wait-browser.test.ts`（已加入 `test:e2e:browser`），舊程式會失敗。 [決策紀錄](DECISIONS.md#2026-12-11--requests-that-need-the-pairing-token-wait-for-pairing-owner-approved-for-1060-branch-t3api-wait-for-pairing)
 
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
