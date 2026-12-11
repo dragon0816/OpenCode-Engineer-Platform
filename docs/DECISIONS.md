@@ -5974,3 +5974,49 @@ finished still gets it in full, and the continuation text. Both fail on the old 
 change. It fails on the old code. `tests/e2e/delegation.test.ts`: the later turn carries the result only in its history
 (the expectation changed from 2 copies to 1, the new intended behaviour). `tests/e2e/context-manifest-browser.test.ts`:
 「進階」 in zh-TW and en, and the copy button; screenshots in `docs/validation/context-manifest`.
+
+## 2026-12-11 · Chat message cards (owner request, release 1.0.60, branch `t3/chat-message-cards`)
+
+**Decision.** The conversation view shows five kinds of card. Nothing in the stored message format changes; every card
+is drawn from what the chat state already returns.
+
+1. **Tool calls.** Only a Workflow run or preview (`oep_workflow_run`, `oep_workflow_preview`, or a tool with a
+   `workflow` offer) keeps the bordered card. Every other tool call is a one-line `<details>` row (tool name without its
+   `oep_` prefix, status, seconds) that opens on click to the same input and output as before. Before this, every tool
+   call drew a card with 「進階 · 工具…」.
+2. **Terminal cards with 「執行」.** A PowerShell (`powershell`, `pwsh`, `ps1`, `shell`, `console`) block, or a one-line
+   `cmd`/`bat` block, gets 「執行」, which runs it through the agent terminal's folder path (`runTerminalFolder`): the
+   project folder under its writer lock in a project conversation, Main's per-conversation work folder otherwise (DECISIONS
+   2026-12-10). The click is the consent; there is no confirmation, permission or approval step. The existing refusals
+   apply unchanged and are reported in the card: `refusedPowerShellScript` is `refusedTerminalCommand` on the script plus
+   the existing one-level-down check (`refusedShellText`), split also at `;`. The 75-second limit, the reduced
+   environment and redaction are unchanged. Output streams into the card through an in-memory registry
+   (`runs/card-commands.ts`, routes `POST …/commands`, `GET …/commands/<run>`, `POST …/commands/<run>` `{action:'stop'}`);
+   the page polls every 400 ms. Runs are not stored and a restart forgets them.
+   - Not offered: read-only (archived) conversations, an agent task's or scheduled run's conversation (`agentTask` in the
+     chat state; the route also refuses), delegated views (they draw no code cards) and Telegram (no web page).
+   - **bash/sh blocks** show a terminal card without 「執行」 and the note "這是 bash 指令。「執行」只支援 PowerShell，請複製到
+     Git Bash 執行。" Chosen as the simplest honest behaviour: OEP cannot tell reliably in the page whether a bash block is
+     also valid PowerShell, and guessing would run something the reply did not mean.
+   - The existing 「在終端機執行」 (paste into the project's interactive terminal) stays beside it in project
+     conversations; its tests and users rely on it.
+3. **Code cards** for md, html/htm/xml, yaml/yml, python/py, javascript/js/mjs/jsx, typescript/ts/tsx and json: header
+   with language and file name (```` ```python app.py ````, `title="…"`, `lang:file`), Copy and Download, line numbers in a
+   sticky column, no wrapping (horizontal scroll), collapsed above 30 lines with 「展開全部（共 N 行）」. Highlighting uses
+   the vendored highlight.js 11.11.1 bundle of the project explorer (`/project-highlight.js`) and its colours, lazily when a
+   block comes into view, once per text (cached, at most 400 blocks). Its HTML is parsed in an inert `<template>` and only
+   text and `span.hljs-*` are copied; HTML in a block is never rendered.
+4. **Image and PDF previews** from routes the page already uses: an attachment's `…/attachments/<id>/preview` (image) and
+   `…/attachments/<id>` (PDF bytes), and a helper's `…/external-files/<run>/<n>`. No new file route. An image opens larger
+   in a `<dialog>`; a PDF shows its first page drawn with pdfjs (`renderPDFThumbnail`) and opens the existing preview.
+   Turns do not record their attachment IDs, so an attachment is shown under the first owner message sent after its
+   upload time (files older than the first shown message of a truncated transcript are left out).
+5. **User card.** The owner's messages keep their actions and get a bordered bubble (`.user-card`).
+
+**Rejected alternatives.**
+
+- A confirmation dialog before 「執行」: the owner said the click is the consent.
+- Streaming through the chat's server-sent events: polling one small JSON view keeps the change inside the new routes.
+- Running bash blocks through Git Bash from the card, or guessing that a bash block is valid PowerShell (see 2).
+- A sandboxed HTML preview in code cards: not required, and showing source only cannot run anything.
+- Storing attachment IDs on turns to place previews exactly: it changes the stored format, which the owner ruled out.
