@@ -1,6 +1,7 @@
 ---
 name: sales-interview
 description: Record a salesperson's customer interview in conversation (業務訪談紀錄). Collect the required fields from pasted notes, a transcript or several messages, ask only for what is missing, and save the record to Sales 筆記 with oep_sales_interview_save after the user says yes.
+license: MIT
 ---
 
 # 業務訪談紀錄 / Sales interview record
