@@ -365,6 +365,8 @@ const messages = {
   'external-cli-model-error-detail': "外部幫手的模型服務回報錯誤，未能完成這則訊息。幫手回報：{detail}",
   'external-cli-network': "外部幫手連不上它的服務。請檢查網路或代理設定。",
   'external-cli-network-detail': "外部幫手連不上它的服務。請檢查網路或代理設定。幫手回報：{detail}",
+  'external-cli-codex-sign-in': "Codex 登入已過期，請在終端機執行 codex login 重新登入後再試（也可以在「設定 → 模型提供者」重新登入 Codex）。",
+  'external-cli-codex-sign-in-detail': "Codex 登入已過期，請在終端機執行 codex login 重新登入後再試（也可以在「設定 → 模型提供者」重新登入 Codex）。幫手回報：{detail}",
   'external-cli-arguments': "這個版本的外部幫手不接受 OEP 傳給它的參數或設定。請更新這個命令列程式，或到「設定 → 模型提供者」重新檢查。",
   'external-cli-arguments-detail': "這個版本的外部幫手不接受 OEP 傳給它的參數或設定。請更新這個命令列程式，或到「設定 → 模型提供者」重新檢查。幫手回報：{detail}",
   'external-cli-failed-detail': "外部幫手未能完成這則訊息。幫手回報：{detail}",

@@ -6128,3 +6128,31 @@ wait. An aborted signal ends the wait. No new gate, prompt or retry loop.
 reload, opens 設定 → 本機工作台 before 「已連線」, waits 2 s, then releases pairing; the section loads, shows no
 「無法驗證這次操作」, and host-grants is sent exactly once, with its token. On the old `api.js` it fails with
 「無法驗證這次操作。請重新開啟 OEP。」.
+
+## 2026-12-11 · Codex sign-in failures name `codex login` (owner report on 1.0.58, target 1.0.60, branch `t3/codex-workspace-routing`)
+
+A Codex (codex-cli 0.174.0, model GPT-6.1-Sol) chat turn ended with 「外部幫手未能完成這則訊息。幫手回報：workspace routing
+discovery failed · exit code 1」. The text comes from Codex itself: with a ChatGPT sign-in it first asks the ChatGPT
+backend which workspace the account belongs to. The owner confirmed that a new `codex login` in a terminal fixed it, so the
+cause was a stale or expired Codex ChatGPT sign-in.
+
+- **New failure code `external-cli-codex-sign-in`.** For Codex only, a failure that the general rules classify as
+  sign-in, or whose text matches the Codex sign-in family (`workspace routing …`, `workspace requirements`, `… ChatGPT
+  account id`, an access or refresh token that could not be refreshed, `sign in again` / `log in again`), gets this code.
+  The owner reads 「Codex 登入已過期，請在終端機執行 codex login 重新登入後再試（也可以在「設定 → 模型提供者」重新登入
+  Codex）。」 (en: "Your Codex sign-in has expired. Run codex login …"), followed by the helper's own words as before.
+  The existing sign-in action under Settings → LLM Provider stays and is named as the alternative. A rejected argument or
+  setting (`external-cli-arguments`) and a used-up plan (`external-cli-quota`) keep their own codes even when a
+  workspace line is also on the error stream. Other helpers keep `external-cli-sign-in`.
+  Rejected: a separate "network or proxy" explanation for the non-401 workspace-routing variants (the owner's case was the
+  generic "failed" variant and a new sign-in fixed it); changing `external-cli-sign-in`'s text for every helper (the other
+  CLIs have no `codex login`).
+- **No change to the helper environment.** Read in code: `helperEnvironment` passes the owner's whole environment to
+  Codex except OEP's own variables (`OEP_*`, `OPENCODE_*`, `LITELLM_*`, `NODE_OPTIONS`, `NODE_TEST_CONTEXT`,
+  `ELECTRON_RUN_AS_NODE`), so proxy, CA, `CODEX_HOME`, profile and Windows variables all reach it, and the Job wrapper
+  (`oep_job.py`) starts the CLI with that same environment. No missing variable was found, and the owner's fix confirms the
+  environment was not the cause.
+- **No change to how a failed turn keeps its answer.** `chat.ts` already stores the streamed reply on a failed helper run
+  (`partial = finalReply ?? externalReplies`) and the chat shows it with the error under it. The weather answer the owner
+  saw was that turn's own streamed text. Turning such a turn into a completed one was prototyped and dropped at the
+  owner's request, because the answer is not lost.

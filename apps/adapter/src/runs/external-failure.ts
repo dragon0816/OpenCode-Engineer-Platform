@@ -8,7 +8,8 @@ import { credentialMarker, delegationSummaryText } from './local-path-redaction.
  * `diagnostics` is what OEP keeps of the failed run so the cause can be found later.
  */
 export const helperFailureCodes = ['external-cli-quota', 'external-cli-sign-in', 'external-cli-rate-limited',
-  'external-cli-model-error', 'external-cli-network', 'external-cli-arguments', 'external-cli-gemini-google-discontinued'] as const;
+  'external-cli-model-error', 'external-cli-network', 'external-cli-arguments', 'external-cli-gemini-google-discontinued',
+  'external-cli-codex-sign-in'] as const;
 export type HelperFailureCode = typeof helperFailureCodes[number];
 /**
  * Kept for a failed run: the exit code, the sanitized end of the error stream, and of the output either its sanitized
@@ -33,6 +34,17 @@ const kinds: [HelperFailureCode, RegExp][] = [
   ['external-cli-network', /\bE(?:NOTFOUND|CONNREFUSED|CONNRESET|TIMEDOUT|AI_AGAIN|HOSTUNREACH|NETUNREACH|PROTO)\b|getaddrinfo|socket hang up|network (?:error|is unreachable|request failed)|fetch failed|connection (?:refused|reset|error|timed out|closed)|could not (?:connect|resolve)|unable to (?:connect|resolve)|proxy|certificate|self[- ]signed|\bTLS\b|\bSSL\b|dns/i],
   ['external-cli-model-error', /model[^.\n]{0,60}(?:not found|not available|unavailable|not supported|unsupported|does not exist|no access|not allowed|deprecated)|(?:unknown|invalid|unsupported) model|model_not_found|(?:http|status|code|error)[ :=]*5\d\d\b|internal server error|api error|server error|bad gateway|service unavailable|context (?:length|window)|content (?:policy|filter)|refus/i],
 ];
+
+/**
+ * What Codex says when its ChatGPT sign-in is stale: Codex 0.174 first asks the ChatGPT backend which workspace the account
+ * belongs to ("workspace routing discovery failed", "... unauthorized (401)", "... timed out", "... missing backend
+ * origin", "workspace routing requires a ChatGPT account id", "failed to load workspace requirements"), and a token it
+ * cannot refresh ends the same way. Owner report 2026-12-11: a new `codex login` fixed "workspace routing discovery
+ * failed · exit code 1".
+ */
+const codexSignIn = new RegExp(['workspace routing', 'workspace requirements', 'ChatGPT account id',
+  "(?:access|refresh|id) token[^.\\n]{0,40}(?:could not|couldn't|cannot|can't|failed to) (?:be )?refresh", 'could not be refreshed',
+  'refresh token[^.\\n]{0,40}(?:invalid|expired|revoked|already (?:been )?used)', '(?:sign|log) ?in again'].join('|'), 'i');
 
 const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const text = (value: unknown): string | undefined => {
@@ -168,7 +180,11 @@ export function helperFailure(provider: Provider, receipt: Receipt, redact: (tex
   if (!reported) return { diagnostics };
   // The whole error stream helps to classify, also when the protocol error is terse ("exit 1").
   const evidence = [reported, receipt.stderr?.replace(ansi, '').slice(-4000)].filter(Boolean).join('\n');
-  const code = classifyHelperFailure(evidence);
+  let code = classifyHelperFailure(evidence);
+  // Codex's sign-in failures get Codex's own next step (`codex login`). A rejected argument or a used-up plan stays what
+  // it is: a new sign-in does not help there.
+  if (provider === 'codex_cli' && code !== 'external-cli-arguments' && code !== 'external-cli-quota' &&
+    (code === 'external-cli-sign-in' || codexSignIn.test(evidence))) code = 'external-cli-codex-sign-in';
   const message = sanitizeHelperMessage(reported, redact);
   return { ...(code && { code }), ...(message && { message }), diagnostics };
 }

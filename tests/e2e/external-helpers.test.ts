@@ -1784,7 +1784,8 @@ test('external CLIs run directly as the owner in the work folder and settle the 
     await t.test('a helper that reports why it failed passes the reason and its own sanitized words on', async () => {
       const cases = [['codex_cli', 'quota', 'external-cli-quota', /usage limit/], ['claude_code', 'sign-in', 'external-cli-sign-in', /Authentication required/],
         ['cursor_agent', 'rate limit', 'external-cli-rate-limited', /rate limit reached/], ['cursor_agent', 'quota', 'external-cli-quota', /usage limit/],
-        ['gemini_cli', 'model error', 'external-cli-model-error', /does not exist/]] as const;
+        ['gemini_cli', 'model error', 'external-cli-model-error', /does not exist/],
+        ['codex_cli', 'workspace routing', 'external-cli-codex-sign-in', /^Error: workspace routing discovery failed · exit code 1$/]] as const;
       for (const [helper, kind, reason, words] of cases) {
         const job = intake(helper, 'reports ' + kind);
         const { result } = await settle(job);

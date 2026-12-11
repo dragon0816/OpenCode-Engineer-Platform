@@ -26,8 +26,8 @@ test('a helper that ran out of usage is told from one that needs sign-in, is rat
     // Codex CLI: protocol error frames.
     ['codex_cli', { exit: 1, stdout: codex("You've hit your usage limit. Upgrade to Pro, or try again in 3 days 5 hours.") }, 'external-cli-quota'],
     ['codex_cli', { exit: 1, stdout: codex('exceeded your current quota, please check your plan and billing details') }, 'external-cli-quota'],
-    ['codex_cli', { exit: 1, stdout: '', stderr: 'ERROR: Your access token could not be refreshed. Please log out and sign in again.' }, 'external-cli-sign-in'],
-    ['codex_cli', { exit: 1, stdout: codex('unexpected status 401 Unauthorized') }, 'external-cli-sign-in'],
+    ['codex_cli', { exit: 1, stdout: '', stderr: 'ERROR: Your access token could not be refreshed. Please log out and sign in again.' }, 'external-cli-codex-sign-in'],
+    ['codex_cli', { exit: 1, stdout: codex('unexpected status 401 Unauthorized') }, 'external-cli-codex-sign-in'],
     ['codex_cli', { exit: 1, stdout: codex('stream error: 429 Too Many Requests; retrying') }, 'external-cli-rate-limited'],
     ['codex_cli', { exit: 1, stdout: codex('The model `synthetic-model` does not exist or you do not have access to it.') }, 'external-cli-model-error'],
     // Claude Code: the result frame carries the reason, also with exit code 0.
@@ -87,7 +87,7 @@ test('real outputs: Codex without a usable sign-in, a rejected argument, a rejec
   const stderr = Array.from({ length: 7 }, () =>
     '2026-12-04T02:32:29.617393Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown').join('\n');
   const unsigned = helperFailure('codex_cli', { exit: 1, stdout, stderr });
-  assert.equal(unsigned.code, 'external-cli-sign-in');
+  assert.equal(unsigned.code, 'external-cli-codex-sign-in');
   assert.match(String(unsigned.message), /^unexpected status 401 Unauthorized: Missing bearer/);
   assert.doesNotMatch(String(unsigned.message), /Reconnecting|req_0123456789abcdef/);
   assert.equal(unsigned.diagnostics.exit, 1);
@@ -234,4 +234,40 @@ test('a failed helper turn shows the reason and the helper’s words to the owne
   assert.equal(shown.errorDetail?.code, 'external-cli-quota-detail');
   assert.deepEqual(shown.errorDetail?.params, { detail: 'You have hit your usage limit.' });
   assert.match(String(shown.error), /用量額度已用完.*幫手回報：You have hit your usage limit\./);
+});
+
+// Owner report 2026-12-11 (OEP 1.0.58): Codex 0.174.0 ended a chat turn with "workspace routing discovery failed · exit
+// code 1", and a new `codex login` fixed it. OEP showed only "could not complete this message".
+test('Codex sign-in and workspace-routing failures tell the owner to run codex login, in both languages', () => {
+  const stderr = (text: string) => ({ exit: 1, stdout: '', stderr: text });
+  for (const text of ['workspace routing discovery failed', 'Error: workspace routing discovery unauthorized (401)',
+    'workspace routing discovery timed out', 'workspace routing discovery missing backend origin',
+    'workspace routing requires a ChatGPT account id', 'failed to load workspace requirements',
+    'Your access token could not be refreshed because your refresh token was already used.', 'Please sign in again to continue.',
+    'Not logged in', 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header']) {
+    assert.equal(helperFailure('codex_cli', stderr(text)).code, 'external-cli-codex-sign-in', text);
+    assert.equal(helperFailure('codex_cli', { exit: 1, stdout: codex(text) }).code, 'external-cli-codex-sign-in', 'frame: ' + text);
+  }
+  // A rejected setting or a used-up plan is not a sign-in problem, also with a workspace line on the error stream.
+  assert.equal(helperFailure('codex_cli', { exit: 1, stdout: codex("You've hit your usage limit."),
+    stderr: 'workspace routing discovery failed' }).code, 'external-cli-quota');
+  assert.equal(helperFailure('codex_cli', stderr('Error loading configuration: unknown variant `mxc`')).code, 'external-cli-arguments');
+  // Other helpers keep the general sign-in explanation, and a Codex network or model error stays what it is.
+  assert.equal(helperFailure('claude_code', stderr('workspace routing discovery failed')).code, undefined);
+  assert.equal(helperFailure('cursor_agent', stderr('Authentication required. Please sign in again.')).code, 'external-cli-sign-in');
+  assert.equal(helperFailure('codex_cli', stderr('Error: getaddrinfo ENOTFOUND api.example.test')).code, 'external-cli-network');
+  assert.equal(helperFailure('codex_cli', { exit: 1, stdout: codex('The model `synthetic-model` does not exist.') }).code,
+    'external-cli-model-error');
+
+  // What the owner reads: the next step and the helper's own words.
+  const detail = helperFailureDetail(helperFailure('codex_cli', stderr('workspace routing discovery failed')));
+  assert.equal(detail, 'workspace routing discovery failed · exit code 1');
+  const shown = externalError(new DelegationError('external-cli-codex-sign-in', undefined, detail)).detail;
+  assert.equal(shown.code, 'external-cli-codex-sign-in-detail');
+  assert.equal(shown.text, 'Codex 登入已過期，請在終端機執行 codex login 重新登入後再試（也可以在「設定 → 模型提供者」重新登入 Codex）。' +
+    '幫手回報：workspace routing discovery failed · exit code 1');
+  assert.match(zh['server.external-cli-codex-sign-in'], /^Codex 登入已過期，請在終端機執行 codex login 重新登入後再試/);
+  assert.match(en['server.external-cli-codex-sign-in'], /^Your Codex sign-in has expired\. Run codex login in a terminal/);
+  assert.match(en['server.external-cli-codex-sign-in-detail'], /Settings → LLM Provider.*The helper reported: \{detail\}$/);
+  for (const catalog of [en, zh] as Record<string, string>[]) assert.equal(typeof catalog['externalHelpers.event.codex-sign-in'], 'string');
 });
