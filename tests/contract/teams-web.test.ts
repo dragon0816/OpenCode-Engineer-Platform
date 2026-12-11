@@ -14,7 +14,9 @@ import { teamsToolNames, teamsTools } from '../../apps/adapter/src/opencode/team
 import { teamsTriggers, toolGroups, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
 import { teamsPageScript, teamsSelectors, teamsSignedInProbe, teamsStartUrl } from '../../apps/adapter/src/runs/teams-page.ts';
 import { EdgeTeamsDriver, teamsTrustedOrigins } from '../../apps/adapter/src/runs/teams-edge.ts';
-import { teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
+import { layoutMessage, teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
+import { parseShownTime } from '../../apps/adapter/src/runs/teams-time.ts';
+import { localTime } from '../../apps/adapter/src/runs/outlook-dates.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { webMessage } from '../../apps/adapter/src/http/messages.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
@@ -95,7 +97,8 @@ test('input checks, chat id scope, the switch and coded errors in zh-TW and Engl
     driver.failure = code;
     const result = await teams.invoke('chats', {}, web, signal());
     assert.equal(result.error, code);
-    assert.deepEqual(result.message, teamsMessages[code]);
+    // The layout error's text names the part OEP did not find.
+    assert.deepEqual(result.message, code === 'teams-layout-unrecognized' ? layoutMessage('chat-list') : teamsMessages[code]);
   }
   for (const code of teamsErrorCodes) {
     assert.ok(teamsMessages[code].en && teamsMessages[code]['zh-TW'], code);
@@ -153,12 +156,18 @@ test('Teams words bring the Teams tools; ordinary words about teams, chat or cha
   for (const text of ['What did Alice tell me on Teams yesterday?', 'find Teams discussions about Project X', 'summarise my chat with Bob',
     'Alice 昨天在 Teams 跟我說了什麼', '幫我整理 Teams 上 Project Falcon 的討論', '昨天 Weekly sync 的會議聊天說了什麼', '看一下群組聊天的重點',
     '跟 Alice 的聊天紀錄', 'Teams 頻道訊息', 'list my Teams meetings today', 'any new messages in Microsoft Teams', '頻道裡有人提到預算嗎',
-    'search MS Teams for budget', 'read the meeting chat of the weekly sync']) {
+    'search MS Teams for budget', 'read the meeting chat of the weekly sync', '今天teams有那些新的訊息', '今天 Teams 有哪些新訊息',
+    '查一下teams', 'Teams有人找我嗎', '看看 Teams', 'teams的未讀訊息', '有人在teams提到我嗎', 'any teams mentions for me']) {
     assert.ok(group.triggers.test(text), text);
     assert.ok(!withheldTools([], text).withheld.has('oep_teams_read'), text);
   }
   for (const text of ['OK', '請只回覆OK', 'How many teams work on 5G NR?', 'R&D teams in Munich', '我們聊天吧', '跟你聊天很開心',
-    '這個頻道的頻寬是多少', 'CMX500 channel bandwidth', '幫我查 CMX500 的規格', '昨天誰寄信給我', 'team building ideas']) {
+    '這個頻道的頻寬是多少', 'CMX500 channel bandwidth', '幫我查 CMX500 的規格', '昨天誰寄信給我', 'team building ideas',
+    // Bare "teams" next to Chinese text without a messaging word is the ordinary word (DECISIONS "Teams trigger, shown times
+    // and message rows").
+    '我們有三個teams', '這兩個teams的分工', '不同teams之間合作', '各teams負責人', '各teams中誰負責 5G', '三個 teams 的預算',
+    // Meeting minutes are not Teams (the 會議 guard, as in outlookTriggers).
+    '我們三個teams的會議紀錄', '各teams的會議記錄', 'teams會議紀錄', 'teams 會議記錄']) {
     assert.ok(!group.triggers.test(text), text);
     assert.ok(withheldTools([], text).withheld.has('oep_teams_read'), text);
   }
@@ -346,4 +355,131 @@ test('a Teams read whose scroll-back wait ends at the operation deadline is mark
   const read = await driver.read({ key: '19:synthetic-alice', title: 'Alice Synthetic' }, fakeTeamsNow - 7 * 86_400_000, signal());
   assert.equal(read.messages.length, 1);
   assert.equal(read.partial, true);
+});
+
+test('the chat list\'s shown times are read in both UI languages (the live list has no datetime)', async () => {
+  // fakeTeamsNow is Friday 2026-12-11 10:00 in Asia/Taipei.
+  const read = (text: string) => {
+    const value = parseShownTime(text, fakeTeamsNow, 'Asia/Taipei');
+    return value && (value.precision === 'day' ? localTime(value.at, 'Asia/Taipei').slice(0, 10) : localTime(value.at, 'Asia/Taipei'));
+  };
+  const cases: [string, string | undefined][] = [
+    ['8:05 AM', '2026-12-11 08:05'], ['9:30 pm', '2026-12-11 21:30'], ['12:10 AM', '2026-12-11 00:10'], ['12:10 PM', '2026-12-11 12:10'],
+    ['22:05', '2026-12-11 22:05'], ['Yesterday', '2026-12-10'], ['Yesterday 3:15 PM', '2026-12-10 15:15'], ['Tue', '2026-12-08'],
+    ['Friday', '2026-12-04'], ['Sun', '2026-12-06'], ['11/24', '2026-11-24'], ['12/25', '2025-12-25'], ['11/6/2025', '2025-11-06'],
+    ['2025-11-06', '2025-11-06'], ['11/24 9:00 AM', '2026-11-24 09:00'],
+    ['上午 8:05', '2026-12-11 08:05'], ['下午3:05', '2026-12-11 15:05'], ['上午 12:10', '2026-12-11 00:10'], ['中午 12:10', '2026-12-11 12:10'],
+    ['晚上 9:00', '2026-12-11 21:00'], ['昨天', '2026-12-10'], ['昨天 下午 3:15', '2026-12-10 15:15'], ['週二', '2026-12-08'],
+    ['星期五', '2026-12-04'], ['周日', '2026-12-06'], ['禮拜一', '2026-12-07'], ['11月24日', '2026-11-24'], ['2025/11/6', '2025-11-06'],
+    ['2025年11月6日', '2025-11-06'], ['Draft', undefined], ['13:75', undefined], ['', undefined], ['Synthetic words 12/3 here', undefined],
+  ];
+  for (const [text, expected] of cases) assert.equal(read(text), expected, text);
+  // Future or ambiguous words and 民國 dates are not list times: refused, never mapped to a past day.
+  for (const text of ['Tomorrow', 'tomorrow 9:00 AM', '明天', '明日', '後天', '前天', '明天 上午 9:00', '民國115年11月6日', '民國114年11月6日 10:00', '2/30', '13/1']) {
+    assert.equal(parseShownTime(text, fakeTeamsNow, 'Asia/Taipei'), undefined, text);
+  }
+  // A yearless day rolled back a year is checked in that year: 2/29 seen in January 2028 would be 2027-02-29, which does
+  // not exist, so it is refused rather than read as 3/1; in March 2028 it is this year's leap day.
+  const at = (text: string, now: string) => {
+    const value = parseShownTime(text, Date.parse(now), 'Asia/Taipei');
+    return value && localTime(value.at, 'Asia/Taipei').slice(0, 10);
+  };
+  assert.equal(at('2/29', '2028-01-15T02:00:00Z'), undefined);
+  assert.equal(at('2月29日', '2028-01-15T02:00:00Z'), undefined);
+  assert.equal(at('2/29', '2028-03-05T02:00:00Z'), '2028-02-29');
+  assert.equal(at('2/29', '2026-12-11T02:00:00Z'), undefined);
+  assert.equal(at('2/29/2027', '2028-03-05T02:00:00Z'), undefined);
+  assert.equal(at('12/31', '2028-01-15T02:00:00Z'), '2027-12-31');
+  // The service shows such a time as a local time, a day without a time as a day, and other text as it is.
+  const driver = new FakeTeamsDriver();
+  const shown = ['上午 8:05', 'Yesterday', 'Draft'];
+  const base = driver.chats.bind(driver);
+  driver.chats = async () => (await base()).slice(0, 3).map((item, index) => ({ ...item, at: '', shown: shown[index] }));
+  const { teams } = service(driver);
+  const listed = await teams.invoke('chats', {}, web, signal()) as Json;
+  assert.deepEqual(listed.chats.map((chat: Json) => chat.last), ['2026-12-11 08:05', '2026-12-10', 'Draft']);
+});
+
+test('the page program reads the live chat tree: chat rows only, one row per chat, meetings by key, shown times', () => {
+  // A stand-in DOM for the probed structure: a typed tree with a folder, a quick view, two chat rows of one chat (Favorites
+  // and Recent), a meeting chat and a channel; nothing is clicked here.
+  type Node = { attrs: Record<string, string>; text: string; kids: Node[]; parent?: Node };
+  const node = (attrs: Record<string, string>, text = '', kids: Node[] = []): Node => {
+    const made: Node = { attrs, text, kids };
+    for (const kid of kids) kid.parent = made;
+    return made;
+  };
+  const matches = (target: Node, selector: string): boolean => selector.split(',').some(one => {
+    const parts = one.trim().split(/\s+/);
+    const simple = (item: Node, part: string) => {
+      const tag = /^[a-z]+/.exec(part)?.[0];
+      if (tag && item.attrs.tag !== tag) return false;
+      return [...part.matchAll(/\[([a-z-]+)(?:([*^]?=)"([^"]*)")?(?: i)?\]/g)].every(([, name, op, value]) => {
+        const actual = item.attrs[name];
+        if (actual === undefined) return false;
+        return !op || (op === '=' ? actual === value : op === '^=' ? actual.startsWith(value) : actual.includes(value));
+      }) && !/\.[a-z]/.test(part);
+    };
+    if (!simple(target, parts.at(-1)!)) return false;
+    let at = target.parent;
+    for (let index = parts.length - 2; index >= 0; index--) {
+      while (at && !simple(at, parts[index])) at = at.parent;
+      if (!at) return false;
+      at = at.parent;
+    }
+    return true;
+  });
+  const descendants = (root: Node): Node[] => root.kids.flatMap(kid => [kid, ...descendants(kid)]);
+  const textOf = (item: Node): string => [item.text, ...item.kids.map(textOf)].filter(Boolean).join(' ');
+  const element = (item: Node): any => item && {
+    getClientRects: () => [{}], matches: (selector: string) => matches(item, selector), getAttribute: (name: string) => item.attrs[name] ?? null,
+    hasAttribute: (name: string) => name in item.attrs, get innerText() { return textOf(item); }, get textContent() { return textOf(item); },
+    get id() { return item.attrs.id ?? ''; }, get parentElement() { return item.parent && element(item.parent); },
+    closest: (selector: string) => { for (let at: Node | undefined = item; at; at = at.parent) if (matches(at, selector)) return element(at); return null; },
+    querySelector: (selector: string) => { const found = descendants(item).find(kid => matches(kid, selector)); return found ? element(found) : null; },
+    querySelectorAll: (selector: string) => descendants(item).filter(kid => matches(kid, selector)).map(element),
+  };
+  const row = (folder: string, kind: string, thread: string, title: string, time: string) => node({ tag: 'div', role: 'treeitem', 'data-item-type': 'chat',
+    'data-fui-tree-item-value': `${folder}/OneGQL_${kind}ChatConversation|${thread}` }, '', [
+    node({ tag: 'span', role: 'text', id: `title-chat-list-item_${thread}` }, title),
+    node({ tag: 'div', id: `time-chat-list-item_${thread}` }, '', [node({ tag: 'time' }, time)])]);
+  const folder = (name: string, kids: Node[]) => node({ tag: 'div', role: 'treeitem', 'aria-expanded': 'true', 'data-conversation-folder': 'true',
+    'data-item-type': 'synthetic-folder' }, name, [node({ tag: 'div', role: 'group' }, '', kids)]);
+  const tree = node({ tag: 'div', role: 'tree', 'data-tid': 'simple-collab-dnd-rail' }, '', [
+    folder('Favorites', [row('Fav|synthetic-f', 'OneOnOne', '19:synthetic-a', 'Alice Synthetic', '8:00 AM')]),
+    folder('Quick views', [node({ tag: 'div', role: 'treeitem', 'data-item-type': 'slice' }, 'Unread')]),
+    folder('Chats', [row('Recent|synthetic-r', 'OneOnOne', '19:synthetic-a', 'Alice Synthetic', '8:00 AM'),
+      row('Recent|synthetic-r', 'Meeting', '19:synthetic-m', 'Weekly sync', 'Yesterday')]),
+    folder('Teams', [node({ tag: 'div', role: 'treeitem', 'data-item-type': 'channel' }, 'General', [node({ tag: 'time' }, 'Mon')])])]);
+  const listed = (list: Node) => {
+    const shell = node({ tag: 'div', 'data-tid': 'app-bar-wrapper' });
+    const midNav = node({ tag: 'div', 'data-tid': 'app-layout-area--mid-nav' }, '', [list]);
+    const body = node({ tag: 'body' }, '', [shell, midNav]);
+    const document = { ...element(body), readyState: 'complete', title: 'Synthetic', body: { innerText: '' } };
+    // Results come from another realm: compared as JSON.
+    return JSON.parse(JSON.stringify(runInNewContext(teamsPageScript('chats', {}), { document, location: { hostname: 'teams.cloud.microsoft' },
+      getComputedStyle: () => ({ visibility: 'visible' }), RegExp, Set }))) as Json;
+  };
+  const result = listed(tree);
+  assert.deepEqual(result.items.map((item: Json) => [item.title, item.shown, item.at, item.meeting, item.titled]),
+    [['Alice Synthetic', '8:00 AM', '', false, true], ['Weekly sync', 'Yesterday', '', true, true]], JSON.stringify(result));
+  assert.equal(result.items[0].key, 'Fav|synthetic-f/OneGQL_OneOnOneChatConversation|19:synthetic-a');
+
+  // No chat rows (DECISIONS "Teams trigger, shown times and message rows"). A typed tree of folders, a quick view, a team
+  // with a channel and the untyped helper entry above the folders is a genuinely empty chat list.
+  const helper = () => node({ tag: 'div', role: 'treeitem', 'data-fui-tree-item-value': 'Helper|synthetic' }, 'Synthetic helper');
+  const typed = (kids: Node[]) => node({ tag: 'div', role: 'tree', 'data-tid': 'simple-collab-dnd-rail' }, '', [helper(),
+    folder('Quick views', [node({ tag: 'div', role: 'treeitem', 'data-item-type': 'slice' }, 'Unread')]),
+    folder('Chats', kids),
+    folder('Teams', [node({ tag: 'div', role: 'treeitem', 'data-item-type': 'channel' }, 'General', [node({ tag: 'time' }, 'Mon')])])]);
+  assert.deepEqual(listed(typed([])), { items: [], content: false });
+  // Untyped leaf rows inside a folder, with or without a title, may be chats in a shape OEP does not know: never "no chats".
+  const untypedRow = node({ tag: 'div', role: 'treeitem' }, '', [node({ tag: 'span', role: 'text', id: 'title-chat-list-item_u1' }, 'Synthetic chat'),
+    node({ tag: 'time' }, '8:00 AM')]);
+  assert.deepEqual(listed(typed([untypedRow])), { items: [], content: true });
+  assert.deepEqual(listed(typed([node({ tag: 'div', role: 'treeitem' }, 'Synthetic row')])), { items: [], content: true });
+  // An untyped top-level row that carries a chat title or a time is not the helper entry either.
+  const titledTop = node({ tag: 'div', role: 'tree', 'data-tid': 'simple-collab-dnd-rail' }, '', [helper(), folder('Chats', []),
+    node({ tag: 'div', role: 'treeitem' }, '', [node({ tag: 'span', role: 'text', id: 'title-chat-list-item_u2' }, 'Synthetic chat')])]);
+  assert.deepEqual(listed(titledTop), { items: [], content: true });
 });

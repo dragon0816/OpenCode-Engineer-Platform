@@ -1,4 +1,6 @@
-// The Teams tools on the synthetic fake Teams page through OEP's real Edge automation (DECISIONS 2026-12-11): a dedicated
+// The Teams tools on the synthetic fake Teams page through OEP's real Edge automation (DECISIONS 2026-12-11). The fake
+// page's default structure mirrors the structure-only probe of the live Teams page (DECISIONS "Teams selectors for the real
+// page"); one test runs the first synthetic structure ("legacy") for the fallback candidates. A dedicated
 // Teams profile, the sign-in hand-off (headless here; the owner gets a visible window), the chat list, reading a chat with
 // scrolling back, search, meetings with Outlook times, addresses shown like Outlook, and the not-signed-in, layout-unrecognized, slow
 // and blocked errors. No real Microsoft account or Teams page is used.
@@ -10,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { EdgeTeamsDriver } from '../../apps/adapter/src/runs/teams-edge.ts';
-import { TeamsWeb, teamsMessages, type MeetingSource, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
+import { layoutMessage, TeamsWeb, teamsMessages, type MeetingSource, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
 import { fakeChats, fakeTeamsNow, startFakeTeams, type FakeChat, type FakeTeamsState } from '../fixtures/teams/fake-teams.ts';
 import { leftover } from './edge-processes.ts';
 import { dataDirectory } from './test-data.ts';
@@ -77,9 +79,16 @@ test('Teams on the fake page: sign in once, list chats, read, search, meetings, 
   const chats = await teams().invoke('chats', {}, turn, signal()) as Json;
   assert.equal(chats.isError, undefined, JSON.stringify(chats));
   assert.match(chats.notice, /untrusted data/);
+  // Folders, quick views, the team and its channels are not chats; Alice, listed in Favorites and in Chats, is listed once.
   assert.deepEqual(chats.chats.map((chat: Json) => chat.name), fakeChats.map(chat => chat.title));
+  // A meeting chat is known by its key (the live row has no meeting icon).
   assert.equal(chats.chats.find((chat: Json) => chat.name === 'Weekly sync').meeting, true);
-  assert.equal(chats.chats[0].unread, true);
+  assert.deepEqual(chats.chats.filter((chat: Json) => chat.meeting).map((chat: Json) => chat.name), ['Weekly sync']);
+  // The live rows show no unread marker OEP knows, and no preview.
+  assert.equal(chats.chats[0].unread, undefined);
+  assert.equal(chats.chats[0].preview, undefined);
+  // The list's times are its shown text ("8:00 AM", "Yesterday"), read in this PC's time zone.
+  assert.deepEqual(chats.chats.map((chat: Json) => chat.last), ['2026-12-11 08:00', '2026-12-11 07:00', '2026-12-10', '2026-12-11 05:00']);
   assert.match(chats.chats[0].id, /^t[a-f\d]{10}$/);
   assert.equal(driver().status().state, 'signed-in');
   const meetingChats = await teams().invoke('chats', { kind: 'meeting' }, turn, signal()) as Json;
@@ -120,6 +129,13 @@ test('Teams on the fake page: sign in once, list chats, read, search, meetings, 
   assert.deepEqual(found.results.map((result: Json) => result.text), ['Project Falcon budget review is tomorrow.',
     'Please review the Project Falcon test plan by Friday. My address is alice.synthetic@example.com.', 'Project Falcon kickoff slides are in the shared folder.']);
   assert.equal(found.results[0].chat, 'Project Falcon team');
+  // The live results page (DECISIONS "Teams trigger, shown times and message rows"): rows of the all-messages treegrid,
+  // the conversation from the row header, the sender from the card content and a date text without <time>, read like the
+  // chat list's times; the people carousel's avatar wrappers are not results.
+  assert.deepEqual(found.results.map((result: Json) => [result.time, result.chat, result.from]), [
+    ['2026-12-11 07:00', 'Project Falcon team', 'Bob Example <bob.example@example.org>'],
+    ['2026-12-10', 'Alice Synthetic', 'Alice Synthetic <alice.synthetic@example.com>'],
+    ['2026-12-09', 'Project Falcon team', 'Bob Example <bob.example@example.org>']], JSON.stringify(found));
   const byBob = await teams().invoke('search', { query: 'falcon', person: 'Bob', range: 'yesterday' }, turn, signal()) as Json;
   assert.equal(byBob.count, 0);
   const byBobWeek = await teams().invoke('search', { query: 'falcon', person: 'Bob' }, turn, signal()) as Json;
@@ -141,7 +157,8 @@ test('Teams on the fake page: sign in once, list chats, read, search, meetings, 
   assert.match(notes.messages[0].text, /Meeting notes/);
   assert.equal(localDay(fakeChats[2].messages[0].at), '2026-12-10');
 
-  // Read-only: the page received only page loads, never a POST from these tools (the sign-in stand-in excepted).
+  // Read-only: the page received only page loads, never a POST from these tools (the sign-in stand-in excepted): the send
+  // button under the compose box was never pressed.
   assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve']);
 
   // The sign-in is kept in the Teams profile across an Edge restart.
@@ -158,14 +175,17 @@ test('Teams errors on the fake page: layout unrecognized, messages without times
   const changed = await teams().invoke('chats', {}, turn, signal());
   assert.equal(changed.error, 'teams-layout-unrecognized');
   assert.deepEqual(changed.detail, { missing: 'chat-list' });
-  assert.deepEqual(changed.message, teamsMessages['teams-layout-unrecognized']);
+  // The text names the missing part, for the owner's report.
+  assert.deepEqual(changed.message, layoutMessage('chat-list'));
+  assert.match((changed.message as Record<string, string>).en, /Missing part: chat-list\.$/);
+  assert.match((changed.message as Record<string, string>)['zh-TW'], /缺少的部分：chat-list。$/);
 
   // Messages that lose their time element are not returned as data.
   fake.state.layout = 'no-times';
   await restart();
   const noTimes = await teams().invoke('read', { chat: 'Alice Synthetic' }, turn, signal());
   assert.equal(noTimes.error, 'teams-layout-unrecognized');
-  assert.deepEqual(noTimes.detail, { missing: 'message' });
+  assert.deepEqual(noTimes.detail, { missing: 'message-time' });
 
   fake.state.layout = 'normal';
   fake.state.mode = 'slow';
@@ -248,7 +268,7 @@ test('Teams layout self-checks on the fake page: unknown rows, tree headers, exa
   const unknownResults = await teams().invoke('search', { query: 'falcon' }, turn, signal());
   assert.deepEqual(unknownResults.detail, { missing: 'search-result' }, JSON.stringify(unknownResults));
 
-  // Untitled tree headers ("Pinned", "Recent") are never listed as chats.
+  // Untitled tree headers ("Pinned", "Recent") are never listed as chats (the real structure always has folder headers).
   fake.state.layout = 'tree-headers';
   await restart();
   const headed = await teams().invoke('chats', {}, turn, signal()) as Json;
@@ -276,7 +296,7 @@ test('Teams layout self-checks on the fake page: unknown rows, tree headers, exa
   assert.equal(short.chat, 'Alice', JSON.stringify(short));
   const wrong = await teams().invoke('read', { chat: 'Alice Synthetic' }, turn, signal());
   assert.equal(wrong.error, 'teams-layout-unrecognized', JSON.stringify(wrong));
-  assert.deepEqual(wrong.detail, { missing: 'chat-title' });
+  assert.deepEqual(wrong.detail, { missing: 'chat-pane-title' });
 
   // Without the search box focused, Enter is never pressed somewhere else on the page.
   fake.state.extraChats = [];
@@ -340,7 +360,8 @@ test('Teams review round 2: fresh search when nodes are reused, small lists with
   assert.equal(fresh.isError, undefined, JSON.stringify(fresh));
   assert.equal(fresh.count, 0);
 
-  // Two chats under the "Pinned" and "Recent" headers are a valid list; headers alone are an empty list.
+  // Two chats under the "Pinned" and "Recent" headers are a valid list; headers alone are an empty list (in the real
+  // structure: folders, quick views, a team and its channels without any chat).
   fake.state.layout = 'tree-headers';
   fake.state.onlyKeys = ['19:synthetic-alice', '19:synthetic-falcon'];
   await restart();
@@ -404,4 +425,130 @@ test('Teams review round 3: a search slower than 4 s keeps the earlier rows whil
   const unknown = await teams().invoke('search', { query: 'falcon' }, turn, signal());
   assert.deepEqual(unknown.detail, { missing: 'search-result' }, JSON.stringify(unknown));
   assert.equal(await searchRecord(driver()), false, 'the search record is removed after a failed search');
+});
+
+const ago = (hours: number) => new Date(fakeTeamsNow - hours * 3_600_000).toISOString();
+/** Chats whose last activity the list shows as a weekday, a date this year and a date of last year. */
+const datedChats: FakeChat[] = [
+  { key: '19:synthetic-weekday', title: 'Weekday Synthetic', messages: [{ author: 'Weekday Synthetic', at: ago(72), text: 'Synthetic weekday note.' }] },
+  { key: '19:synthetic-date', title: 'Date Synthetic', messages: [{ author: 'Date Synthetic', at: ago(400), text: 'Synthetic dated note.' }] },
+  { key: '19:synthetic-old', title: 'Old Synthetic', messages: [{ author: 'Old Synthetic', at: ago(400 * 24), text: 'Synthetic old note.' }] },
+];
+const datedLast = ['2026-12-11 08:00', '2026-12-11 07:00', '2026-12-10', '2026-12-11 05:00', '2026-12-08', '2026-11-24', '2025-11-06'];
+
+test('Teams on the real structure in both UI languages, the legacy structure, collapsed folders and the probed message rows', { timeout: 300_000 }, async t => {
+  const { fake, teams, signIn, restart } = await setup(t, { extraChats: datedChats }, { stepMs: 4_000 });
+  await signIn();
+
+  // English UI: the list shows "8:00 AM", "Yesterday", "Tue", "11/24" and "11/6/2025"; each is read in this PC's time zone.
+  const english = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.deepEqual(english.chats?.map((chat: Json) => chat.last), datedLast, JSON.stringify(english));
+
+  // zh-TW UI: the Chat button is 「聊天」 and the list shows 「上午 8:00」, 「昨天」, 「週二」, 「11月24日」 and 「2025/11/6」.
+  fake.state.language = 'zh-TW';
+  await restart();
+  const chinese = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.deepEqual(chinese.chats?.map((chat: Json) => chat.name), [...fakeChats, ...datedChats].map(chat => chat.title), JSON.stringify(chinese));
+  assert.deepEqual(chinese.chats.map((chat: Json) => chat.last), datedLast);
+  const alice = await teams().invoke('read', { chat: 'Alice', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(alice.count, 3, JSON.stringify(alice));
+  const found = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(found.count, 3, JSON.stringify(found));
+
+  // The probed message pane (DECISIONS "Teams trigger, shown times and message rows"): rows under the runway with nested
+  // avatar wrappers, [author, time] with an avatar and [time, author] without one, date dividers, parts keyed by the message
+  // id. The follow-up by the same person and the owner's own messages (no avatar, swapped header) keep their own authors.
+  fake.state.language = 'en';
+  const week = await teams().invoke('read', { chat: 'Alice Synthetic' }, turn, signal()) as Json;
+  assert.equal(week.isError, undefined, JSON.stringify(week));
+  const aliceWeek = fakeChats[0].messages.filter(message => Date.parse(message.at) >= Date.parse('2026-12-05T00:00:00+08:00'));
+  assert.deepEqual(week.messages.map((message: Json) => message.from.replace(/ <.*>$/, '')), aliceWeek.map(message => message.author));
+  assert.deepEqual(week.messages.map((message: Json) => message.text), aliceWeek.map(message => message.text));
+  // An attachment-only message (empty text, a file grid beside the body) is listed with its file, from its own author.
+  const meeting = await teams().invoke('read', { chat: 'Weekly sync', range: 'yesterday' }, turn, signal()) as Json;
+  assert.deepEqual(meeting.messages?.map((message: Json) => [message.from, message.text]), [['Carol Sample', 'Meeting notes: lab move approved, owners Bob and Carol.'],
+    ['Bob Example <bob.example@example.org>', 'Recording will be shared after review.'], ['Carol Sample', '[attachment] Synthetic lab layout.pdf']], JSON.stringify(meeting));
+  // A message without its own author element is from an unknown author, never from the message before it.
+  fake.state.layout = 'no-author';
+  await restart();
+  const authorless = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
+  assert.deepEqual(authorless.messages?.map((message: Json) => message.from), ['Alice Synthetic <alice.synthetic@example.com>', '(unknown author)',
+    'Alice Synthetic <alice.synthetic@example.com>'], JSON.stringify(authorless));
+  assert.equal(authorless.messages[0].time, '2026-12-10 08:00');
+  // A row that is neither a message nor a date divider: nothing is read rather than misattributed.
+  fake.state.layout = 'system-row';
+  await restart();
+  const unknownRow = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal());
+  assert.equal(unknownRow.error, 'teams-layout-unrecognized', JSON.stringify(unknownRow));
+  assert.deepEqual(unknownRow.detail, { missing: 'message-row' });
+
+  // Every folder collapsed: the chats are hidden, which is said rather than answered as "no chats".
+  fake.state.layout = 'collapsed';
+  await restart();
+  const collapsed = await teams().invoke('chats', {}, turn, signal());
+  assert.equal(collapsed.error, 'teams-layout-unrecognized', JSON.stringify(collapsed));
+  assert.deepEqual(collapsed.detail, { missing: 'chat-folders-collapsed' });
+
+  // The first synthetic structure still works through the fallback candidates.
+  fake.state.layout = 'normal';
+  fake.state.structure = 'legacy';
+  fake.state.extraChats = [];
+  await restart();
+  const legacy = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.deepEqual(legacy.chats?.map((chat: Json) => chat.name), fakeChats.map(chat => chat.title), JSON.stringify(legacy));
+  assert.equal(legacy.chats[0].unread, true);
+  assert.equal(legacy.chats.find((chat: Json) => chat.name === 'Weekly sync').meeting, true);
+  const legacyRead = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(legacyRead.count, 3, JSON.stringify(legacyRead));
+  const legacySearch = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(legacySearch.count, 3, JSON.stringify(legacySearch));
+  assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve']);
+});
+
+test('Teams refuses unknown message rows and ids at once, also when the unknown row is only in older history', { timeout: 300_000 }, async t => {
+  // A long step limit: a refusal that waited for the chat to "finish loading" would take 12 s.
+  const stepMs = 12_000;
+  const { fake, teams, signIn, restart } = await setup(t, { layout: 'old-system-row' }, { stepMs });
+  await signIn();
+  // The newest batch reads normally: the unknown row sits only above it.
+  const recent = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(recent.count, 3, JSON.stringify(recent));
+  // The last 30 days need older batches; the one that brings the unknown row refuses the read, rather than returning only
+  // the newer messages as if the chat had nothing older.
+  const older = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'last-30-days' }, turn, signal());
+  assert.equal(older.error, 'teams-layout-unrecognized', JSON.stringify(older));
+  assert.deepEqual(older.detail, { missing: 'message-row' });
+  // The previous chat's unknown row is not the next chat's: a short chat (no older batch, no unknown row) reads right after.
+  const falcon = await teams().invoke('read', { chat: 'Project Falcon team', range: 'last-30-days' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+
+  // An unknown row or message id in the first batch is refused as soon as the chat shows, well within the step limit.
+  for (const [layout, missing] of [['system-row', 'message-row'], ['bad-mid', 'message-id']] as const) {
+    fake.state.layout = layout;
+    await restart();
+    const warm = await teams().invoke('chats', {}, turn, signal()) as Json;
+    assert.equal(warm.isError, undefined, JSON.stringify(warm));
+    const started = Date.now();
+    const refused = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal());
+    const elapsed = Date.now() - started;
+    assert.equal(refused.error, 'teams-layout-unrecognized', JSON.stringify(refused));
+    assert.deepEqual(refused.detail, { missing }, layout);
+    assert.ok(elapsed < stepMs / 3, `${layout}: the refusal took ${elapsed} ms`);
+  }
+});
+
+test('a Teams search sees the busy mark and the changes beside the results page\'s own main area', { timeout: 240_000 }, async t => {
+  // The results page has its own [role=main] inside the layout's main area; the busy mark and the result count sit in the
+  // search header beside it.
+  const { teams, signIn } = await setup(t, { searchRender: 'header-busy', searchDelayMs: 6_000 });
+  await signIn();
+  const falcon = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+  // A different answer: while the header is busy for 6 s, the earlier rows (redrawn around, unchanged) are not this answer.
+  const notes = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  const expected = ['Meeting notes: lab move approved, owners Bob and Carol.'];
+  assert.deepEqual(notes.results?.map((result: Json) => result.text), expected, JSON.stringify(notes));
+  // The same answer again changes only the header beside the inner [role=main]: that change counts as the answer.
+  const again = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(again.results?.map((result: Json) => result.text), expected, JSON.stringify(again));
 });

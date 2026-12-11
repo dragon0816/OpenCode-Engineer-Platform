@@ -2785,6 +2785,8 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
     sent; note the search time and whether a continuation was needed;
   - Teams: turn on Teams in 設定, sign in in the Edge window OEP opens, then ask 「Teams 最近有誰找我」 and 「明天 Teams 有什麼會議」;
     answers list real chats and meetings and nothing is posted or changed in Teams;
+  - Teams queries work while the Teams desktop app is open (owner requirement 2026-12-11): keep the Teams desktop app
+    running, then ask the Teams questions above; the answers match and the desktop app keeps working;
   - Outlook in Telegram: in your own Telegram DM with the OEP bot ask 「昨天誰寄信給我」; the answer lists senders; a request
     to send asks first;
   - project computer name: every project card (including archived ones) shows this computer's name; hover shows the
@@ -2794,3 +2796,57 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
   - context line in 進階: in a long conversation open 進階 on the latest turn; it shows how many history messages were
     sent (turn range), how many were dropped by the limit, tool messages and the standing-context size, and
     「複製診斷資訊」 copies these numbers without message text.
+
+## 2026-12-11 · Teams selectors for the real page (field report TP401555, branch `t3/teams-real-layout`)
+
+Design and choices in [DECISIONS](DECISIONS.md) 「Teams selectors for the real page」. Blocks release 1.0.59.
+
+- [x] `teams-page.ts` follows the structure-only probe of the live page: chat tree `simple-collab-dnd-rail`, only
+  `data-item-type="chat"` rows, one row per conversation, meeting chats by key, text-only list times, Chat button by
+  label (en/zh-TW) inside the app shell, main area `app-layout-area--main`, header `h2[data-tid=chat-title]`, message
+  author/time/body also from the message's own row, divider rows ignored. Older candidates kept as fallbacks.
+- [x] `teams-time.ts`: list times from their shown text in en and zh-TW (time, Yesterday/昨天, weekday, dates).
+- [x] `teams-layout-unrecognized` names the exact missing part in `detail.missing` and in the owner-facing text;
+  collapsed folders → `chat-folders-collapsed`.
+- [x] Fake page defaults to a synthetic copy of the probed structure (en and zh-TW; `structure: 'legacy'` keeps the old
+  one); new e2e test for both languages, legacy, collapsed folders and authors beside the message; contract tests for
+  shown-time parsing and the live tree program.
+- [x] Help `teams` (en, zh-TW): the Teams desktop app may stay open. TP401555 live check added under 1.0.59.
+- [x] Verified: typecheck, lint, scan, Teams contract 17/17, `test:e2e:teams` 30/30 (first runs found a fixture
+  form-submit bug and an empty-chat divider bug, both fixed before the final run).
+- [ ] Owner live test on TP401555 (structure details still unverified, see DECISIONS): `oep_teams_chats`, a read of a
+  1:1, a group and a meeting chat, a search, with the Teams desktop app open; if a `teams-layout-unrecognized` names
+  `message-*` or `search-*`, a second structure-only probe of the message pane and the search results page is needed.
+
+## 2026-12-11 · Teams trigger, shown times and message rows (review of `t3/teams-real-layout`)
+
+Design and choices in [DECISIONS](DECISIONS.md) 「Teams trigger, shown times and message rows」. Part of release 1.0.59.
+
+- [x] Bare "teams" needs a messaging word (查/看 + teams still counts); negatives such as 「我們有三個teams」 tested.
+- [x] `parseShownTime` refuses Tomorrow/明天/明日/後天/前天/民國 and re-validates a date rolled back a year (2/29).
+- [x] Typed chat tree with untyped leaf rows and no chat rows → `teams-layout-unrecognized`, empty list still empty.
+- [x] Message pane from the second structure probe: runway rows, parts keyed by `data-mid`, dividers skipped, unknown rows
+  refused (`message-row`), attachment-only messages, no author borrowing on the live pane.
+- [x] Search results from the second structure probe (all-messages treegrid rows, text-only dates); suggestion popup ignored.
+- [x] Fake page mirrors the probed message pane and results page (synthetic content only).
+- [ ] Owner live test on the owner's PC: read a group and a meeting chat (system rows unverified), a search with results and one
+  without, in en and zh-TW, with the Teams desktop app open.
+
+## 2026-12-11 · Teams review fixes: unknown rows in older history, search busy marks, trigger guard
+
+- [x] Unknown message rows / ids (`message-row`, `message-id`) end the wait and refuse at once, for the asked chat's title
+  only; an unknown row reached by scrolling back refuses the read instead of returning only the newer messages.
+- [x] Search busy check and observer cover every main area (the results page's own `[role=main]` and the layout's
+  `app-layout-area--main`), so a busy mark or change in the search header counts.
+- [x] Teams trigger: bare teams + 會議 no longer fires for 會議紀錄/記錄 (meeting minutes), as in the Outlook trigger.
+- [x] Verified: lint, typecheck, scan 0 hits, contract (Teams + Outlook + tool-group users) 90/90, `test:e2e:teams` 32/32;
+  both new e2e tests fail without the fixes.
+- [x] Second review (Gemini, ready) follow-ups fixed: a `scroll-up` that cannot find the pane refuses instead of returning
+  the newer messages; the adjacent teams+會議 pattern also skips 會議紀錄/記錄 (contract 17/17, `test:e2e:teams` 32/32).
+- [ ] Open LOW notes from the second review (watch in the owner's live test):
+  - Two chats with the same title: if the previous one has an unknown row, opening the other may refuse at once while
+    the pane is still switching (title-only pane identity). Fix idea: compare the selected chat key too.
+  - An older batch that takes longer than 3 s returns the newer messages without `partial`.
+  - The busy check covers all of `app-layout-area--main`; a widget there that stays busy would make search answer
+    `search-results` instead of `teams-slow`. Narrow to the search header + `[role=main]` if seen live.
+  - Test gaps: a delayed chat switch in the fake page; `scroll-up` returning `missing`.
