@@ -36,8 +36,9 @@ export const teamsTriggers = new RegExp([
   /teams\s*(?:上|裡|裏|訊息|聊天|會議|頻道|群組|討論|對話)|(?:在|用|從|到)\s*teams/,
   /聊天(?:紀錄|記錄|室|訊息|內容|清單|列表)|的聊天|會議聊天|群組聊天|頻道(?:訊息|裡|裏|上|中|討論|貼文)/,
   // Bare "teams" with a messaging word anywhere in the message ("今天teams有那些新的訊息", "Teams有人找我嗎"): 訊息 消息
-  // 聊天 對話 會議 通知 找我 提到 私訊 回覆 未讀, message, chat, meeting, mention.
-  /^(?=[\s\S]*\bteams\b)(?=[\s\S]*(?:\u8a0a\u606f|\u6d88\u606f|\u804a\u5929|\u5c0d\u8a71|\u6703\u8b70|\u901a\u77e5|\u627e\u6211|\u63d0\u5230|\u79c1\u8a0a|\u56de\u8986|\u672a\u8b80|\b(?:message|chat|meeting|mention)))/,
+  // 聊天 對話 會議 通知 找我 提到 私訊 回覆 未讀, message, chat, meeting, mention. 會議 followed by 紀錄 or
+  // 記錄 (meeting minutes, "三個teams的會議紀錄") does not count, as in outlookTriggers.
+  /^(?=[\s\S]*\bteams\b)(?=[\s\S]*(?:\u8a0a\u606f|\u6d88\u606f|\u804a\u5929|\u5c0d\u8a71|\u6703\u8b70(?![\u7d00\u8a18]\u9304)|\u901a\u77e5|\u627e\u6211|\u63d0\u5230|\u79c1\u8a0a|\u56de\u8986|\u672a\u8b80|\b(?:message|chat|meeting|mention)))/,
   // Asking to look at Teams: 查一下teams, 看看 Teams, 查 Teams (查 \u67e5, 看 \u770b, 一下 \u4e00\u4e0b).
   /[\u67e5\u770b][\u67e5\u770b]?(?:\u4e00\u4e0b)?\s*teams\b/,
 ].map(pattern => pattern.source).join('|'), 'i');
