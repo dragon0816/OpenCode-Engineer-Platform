@@ -2713,3 +2713,15 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
   no answer while the search is busy (slow search with the earlier rows kept), search record and observer removed after
   every search (`disarm`), results settle across batches, a read cut at the deadline is `partial`. Regression tests in
   `tests/e2e/teams-edge.test.ts` (round 3) and `tests/contract/teams-web.test.ts` (two batches, partial read).
+
+## 2026-12-11 · Codex sign-in failures name `codex login` (owner report on 1.0.58, target 1.0.60, branch `t3/codex-workspace-routing`)
+
+- [x] Root cause: a stale Codex ChatGPT sign-in; Codex 0.174 reported it as `workspace routing discovery failed` (owner
+  confirmed `codex login` fixed it). OEP's helper environment and answer handling were read and need no change (DECISIONS
+  「Codex sign-in failures name `codex login`」).
+- [x] `external-cli-codex-sign-in`: Codex sign-in and workspace-routing failures tell the owner to run `codex login` (zh-TW
+  and en, server and web catalogs, delegation event label). Tests: `tests/contract/external-failure.test.ts` (mapping of
+  each message, exceptions, both catalogs) and the fake Codex case in `tests/e2e/external-helpers.test.ts` (error stream,
+  exit code 1).
+- [ ] Owner check on 1.0.60: if the message appears again, run `codex login` in a terminal (or sign in again under
+  Settings → LLM Provider) and resend the message.
