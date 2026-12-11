@@ -5974,3 +5974,28 @@ finished still gets it in full, and the continuation text. Both fail on the old 
 change. It fails on the old code. `tests/e2e/delegation.test.ts`: the later turn carries the result only in its history
 (the expectation changed from 2 copies to 1, the new intended behaviour). `tests/e2e/context-manifest-browser.test.ts`:
 「進階」 in zh-TW and en, and the copy button; screenshots in `docs/validation/context-manifest`.
+
+## 2026-12-11 · Applications truly independent of the OEP core (owner decision, branch `t3/application-self-contained-ui-design`)
+
+- **Problem.** The Knowledge-Base and BI Knowledge Applications ship only a manifest, Python workers and a declarative
+  `page.json`. The 建立知識庫 page itself is OEP core code (`apps/web/src/bi-builder.js`, shared and switched by
+  `multiSource`), enabled by Application ID in `runtime.ts` `page()`. Every UI change to the builder therefore needed an
+  OEP release, which does not meet the owner's requirement.
+- **Decision (owner, 2026-12-11): 選 A — Applications truly independent, target 1.0.61.** An Application (`.oepapp`)
+  ships its own page UI and its own client-side flow; updating them only needs importing a new `.oepapp`.
+- **Design.** [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md):
+  - page code runs in a sandboxed iframe with an opaque origin (`sandbox="allow-scripts allow-forms allow-downloads"`,
+    no `allow-same-origin`), served from the verified package with a strict CSP (`connect-src 'none'`, `'self'` only);
+  - it talks to OEP only through a versioned MessagePort bridge (`oep.bridge` 1.0.0) whose methods are the existing
+    runtime methods, so permission checks stay in `runtime.call`;
+  - engine operations (convert, extract, editions, review, publish), source brokers (folders, Git, knowledge server),
+    credentials, egress and the model stay in core; UI, client-side flow and source-kind forms move into the
+    Application;
+  - the builder moves into Knowledge-Base 1.2.0 and BI Knowledge 1.9.0 (`oep.app/v1`, `oepCompatibility >=1.0.61`);
+    core keeps the current builder frozen for older packages during a deprecation window.
+- **Rejected.** Web Components in the main page (an Application would run with the owner's whole session); an Electron
+  `<webview>` (desktop only, re-enables a tag the desktop disables on purpose, two host code paths); keeping the page in
+  core and only making it more configurable (still needs an OEP release for every new control).
+- **Open.** The six questions in §8 of the design (builder engine access, legacy window, BI timing, pipeline
+  orchestration, Application source kinds, developer live reload) await the owner; the design records a
+  recommendation for each.
