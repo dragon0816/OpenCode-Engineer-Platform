@@ -353,6 +353,38 @@ test('匯出 writes only the plugin\'s own files, the same bytes every time, and
   }
 });
 
+test('匯出 of a stored copy with a missing, replaced or oversized file marks the plugin changed and answers 409', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  writePlugin(source);
+  const limits = { ...pluginLimits };
+  const cases: [string, (copy: string) => void][] = [
+    ['missing', copy => { chmodSync(join(copy, 'README.md'), 0o666); rmSync(join(copy, 'README.md')); }],
+    ['replaced by a folder', copy => { chmodSync(join(copy, 'README.md'), 0o666); rmSync(join(copy, 'README.md')); mkdirSync(join(copy, 'README.md')); }],
+    ['over the size limit', () => { Object.assign(pluginLimits, { totalBytes: mebibyte }); }],
+  ];
+  for (const [label, change] of cases) {
+    const folder = join(root, label.replace(/ /g, '-'));
+    const { store, registry } = storeWithBindings(folder);
+    try {
+      registry.install(registry.previewFolder(source, 'owner').token, 'owner');
+      change(registry.paths('synthetic-data').root);
+      // Through the route, as the 匯出 button calls it: 409 agent-plugin-integrity-failed, not a 500.
+      const request = { method: 'POST', headersDistinct: {} } as unknown as Parameters<typeof serveAgentPlugins>[2];
+      const failure = await serveAgentPlugins(registry, '/api/agent-plugins/synthetic-data/export', request, {} as Parameters<typeof serveAgentPlugins>[3],
+        'owner', async () => ({}), async () => [], new AbortController().signal).then(() => undefined, (error: unknown) => error);
+      assert.ok(failure instanceof HttpError, `${label}: ${String(failure)}`);
+      assert.deepEqual([failure.status, failure.detail.code], [409, 'agent-plugin-integrity-failed'], label);
+      Object.assign(pluginLimits, limits);
+      assert.equal(registry.list()[0].state, 'integrity-failed', label);
+      assert.deepEqual(readdirSync(join(folder, 'agent-plugins', '.staging')), [], label);
+    } finally {
+      Object.assign(pluginLimits, limits);
+      store.close();
+    }
+  }
+});
+
 test('a plugin without a manifest keeps its name through 匯出 and 從 ZIP 安裝', async (t) => {
   const root = scratch(t);
   const source = join(root, 'notes-without-manifest');

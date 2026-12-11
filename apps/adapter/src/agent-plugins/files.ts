@@ -684,22 +684,34 @@ export function* writePluginZip(root: string, entries: readonly FileEntry[], pre
       const dataStart = position;
       const readFile = function* (each: (chunk: Buffer, last: boolean) => void): Work<number> {
         const file = join(root, ...path.split('/'));
-        const stat = lstatSync(file, { bigint: true });
-        if (!stat.isFile()) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
-        const { fd, size } = openPlainFile(file, path, pluginLimits.totalBytes, stat);
+        const changed = () => new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+        // A stored file that is missing, replaced, of another type or too large is a changed stored copy, not a server error.
+        let opened: { fd: number; size: number };
         try {
-          if (size !== bytes) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+          const stat = lstatSync(file, { bigint: true });
+          if (!stat.isFile()) throw changed();
+          opened = openPlainFile(file, path, pluginLimits.totalBytes, stat);
+        } catch { throw changed(); }
+        const { fd, size } = opened;
+        try {
+          if (size !== bytes) throw changed();
           const hash = createHash('sha256');
           let crc = 0;
           let read = 0;
-          yield* streamFile(fd, size, path, chunk => {
-            hash.update(chunk);
-            crc = crc32(chunk, crc);
-            read += chunk.length;
-            each(chunk, read === size);
-          });
+          try {
+            yield* streamFile(fd, size, path, chunk => {
+              hash.update(chunk);
+              crc = crc32(chunk, crc);
+              read += chunk.length;
+              each(chunk, read === size);
+            });
+          } catch (error) {
+            // Shortened while it was read. Errors writing the export (a full disk) stay what they are.
+            if (error instanceof AgentPluginError && error.code === 'source-unavailable') throw changed();
+            throw error;
+          }
           if (!size) each(Buffer.alloc(0), true);
-          if (hash.digest('hex') !== recorded) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+          if (hash.digest('hex') !== recorded) throw changed();
           return crc;
         } finally { closeSync(fd); }
       };
