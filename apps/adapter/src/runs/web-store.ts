@@ -17,7 +17,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { AgentPluginRegistry, migrateAgentPluginBindings, migrateAgentPluginInstallKeys, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
@@ -30,6 +30,7 @@ import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
 import { migrateSubagentRuns, SubagentLedger, verifySubagentRuns } from './subagent-ledger.ts';
 import { agentKindSql, migrateAgentKinds, verifyAgentKinds, type AgentKind } from './agent-kinds.ts';
+import { migrateProjectComputers, verifyProjectComputers } from './project-computers.ts';
 import { migrateAgentModelSources, migrateAntigravityCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import type { ModelSelection } from './helper-models.ts';
@@ -293,6 +294,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < agentPluginInstallKeysVersion) migrateAgentPluginInstallKeys(db);
         if (!telegram && version < subagentRunsVersion) migrateSubagentRuns(db);
         if (!telegram && version < agentKindsVersion) migrateAgentKinds(db);
+        if (!telegram && version < projectComputersVersion) migrateProjectComputers(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -339,6 +341,7 @@ export class WebStore extends Ledger {
           verifyAgentPlugins(db);
           verifySubagentRuns(db);
           verifyAgentKinds(db);
+          verifyProjectComputers(db);
         }
       },
     });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -145,6 +145,10 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(parseProjectFolder(consent)?.hostId, 'local');
     await configure(writer, consent);
     assert.equal(settings.view(writer)?.hostId, 'local');
+    // Migration 050: the computer the project was opened on is recorded with the binding.
+    assert.equal(settings.computerName(writer), hostname());
+    assert.equal(settings.view(writer)?.computerName, hostname());
+    assert.equal(settings.view(writer)?.hostAvailable, true);
     assert.equal(settings.view(writer)?.repository, null);
     assert.equal(Object.hasOwn(settings.view(writer)!, 'testCommand'), false);
     // A value saved before 1.0.15 stays stored but unused.
@@ -290,6 +294,8 @@ test('project permissions, writer reservation, explicit apply, remote staging an
       'python -m unittest discover');
     assert.equal(settings.view(recipient)?.defaultBranch, consent.defaultBranch);
     assert.equal(settings.view(recipient)?.hostId, 'local');
+    assert.equal(settings.computerName(recipient), hostname());
+    assert.equal(settings.computerName('main'), null);
     assert.equal(settings.view('bi')?.access, 'read');
     assert.equal(dacl(), oldDacl);
     assert.equal(record.prepare('SELECT target_agent_id FROM assistant_project_handovers').get()?.target_agent_id, recipient);
@@ -297,6 +303,7 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal(read(), 'original');
     await configure(recipient, null);
     assert.equal(settings.location(recipient), undefined);
+    assert.equal(settings.computerName(recipient), null);
     assert.ok(dacl().includes(String(grant.sid)), 'a shared reader keeps the ACL');
     await configure('bi', { ...consent, classification: 'confidential' });
     assert.equal(settings.classificationForPath(folder), 'confidential');
@@ -667,7 +674,7 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   try {
     assert.deepEqual(migrated.assistantProjects!.view('main'), {
       path: folder, classification: 'public', mode: 'review', access: 'write', revision: 1,
-      defaultBranch: null, hostId: 'local', repository: null,
+      defaultBranch: null, hostId: 'local', computerName: hostname(), hostAvailable: true, repository: null,
     });
   } finally { migrated.close(); }
   using db = new DatabaseSync(file);

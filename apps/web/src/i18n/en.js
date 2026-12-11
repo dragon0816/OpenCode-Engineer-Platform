@@ -2567,6 +2567,7 @@ export default {
   'project.host-local': 'This computer',
   'project.assistant-name-optional': 'Optional. Leave blank to use the project name plus Coding Assistant.',
   'project.coding-instructions': 'Follow the repository conventions. Inspect the existing code and tests before editing. Prepare code changes through OEP’s review and apply flow, and wait for approval before applying them. Run the relevant tests and report their results. Use web testing and browser Skills for changes that affect a web interface.',
+  'project.computer-title': 'Run on: {name}',
   'project.host-help': 'The project\'s orchestrator runs on the selected computer.',
   'project.handover': 'Hand over project folder',
   'project.handover-to': 'Recipient',

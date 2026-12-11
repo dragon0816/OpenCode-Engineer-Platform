@@ -7,6 +7,7 @@ import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { buffer } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -146,6 +147,28 @@ test('project Git commits and pushes to an upstream and only fast-forwards on pu
   assert.equal(divergent.behind, 1);
   assert.equal(command('log', '-1', '--format=%s'), 'Local diverges');
   assert.equal(readFileSync(note, 'utf8'), 'local divergence\n');
+});
+
+test('the agent list returns the computer each project was opened on and the host state', windows, async t => {
+  // Owner request 2026-12-11: the Projects list shows the computer name. Synthetic names only.
+  const { scratch, api, project, data } = await panelFixture(t);
+  const root = join(scratch, 'computer');
+  mkdirSync(root);
+  const alpha = await project('Synthetic alpha', root);
+  const beta = await project('Synthetic beta', root);
+  const folders = async () => Object.fromEntries((await panelJSON(await api.get('/api/agents'))).agents
+    .filter((agent: { projectFolder: unknown }) => agent.projectFolder)
+    .map((agent: { id: string; projectFolder: { computerName: string; hostAvailable: boolean } }) =>
+      [agent.id, [agent.projectFolder.computerName, agent.projectFolder.hostAvailable]]));
+  assert.deepEqual(await folders(), { [alpha.id]: [hostname(), true], [beta.id]: [hostname(), true] });
+  {
+    using db = new DatabaseSync(join(data, 'web.sqlite'));
+    db.prepare("UPDATE assistant_project_computers SET computer_name='SYNTHETIC-PC-01' WHERE agent_id=?").run(alpha.id);
+    db.prepare("UPDATE assistant_project_locations SET host_id='synthetic-retired-host' WHERE agent_id=?").run(beta.id);
+  }
+  assert.deepEqual(await folders(), { [alpha.id]: ['SYNTHETIC-PC-01', true], [beta.id]: [hostname(), false] });
+  assert.equal((await panelJSON(await api.get(alpha.scope + '/project-host'))).computerName, 'SYNTHETIC-PC-01');
+  assert.equal((await api.get(beta.scope + '/project-host')).status, 404);
 });
 
 test('the host and project lineage endpoints verify pairing and scope, and lineage sends live updates', windows, async t => {

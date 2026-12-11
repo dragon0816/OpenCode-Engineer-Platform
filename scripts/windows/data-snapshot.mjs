@@ -13,6 +13,7 @@ import { verifyDelegations } from '../../apps/adapter/src/runs/delegation-schema
 import { verifyBudgetChoice } from '../../apps/adapter/src/runs/delegation-ledger.ts';
 import { verifySubagentRuns } from '../../apps/adapter/src/runs/subagent-ledger.ts';
 import { verifyAgentKinds } from '../../apps/adapter/src/runs/agent-kinds.ts';
+import { legacyProjectComputers, verifyProjectComputers } from '../../apps/adapter/src/runs/project-computers.ts';
 import { verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from '../../apps/adapter/src/runs/external-schema.ts';
 import { verifyReferences } from '../../apps/adapter/src/runs/reference-ledger.ts';
 import { legacyAllowlistRef, legacyChannelAccounts, legacyChannels, telegramCredentialRef, verifyTelegramSettings } from '../../apps/adapter/src/channels/accounts.ts';
@@ -23,7 +24,7 @@ import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwner
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion, hostGrantsVersion,
   kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectsRootVersion, projectSettingsVersion,
-  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, subagentRunsVersion, agentKindsVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
+  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
@@ -331,6 +332,8 @@ const webV45Empty = new Set(['agent_plugins', 'agent_plugin_components']);
 const webV46Empty = new Set(['agent_plugin_skills', 'agent_plugin_settings']);
 const webV48Empty = new Set(['subagent_runs']);
 const webV49Empty = new Set(['agent_kind_choices']);
+// Web v50 seeds one row per existing project binding with this computer's name (verifySeedRows below).
+const webV50Seeded = 'assistant_project_computers';
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -418,7 +421,7 @@ async function verifyNewCentralStore(name, next, before) {
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV41Empty, ...webV43Empty, ...webV44Empty, ...webV45Empty, ...webV46Empty, ...webV48Empty, ...webV49Empty]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV41Empty, ...webV43Empty, ...webV44Empty, ...webV45Empty, ...webV46Empty, ...webV48Empty, ...webV49Empty, webV50Seeded]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
@@ -537,6 +540,8 @@ async function reconcileUpgrade() {
       next.userVersion >= agentPluginBindingsVersion;
     const addSubagentRuns = file === 'web.sqlite' && prior.userVersion < subagentRunsVersion && next.userVersion >= subagentRunsVersion;
     const addAgentKinds = file === 'web.sqlite' && prior.userVersion < agentKindsVersion && next.userVersion >= agentKindsVersion;
+    const addProjectComputers = file === 'web.sqlite' && prior.userVersion < projectComputersVersion &&
+      next.userVersion >= projectComputersVersion && !Object.hasOwn(prior.counts, webV50Seeded);
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -611,6 +616,7 @@ async function reconcileUpgrade() {
         if (addAgentPluginBindings) verifyEmptyAdditions(name, next.counts, webV46Empty);
         if (addSubagentRuns) verifyEmptyAdditions(name, next.counts, webV48Empty);
         if (addAgentKinds) verifyEmptyAdditions(name, next.counts, webV49Empty);
+        if (addProjectComputers) verifySeedRows(name, newDb, next.counts, webV50Seeded, legacyProjectComputers(oldDb));
         if (file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
             !columnsOf(oldDb, 'assistant_project_grants').includes('path')) {
           if (newDb.prepare(`SELECT 1 FROM assistant_project_grants AS grant_record
@@ -628,7 +634,7 @@ async function reconcileUpgrade() {
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) || Object.hasOwn(schedules, table) ||
               seedAccounts && table === 'channel_accounts' ||
-              addWorkbook && table === 'agent_workbook_settings' ||
+              addWorkbook && table === 'agent_workbook_settings' || addProjectComputers && table === webV50Seeded ||
               seedBi && biOwnershipTables.includes(table) || addLiveBlobIndex && table === 'workflow_source_blobs' ||
               seedTelegram && migratedChannelTables.includes(table)) continue;
           if (count !== 0 || !allowed.has(table) && !expectedEmpty.has(table) &&
@@ -722,6 +728,7 @@ async function reconcileUpgrade() {
           if (next.userVersion >= agentPluginInstallKeysVersion) newDb.prepare('SELECT install_key FROM agent_plugins LIMIT 0');
           if (next.userVersion >= subagentRunsVersion) verifySubagentRuns(newDb);
           if (next.userVersion >= agentKindsVersion) verifyAgentKinds(newDb);
+          if (next.userVersion >= projectComputersVersion) verifyProjectComputers(newDb);
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);

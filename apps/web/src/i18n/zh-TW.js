@@ -2567,6 +2567,7 @@ export default {
   'project.host-local': '這台電腦',
   'project.assistant-name-optional': '選填，留空會用專案名稱加上 Coding 智能體',
   'project.coding-instructions': '遵循儲存庫慣例，修改前先查看現有程式碼與測試。透過 OEP 的審查與套用流程準備程式碼變更，獲得核准後才套用。執行相關測試並回報結果。變更涉及網頁介面時，使用網頁測試與瀏覽器技能。',
+  'project.computer-title': '執行電腦：{name}',
   'project.host-help': '專案的協調者會在執行電腦上運作。',
   'project.handover': '移交專案資料夾',
   'project.handover-to': '接收智能體',

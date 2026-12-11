@@ -2652,3 +2652,16 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   [Decision](DECISIONS.md#2026-12-11--outlook-tools-in-the-owners-telegram-chats-owner-decision-branch-t3telegram-outlook)
 - [ ] Owner live check (classic Outlook open, build with this branch): in your private Telegram chat with the bot ask
   「昨天誰寄信給我」, then the Siguard thread/draft request; check the draft in Outlook Drafts and that nothing was sent.
+
+## 2026-12-11 · Computer name on each project card (owner request, branch `t3/show-project-computer-names`)
+
+- [x] Web migration 050 `assistant_project_computers`: recorded on bind and handover, deleted with the binding, existing
+  bindings seeded with this computer's name; reconciliation checks the seed; upgrade, idempotence, rollback and a
+  tampered-seed refusal are tested in `tests/contract/upgrade-allowlist.test.ts`.
+  [Decision](DECISIONS.md#2026-12-11--computer-name-on-each-project-card-owner-request-branch-t3show-project-computer-names)
+- [x] `GET /api/agents` returns `projectFolder.computerName` and `hostAvailable`; `/project-host` returns the recorded
+  name (`tests/contract/project-panel.test.ts`).
+- [x] Project cards (active and archived) show the computer line with icon, ellipsis and tooltip, plus the existing
+  unavailable text; help page `projects` (en, zh-TW). Browser test `tests/e2e/project-computer-browser.test.ts`
+  (zh-TW/en, 1440/960/390 px, light/dark); screenshots in `docs/validation/project-computer`.
+- [ ] Owner check: after upgrading, the cards on each of the owner's PCs show that PC's name.
