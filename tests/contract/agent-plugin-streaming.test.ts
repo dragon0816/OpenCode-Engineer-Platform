@@ -148,6 +148,29 @@ test('a preview is staged on disk and installing renames it into place, read-onl
   } finally { store.close(); }
 });
 
+test('a preview cancelled while it is staged removes its staging folder', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  // Large enough that staging takes several 20 ms steps, so the cancellation is seen part-way through.
+  writePlugin(source, { dataBytes: 48 * mebibyte });
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const registry = store.agentPluginRegistry(root);
+    const staging = join(root, 'agent-plugins', '.staging');
+    const cancelled = AbortSignal.abort();
+    assert.equal(await reason(() => registry.previewFolderAsync(source, 'owner', undefined, cancelled)), 'The operation was cancelled');
+    assert.deepEqual(readdirSync(staging), []);
+    const file = registry.uploadFile();
+    writeFileSync(file, zipSync({ 'synthetic-data/.claude-plugin/plugin.json': readFileSync(join(source, '.claude-plugin', 'plugin.json')),
+      'synthetic-data/data/table.bin': [readFileSync(join(source, 'data', 'table.bin')), { level: 0 }] }));
+    assert.equal(await reason(() => registry.previewZipFile(file, 'synthetic-data.zip', 'owner', undefined, cancelled)), 'The operation was cancelled');
+    rmSync(file);
+    assert.deepEqual(readdirSync(staging), []);
+    // Nothing was left behind for a later preview to trip over.
+    assert.equal((await registry.previewFolderAsync(source, 'owner')).name, 'synthetic-data');
+  } finally { store.close(); }
+});
+
 /** Sets the uncompressed size a ZIP's central directory declares for the entry `name`. */
 function declareSize(zip: Uint8Array, name: string, size: number) {
   const view = Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);

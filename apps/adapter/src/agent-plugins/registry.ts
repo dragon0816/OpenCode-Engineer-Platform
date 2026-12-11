@@ -330,13 +330,18 @@ export class AgentPluginRegistry {
     source: PluginSource | ((digest: string) => PluginSource), expectName?: string): Work<ReturnType<AgentPluginRegistry['createPreview']>> {
     mkdirSync(this.staging, { recursive: true });
     const target = join(this.staging, 'preview-' + randomUUID());
+    // Cleaned up in `finally`, not `catch`: a cancelled request closes this Work with return(), which skips `catch`.
+    let created = false;
     try {
       const staged = yield* stage(target);
-      return this.createPreview(owner, staged, fallbackName(staged.name), source, { expectName });
-    } catch (error) {
-      for (const [token, preview] of this.previews) if (preview.staged === target) this.previews.delete(token);
-      removeTree(target);
-      throw error;
+      const preview = this.createPreview(owner, staged, fallbackName(staged.name), source, { expectName });
+      created = true;
+      return preview;
+    } finally {
+      if (!created) {
+        for (const [token, preview] of this.previews) if (preview.staged === target) this.previews.delete(token);
+        removeTree(target);
+      }
     }
   }
 
