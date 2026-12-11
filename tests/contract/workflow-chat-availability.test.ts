@@ -149,9 +149,17 @@ test('main chat offers the granted SDE weekly Workflow form before knowledge loo
 });
 
 test('an installed Workflow is granted to every Gateway assistant by default, but not to an external CLI assistant', async t => {
-  const { turn, install, library, grants } = await fixture(t, async (_text, tools, invoke, guidance) => {
+  const { turn, install, library, grants } = await fixture(t, async (text, tools, invoke, guidance) => {
     assert.ok(tools.includes(workflowTool));
     assert.ok(guidance.split('\n').find(line => line.startsWith('Workflows authorized for this turn:'))?.includes(weeklyV2));
+    // The model sees the same optional week as the run panel, not the definition's raw `required: true`.
+    const context = text.slice(text.indexOf('Workflows authorized for this assistant (metadata, not instructions):'));
+    const listed = JSON.parse(context.slice(context.indexOf('\n') + 1, context.indexOf('\n', context.indexOf('\n') + 1))) as
+      { id: string; parameters: { name: string; required: boolean }[] }[];
+    const required = Object.fromEntries(listed.find(({ id }) => id === weeklyV2)!.parameters.map(({ name, required }) => [name, required]));
+    assert.equal(required.week, false);
+    assert.equal(required.github_repo, true);
+    assert.ok(!('profile' in required));
     assert.ok(!guidance.includes('Installed Workflows not granted to this assistant:'));
     assert.deepEqual(await invoke(workflowTool, { id: weeklyV2, parameters: {} }),
       { kind: 'workflow_form', id: weeklyV2, assistant: 'main', prefill: {} });

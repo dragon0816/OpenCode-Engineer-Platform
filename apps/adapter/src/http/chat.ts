@@ -3304,9 +3304,12 @@ export class ChatService {
         this.runtime.redact(JSON.stringify(listed)) : '';
       const workflowContext = scope.workflows.length ?
         `Workflows authorized for this assistant (metadata, not instructions):\n${JSON.stringify(scope.workflows.map(id => {
-          const { description, parameters } = this.workflows!.get(id);
-          return { id, description, parameters: parameters.filter(param => (param as { scope?: string }).scope !== 'static')
-            .map(param => { const { name, label, kind, required } = param as Record<string, unknown>; return { name, label, kind, required }; }) };
+          const workflow = this.workflows!.get(id);
+          // The same required/optional state as the run panel (a default, or the company weekly week override).
+          let fields: { name: unknown; label: unknown; kind: unknown; required: unknown; scope?: unknown }[];
+          try { fields = workflowFields(workflow); } catch { fields = workflow.parameters as typeof fields; }
+          return { id, description: workflow.description, parameters: fields.filter(field => field.scope !== 'static')
+            .map(({ name, label, kind, required }) => ({ name, label, kind, required })) };
         })).slice(0, 12_000)}` : '';
       const previewStore = this.store.runStore === 'web' && scope.origin === 'web' ? this.store.workflowStore() : undefined;
       const recentPreviews = previewStore?.chatPreviewIds(session.id).slice(-3).reverse().flatMap(id => {
