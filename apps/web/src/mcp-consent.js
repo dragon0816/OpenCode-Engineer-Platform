@@ -3,6 +3,7 @@
 // server is disabled and untrusted; secrets go straight to the existing MCP credential storage.
 import { errorText, request } from './api.js';
 import { formatDate, message, setText } from './i18n.js';
+import { executableFolder } from './mcp-config.js';
 
 const transportLabels = { stdio: message('share.mcp-transport.stdio'), remote: message('share.mcp-transport.remote') };
 const consentLabels = { stdio: message('share.mcp-consent.stdio'), remote: message('share.mcp-consent.remote') };
@@ -89,7 +90,8 @@ export function showMcpConsent(dialog, consent, { install, done, proposal, decli
       fields.push(note);
       if (found) {
         program.value = found;
-        folder.value = found.replace(/[\\/][^\\/]*$/, '');
+        // A program at a drive root keeps its slash (C:\), which the working-folder check requires.
+        folder.value = executableFolder(found);
       }
     }
     fields.push(labelled(message('share.mcp-program-path', { program: descriptor.command.program }), program),

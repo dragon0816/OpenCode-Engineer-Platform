@@ -124,8 +124,10 @@ export function requireProgram(descriptor: McpDescriptor, executable: unknown) {
   if (typeof executable !== 'string' || win32.basename(executable).toLowerCase() !== program.toLowerCase()) {
     throw new HttpError(400, 'share-mcp-program');
   }
+  // Only a local drive path is checked: a UNC path would make statSync reach out over SMB, and the install refuses it anyway.
+  if (!/^[a-z]:[\\/]/i.test(executable)) throw new HttpError(400, 'mcp-executable-path');
   let file = false;
-  try { file = win32.isAbsolute(executable) && statSync(executable).isFile(); } catch { /* Missing or unreadable. */ }
+  try { file = statSync(executable).isFile(); } catch { /* Missing or unreadable. */ }
   if (!file) throw new HttpError(400, 'capability-file-mcp-program-missing', { program });
 }
 

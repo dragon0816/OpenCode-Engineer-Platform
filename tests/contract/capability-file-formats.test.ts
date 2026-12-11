@@ -2,10 +2,13 @@
 // crafted ZIPs, Skill ZIPs are read as strictly as agent plugin ZIPs, and the MCP program check stays local. Synthetic only.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { WebMessageError } from '../../apps/adapter/src/http/errors.ts';
 import { readSkillZip } from '../../apps/adapter/src/runs/capability-library.ts';
+import { requireProgram } from '../../apps/adapter/src/share-platform/capability-files.ts';
+import type { McpDescriptor } from '../../apps/adapter/src/share-platform/mcp-descriptor.ts';
 
 const skillText = strToU8('---\nname: synthetic-zip\ndescription: Synthetic.\n---\nBody text for the synthetic Skill.\n'.repeat(4));
 const code = (error: unknown) => error instanceof WebMessageError ? error.detail.code : String(error);
@@ -73,4 +76,16 @@ test('readSkillZip trusts neither the declared sizes, the CRC-32 nor a symlink m
   // A Unix symlink entry (mode 0xa000), which the installer would otherwise write as a plain file.
   const symlink = patched(deflated, (view, record) => { view.writeUInt8(3, record + 5); view.writeUInt32LE(0xa1ff0000, record + 38); });
   assert.throws(() => readSkillZip(symlink), (error) => code(error) === 'skill-package-invalid');
+});
+
+test('the MCP program check refuses a UNC path before touching the network and keeps a drive-root folder', () => {
+  const descriptor = { format: 'oep.mcp/v1', name: 'synthetic', transport: 'stdio',
+    command: { program: 'tool.exe', args: [] } } as unknown as McpDescriptor;
+  assert.throws(() => requireProgram(descriptor, '\\\\127.0.0.1\\synthetic-share\\tool.exe'), (error) => code(error) === 'mcp-executable-path');
+  assert.throws(() => requireProgram(descriptor, '//127.0.0.1/synthetic-share/tool.exe'), (error) => code(error) === 'mcp-executable-path');
+  assert.throws(() => requireProgram(descriptor, 'C:\\synthetic-missing-folder\\tool.exe'),
+    (error) => code(error) === 'capability-file-mcp-program-missing');
+  // The install dialog's folder autofill uses executableFolder, which keeps C:\ for a program at a drive root.
+  const dialog = readFileSync(new URL('../../apps/web/src/mcp-consent.js', import.meta.url), 'utf8');
+  assert.match(dialog, /folder\.value = executableFolder\(found\);/);
 });
