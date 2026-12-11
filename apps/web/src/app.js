@@ -42,6 +42,7 @@ import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriter
 import { bindComposerSplitter } from './composer-splitter.js';
 import { bindCommandBlocks } from './command-block.js';
 import { renderCodeCard } from './code-card.js';
+import { externalTurns, fromExternalContent } from './external-turns.js';
 import { mediaItem, mediaKind, mediaStrip } from './chat-media.js';
 import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
 import { submitWithResend } from './turn-submit.js';
@@ -727,6 +728,8 @@ function render(context) {
     // A terminal card's 「執行」 is offered in the owner's own conversations only: not read-only, not an agent task's or
     // scheduled run's conversation (owner request 2026-12-11). Delegated views render without code cards.
     const runner = { path: context.path, enabled: !readOnly && !state.agentTask };
+    // Replies whose turn read external content show a warning on their terminal cards (review 2026-12-11).
+    const external = externalTurns({ runs: state.runs, transcript, attachments: state.attachments });
     // The images and PDFs the owner attached show under the first message sent after each upload.
     const attachmentsByMessage = new Map();
     {
@@ -798,9 +801,10 @@ function render(context) {
       const content = node('div');
       if (item.role === 'assistant') {
         let blockIndex = 0;
+        const replyRunner = { ...runner, external: fromExternalContent(item, external) };
         appendMarkdown(content, item.text, sessionButton, undefined, (section, fence) => {
           const key = `command-${item.id}-${blockIndex++}`;
-          return commandBlocks.render(section, fence, terminal, key, runner) || renderCodeCard(section, fence, key);
+          return commandBlocks.render(section, fence, terminal, key, replyRunner) || renderCodeCard(section, fence, key);
         });
         bindReaderLinks(content, openFeaturePreview);
       }

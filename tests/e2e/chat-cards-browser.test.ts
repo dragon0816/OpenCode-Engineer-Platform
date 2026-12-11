@@ -28,7 +28,9 @@ const blocks: [string, string, string][] = [
 const okCommand = 'Write-Output synthetic-ok';
 const refusedCommand = "Invoke-Expression 'Write-Output synthetic-refused'";
 const reply = 'Synthetic reply with cards.\n\n' + blocks.map(([, fence, body]) => '```' + fence + '\n' + body + '\n```').join('\n\n') +
-  '\n\n```powershell\n' + okCommand + '\n```\n\n```powershell\n' + refusedCommand + '\n```\n\n```bash\necho synthetic-bash\n```\n';
+  '\n\n```powershell\n' + okCommand + '\n```\n\n```powershell\n' + refusedCommand + '\n```\n\n```bash\necho synthetic-bash\n```\n' +
+  // A `lang:filename` fence (review 2026-12-11): a YAML card named deploy.yml.
+  '\n```yaml:deploy.yml\nname: synthetic-deploy\n```\n';
 // A one-page PDF with a line of text, written out so its cross-reference offsets are right.
 function syntheticPDF() {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -208,6 +210,20 @@ test('chat cards: Workflow card and tool rows, terminal runs, code cards, media 
           assert.equal(await browser.evaluate(get(nth(bashCard) + ' .shell-command-status') + '.textContent'), en
             ? 'This is a bash command. Run works with PowerShell only, so copy it to Git Bash.'
             : '這是 bash 指令。「執行」只支援 PowerShell，請複製到 Git Bash 執行。');
+          // The reply's turn read external content (a knowledge tool and attached files): its runnable blocks carry a
+          // visible warning, and 「執行」 still needs no confirmation (review 2026-12-11).
+          const notice = await browser.evaluate<{ text: string; role: string; visible: boolean; bash: boolean }>(`(() => {
+            const notice = ${get(nth(okCard) + ' .shell-command-notice')};
+            return { text: notice?.textContent ?? '', role: notice?.getAttribute('role') ?? '', visible: !!notice?.checkVisibility(),
+              bash: !!${get(nth(bashCard) + ' .shell-command-notice')} };
+          })()`);
+          assert.deepEqual(notice, { text: en ? 'This command comes from a reply that read external content. Check it before running.'
+            : '這段指令出自讀取外部內容的回覆，執行前請確認內容。', role: 'note', visible: true, bash: false });
+          const named = await browser.evaluate<{ language: string; file: string }>(`(() => {
+            const card = ${get('#messages .code-card[data-code-key="command-synthetic-cards-reply-10"]')};
+            return { language: card?.dataset.language ?? '', file: card?.querySelector('.code-card-file')?.textContent ?? '' };
+          })()`);
+          assert.deepEqual(named, { language: 'yaml', file: 'deploy.yml' });
           await press(execute);
           await browser.ready(`${get(nth(okCard) + ' .shell-command-result')}?.dataset.exitCode === '0'`, 90_000);
           const result = await browser.evaluate<{ output: string; status: string; label: string }>(`({

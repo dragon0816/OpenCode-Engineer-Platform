@@ -7,6 +7,21 @@ import { message, setAttribute, setText } from './i18n.js';
 const imageTypes = new Map([['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['gif', 'image/gif'],
   ['webp', 'image/webp'], ['bmp', 'image/bmp']]);
 const items = new Map();
+
+/**
+ * Keeps at most `limit` previews. Previews no longer on the page go first, oldest first; `keep` (the one just made)
+ * stays. An evicted preview's object URL is revoked, so its image bytes are let go.
+ */
+export function evictMedia(entries, limit, keep, revoke = url => URL.revokeObjectURL(url)) {
+  while (entries.size > limit) {
+    const keys = [...entries.keys()].filter(key => key !== keep);
+    if (!keys.length) return;
+    const key = keys.find(candidate => !entries.get(candidate).button?.isConnected) ?? keys[0];
+    const entry = entries.get(key);
+    entries.delete(key);
+    entry.objectURL?.then(revoke, () => {});
+  }
+}
 const thumbnailWidth = 168;
 const largest = 20 * 1024 * 1024;
 let dialog;
@@ -132,7 +147,7 @@ export function mediaItem(file, source, { openPDF, typed } = {}) {
       });
       button.addEventListener('click', () => button.oepOpen?.(button));
     }
-    if (items.size > 300) items.delete(items.keys().next().value);
+    evictMedia(items, 300, key);
   }
   // The conversation's current context opens the PDF; a reused button gets the newest one.
   if (openPDF) entry.button.oepOpen = openPDF;

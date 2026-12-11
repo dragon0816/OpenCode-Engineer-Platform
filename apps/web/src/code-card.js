@@ -25,7 +25,8 @@ let highlighter;
 
 /** The highlight.js language, display name and file extension of a fence language, or undefined for a plain block. */
 export function codeLanguage(language) {
-  const entry = known.get(String(language ?? '').toLowerCase());
+  // ```yaml:config.yml``` names its language before the colon and a file after it.
+  const entry = known.get(String(language ?? '').split(':')[0].toLowerCase());
   return entry && { language: entry[0], label: entry[1], extension: entry[2] };
 }
 

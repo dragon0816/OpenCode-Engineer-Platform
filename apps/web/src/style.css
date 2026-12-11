@@ -791,6 +791,10 @@ summary { cursor: pointer; }
 .shell-command-wrap[aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
 .shell-command-status { display: block; padding-inline: var(--space-2); color: var(--muted); }
 .shell-command-status:empty { display: none; }
+/* A block from a reply that read external content: OEP's warning tone, shown above the command (review 2026-12-11). */
+.shell-command-notice { margin: 0 var(--space-2) var(--space-2); padding: var(--space-2) var(--space-3);
+  border-inline-start: 4px solid var(--highlight-text); border-radius: var(--radius-control); background: var(--highlight-surface);
+  color: var(--highlight-text); }
 .message .shell-command pre { margin: 0; }
 .wrap-commands .shell-command pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 :is(.message > div, .preview-body) :not(pre) > code { background: var(--code-surface); border-radius: 3px; padding-inline: .2em; }

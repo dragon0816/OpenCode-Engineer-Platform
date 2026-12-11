@@ -56,13 +56,41 @@ export function inlineShell(shell, text) {
   if (shell === 'cmd' && !/[\r\n]/.test(text.replace(/\r?\n$/, ''))) return 'cmd';
 }
 
-function statusText(view) {
+/** The line under a card's output: refused, running, the exit code, or why there is none. */
+export function commandStatusText(view) {
+  // The card could not reach OEP for its run's progress (five tries in a row); the message says why.
+  if (view.pollError) return view.pollError;
   if (view.status === 'refused') return serverText({ code: view.error ?? 'terminal-command-refused' });
   if (view.status === 'running') return message('chat.command-running');
   if (view.error && view.error !== 'terminal-stopped' && view.exitCode === undefined) return serverText({ code: view.error });
-  const code = view.exitCode === undefined ? '' : formatNumber(view.exitCode);
+  // A run that stopped or failed before the shell gave an exit code says so, never an empty "Exit code".
+  if (view.exitCode === undefined) return view.status === 'stopped' ? message('chat.command-stopped-no-code') : message('chat.command-ended-no-code');
+  const code = formatNumber(view.exitCode);
   if (view.status === 'stopped') return view.error === 'terminal-timeout' ? serverText({ code: 'terminal-timeout' }) : message('chat.command-stopped', { code });
   return message('chat.command-exit-code', { code });
+}
+
+/** Failed progress requests in a row after which a card stops asking and shows the error. */
+export const pollFailures = 5;
+
+/**
+ * Asks for a run's progress until it ends. `fetchView` asks OEP, `draw` shows the latest view, `active` says whether
+ * this card still owns the run and `wait` paces the requests. After `pollFailures` failed requests in a row the run is
+ * shown as failed with the error's message.
+ */
+export async function pollCommandRun(entry, { fetchView, draw, active = () => true, wait = () => new Promise(resolve => setTimeout(resolve, pollMs)) }) {
+  while (entry.view.status === 'running' && active()) {
+    await wait();
+    try {
+      entry.view = await fetchView(entry.view.id);
+      entry.failures = 0;
+    } catch (error) {
+      entry.failures = (entry.failures ?? 0) + 1;
+      if (entry.failures < pollFailures) continue;
+      entry.view = { ...entry.view, status: 'failed', error: undefined, pollError: errorText(error) };
+    }
+    draw(entry.view);
+  }
 }
 
 /** Draws a run into its card's output area. */
@@ -80,7 +108,7 @@ function drawRun(section, view) {
   }));
   pre.hidden = !view.output.length;
   const result = area.querySelector('.shell-command-result');
-  setText(result, statusText(view));
+  setText(result, commandStatusText(view));
   result.dataset.status = view.status;
   if (view.exitCode !== undefined) result.dataset.exitCode = String(view.exitCode);
   else delete result.dataset.exitCode;
@@ -96,19 +124,12 @@ function drawRun(section, view) {
 export function bindCommandBlocks(messages) {
   const current = key => messages.querySelector(`[data-command-key="${CSS.escape(key)}"]`);
 
-  async function poll(key, entry) {
-    while (entry.view.status === 'running' && runs.get(key) === entry) {
-      await new Promise(resolve => setTimeout(resolve, pollMs));
-      try { entry.view = await request(`${entry.path}/commands/${entry.view.id}`); }
-      catch (error) {
-        entry.failures = (entry.failures ?? 0) + 1;
-        if (entry.failures < 5) continue;
-        entry.view = { ...entry.view, status: 'failed', error: undefined };
-        entry.message = errorText(error);
-      }
-      const card = current(key);
-      if (card) drawRun(card, entry.view);
-    }
+  function poll(key, entry) {
+    return pollCommandRun(entry, {
+      fetchView: id => request(`${entry.path}/commands/${id}`),
+      active: () => runs.get(key) === entry,
+      draw: view => { const card = current(key); if (card) drawRun(card, view); },
+    });
   }
 
   async function executeRun(key, path, shell, text) {
@@ -174,6 +195,14 @@ export function bindCommandBlocks(messages) {
     const inline = runner?.enabled && inlineShell(shell, text);
     if (shell === 'git-bash' && runner?.enabled) setText(status, message('chat.command-bash-note'));
     if (inline) {
+      // A block from a reply that read external content says so where 「執行」 is; there is still no confirmation.
+      if (runner.external) {
+        const notice = document.createElement('p');
+        notice.className = 'shell-command-notice';
+        notice.setAttribute('role', 'note');
+        setText(notice, message('chat.command-external-notice'));
+        status.after(notice);
+      }
       const execute = commandButton(message('chat.command-execute'), async (event) => {
         if (!event.isTrusted || !section.isConnected) return;
         execute.disabled = true;
