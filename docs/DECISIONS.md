@@ -5450,3 +5450,34 @@ level 1 above; stored when deflate does not shrink a file or the ratio would tri
   other tool reads, for what one ZIP in the existing format already carries.
 - Keeping the archive in memory with a higher limit: up to twice 512 MiB in one process.
 - A new dependency for streaming ZIP: node:zlib plus fflate (already used) cover it.
+
+## 2026-12-11 · Review fixes for large plugins and 匯出 (branch `t3/stream-large-mcp-plugin-export-fixes`)
+
+Addendum to 2026-12-10 · Large plugins with their data, streamed install and 匯出. Six review findings, each with a
+regression test that fails on `fe43649`.
+
+- **Cancelled preview.** `stagedPreview` removes its staging folder in `finally` unless the preview was created. A
+  cancelled request closes the Work with `return()`, which skips `catch`, so a folder of up to 512 MiB was left until
+  the next start.
+- **Slow uploads.** Node's `requestTimeout` bounds receiving the whole body on every route and cannot be lifted for
+  one, so a 512 MiB upload over a slow link got 408 after 30 s. The workbench listener now has a one-hour ceiling
+  (`workbenchRequestCeilingMs`, about 150 KB/s for 512 MiB) and arms a 30 s body deadline on every request
+  (`http/body-deadline.ts`, same 408 and close as Node). Only the agent plugin ZIP upload lifts it, inside `zipUpload`,
+  which runs after the session and CSRF checks. Rejected: no server limit at all (an unauthenticated slow body could
+  hold a connection forever); raising the 30 s for every route (loses the protection the JSON routes had).
+- **Missing stored file during 匯出.** A stored file that is missing, replaced, of another type, too large or shortened
+  while read is `integrity-failed`: the plugin is marked changed and the route answers 409
+  `agent-plugin-integrity-failed` instead of 500. Errors writing the export (a full disk) are not reported as
+  tampering.
+- **Streamed 匯出 download.** The page asks `POST …/export` with `{ "link": true }` (CSRF-checked as before); OEP
+  writes the ZIP and holds it for one `GET /api/agent-plugins/-/exports/<uuid>` by the same session (cookie; owner =
+  the session), for at most two minutes. The page navigates an `<a download>` to it, so the browser or the desktop app
+  (`will-download`, same origin) streams it to disk. The ticket is single use and bound to the session, so finding it
+  in the download history gives nothing. `POST …/export` without `link` still answers the ZIP itself (scripts, the
+  large e2e test). After `agent-plugin-integrity-failed` the page reloads the list, so the card shows 「需要檢查」.
+  Rejected: a GET export that does the work (no CSRF on a request that marks the plugin and writes 512 MiB, and the
+  page could not show the error); the CSRF token in the URL (kept in the download history).
+- **Size in the limit message.** A size over a limit that would read the same as the limit gets one decimal place,
+  rounded up (512 MiB + 1 B → 512.1 MiB). Other sizes keep their rounding.
+- **macOS ZIPs.** POSIX mode bits are read for host 19 (OS X) as for host 3, so symlink entries from macOS archives
+  are refused.

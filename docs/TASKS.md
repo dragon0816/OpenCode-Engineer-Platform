@@ -2587,3 +2587,8 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   memory; skipping data files there is the alternative); the new 64 MiB Markdown total; export file name
   `<name>-<version>.zip`; level-1 deflate for large files; preview staging uses disk for up to 10 minutes.
 - [ ] Try the colleague's real MCP server ZIP on a PC with OEP once the branch is released.
+- [x] Review fixes (branch `t3/stream-large-mcp-plugin-export-fixes`): cancelled preview removes its staging folder;
+  slow ZIP uploads lift the 30 s body deadline (one-hour ceiling); a missing stored file makes 匯出 answer 409 and marks
+  the plugin; 匯出 streams through a one-time download link and refreshes the card after an integrity failure; sizes
+  just over the limit show 512.1 MiB; macOS (host 19) symlink entries refused. [Decision](DECISIONS.md#2026-12-11--review-fixes-for-large-plugins-and-匯出-branch-t3stream-large-mcp-plugin-export-fixes)
+- [ ] Merge `t3/stream-large-mcp-plugin-export-fixes` into `t3/marketplace-client-v2`.
