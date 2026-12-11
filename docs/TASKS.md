@@ -2669,6 +2669,11 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
 - [x] Tests on a synthetic fake Teams page (`tests/fixtures/teams/`): `tests/contract/teams-web.test.ts`,
   `tests/e2e/teams-edge.test.ts`, `tests/e2e/teams-chat.test.ts`, `tests/e2e/teams-settings-browser.test.ts`
   (`npm run test:e2e:teams`).
+- [x] Gates (2026-12-11, `ELECTRON_RUN_AS_NODE` unset, fresh `OEP_DATA_DIR` under `%TEMP%`): typecheck, lint, scan (0 hits in
+  2170 files); `test:e2e:teams` 11/11, `test:e2e:outlook` 44/44, `test:e2e:web-edge` 12/12, `test:e2e:help` 1/1;
+  `npm test` 1346/1354 with 2 skipped and 6 failures, all in `external-antigravity` and `helper-model-picker` (known
+  sign-in-console timing flake: 17/17 when the two files run alone, on this branch and on the base commit). Prompt budget
+  fails on `system` 3459 > 2972 exactly as on the base commit `2bc9a9d` (plain turns carry no Teams text).
 - [ ] **Owner live check on TP401555 (build with this branch, nothing is sent):** 1) Settings → 本機工作台 → Microsoft
   Teams（唯讀）→ 「登入 Teams」, sign in with the work account in the Edge window, wait until it closes by itself;
   2) in desktop chat ask 「我最近的 Teams 聊天有哪些」, then 「<同事> 昨天在 Teams 跟我說了什麼」 and 「找 Teams 上有關
