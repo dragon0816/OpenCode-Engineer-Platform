@@ -338,6 +338,14 @@ export class PluginRegistry {
     return this.checked(row).bytes;
   }
 
+  /** The verified stored package with its identity, for 匯出成檔案. Settings, data and grants are stored elsewhere. */
+  packageFile(id: string) {
+    const row = this.installed(id);
+    requirePlugin(row.state !== 'integrity-failed', 'integrity-failed');
+    const { bytes, manifest } = this.checked(row);
+    return { bytes, id: manifest.id, version: manifest.version, format: manifest.format };
+  }
+
   current(id: string, generation: string) {
     const row = this.installation(id);
     return row?.state === 'enabled' && row.generation === generation;

@@ -106,6 +106,7 @@ import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement, projectGitFolder } from './http/agents.ts';
 import { dpapiStorage } from './opencode/mcp-oauth-storage.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { capabilityFiles, capabilityFilesRoute } from './http/capability-files.ts';
 import { pythonEnvironmentRoutes } from './http/python-envs.ts';
 import { Builder } from './runs/builder/builder.ts';
 import { installedSalesScript } from './runs/builder/sales-template.ts';
@@ -193,6 +194,8 @@ const assets = new Map([
   ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],
   ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
+  ['/mcp-consent.js', ['src/mcp-consent.js', 'text/javascript; charset=utf-8']],
+  ['/capability-files.js', ['src/capability-files.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
   ['/project-panel.js', ['src/project-panel.js', 'text/javascript; charset=utf-8']],
@@ -778,6 +781,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         } catch { return undefined; }
       } });
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
+  const offlineFiles = capabilityFiles(store, plugins, () => enabledPreviews().includes('workflows'));
   knowledgeSources?.openLab.useMarketplace(audience => sharePlatform.marketplaceTicket(audience));
   const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext, { freezeSubscriptions: true });
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
@@ -1710,6 +1714,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         response.setHeader('Cache-Control', 'no-store');
         sendDownload(response, (result as { download: Parameters<typeof sendDownload>[1] }).download);
       } else send(response, 200, result ?? null);
+      return;
+    }
+    if (path.startsWith(capabilityFilesRoute + '/')) {
+      // 匯出成檔案 and MCP 從檔案匯入 (capability-files.ts). Exports are downloads; nothing is cached.
+      const result = await offlineFiles(path, request, () => body(request, 16 * 1024), csrf);
+      response.setHeader('Cache-Control', 'no-store');
+      if ('download' in result) sendDownload(response, result.download as Parameters<typeof sendDownload>[1]);
+      else send(response, 200, result);
       return;
     }
     if (path.startsWith('/api/capabilities/')) {

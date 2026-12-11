@@ -405,6 +405,14 @@ export class CapabilityLibrary {
       revisions: this.db.prepare("SELECT revision,state FROM skill_revisions WHERE name=? AND state<>'discarded' ORDER BY revision DESC").all(name) };
   }
 
+  /** An installed Skill's own files for 匯出成檔案 (capability-files.ts). Agent grants and revisions stay here. */
+  exportableSkill(name: string) {
+    const row = this.db.prepare('SELECT bundled FROM installed_skills WHERE name=?').get(name);
+    if (!row) throw new HttpError(404, 'skill-or-assistant-missing');
+    const { files, description } = this.skillPackage(name);
+    return { name, description, files, bundled: Boolean(row.bundled) };
+  }
+
   /** Read-only view of an installed Skill's SKILL.md for the builder. Missing or Share Platform Skills return undefined. */
   installedSkillSource(name: string) {
     if (!this.db.prepare('SELECT 1 FROM installed_skills WHERE name=?').get(name) || this.sharedSkill(name)) return;

@@ -37,6 +37,34 @@ export function pluginFailure(error: unknown): never {
   throw error;
 }
 
+/**
+ * The MCP server a descriptor creates, through the MCP settings validators: disabled, for the default project, with
+ * secret names only. A stdio server is untrusted until the owner presses Trust. Used by Marketplace and file installs.
+ */
+export function mcpDefinition(descriptor: McpDescriptor, input: Record<string, unknown>): CustomMcp {
+  const id = randomBytes(16).toString('hex');
+  const common = { name: descriptor.name, enabled: false, deniedTools: [], appliesToProjects: ['default'],
+    timeouts: descriptor.timeouts ?? { startup: 10_000, catalog: 10_000, execution: 60_000 },
+    dataScope: descriptor.data_scope };
+  const names = descriptor.env.map(({ name }) => name);
+  try {
+    if (descriptor.transport === 'stdio') {
+      const { executable, cwd } = input;
+      // The person picks a program already on this computer; its file name must match the published one.
+      if (typeof executable !== 'string' || win32.basename(executable).toLowerCase() !== descriptor.command!.program.toLowerCase()) {
+        throw new HttpError(400, 'share-mcp-program');
+      }
+      return validateCustomStdioMcp(id, { ...common, transport: 'stdio', command: [executable, ...descriptor.command!.args],
+        cwd, environment: names }, projects.map((project) => project.id));
+    }
+    return validateCustomRemoteMcp(id, { ...common, transport: 'remote', url: descriptor.url, headers: names,
+      localService: false }, projects.map((project) => project.id));
+  } catch (error) {
+    if (error instanceof WebMessageError) throw new HttpError(400, error.detail.code, error.detail.params);
+    throw error;
+  }
+}
+
 function provenance(item: CatalogItem) {
   return { asset: item.asset, kind: item.kind, publisher: item.publisher, sha256: item.sha256, review: 'approved' as const,
     ...(item.reviewedAt && { reviewedAt: item.reviewedAt }) };
@@ -159,30 +187,8 @@ export class ShareItems {
   installMcp(token: unknown, input: Record<string, unknown>, owner: string) {
     const entry = this.take(token, owner, 'mcp');
     if (entry.kind !== 'mcp') throw unsupported();
-    const { descriptor } = entry;
-    const id = randomBytes(16).toString('hex');
-    const common = { name: descriptor.name, enabled: false, deniedTools: [], appliesToProjects: ['default'],
-      timeouts: descriptor.timeouts ?? { startup: 10_000, catalog: 10_000, execution: 60_000 },
-      dataScope: descriptor.data_scope };
-    const names = descriptor.env.map(({ name }) => name);
-    let definition: CustomMcp;
-    try {
-      if (descriptor.transport === 'stdio') {
-        const { executable, cwd } = input;
-        // The person picks a program already on this computer; its file name must match the published one.
-        if (typeof executable !== 'string' || win32.basename(executable).toLowerCase() !== descriptor.command!.program.toLowerCase()) {
-          throw new HttpError(400, 'share-mcp-program');
-        }
-        definition = validateCustomStdioMcp(id, { ...common, transport: 'stdio', command: [executable, ...descriptor.command!.args],
-          cwd, environment: names }, projects.map((project) => project.id));
-      } else {
-        definition = validateCustomRemoteMcp(id, { ...common, transport: 'remote', url: descriptor.url, headers: names,
-          localService: false }, projects.map((project) => project.id));
-      }
-    } catch (error) {
-      if (error instanceof WebMessageError) throw new HttpError(400, error.detail.code, error.detail.params);
-      throw error;
-    }
+    const definition = mcpDefinition(entry.descriptor, input);
+    const { id } = definition;
     this.record(entry, id, 'installing');
     try { this.store.saveCustomMcp(definition); }
     catch { throw new HttpError(409, 'share-mcp-limit'); }
