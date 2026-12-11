@@ -121,7 +121,11 @@ export class EdgeTeamsDriver implements TeamsDriver {
         if (!moved.moved) break;
         const before = view.messages.length;
         const grown = await page.until<MessageView>('messages', value => !value.missing && value.messages.length > before, 3_000);
-        if (!grown) break;
+        if (!grown) {
+          // The wait ended at the operation deadline, not because the chat has nothing older: what is loaded is partial.
+          if (page.signal.aborted || page.left() === 0) partial = true;
+          break;
+        }
         view = await this.settled(page, grown);
       }
       // A pane with a known "no messages yet" placeholder is an empty chat; other content without rows is unrecognized.
@@ -137,24 +141,30 @@ export class EdgeTeamsDriver implements TeamsDriver {
       // Enter goes to the focused element: without the search box focused it would go somewhere else on the page.
       if (!typed.focused) throw unrecognized('search-box');
       // Right before Enter the program starts counting changes in the main area and remembers what it showed: only an
-      // answer that came after Enter (and is not the earlier one drawn again) counts.
-      const armed = await page.run<{ armed?: boolean; missing?: string }>('arm', { query });
-      if (!armed.armed) throw unrecognized(armed.missing ?? 'search-box');
-      await page.key('Enter');
-      let last: ResultsView | undefined;
-      const found = await page.until<ResultsView>('results', value => {
-        last = value;
-        return Boolean(value.missing) || Array.isArray(value.results);
-      }, this.stepMs + 6_000, { query });
-      if (!found) {
-        if (last?.unmatched) throw unrecognized('search-result');
-        const probe = await page.run<ProbeResult>('probe');
-        throw probe.loading ? new TeamsError('teams-slow', { step: 'search-results' }) : unrecognized('search-results');
+      // answer that came after Enter (and is not the earlier one drawn again) counts. The record and its observer are
+      // removed when the search ends, however it ends.
+      try {
+        const armed = await page.run<{ armed?: boolean; missing?: string }>('arm', { query });
+        if (!armed.armed) throw unrecognized(armed.missing ?? 'search-box');
+        await page.key('Enter');
+        let last: ResultsView | undefined;
+        const stepEnd = Date.now() + Math.min(this.stepMs + 6_000, page.left());
+        const found = await page.until<ResultsView>('results', value => {
+          last = value;
+          return Boolean(value.missing) || Array.isArray(value.results);
+        }, this.stepMs + 6_000, { query });
+        if (!found) {
+          if (last?.unmatched) throw unrecognized('search-result');
+          const probe = await page.run<ProbeResult>('probe');
+          throw probe.loading ? new TeamsError('teams-slow', { step: 'search-results' }) : unrecognized('search-results');
+        }
+        if (found.missing) throw unrecognized(found.missing);
+        const results = await this.settledResults(page, found.results!, query, stepEnd);
+        checkRows(results, 'search-result');
+        return results;
+      } finally {
+        await page.disarm();
       }
-      if (found.missing) throw unrecognized(found.missing);
-      const results = (await this.settledResults(page, found.results!, query)) ?? [];
-      checkRows(results, 'search-result');
-      return results;
     });
   }
 
@@ -195,14 +205,24 @@ export class EdgeTeamsDriver implements TeamsDriver {
     return current;
   }
 
-  private async settledResults(page: TeamsPage, results: PageResult[], query: string) {
+  /**
+   * Waits until the results stop growing (Teams renders them in batches). A pending answer means more rows just arrived
+   * (the area is not quiet yet) or the search is busy again: it is polled again until the search step's end (`until`), never
+   * taken as settled with the earlier, partial batch.
+   */
+  private async settledResults(page: TeamsPage, results: PageResult[], query: string, until: number) {
     let current = results;
-    for (let step = 0; step < 6; step++) {
+    for (let step = 0; step < 6;) {
       await pause(300, undefined, { signal: page.signal });
-      const next = await page.run<{ results?: PageResult[] }>('results', { query });
-      if (!Array.isArray(next.results)) return current;
+      const next = await page.run<ResultsView & { lost?: boolean }>('results', { query });
+      if (next.missing || next.lost) return current;
+      if (!Array.isArray(next.results)) {
+        if (Date.now() >= until) return current;
+        continue;
+      }
       if (next.results.length === current.length) return next.results;
       current = next.results;
+      step++;
     }
     return current;
   }
@@ -327,6 +347,17 @@ class TeamsPage {
       if (Date.now() >= deadline) return;
       await pause(poll, undefined, { signal: this.signal });
     }
+  }
+
+  /**
+   * Removes the search record and its observer from the page. Never throws and never outlasts the operation: when the
+   * operation signal has already ended, the command is sent with a short signal of its own and not waited for.
+   */
+  async disarm() {
+    const send = (signal: AbortSignal) => this.tab.send('Runtime.evaluate',
+      { expression: teamsPageScript('disarm', {}, this.hosts), returnByValue: true, timeout: 1_000 }, signal).catch(() => undefined);
+    if (this.signal.aborted) { void send(AbortSignal.timeout(1_000)); return; }
+    await send(this.signal);
   }
 
   async key(key: 'Enter') {

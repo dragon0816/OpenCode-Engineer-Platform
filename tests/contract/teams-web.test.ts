@@ -13,7 +13,7 @@ import { allowedModelTool, brokerToolNames, sessionPermissions, type SessionOrig
 import { teamsToolNames, teamsTools } from '../../apps/adapter/src/opencode/teams-tools.ts';
 import { teamsTriggers, toolGroups, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
 import { teamsPageScript, teamsSelectors, teamsSignedInProbe, teamsStartUrl } from '../../apps/adapter/src/runs/teams-page.ts';
-import { teamsTrustedOrigins } from '../../apps/adapter/src/runs/teams-edge.ts';
+import { EdgeTeamsDriver, teamsTrustedOrigins } from '../../apps/adapter/src/runs/teams-edge.ts';
 import { teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { webMessage } from '../../apps/adapter/src/http/messages.ts';
@@ -293,4 +293,57 @@ test('only a loopback test start page is trusted by the Teams Edge network polic
   const driver = readFileSync(join('apps', 'adapter', 'src', 'runs', 'teams-edge.ts'), 'utf8');
   assert.match(driver, /this\.edge\.use\('public', /);
   assert.doesNotMatch(driver, /\.use\('open'/);
+});
+
+/** The Edge driver without a browser (review round 3): its private steps run against a stand-in for the Teams tab. */
+const pagelessDriver = () => new EdgeTeamsDriver({ profile: 'teams-contract-unused-profile', startUrl: 'http://127.0.0.1:9/v2/' });
+const pageRow = (text: string) => ({ author: 'Alice Synthetic', address: '', at: new Date(fakeTeamsNow - 3_600_000).toISOString(), shown: '',
+  chat: 'Project Falcon team', text, bodied: true });
+
+test('Teams search results that arrive in two batches are returned whole, never the first batch alone', async () => {
+  const driver = pagelessDriver();
+  const first = [pageRow('Synthetic batch one.')];
+  const both = [...first, pageRow('Synthetic batch two.')];
+  const start = Date.now();
+  // The second batch arrives 200 ms after the first was taken; like the page program, the results are pending until the
+  // main area has been quiet for 400 ms after it.
+  const page = {
+    signal: AbortSignal.timeout(10_000), left: () => 10_000,
+    run: async (op: string) => {
+      assert.equal(op, 'results');
+      const elapsed = Date.now() - start;
+      return elapsed < 200 ? { results: first } : elapsed < 600 ? { pending: true } : { results: both };
+    },
+  };
+  const results = await driver['settledResults'](page as never, first, 'falcon', Date.now() + 5_000) as Json[];
+  assert.deepEqual(results.map(result => result.text), ['Synthetic batch one.', 'Synthetic batch two.']);
+});
+
+test('a Teams read whose scroll-back wait ends at the operation deadline is marked partial', async () => {
+  const driver = pagelessDriver();
+  // The tab's own clock: the scroll command stalls until 1 s before the deadline, so the wait for older messages ends there.
+  let now = 0;
+  const deadline = 20_000;
+  const messages = [pageRow('Synthetic recent note.')];
+  const page = {
+    signal: new AbortController().signal,
+    left: () => Math.max(0, deadline - now),
+    run: async (op: string): Promise<Json> => {
+      if (op === 'chats') return { items: [{ key: '19:synthetic-alice', title: 'Alice Synthetic', titled: true, preview: '', at: messages[0].at, shown: '', meeting: false, unread: false }] };
+      if (op === 'open-chat') return { found: true };
+      if (op === 'messages') return { title: 'Alice Synthetic', messages, content: true, top: 100 };
+      if (op === 'scroll-up') { now = deadline - 1_000; return { moved: true }; }
+      return { missing: op };
+    },
+    until: async (op: string, done: (value: Json) => boolean, ms: number) => {
+      const value = await page.run(op);
+      if (done(value)) return value;
+      now += Math.min(ms, page.left());
+      return undefined;
+    },
+  };
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(page as never)) as never;
+  const read = await driver.read({ key: '19:synthetic-alice', title: 'Alice Synthetic' }, fakeTeamsNow - 7 * 86_400_000, signal());
+  assert.equal(read.messages.length, 1);
+  assert.equal(read.partial, true);
 });

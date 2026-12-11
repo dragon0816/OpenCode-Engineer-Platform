@@ -10,7 +10,7 @@
 //   inside it such as Join) and the search box, type a search query and scroll the message list. They never touch the
 //   compose box, reactions or menus. They change nothing in the page's DOM; for a search they keep a small record (the query,
 //   a fingerprint of the results showing before Enter and a MutationObserver's change count) on the page's window, so that a
-//   new search is never answered with the old results.
+//   new search is never answered with the old results, and remove it (observer disconnected) when the search ends.
 // - The app counts only on a Teams host (or the configured test host), so another site that copies Teams' markup is
 //   never read as Teams.
 // - When a landmark is missing the program says which one (`missing`), and the driver reports teams-layout-unrecognized
@@ -131,6 +131,18 @@ const program = String.raw`(S, K, op, args) => {
     const loading = !shell && (document.readyState !== 'complete' || Boolean(first(S.loading)));
     return { host, ready: document.readyState, shell, blocked: !shell && blocked, signIn, loading };
   }
+  // A search's record on the page's window: its query, the answer showing before Enter and a MutationObserver's change count.
+  const RECORD = Symbol.for('oep-teams-search');
+  // Stops the search's observer and forgets its record (after every search, and before the next one starts), whatever the page shows.
+  const disarm = () => {
+    const record = window[RECORD];
+    if (record && record.observer) record.observer.disconnect();
+    delete window[RECORD];
+  };
+  if (op === 'disarm') {
+    disarm();
+    return { disarmed: true };
+  }
   if (!shell) return { missing: 'app-shell' };
   // A row is clicked itself, or through its own link; never through a button inside it (Join, options).
   const clickable = element => element.matches('a[href]') ? element : element.querySelector(':scope > a[href]') || element;
@@ -206,8 +218,13 @@ const program = String.raw`(S, K, op, args) => {
     const empty = marker ? [marker] : emptyNodes();
     return empty.length ? { empty: true, sign: 'empty:' + empty.map(line).join('|') } : { sign: '' };
   };
-  const RECORD = Symbol.for('oep-teams-search');
   const sameQuery = (box, query) => Boolean(box) && String(box.value).replace(/\s+/g, ' ').trim() === String(query).replace(/\s+/g, ' ').trim();
+  const BUSY = '[aria-busy="true"]';
+  // The main area or the results list is (or holds) a visible busy mark or a loading indicator: the search still runs, and
+  // what shows meanwhile may still be the earlier answer.
+  const busy = roots => roots.some(root => root && ([BUSY, ...S.loading].some(selector => {
+    try { return root.matches(selector) && visible(root); } catch { return false; }
+  }) || all([BUSY, ...S.loading], root).length > 0));
   if (op === 'search') {
     const box = first(S.searchBox);
     if (!box) return { missing: 'search-box' };
@@ -221,10 +238,10 @@ const program = String.raw`(S, K, op, args) => {
   if (op === 'arm') {
     // Right before Enter: remember the query and what the main area shows now, and count every change in the main area from
     // here on (the search box's own suggestion list aside). Only a change after this moment can be this search's answer.
+    // An earlier search's observer is stopped first, even when this one fails its checks below.
+    disarm();
     const box = first(S.searchBox);
     if (!box || document.activeElement !== box || !sameQuery(box, args.query)) return { missing: 'search-box' };
-    const earlier = window[RECORD];
-    if (earlier) earlier.observer.disconnect();
     const record = { query: String(args.query), sign: answer().sign, changes: 0, last: Date.now(), observer: null };
     const ignored = node => {
       const element = node && (node.nodeType === 1 ? node : node.parentElement);
@@ -250,6 +267,7 @@ const program = String.raw`(S, K, op, args) => {
     // The search box must still hold this query (Teams keeps it there while its results show).
     if (!sameQuery(first(S.searchBox), args.query)) return { pending: true };
     const now = answer();
+    if (busy([main(), now.region])) return { pending: true };
     if (!now.region && !now.empty) return { pending: true };
     // Fresh: the main area changed after Enter and has been quiet since; an answer that looks like the one before Enter must
     // stay quiet longer (an earlier answer drawn again while this search runs looks exactly like it).
@@ -272,7 +290,7 @@ const program = String.raw`(S, K, op, args) => {
   return { missing: 'operation' };
 }`;
 
-export type TeamsOperation = 'probe' | 'chats' | 'open-chat' | 'messages' | 'scroll-up' | 'search' | 'arm' | 'results';
+export type TeamsOperation = 'probe' | 'chats' | 'open-chat' | 'messages' | 'scroll-up' | 'search' | 'arm' | 'results' | 'disarm';
 
 /** The expression that runs one operation in the Teams tab (Runtime.evaluate with returnByValue). */
 export function teamsPageScript(op: TeamsOperation, args: Record<string, unknown> = {}, extraHosts: readonly string[] = []) {

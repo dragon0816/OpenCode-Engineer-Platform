@@ -375,3 +375,33 @@ test('every Teams page command observes the operation deadline, even on a page t
   assert.equal(answer.error, 'teams-slow', JSON.stringify(answer));
   assert.ok(elapsed < 6_000 + 2_000, `the call took ${elapsed} ms`);
 });
+
+/** Whether the page still holds a search record (and its MutationObserver) on its window. */
+async function searchRecord(driver: EdgeTeamsDriver) {
+  const tab = driver.edge.keptTab(driver['tabId']!)!;
+  const answer = await tab.send<{ result?: { value?: unknown } }>('Runtime.evaluate',
+    { expression: "Boolean(window[Symbol.for('oep-teams-search')])", returnByValue: true });
+  return answer.result?.value;
+}
+
+test('Teams review round 3: a search slower than 4 s keeps the earlier rows while busy, and leaves no search record behind', { timeout: 240_000 }, async t => {
+  // React keeps the same nodes and the earlier rows stay in place, marked busy, for the 6 s the search takes.
+  const { fake, teams, signIn, restart, driver } = await setup(t, { searchRender: 'reuse', searchDelayMs: 6_000 });
+  await signIn();
+  const falcon = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+  assert.equal(await searchRecord(driver()), false, 'the search record and its observer are removed after a search');
+  const notes = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(notes.results?.map((result: Json) => result.text), ['Meeting notes: lab move approved, owners Bob and Carol.'],
+    JSON.stringify(notes));
+  assert.equal(await searchRecord(driver()), false);
+
+  // A search that fails (results in a layout OEP does not know) removes its record too.
+  fake.state.layout = 'unknown-rows';
+  fake.state.searchRender = 'replace';
+  fake.state.searchDelayMs = 300;
+  await restart();
+  const unknown = await teams().invoke('search', { query: 'falcon' }, turn, signal());
+  assert.deepEqual(unknown.detail, { missing: 'search-result' }, JSON.stringify(unknown));
+  assert.equal(await searchRecord(driver()), false, 'the search record is removed after a failed search');
+});
