@@ -10,6 +10,11 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 對話執行列（2026-12-11，擁有者要求，目標 1.0.60，分支 `t3/conversation-running-bar`）
+
+- [x] 訊息框正上方的執行列：對話還有子智能體、交辦、外部幫手或專案協調子工作在執行時，顯示旋轉圖示、「正在執行：N 個子智能體」與名稱（等待確認／許可／排隊會註明），「詳細」捲到並標示卡片，「停止」確認後逐一取消；只有主回合時顯示「主智能體執行中…」，停止沿用「停止處理」。鍵盤提示併入執行列。沒有新增輪詢、權限或時間限制。測試 `npm run test:e2e:running-bar`（中英文），截圖在 `docs/validation/running-bar/`。 [決策紀錄](DECISIONS.md#2026-12-11--running-bar-above-the-composer-owner-request-release-1060-branch-t3conversation-running-bar)
+- [ ] 擁有者在 1.0.60 實機確認：用一個會叫外掛子智能體或交辦給 Claude Code／Codex 的提示，看執行列是否出現、名稱是否正確、「停止」是否停下所有項目。
+
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
 - [x] 開啟「專案面板」的 ⋯ 按鈕從上方深色列移到對話標題列，緊鄰資料夾按鈕左側，外觀與大小相同；面板改在按鈕正下方開啟、右緣對齊，視窗太矮時退回右上角，不超出視窗。沒有資料夾按鈕時仍在標題列最右側，長標題換行不會擠掉按鈕。更新 `tests/e2e/project-panel-browser.test.ts`（390／1440 像素、中英文）與使用說明。
