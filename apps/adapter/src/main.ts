@@ -132,6 +132,7 @@ import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { applicationRoute, applicationsRoute, servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { serveAgentPlugins } from './agent-plugins/http.ts';
+import { armBodyDeadline } from './http/body-deadline.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
@@ -320,7 +321,16 @@ function secureHeaders(response: ServerResponse, styleNonce?: string) {
 /** How long the workbench listener keeps an idle connection open (see workbenchListener). */
 export const workbenchKeepAliveMs = 10 * 60_000;
 
-export function workbenchListener() {
+/** How long a request body may take to arrive, except on a route that lifts it (see http/body-deadline.ts). */
+export const workbenchBodyTimeoutMs = 30_000;
+/**
+ * The listener-wide limit on receiving a whole request, which a lifted route is still held to: one hour, so a 512 MiB
+ * agent plugin upload may arrive at about 150 KB/s.
+ */
+export const workbenchRequestCeilingMs = 60 * 60_000;
+
+export function workbenchListener(options: { bodyTimeoutMs?: number } = {}) {
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? workbenchBodyTimeoutMs;
   const listener: { handle?: (request: IncomingMessage, response: ServerResponse) => void;
     server: ReturnType<typeof createServer>; auth?: LocalAuth } = {
     // Node closes an idle keep-alive connection after 5 s by default (6 s with its own margin). A client that sends its
@@ -328,7 +338,8 @@ export function workbenchListener() {
     // 6 s apart. Chromium sends such a request again by itself; a script, an agent or another HTTP client does not, and
     // its message is lost. Ten minutes is longer than any client keeps an idle connection (Chromium: five), so the
     // client closes first and the two never cross. The listener is on loopback and has few connections.
-    server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: workbenchKeepAliveMs }, (request, response) => {
+    server: createServer({ requestTimeout: workbenchRequestCeilingMs, headersTimeout: 10_000, keepAliveTimeout: workbenchKeepAliveMs }, (request, response) => {
+      armBodyDeadline(request, response, bodyTimeoutMs);
       if (listener.handle) listener.handle(request, response);
       else response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
     }),

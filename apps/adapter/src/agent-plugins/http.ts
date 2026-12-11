@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { send } from '../../../../scripts/phase0/probe-http.ts';
 import { isLocalAbsoluteFolder } from '../../../../packages/knowledge/src/repository-files.ts';
 import { header } from '../http/auth.ts';
+import { liftBodyDeadline } from '../http/body-deadline.ts';
 import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
@@ -57,6 +58,8 @@ async function zipUpload(registry: AgentPluginRegistry, request: IncomingMessage
     const value = decodeURIComponent(header(request, 'x-oep-filename') ?? '');
     if (value && value.length <= 255 && !/[\\/:\p{Cc}]/u.test(value)) filename = value;
   } catch { /* Keep the default name; the ZIP content decides. */ }
+  // A 512 MiB upload may take longer than the 30 s other request bodies get; the listener's one-hour ceiling still applies.
+  liftBodyDeadline(request);
   const file = registry.uploadFile();
   try {
     const handle = await open(file, 'wx');
