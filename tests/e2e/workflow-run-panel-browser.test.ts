@@ -18,7 +18,7 @@ const workflow = (id: string) => ({
   kind: 'workflow', metadata: { identity: id, title: 'Synthetic weekly shape' }, description: 'Synthetic weekly report shape.',
   parameters: [
     { name: 'profile', label: '連接設定 / Connector profile', kind: 'text', scope: 'static', required: true, min_length: 1 },
-    { name: 'week', label: '報告週次（YYYY_WW）/ Report week', kind: 'text', required: true, min_length: 1,
+    { name: 'week', label: '報告週次（YYYY_WW）/ Report week', kind: 'text', required: false, min_length: 1,
       description: 'Defaults to the current week when left empty.' },
     { name: 'github_repo', label: 'GitHub 儲存庫 / GitHub repository', kind: 'text', required: true, min_length: 1 },
     { name: 'dry_run', label: '執行方式 / Execution mode', kind: 'boolean', default: true,

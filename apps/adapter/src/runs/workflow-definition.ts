@@ -190,10 +190,6 @@ function parameterProblem(field: Record<string, unknown> | undefined, company: b
     'minimum and maximum numbers, min_length an integer).';
 }
 
-/** Help text that says what happens when the field is left empty, such as "defaults to the current week". */
-export const documentsDefault = (help: unknown) => typeof help === 'string' &&
-  /\bdefaults?\s+to\b|\b(?:if|when)\s+(?:left\s+)?(?:empty|blank)\b|留空|預設(?:為|是|使用|值)/i.test(help);
-
 /**
  * Company weekly reports compute the current week themselves (weeklyWindow), so their week field is optional even where the
  * fixed definition marks it required. OEP overrides that metadata for runs instead of changing the installed definition.
@@ -249,8 +245,9 @@ function parseParameter(value: unknown, company = false) {
     help, order: field.order, group: field.group,
     channels: (field.channels ?? ['web', 'telegram', 'schedule', 'agent']) as string[],
     trueLabel: text(field.true_label, 180) ? field.true_label : undefined, falseLabel: text(field.false_label, 180) ? field.false_label : undefined,
-    // A field with a default, or whose help documents what an empty value means, may be left empty: the default applies.
-    required: field.required === true && field.default == null && !documentsDefault(help), default: field.default,
+    // Only a declared default makes a field optional. Help text never does: it may say the opposite ("不可留空", "no
+    // default"). The company weekly reports' week is overridden in workflowFields.
+    required: field.required === true && field.default == null, default: field.default,
     minimum: field.minimum, maximum: field.maximum, minLength: Number(field.min_length ?? 0), multiple: field.multiple === true,
     allowOther: field.allow_other === true, choices: labels, accept: accept as string[],
     access: field.access === 'output' ? 'output' : undefined,

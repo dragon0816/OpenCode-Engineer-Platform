@@ -15,7 +15,7 @@ Open {{path:1}} to find a Workflow. Browse the groups or narrow the list with se
 
 An installed Workflow card has two buttons. **Run** opens the run form: the run parameters come first, then the assistant and the **Run** button. Settings the Workflow needs before it can run are shown above the form with a short note; otherwise they stay under **Settings**. **View** shows the description, the steps and capabilities the Workflow uses, its version and source, and **Workflow settings** with **Save settings**; its **Run** button switches to the run form. A draft card keeps **Review draft**.
 
-OEP remembers the run parameters you entered for each Workflow in this browser and fills them in next time. Fields that look like secrets, file and folder choices, and the preview-only switch are not remembered. **Save settings** saves the Workflow settings, remembers the run parameters and says what it saved ("Saved: …"). A field with a default, or one whose description says what happens when it is left empty (for example the report week of the SDE weekly report, which defaults to the current week), can be left empty.
+OEP remembers the run parameters you entered for each Workflow in this browser and fills them in next time. Fields that look like secrets, file and folder choices, and the preview-only switch are not remembered. **Save settings** saves the Workflow settings, remembers the run parameters and says what it saved ("Saved: …"). A field the Workflow marks optional or gives a default can be left empty; so can the report week of the SDE weekly reports, which defaults to the current week. A description alone does not make a required field optional.
 
 Every assistant on the LLM Gateway, including the main assistant, can run every installed Workflow in chat by default, so **Allow this assistant to run the Workflow in chat** starts checked. Clear it to turn the Workflow off for one assistant. Assistants on an external CLI helper (Claude Code, Codex, Cursor and others) still need the box checked. Runs that change something still show a preview and wait for your approval.
 
@@ -27,7 +27,7 @@ Use {{path:2}} to add a Workflow. Choose **{{path:3}}** when you have a Workflow
 
 已安裝的工作流程卡片有兩個按鈕。**執行** 開啟執行表單：先是執行參數，接著是智能體與 **執行** 按鈕。執行前必須先填的設定會連同簡短說明顯示在表單上方，其他設定收在 **設定** 底下。**檢視** 顯示說明、工作流程使用的步驟與能力、版本與來源，以及 **工作流程設定** 與 **儲存設定**；按其中的 **執行** 可切換到執行表單。草稿卡片仍是 **檢閱草稿**。
 
-OEP 會在這個瀏覽器中記住你為每個工作流程輸入的執行參數，下次自動帶入。看起來像密碼或憑證的欄位、檔案與資料夾選擇，以及「只試跑」開關不會被記住。**儲存設定** 會儲存工作流程設定、記住執行參數，並顯示儲存了哪些欄位（「已儲存：…」）。有預設值的欄位，或說明中寫明留空時怎麼處理的欄位（例如 SDE 週報的報告週次，留空時使用本週）可以不填。
+OEP 會在這個瀏覽器中記住你為每個工作流程輸入的執行參數，下次自動帶入。看起來像密碼或憑證的欄位、檔案與資料夾選擇，以及「只試跑」開關不會被記住。**儲存設定** 會儲存工作流程設定、記住執行參數，並顯示儲存了哪些欄位（「已儲存：…」）。工作流程標為選填或有預設值的欄位可以不填；SDE 週報的報告週次也可以留空，會使用本週。只有說明文字不會讓必填欄位變成選填。
 
 所有使用 LLM Gateway 的智能體（包括主智能體）預設都可在對話中執行所有已安裝的工作流程，所以 **允許此智能體在對話中執行工作流程** 一開始就已勾選；取消勾選即可為該智能體關閉。使用外部 CLI 幫手（Claude Code、Codex、Cursor 等）的智能體仍需勾選才能使用。會變更資料的執行仍會先試跑並等你核准。
 

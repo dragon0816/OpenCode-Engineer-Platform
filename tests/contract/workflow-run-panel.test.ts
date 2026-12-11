@@ -4,19 +4,20 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { CompanyWorkflowService } from '../../apps/adapter/src/runs/company-workflow-service.ts';
 import { companyIds, companyWorkflows } from '../../apps/adapter/src/runs/company-workflows.ts';
-import { bindWorkflowParameters, documentsDefault, targets, workflowFields } from '../../apps/adapter/src/runs/workflow-definition.ts';
+import { bindWorkflowParameters, checkpointForm, targets, workflowFields } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { SyntheticCompanyConnectors } from '../fixtures/workflows/company.ts';
 
 // A synthetic Workflow with the shape of the owner's weekly report: a connector profile setting, an optional week whose
-// help documents the current-week default, a repository URL and a preview-only switch.
+// help documents the current-week default, a repository URL and a preview-only switch. The week is optional because the
+// definition says so (`required: false`), not because of its help.
 const identity = 'synthetic/weekly-shape@1.0.0';
 const weeklyShape = {
   kind: 'workflow', metadata: { identity, title: 'Synthetic weekly shape' }, description: 'Synthetic weekly report shape.',
   parameters: [
     { name: 'profile', label: 'Connector profile', kind: 'text', scope: 'static', required: true, min_length: 1 },
-    { name: 'week', label: 'Report week (YYYY_WW)', kind: 'text', required: true, min_length: 1,
+    { name: 'week', label: 'Report week (YYYY_WW)', kind: 'text', required: false, min_length: 1,
       description: 'Defaults to the current week when left empty.' },
     { name: 'github_repo', label: 'GitHub repository', kind: 'text', required: true, min_length: 1 },
     { name: 'max_rows', label: 'Maximum rows', kind: 'integer', required: true, default: 10, minimum: 1, maximum: 50 },
@@ -33,10 +34,7 @@ function fixture() {
   return { root, store, close: () => { store.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
-test('a field with a default, or whose help documents an empty value, is not required', () => {
-  assert.ok(documentsDefault('Defaults to the current week when left empty.'));
-  assert.ok(documentsDefault('留空時使用本週'));
-  assert.ok(!documentsDefault('The repository to report on.'));
+test('a field with a default, or one the definition marks optional, is not required', () => {
   const { store, close } = fixture();
   try {
     store.capabilityLibrary().importWorkflow(Buffer.from(JSON.stringify(weeklyShape)));
@@ -146,4 +144,31 @@ test('the assistant forms show a Gateway assistant every installed Workflow and 
   const dialog = readFileSync(new URL('../../apps/web/src/project-dialog.js', import.meta.url), 'utf8');
   assert.match(dialog, /entry\?\.workflows \?\? followDefault\(\)/);
   assert.match(dialog, /workflowsShown: snapshot\.workflows\.map/);
+});
+
+test('help text never makes a required runtime input, static setting or checkpoint field optional', () => {
+  const helps = ['不可留空', '無預設值', '沒有預設值', 'The run fails when left blank.', 'There is no default.',
+    'Defaults to the current week when left empty.', '留空時使用本週'];
+  const parameters = helps.flatMap((help, index) => [
+    { name: 'runtime_' + index, label: 'Runtime ' + index, kind: 'text', required: true, min_length: 1, help },
+    { name: 'setting_' + index, label: 'Setting ' + index, kind: 'text', scope: 'static', required: true, min_length: 1, description: help },
+  ]);
+  const id = 'synthetic/negated-help@1.0.0';
+  const { store, close } = fixture();
+  try {
+    store.capabilityLibrary().importWorkflow(Buffer.from(JSON.stringify({ ...weeklyShape, metadata: { identity: id, title: 'Negated help' },
+      parameters: [...parameters, weeklyShape.parameters[2]] })));
+    const fields = workflowFields(store.capabilityLibrary().workflow(id)!);
+    assert.deepEqual(fields.filter(field => !field.required).map(field => field.name), []);
+    // Leaving one empty is refused, and so is a missing setting.
+    const settings = Object.fromEntries(helps.map((_, index) => ['setting_' + index, 'sample']));
+    const runtime = Object.fromEntries(helps.map((_, index) => ['runtime_' + index, 'sample']));
+    assert.doesNotThrow(() => bindWorkflowParameters(fields, { ...runtime, github_repo: 'sample/repository' }, 8192, settings));
+    assert.throws(() => bindWorkflowParameters(fields, { ...runtime, runtime_0: undefined, github_repo: 'sample/repository' }, 8192, settings));
+    assert.throws(() => bindWorkflowParameters(fields, { ...runtime, github_repo: 'sample/repository' }, 8192,
+      { ...settings, setting_1: undefined }));
+  } finally { close(); }
+  const form = checkpointForm({ prompt: 'Confirm the synthetic values.', fields: helps.map((help, index) =>
+    ({ name: 'confirm_' + index, label: 'Confirm ' + index, kind: 'text', required: true, min_length: 1, help })) });
+  assert.ok(form.fields.every(field => field.required));
 });
