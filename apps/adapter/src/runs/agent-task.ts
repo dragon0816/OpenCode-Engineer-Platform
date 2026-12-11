@@ -143,13 +143,25 @@ export class AgentTaskRunner {
     return workspace;
   }
 
-  async runScheduledInstruction(assistantId: string, instruction: string, execution: AgentTaskExecution) {
-    const workspace = this.validateScheduledInstruction(assistantId, instruction);
+  /**
+   * Opens the conversation of an unattended run. Every agent task and scheduled run comes through here, so each such
+   * conversation is marked unattended before it is shown: its terminal cards offer no 「執行」 (review 2026-12-11).
+   */
+  private async conversation(assistantId: string, workspace: string, origin: string, execution: AgentTaskExecution,
+    policy?: AgentTaskPolicy, check?: (session: WebSession) => void) {
     const session = await this.chat.create('inspector', 'default', undefined, undefined,
-      { agentId: assistantId, workspaceID: workspace }, execution.signal);
-    this.validateScheduledInstruction(assistantId, instruction, session);
+      { agentId: assistantId, workspaceID: workspace }, execution.signal, policy);
+    this.store.markUnattendedConversation(session.id, origin);
+    check?.(session);
     this.onConversation(session);
     execution.conversation?.(session, workspace);
+    return session;
+  }
+
+  async runScheduledInstruction(assistantId: string, instruction: string, execution: AgentTaskExecution) {
+    const workspace = this.validateScheduledInstruction(assistantId, instruction);
+    const session = await this.conversation(assistantId, workspace, 'scheduled:' + execution.id, execution, undefined,
+      created => this.validateScheduledInstruction(assistantId, instruction, created));
     return this.chat.runAgentInstruction(session, instruction, undefined, execution);
   }
 
@@ -205,11 +217,8 @@ export class AgentTaskRunner {
         return !!effect && await approve(effect, signal) &&
           this.mcpEffects(task.assistantId, workspace, capabilities.mcp).get(name)?.id === effect.id;
       } };
-    const session = await this.chat.create('inspector', 'default', undefined, undefined,
-      { agentId: task.assistantId, workspaceID: workspace }, execution.signal, policy);
-    conversationId = session.id;
-    this.onConversation(session);
-    execution.conversation?.(session, workspace);
+    const session = await this.conversation(task.assistantId, workspace, task.origin.kind + ':' + task.origin.id, execution, policy,
+      created => { conversationId = created.id; });
     if (task.instruction !== undefined) {
       const result = await this.chat.runAgentInstruction(session, task.instruction, policy, execution);
       return { sessionId: session.id, ...result };

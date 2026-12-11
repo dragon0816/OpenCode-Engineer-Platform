@@ -1317,7 +1317,7 @@ export class ChatService {
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id), projectChanges,
       projectMemoryUpdates, browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since,
       // An agent task's or scheduled run's conversation: terminal cards offer no 「執行」 there (owner request 2026-12-11).
-      ...(task && { agentTask: true as const }) };
+      ...(this.store.unattendedConversation(session.id) && { agentTask: true as const }) };
   }
 
   modelSwitchPending(id: string) { return this.switching.has(id); }

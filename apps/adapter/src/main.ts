@@ -3705,8 +3705,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (Object.keys(input).length !== 2 || shell !== 'powershell' && shell !== 'cmd' || typeof script !== 'string' ||
           !script.trim() || !script.isWellFormed() || script.includes('\0') || Buffer.byteLength(script) > 8192 ||
           shell === 'cmd' && /[\r\n]/.test(script)) throw new HttpError(400, 'invalid-json');
-      // Unattended conversations (an agent task or a scheduled run) have no terminal card runs.
-      if (store.agentTaskConversation(id)) throw new HttpError(409, 'terminal-command-unavailable');
+      // Unattended conversations (any agent task, plugin event or scheduled run) have no terminal card runs.
+      if (store.unattendedConversation(id)) throw new HttpError(409, 'terminal-command-unavailable');
       if (shell === 'powershell' ? refusedPowerShellScript(script) : refusedTerminalCommand('cmd', ['/d', '/c', script])) {
         send(response, 200, cardCommands.refuse(id));
         return;
