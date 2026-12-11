@@ -52,6 +52,10 @@ test('paired Chromium runs an installed Workflow from Run and View with a defaul
       const created = await api.post('/api/agents', { revision, name: 'Synthetic reviewer' });
       assert.equal(created.status, 201);
       const reviewer = (await created.json()).agent.id as string;
+      // The Workflows a form listed only qualify a Workflow choice sent with them.
+      const listedOnly = await api.post('/api/agents', { revision: (await (await api.get('/api/agents')).json()).revision,
+        name: 'Synthetic listed only', workflowsShown: [] });
+      assert.equal(listedOnly.status, 400);
       const page = await chromium(join(root, 'chromium'));
       const js = JSON.stringify;
       const click = (selector: string) => page.evaluate('document.querySelector(' + js(selector) + ').click()');
@@ -115,6 +119,8 @@ test('paired Chromium runs an installed Workflow from Run and View with a defaul
             const saved = await value<string>(`document.querySelector(${js(status)}).textContent`);
             assert.match(saved, /Connector profile/);
             assert.match(saved, /GitHub repository/);
+            // The saved fields are listed with the separator of the interface language.
+            assert.match(saved, en ? /Connector profile, / : /Connector profile、/);
             // Run with the week left empty; the draft is installed by this owner run.
             await click(panel + '[data-workflow-action=run]');
             const result = panel + '[data-workflow-result]';
@@ -184,6 +190,11 @@ test('paired Chromium runs an installed Workflow from Run and View with a defaul
             await click(grant);
             await page.ready(`document.querySelector(${js(grant)}).checked === false && !document.querySelector(${js(grant)}).disabled`);
             assert.equal(await fits(), true);
+            // The run panel also fits a phone-width window.
+            await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+            await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+            assert.equal(await fits(), true);
+            await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
             await close(panel);
           });
         }

@@ -1,7 +1,7 @@
 import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
 import { assistantsNote } from './bi-publication.js';
-import { getLocale, message, setText, t } from './i18n.js';
+import { formatList, getLocale, message, setText, t } from './i18n.js';
 import { rememberWorkflowValues, rememberedWorkflowValues, renderWorkflowFields, workflowRuntimeFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityGroup, nameFromSlug } from './capability-cards.js';
@@ -471,7 +471,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const kept = offer ? [] : rememberWorkflowValues(id, runtimeFields, parameters);
       await refresh();
       const saved = [...staticFields.filter(field => Object.hasOwn(values, field.name)), ...kept].map(field => field.label);
-      setText(status, saved.length ? message('capabilities.workflow-saved-fields', { fields: saved.join('、') }) : message('capabilities.saved'));
+      setText(status, saved.length ? message('capabilities.workflow-saved-fields', { fields: formatList(saved) }) : message('capabilities.saved'));
     }));
     saveSettings.dataset.workflowAction = 'settings';
     const approve = action(message('capabilities.workflow-approve'), () => void work(async () => {
