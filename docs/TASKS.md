@@ -2957,7 +2957,7 @@ Decisions: DECISIONS 2026-12-11 「Built-in 業務訪談 (Sales interview) assis
   field then follow-up, 待確認, decline saves nothing, yes saves one card with the right fields next to a photo note, list
   and search, Main never gets the tool, Telegram en); `tests/contract/sales-interview.test.ts`; default-skills set 7 and
   builder refresh tests.
-- [ ] **Standing live acceptance (every release, alongside the Application acceptance), including TP401555:**
+- [ ] **Standing live acceptance (every release, alongside the Application acceptance), including the company test PC:**
   1. In the agent list press + → 「新增業務訪談助手」; check the new assistant 「業務訪談」 runs on the LLM Gateway and has only
      the `sales-interview` Skill (its Ability tab). Switch the UI to English once and check "Add a Sales interview assistant".
   2. Desktop chat with it: paste synthetic notes missing one required field (for example no decision maker); the reply
