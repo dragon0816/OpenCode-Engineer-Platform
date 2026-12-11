@@ -202,8 +202,7 @@ export class ShareItems {
   async installAgentPlugin(token: unknown, owner: string, signal?: AbortSignal) {
     const entry = this.take(token, owner, 'agent_plugin');
     if (entry.kind !== 'agent_plugin' || !this.agentPlugins) throw unsupported();
-    let installed: Awaited<ReturnType<AgentPluginRegistry['installAsync']>>;
-    try { installed = await this.agentPlugins.installAsync(entry.registryToken, owner, signal); }
+    try { await this.agentPlugins.installAsync(entry.registryToken, owner, signal); }
     catch (error) {
       if (error instanceof AgentPluginError && error.code === 'preview-expired') this.pending.delete(token as string);
       if (error instanceof AgentPluginError) throw new HttpError(409, 'share-install-conflict');
@@ -215,7 +214,8 @@ export class ShareItems {
       throw new HttpError(409, 'share-install-conflict');
     }
     this.record(entry, entry.pluginName, 'installed', entry.contentDigest);
-    return { pluginName: current.name, settingsRequired: needsSettings(this.agentPlugins.detail(current.name).components), installed };
+    // The registry's reply stays inside: the page gets the catalog view, the plugin's name and whether settings follow.
+    return { pluginName: current.name, settingsRequired: needsSettings(this.agentPlugins.detail(current.name).components) };
   }
 
   private record(entry: Pending, localId: string, state: Receipt['state'], contentDigest?: string) {
