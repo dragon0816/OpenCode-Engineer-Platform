@@ -530,14 +530,14 @@ export async function startSyntheticMarketplace(root: string) {
   };
 }
 /** A Claude Code-format plugin with a setting and incompressible data, so it needs several 1 MiB chunks. */
-export function syntheticAgentPlugin(version: string, dataBytes = 3 * 1024 * 1024 + 4096) {
-  const manifest = { name: 'synthetic-search', version, description: 'Searches a bundled synthetic index.',
+export function syntheticAgentPlugin(version: string, dataBytes = 3 * 1024 * 1024 + 4096, name = 'synthetic-search') {
+  const manifest = { name, version, description: 'Searches a bundled synthetic index.',
     userConfig: { SYNTHETIC_API_KEY: { type: 'string', title: 'Synthetic key', description: 'Key for the synthetic index',
       sensitive: true } } };
   return Buffer.from(zipSync({
-    'synthetic-search/.claude-plugin/plugin.json': strToU8(JSON.stringify(manifest, null, 2)),
-    'synthetic-search/skills/search-help/SKILL.md': strToU8('---\nname: search-help\ndescription: Explains the synthetic search.\n---\nUse the synthetic index.\n'),
-    'synthetic-search/data/index.bin': [new Uint8Array(randomBytes(dataBytes)), { level: 0 }],
+    [name + '/.claude-plugin/plugin.json']: strToU8(JSON.stringify(manifest, null, 2)),
+    [name + '/skills/search-help/SKILL.md']: strToU8('---\nname: search-help\ndescription: Explains the synthetic search.\n---\nUse the synthetic index.\n'),
+    [name + '/data/index.bin']: [new Uint8Array(randomBytes(dataBytes)), { level: 0 }],
   }));
 }
 
