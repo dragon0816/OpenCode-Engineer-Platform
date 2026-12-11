@@ -5733,3 +5733,42 @@ An independent review found these gaps; each fix has a regression test that fail
 - **Open owner questions.** Masking applies to all addresses in Teams text (stricter than Outlook read, which shows the
   sender address); loosen if the owner wants full addresses. Meetings come from the Outlook calendar, not the Teams
   calendar page (Teams' calendar view was not driven to keep the selector surface small).
+
+## 2026-12-11 · Teams read-only tools: review fixes (branch `t3/teams-readonly-tools-fixes`)
+
+An independent review of `t3/teams-readonly-tools` (head 18492f3) found these; each has a regression test on the fake
+Teams page or in `tests/contract/teams-web.test.ts` that fails on the reviewed code.
+
+- **Network policy `public`, not `open` (supersedes "The Teams lease uses the `open` network policy").** Under `open`,
+  content rendered in a Teams chat (images, link previews, cards) could make Edge fetch `127.0.0.1`, `localhost`, `::1`
+  or `169.254.169.254`. The Teams driver now holds Edge under `public` (public and intranet hosts, never this computer's
+  loopback or link-local addresses). New WebEdge option `trustedOrigins`: exact `scheme://host:port` keys that `public`
+  also reaches, used only for a loopback test start page (`teamsTrustedOrigins(startUrl)` returns nothing for the real
+  Teams start URL or any non-loopback host). Because `public` lets two leases share Edge, the driver now queues its own
+  operations (one Teams operation at a time on the one kept tab). Rejected: `allowlist` (Teams loads from many CDN and
+  sign-in hosts that cannot be listed reliably).
+- **Masking before cutting.** Every Teams string is masked before `cut()`, and the whole result is still masked at the
+  end, so an address split by a cut (`alice.secret@c…`) cannot leak. The masking policy itself is unchanged (owner may
+  later relax it to match Outlook).
+- **Fresh search results.** Before typing a query the page program marks the current results list, its rows, the
+  "no results" marker and "no results" text with an invisible `data-oep-stale` attribute; the driver accepts only an
+  unmarked answer. Rejected: navigating away from search first (Teams may keep the results pane) and URL comparison
+  (Teams search does not always change the URL).
+- **Layout self-checks.** A chat list or message pane or results list that shows content but no row OEP knows is
+  `teams-layout-unrecognized` (was: an empty answer); rows without a title element (tree headers) are never chats, and a
+  list where at most half the rows have titles is unrecognized; the open pane must show exactly the requested title
+  (normalized equality, an open "Alice" is not "Alice Synthetic"); the app shell counts only on a Teams host or the
+  configured test host; "no results" words count only inside `[role="main"]`; Enter is pressed only when the search
+  box has focus; the Chat button is looked up inside the app bar; a row is clicked itself or through its own direct
+  `a[href]`, never a button inside it (Join, options).
+- **Time budget.** `teamsOperationMs` = `brokerToolBudget(80_000)` − 16 s = 63 s for one driver operation, from waiting
+  for Edge to the last scroll; running out is `teams-slow` (step `deadline`). A read stops scrolling back when less than
+  8 s is left and returns the loaded messages with `partial: true` and a note. `oep_teams_meetings` asks the Outlook
+  calendar and the Teams chat list at the same time under one shared budget (a source that ignores its signal cannot
+  hold the tool). A kept Teams tab that no longer answers is closed and replaced at once instead of failing until the
+  idle shutdown.
+- **Owner-turn check in `TeamsWeb.invoke()`.** Only `web`, `channel` and `continuation` turns reach Teams
+  (`teams-disabled`, reason `not-owner-turn`, otherwise); defense in depth behind the chat service's Outlook-read rule.
+- **Trust model (no new gate).** The Teams Edge profile folder and its local CDP port are reachable by other processes
+  of the same Windows user, the owner terminal included, exactly like the `web-edge` profile. OEP does not add a gate
+  for this: a same-user process can already read the owner's own browser profiles.

@@ -2683,3 +2683,8 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
   `apps/adapter/src/runs/teams-page.ts`).
 - [ ] Owner decides: full sender addresses in Teams results (today all masked); a Teams calendar-page source for
   meetings instead of the Outlook calendar.
+- [x] Review fixes (branch `t3/teams-readonly-tools-fixes`, DECISIONS 「Teams read-only tools: review fixes」): `public`
+  network policy with a loopback test origin only, masking before cuts, fresh search results, layout self-checks
+  (unknown rows, tree headers, exact titles, Teams host, scoped "no results", focused search box, scoped Chat button and
+  row clicks), 63 s operation deadline with partial reads, parallel meetings budget, dead kept tab replaced, owner-turn
+  check in `TeamsWeb.invoke()`. Regression tests in `tests/e2e/teams-edge.test.ts` and `tests/contract/teams-web.test.ts`.
