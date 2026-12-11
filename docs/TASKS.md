@@ -2591,4 +2591,8 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   slow ZIP uploads lift the 30 s body deadline (one-hour ceiling); a missing stored file makes 匯出 answer 409 and marks
   the plugin; 匯出 streams through a one-time download link and refreshes the card after an integrity failure; sizes
   just over the limit show 512.1 MiB; macOS (host 19) symlink entries refused. [Decision](DECISIONS.md#2026-12-11--review-fixes-for-large-plugins-and-匯出-branch-t3stream-large-mcp-plugin-export-fixes)
+- [x] Re-check fixes: the body deadline is kept until the request body ends or closes (a keep-alive response that ended
+  before an unread body arrived no longer clears it); unfetched one-time export links keep at most four ZIPs on disk.
+- [ ] Known flake: the 130 MB install memory check in `tests/e2e/agent-plugin-large.test.ts` failed once in three runs on
+  a loaded machine (`keptAfterCollection` 87 MiB vs the 32 MiB ceiling); passes when rerun. Investigate before relaxing it.
 - [ ] Merge `t3/stream-large-mcp-plugin-export-fixes` into `t3/marketplace-client-v2`.
