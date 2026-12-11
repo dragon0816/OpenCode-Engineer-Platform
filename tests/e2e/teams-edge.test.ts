@@ -504,3 +504,35 @@ test('Teams on the real structure in both UI languages, the legacy structure, co
   assert.equal(legacySearch.count, 3, JSON.stringify(legacySearch));
   assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve']);
 });
+
+test('Teams refuses unknown message rows and ids at once, also when the unknown row is only in older history', { timeout: 300_000 }, async t => {
+  // A long step limit: a refusal that waited for the chat to "finish loading" would take 12 s.
+  const stepMs = 12_000;
+  const { fake, teams, signIn, restart } = await setup(t, { layout: 'old-system-row' }, { stepMs });
+  await signIn();
+  // The newest batch reads normally: the unknown row sits only above it.
+  const recent = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(recent.count, 3, JSON.stringify(recent));
+  // The last 30 days need older batches; the one that brings the unknown row refuses the read, rather than returning only
+  // the newer messages as if the chat had nothing older.
+  const older = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'last-30-days' }, turn, signal());
+  assert.equal(older.error, 'teams-layout-unrecognized', JSON.stringify(older));
+  assert.deepEqual(older.detail, { missing: 'message-row' });
+  // The previous chat's unknown row is not the next chat's: a short chat (no older batch, no unknown row) reads right after.
+  const falcon = await teams().invoke('read', { chat: 'Project Falcon team', range: 'last-30-days' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+
+  // An unknown row or message id in the first batch is refused as soon as the chat shows, well within the step limit.
+  for (const [layout, missing] of [['system-row', 'message-row'], ['bad-mid', 'message-id']] as const) {
+    fake.state.layout = layout;
+    await restart();
+    const warm = await teams().invoke('chats', {}, turn, signal()) as Json;
+    assert.equal(warm.isError, undefined, JSON.stringify(warm));
+    const started = Date.now();
+    const refused = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal());
+    const elapsed = Date.now() - started;
+    assert.equal(refused.error, 'teams-layout-unrecognized', JSON.stringify(refused));
+    assert.deepEqual(refused.detail, { missing }, layout);
+    assert.ok(elapsed < stepMs / 3, `${layout}: the refusal took ${elapsed} ms`);
+  }
+});

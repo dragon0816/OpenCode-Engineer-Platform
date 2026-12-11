@@ -281,6 +281,9 @@ const program = String.raw`(S, K, op, args) => {
     // A message's author, time, body and attachments are found by its message id (data-mid), never by their order in the
     // row (avatar rows show [author, time], rows without an avatar [time, author]). Date dividers are skipped; a row that is
     // neither a message nor a divider is a layout OEP does not know, so nothing is read rather than misattributed.
+    // A structural refusal also names the shown title, so that the driver refuses only for the chat it asked for (never
+    // for the previous chat still showing while the pane switches).
+    const refuse = missing => ({ missing, structural: true, title: titleElement ? line(titleElement) : undefined });
     const runwayRows = all(S.messageRow, pane).filter(row => !row.hasAttribute('data-person-mri'));
     if (runwayRows.length) {
       const keyed = [];
@@ -288,11 +291,11 @@ const program = String.raw`(S, K, op, args) => {
         const elements = all(['[data-tid="chat-pane-message"]'], row);
         if (!elements.length) {
           if (first(S.divider, row)) continue;
-          return { missing: 'message-row' };
+          return refuse('message-row');
         }
         for (const message of elements) {
           const id = message.getAttribute('data-mid') || (message.id.startsWith('message-body-') ? message.id.slice('message-body-'.length) : '');
-          if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return { missing: 'message-id' };
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return refuse('message-id');
           const part = prefix => row.querySelector('[id="' + prefix + id + '"]');
           const author = part('author-');
           const time = part('timestamp-');

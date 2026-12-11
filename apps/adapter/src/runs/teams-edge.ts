@@ -105,14 +105,17 @@ export class EdgeTeamsDriver implements TeamsDriver {
       const opened = await page.run<{ found?: boolean; missing?: string }>('open-chat', chat);
       if (opened.missing) throw unrecognized(opened.missing);
       if (!opened.found) throw new TeamsError('teams-chat-not-found');
-      // The pane must show exactly the chat that was asked for before anything is read from it.
-      let view = await page.until<MessageView>('messages', value =>
-        !value.missing && typeof value.title === 'string' && sameTitle(value.title, chat.title), this.stepMs);
+      // The pane must show exactly the chat that was asked for before anything is read from it. A row OEP does not know
+      // (structural) in that chat is final: it is refused at once, not waited out. Such a row under another chat's title
+      // (the previous chat, still showing while the pane switches) is not this chat's and is waited out.
+      const asked = (value: MessageView) => typeof value.title === 'string' && sameTitle(value.title, chat.title);
+      let view = await page.until<MessageView>('messages', value => asked(value) && (!value.missing || Boolean(value.structural)), this.stepMs);
       if (!view) {
         const last = await page.run<{ title?: string; missing?: string }>('messages');
         // The pane shows another chat (or a header OEP cannot read): nothing is read from it.
         throw unrecognized(last.missing ?? 'chat-pane-title');
       }
+      if (view.missing) throw unrecognized(view.missing);
       view = await this.settled(page, view);
       let partial = false;
       for (let step = 0; step < scrollLimit; step++) {
@@ -123,7 +126,10 @@ export class EdgeTeamsDriver implements TeamsDriver {
         const moved = await page.run<{ moved?: boolean; missing?: string }>('scroll-up');
         if (!moved.moved) break;
         const before = view.messages.length;
-        const grown = await page.until<MessageView>('messages', value => !value.missing && value.messages.length > before, 3_000);
+        // An older batch with a row OEP does not know refuses the whole read, never returns only the newer messages.
+        const grown = await page.until<MessageView>('messages',
+          value => Boolean(value.structural) || !value.missing && value.messages.length > before, 3_000);
+        if (grown?.missing) throw unrecognized(grown.missing);
         if (!grown) {
           // The wait ended at the operation deadline, not because the chat has nothing older: what is loaded is partial.
           if (page.signal.aborted || page.left() === 0) partial = true;
@@ -372,7 +378,8 @@ class TeamsPage {
   }
 }
 
-type MessageView = { title?: string; messages: PageMessage[]; content?: boolean; empty?: boolean; missing?: string };
+/** `structural`: `missing` names a row the pane shows that OEP does not know (final, unlike a pane still loading). */
+type MessageView = { title?: string; messages: PageMessage[]; content?: boolean; empty?: boolean; missing?: string; structural?: boolean };
 type ResultsView = { results?: PageResult[]; empty?: boolean; pending?: boolean; unmatched?: boolean; missing?: string };
 
 const unrecognized = (missing: string) => new TeamsError('teams-layout-unrecognized', { missing });

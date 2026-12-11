@@ -69,12 +69,14 @@ export type FakeTeamsState = {
    * decoy: a "Chat" button outside the app bar comes first and the app bar's Chat button has no data-tid; join-rows:
    * chat rows are not tree items and a meeting chat's row carries a Join button; collapsed (real): every folder of the chat
    * list is collapsed; no-author (real): the follow-up message "Also bring…" has no author element; system-row (real): the
-   * message pane has a row that is neither a message nor a date divider.
+   * message pane has a row that is neither a message nor a date divider; old-system-row (real): such a row only above the
+   * newest batch, so it shows only once older messages are loaded by scrolling up; bad-mid (real): the follow-up message
+   * "Also bring…" has a message id OEP does not accept.
    * In the real structure the folders and the outside "Chat…" button are always there, so tree-headers and decoy look like
    * normal, and join-rows only adds the Join button.
    */
   layout: 'normal' | 'changed' | 'no-times' | 'unknown-items' | 'unknown-rows' | 'tree-headers' | 'decoy' | 'join-rows' | 'collapsed' | 'no-author' |
-    'system-row';
+    'system-row' | 'old-system-row' | 'bad-mid';
   /** real: the probed live structure (default); legacy: the first synthetic structure. */
   structure: 'real' | 'legacy';
   /** The UI language of the real structure: labels and the chat list's shown times. */
@@ -271,7 +273,7 @@ function showList() {
 // chat-pane-item with data-person-mri) and the message group, whose parts carry its message id.
 function realMessageHtml(message) {
   if (layout === 'unknown-rows') return '<div class="row-v3">' + esc(message.author) + ': ' + esc(message.text) + '</div>';
-  const mid = String(Date.parse(message.at));
+  const mid = layout === 'bad-mid' && message.text.startsWith('Also bring') ? 'synthetic mid!' : String(Date.parse(message.at));
   const avatar = message.author !== 'Synthetic Owner' && !message.sameAuthor;
   const missingAuthor = layout === 'no-author' && message.text.startsWith('Also bring');
   const author = missingAuthor ? '' : '<div><div><div>' + authorHtml(message.author, mid) + '</div></div></div>';
@@ -334,7 +336,10 @@ function openChat(key) {
       return divider + messageHtml(message);
     });
     if (!list.length) rows.push(dividerHtml('Synthetic today'));
-    if (layout === 'system-row') rows.push('<div><div data-tid="chat-pane-item"><div data-testid="synthetic-event"><span>Synthetic event</span></div></div></div>');
+    const event = '<div><div data-tid="chat-pane-item"><div data-testid="synthetic-event"><span>Synthetic event</span></div></div></div>';
+    if (layout === 'system-row') rows.push(event);
+    // Above the first batch only: it shows once an older batch is loaded (the first batch has 6 messages).
+    if (layout === 'old-system-row' && list.length > 6) rows.unshift(event);
     return rows.join('');
   };
   const render = () => {
