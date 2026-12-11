@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID, X509Certificate } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { createServer, type AddressInfo } from 'node:net';
+import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,7 +20,7 @@ import { hostedKnowledge, memoryCredentials } from '../fixtures/knowledge/openla
 import { attachmentImageServer } from '../fixtures/knowledge/attachment-images.ts';
 import type { ImageTransport } from '../../apps/adapter/src/knowledge-attachments/images.ts';
 import { AttachmentStore, attachmentStoreFile } from '../../apps/adapter/src/knowledge-attachments/store.ts';
-import { operator } from '../fixtures/knowledge/kb-server.ts';
+import { operator, reservePorts } from '../fixtures/knowledge/kb-server.ts';
 import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
 import { certificate } from '../../apps/kb-server/src/certificate.ts';
 import { loadConfig } from '../../apps/kb-server/src/config.ts';
@@ -34,6 +34,9 @@ const entry = '[data-plugin-page="oep.kb-sources.build"]';
 const authorPicker = '#kb-build-source';
 // The Knowledge-Base Application asks for the source type in the page's top row, not inside the 「來源」 fieldset.
 const sourceKind = '#bi-builder-source-kind';
+// The Knowledge Server connection sits behind ⚙ at the top right (owner request 2026-12-11), in the side panel.
+const serverGear = '#bi-builder-server-settings';
+const serverFields = '#kb-build-source-server';
 const vaultPrefix = 'kb-src-';
 type Browser = Awaited<ReturnType<typeof chromium>>;
 
@@ -178,6 +181,13 @@ async function topChoices(browser: Browser) {
     })`);
 }
 
+// Closes the side panel (the ⚙ settings), which covers the page on a narrow screen.
+async function closePanel(browser: Browser) {
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await browser.ready('document.querySelector("#chat-files").hidden');
+}
+
 async function openKnowledge(browser: Browser) {
   await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
   if (await browser.evaluate('document.querySelector("#session-sidebar").hidden && !document.querySelector("#open-capabilities")?.checkVisibility()')) {
@@ -233,7 +243,8 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
     [['知識庫來源類型', 'bi-builder-source-kind'], ['知識庫', 'bi-builder-schema'], ['知識庫領域', 'bi-builder-domain-scope']]);
   assert.ok(narrow[0].top < narrow[1].top && narrow[1].top < narrow[2].top, JSON.stringify(narrow));
   assert.ok(narrow[2].top < await browser.evaluate<number>('document.querySelector("#bi-builder-view-build").getBoundingClientRect().top'));
-  assert.deepEqual((await browser.evaluate<{ above: string[] }>(renderedAbove('#bi-builder-form', sourceKind))).above, []);
+  // Only ⚙ and its connection state are above the type (owner request 2026-12-11).
+  assert.deepEqual((await browser.evaluate<{ above: string[] }>(renderedAbove('#bi-builder-form', sourceKind, '.bi-page-tools'))).above, []);
   // The 「來源」 fieldset has no type select of its own any more: its fields follow the top-row type.
   assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=kind]').length`), 0);
   assert.doesNotMatch(await browser.evaluate<string>(`document.querySelector('${authorPicker}').innerText`), /來源類型/);
@@ -257,12 +268,18 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-steps').scrollWidth <= document.querySelector('#bi-builder-steps').clientWidth + 1`), true);
   await fill(browser, sourceKind, 'service');
   await browser.ready('document.querySelector("#bi-builder-create-workspace").disabled');
-  // Only the server address is asked for: the person signs in with the Marketplace account, with no token or code field.
-  assert.deepEqual(await browser.evaluate(`['[name=service-url]', '[name=path]'].map(field =>
-    document.querySelector('${authorPicker} ' + field).checkVisibility()).concat(document.querySelector('#bi-builder-title').checkVisibility())`),
-  [true, false, false]);
-  assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=service-code], ${authorPicker} [name=service-token]').length +
-    [...document.querySelectorAll('${authorPicker} input[type=password]')].filter(field => field.checkVisibility()).length`), 0);
+  // Stage 1 has no address field: it points to ⚙, where only the server address is asked for. The person signs in with
+  // the Marketplace account, with no token or code field.
+  await browser.ready(`document.querySelector('${authorPicker} [data-server-missing]')?.checkVisibility()`);
+  assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=service-url]').length`), 0);
+  await press(browser, `${authorPicker} [data-service-action=open-settings]`);
+  await browser.ready(`document.querySelector('${serverFields} [name=service-url]')?.checkVisibility()`);
+  assert.deepEqual(await browser.evaluate(`['[name=path]'].map(field => document.querySelector('${authorPicker} ' + field).checkVisibility())
+    .concat(document.querySelector('#bi-builder-title').checkVisibility())`), [false, false]);
+  assert.equal(await browser.evaluate(`document.querySelectorAll('${serverFields} [name=service-code], ${serverFields} [name=service-token]').length +
+    [...document.querySelectorAll('${serverFields} input[type=password]')].filter(field => field.checkVisibility()).length`), 0);
+  await closePanel(browser);
+  assert.equal(await browser.evaluate(`document.querySelector('${serverGear}').getAttribute('aria-expanded')`), 'false');
   await fill(browser, sourceKind, 'local');
   await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility()');
   await press(browser, authorPicker + ' button:first-child');
@@ -445,20 +462,24 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
     const kind = JSON.stringify(selector);
     await browser.ready(`document.querySelector(${kind})?.checkVisibility() && !document.querySelector(${kind}).disabled`);
     await fill(browser, selector, 'service');
-    await browser.ready(`document.querySelector('${picker} [name=service-url]')?.checkVisibility() && !document.querySelector('${picker} [name=service-url]').disabled`);
+    // In the builder the connection is behind ⚙; the import form keeps it in its fieldset.
+    if (picker === authorPicker) await press(browser, serverGear);
+    const url = JSON.stringify(fields(picker) + ' [name=service-url]');
+    await browser.ready(`document.querySelector(${url})?.checkVisibility() && !document.querySelector(${url}).disabled`);
   }
-  const text = (picker: string) => `document.querySelector('${picker}').innerText`;
-  const visible = (picker: string, action: string) => `document.querySelector('${picker} [data-service-action=${action}]').checkVisibility()`;
-  const idle = (picker: string) => `!document.querySelector('${picker} [data-service-action=connect]').disabled`;
+  const fields = (picker: string) => picker === authorPicker ? serverFields : picker;
+  const text = (picker: string) => `document.querySelector('${fields(picker)}').innerText`;
+  const visible = (picker: string, action: string) => `document.querySelector('${fields(picker)} [data-service-action=${action}]').checkVisibility()`;
+  const idle = (picker: string) => `!document.querySelector('${fields(picker)} [data-service-action=connect]').disabled`;
 
   // The writer is not signed in to the Marketplace yet: OEP shows that sign-in step and then continues by itself.
   async function connectWriter(browser: Browser, picker: string, locale: 'zh-TW' | 'en') {
     await chooseService(browser, picker);
-    await fill(browser, `${picker} [name=service-url]`, new URL(host.config.lanOrigin).host);
-    await press(browser, `${picker} [data-service-action=connect]`);
+    await fill(browser, `${fields(picker)} [name=service-url]`, new URL(host.config.lanOrigin).host);
+    await press(browser, `${fields(picker)} [data-service-action=connect]`);
     const signInFirst = locale === 'en' ? 'Sign in to the Marketplace first.' : '請先登入市集。';
     await browser.ready(`${idle(picker)} && ${visible(picker, 'marketplace-sign-in')} && ${text(picker)}.includes(${JSON.stringify(signInFirst)})`);
-    await press(browser, `${picker} [data-service-action=marketplace-sign-in]`);
+    await press(browser, `${fields(picker)} [data-service-action=marketplace-sign-in]`);
     const pane = '#share-connection-pane';
     await browser.ready(`document.querySelector('#share-password')?.checkVisibility() && !document.querySelector('#share-password button[type=submit]').disabled`);
     await fill(browser, `${pane} input[name=account]`, accounts.writer);
@@ -470,6 +491,7 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       `${JSON.stringify([host.fingerprint, trustedNow, accounts.writer])}.every(value => ${text(picker)}.includes(value))`, 60_000)
       .catch(async error => { throw new Error('Writer connection: ' + await browser.evaluate(text(picker)), { cause: error }); });
     assert.equal(await browser.evaluate(visible(picker, 'marketplace-sign-in')), false);
+    await closePanel(browser);
     await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility()');
   }
 
@@ -477,18 +499,18 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
   async function connectReader(browser: Browser, picker: string, locale: 'zh-TW' | 'en') {
     await chooseService(browser, picker);
     // A bare host:port gets https:// added.
-    await fill(browser, `${picker} [name=service-url]`, new URL(host.proxyOrigin).host);
-    await press(browser, `${picker} [data-service-action=connect]`);
+    await fill(browser, `${fields(picker)} [name=service-url]`, new URL(host.proxyOrigin).host);
+    await press(browser, `${fields(picker)} [data-service-action=connect]`);
     const trustedNow = locale === 'en' ? 'OEP now trusts this server' : 'OEP 已信任這台伺服器的憑證';
     await browser.ready(`${idle(picker)} && ${JSON.stringify([host.fingerprint, trustedNow])}.every(value => ${text(picker)}.includes(value))`, 60_000)
       .catch(async error => { throw new Error('Reader connection: ' + await browser.evaluate(text(picker)), { cause: error }); });
     const changed = locale === 'en' ? 'The server certificate has changed' : '伺服器憑證已更換';
     const rotated = new X509Certificate(await host.rotateProxyCertificate()).fingerprint256;
     for (const expected of [rotated, host.fingerprint]) {
-      await press(browser, `${picker} [data-service-action=connect]`);
+      await press(browser, `${fields(picker)} [data-service-action=connect]`);
       await browser.ready(`${idle(picker)} && ${visible(picker, 'trust')} && ` +
         `${JSON.stringify([changed, expected])}.every(value => ${text(picker)}.includes(value))`);
-      await press(browser, `${picker} [data-service-action=trust]`);
+      await press(browser, `${fields(picker)} [data-service-action=trust]`);
       await browser.ready(`${idle(picker)} && !${visible(picker, 'trust')} && ${text(picker)}.includes(${JSON.stringify(expected)})`);
       // The original certificate answers again, and is now a change too.
       if (expected === rotated) host.restoreProxyCertificate();
@@ -1340,4 +1362,161 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   })`), { steps: ['bi-builder-step-convert', 'bi-builder-step-ingest', 'bi-builder-step-testing'],
     sharing: ['bi-builder-step-review', 'bi-builder-step-publish'], manage: true, toggle: false, manageOption: false, rawData: false,
     ingestFiles: false, verifyDashboard: true, domainLabel: '知識領域' });
+});
+
+test('Chromium keeps the Knowledge Server connection behind ⚙ and names each connection failure in both locales', { timeout: 360_000 }, async context => {
+  const root = dataDirectory();
+  const local = join(root, 'folder');
+  mkdirSync(local);
+  // A saved connection to a documentation address: reading it needs no network, so the connected state can be shown.
+  const seeded = join(root, 'seeded');
+  const saved = join(seeded, 'plugin-data', 'oep.kb-sources', 'sources');
+  mkdirSync(saved, { recursive: true });
+  const serviceId = randomUUID();
+  writeFileSync(join(saved, 'openlab.json'), JSON.stringify({ current: serviceId, subscriptions: {}, connections: { [serviceId]: {
+    serviceId, version: '0.1.0', giteaVersion: 'synthetic', events: true, serviceEvents: true, maxPushBytes: 1000,
+    origin: 'https://192.0.2.10:3180', username: 'mp-synthetic-member', auth: 'marketplace', actor: 'Synthetic.Member' } } }));
+  const fresh = await launch(join(root, 'fresh'), local);
+  context.after(() => fresh.close());
+  const connected = await launch(seeded, local);
+  context.after(() => connected.close());
+  for (const app of [fresh, connected]) {
+    const api = await webAPI(app.app.pairURL());
+    const bytes = Uint8Array.from(readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp')));
+    const inspected = await api.bytes('/api/plugins/preview', 'oep.kb-sources.oepplugin', bytes);
+    assert.equal(inspected.status, 200, await inspected.clone().text());
+    const installed = await api.post('/api/plugins/install', { token: (await inspected.json()).token, consent: true });
+    assert.equal(installed.status, 200, await installed.clone().text());
+  }
+  // Synthetic failures on loopback: a closed port, and a listener that accepts and never answers, with a short time limit.
+  const [closed] = await reservePorts(1);
+  const silentSockets = new Set<Socket>();
+  const silent = createServer(socket => { silentSockets.add(socket); socket.on('error', () => {}); });
+  const silentPort = await new Promise<number>(done => silent.listen(0, '127.0.0.1', () => done((silent.address() as AddressInfo).port)));
+  context.after(() => { for (const socket of silentSockets) socket.destroy(); silent.close(); });
+  const previousTimeout = process.env.OEP_KB_CONNECT_TIMEOUT_MS;
+  process.env.OEP_KB_CONNECT_TIMEOUT_MS = '600';
+  context.after(() => { if (previousTimeout === undefined) delete process.env.OEP_KB_CONNECT_TIMEOUT_MS; else process.env.OEP_KB_CONNECT_TIMEOUT_MS = previousTimeout; });
+
+  const shots = process.env.OEP_KB_SERVER_SCREENSHOTS;
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  async function screenshot(name: string) {
+    if (!shots) return;
+    mkdirSync(shots, { recursive: true });
+    await browser.evaluate('scrollTo(0, 0)');
+    await delay(300);
+    const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(shots, name + '.png'), Buffer.from(data, 'base64'));
+  }
+  const textOf = (selector: string) => browser.evaluate<string>(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);
+  const indicator = '#bi-builder-server-state';
+  const feedback = serverFields + ' [role=status]';
+  const width = (value: number) => browser.command('Emulation.setDeviceMetricsOverride', { width: value, height: 900, deviceScaleFactor: 1, mobile: false });
+  async function openBuilder(url: string, locale: 'zh-TW' | 'en') {
+    await browser.command('Page.navigate', { url });
+    await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
+    await selectLocale(browser, locale);
+    // The app may restore its last view by itself, so each step is taken only while it is still needed.
+    await until(async () => {
+      if (await browser.evaluate<boolean>(`Boolean(document.querySelector(${JSON.stringify(entry)})?.checkVisibility())`)) return true;
+      await browser.evaluate(`(() => {
+        const visible = selector => document.querySelector(selector)?.checkVisibility() && !document.querySelector(selector).disabled;
+        if (visible('#knowledge-tab-build') && document.querySelector('#knowledge-tab-build').getAttribute('aria-selected') !== 'true') {
+          return document.querySelector('#knowledge-tab-build').click();
+        }
+        if (visible('#capability-knowledge') && document.querySelector('#capability-knowledge').getAttribute('aria-selected') !== 'true') {
+          return document.querySelector('#capability-knowledge').click();
+        }
+        if (!visible('#capability-knowledge') && visible('#open-capabilities')) return document.querySelector('#open-capabilities').click();
+        if (!visible('#open-capabilities') && visible('#toggle-sidebar')) document.querySelector('#toggle-sidebar').click();
+      })()`);
+      await delay(500);
+      return undefined;
+    }, 30_000);
+    await click(browser, entry);
+    await browser.ready(`document.querySelector('${sourceKind}')?.checkVisibility() && document.querySelector('${indicator}')?.dataset.state !== 'checking'`, 30_000);
+  }
+  async function connectTo(address: string) {
+    await fill(browser, serverFields + ' [name=service-url]', address);
+    await press(browser, serverFields + ' [data-service-action=connect]');
+    await browser.ready(`!document.querySelector('${serverFields} [data-service-action=connect]').disabled &&
+      document.querySelector('${feedback}').innerText.includes(${JSON.stringify(address)})`, 30_000)
+      .catch(async error => { throw new Error('Connection feedback: ' + await textOf(feedback), { cause: error }); });
+    return textOf(feedback);
+  }
+
+  // Not connected, zh-TW at 1440 px: ⚙ and 「未連線」 sit at the top right, above the top row, and stage 1 points to ⚙.
+  await width(1440);
+  await openBuilder(fresh.app.pairURL(), 'zh-TW');
+  await fill(browser, sourceKind, 'service');
+  await browser.ready(`document.querySelector('${authorPicker} [data-server-missing]')?.checkVisibility()`);
+  const layout = await browser.evaluate<{ gear: DOMRect; state: DOMRect; row: DOMRect; bar: DOMRect }>(`(() => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+    return { gear: box('${serverGear}'), state: box('${indicator}'), row: box('#bi-builder-top-choices'), bar: box('#bi-builder-form .bi-command-bar') };
+  })()`);
+  assert.ok(layout.gear.bottom <= layout.row.top && layout.state.bottom <= layout.row.top, JSON.stringify(layout));
+  assert.ok(layout.bar.right - layout.gear.right < 40 && layout.state.right <= layout.gear.left, JSON.stringify(layout));
+  assert.deepEqual(await browser.evaluate(`({ state: document.querySelector('${indicator}').dataset.state, text: document.querySelector('${indicator}').innerText.trim(),
+    label: document.querySelector('${serverGear}').getAttribute('aria-label'), gear: document.querySelector('${serverGear}').textContent })`),
+  { state: 'disconnected', text: '未連線', label: '知識庫伺服器設定', gear: '⚙' });
+  assert.equal((await textOf(`${authorPicker} [data-server-missing] p`)).trim(), '尚未連線知識庫伺服器 — 按右上角 ⚙ 設定');
+  assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=service-url], ${authorPicker} .kb-service-connect').length`), 0);
+  await screenshot('after-1440-zh-TW-not-connected');
+  // The button in stage 1 opens the same ⚙ panel: address, hint, connect button and status.
+  await press(browser, `${authorPicker} [data-service-action=open-settings]`);
+  await browser.ready(`document.querySelector('${serverFields} [name=service-url]')?.checkVisibility()`);
+  assert.equal(await browser.evaluate(`document.querySelector('${serverGear}').getAttribute('aria-expanded')`), 'true');
+  const panel = await textOf(serverFields);
+  for (const expected of ['知識庫伺服器', '伺服器位址', '未指定連接埠時使用 3180', '以我的市集帳號連線']) assert.ok(panel.includes(expected), expected + ' in ' + panel);
+  // Nothing listens on the closed port.
+  const refused = await connectTo('127.0.0.1:' + closed);
+  assert.ok(refused.includes(`連不上 127.0.0.1:${closed}：該位址沒有知識庫服務在聽`), refused);
+  assert.ok(refused.includes('失敗的步驟：讀取伺服器資訊（/v1/info）'), refused);
+  assert.ok(!refused.includes('無法完成知識庫來源操作'), refused);
+  // The listener never answers: a timeout, named with the address and port.
+  const timedOut = await connectTo('127.0.0.1:' + silentPort);
+  assert.ok(timedOut.includes(`連線 127.0.0.1:${silentPort} 逾時：網路無法到達、位址錯誤或被防火牆擋住`), timedOut);
+  assert.equal(await browser.evaluate(`document.querySelector('${indicator}').innerText.trim()`), '未連線');
+  // Screenshots show documentation addresses only; nothing answers there, so the result names that address.
+  const documented = await connectTo('192.0.2.10');
+  assert.ok(documented.includes('192.0.2.10:3180') && !documented.includes('無法完成知識庫來源操作'), documented);
+  await screenshot('after-1440-zh-TW-timeout');
+
+  // The same message follows a language switch, step name included.
+  await connectTo('127.0.0.1:' + silentPort);
+  await selectLocale(browser, 'en');
+  const english = await textOf(feedback);
+  assert.ok(english.includes(`The connection to 127.0.0.1:${silentPort} timed out`), english);
+  assert.ok(english.includes('Step that failed: read the server information (/v1/info)'), english);
+  assert.equal(await browser.evaluate(`document.querySelector('${indicator}').innerText.trim()`), 'Not connected');
+  // en at 390 px: the not-connected line, the indicator and ⚙ fit without horizontal scrolling.
+  await width(390);
+  const refusedEnglish = await connectTo('127.0.0.1:' + closed);
+  assert.ok(refusedEnglish.includes(`OEP cannot reach 127.0.0.1:${closed}: nothing is listening`), refusedEnglish);
+  assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true);
+  assert.equal((await textOf(`${authorPicker} [data-server-missing] p`)).trim(), 'Not connected to a Knowledge Server — set it up with ⚙ at the top right');
+  const documentedEnglish = await connectTo('198.51.100.20:8443');
+  assert.ok(documentedEnglish.includes('198.51.100.20:8443') && !documentedEnglish.includes('could not be completed'), documentedEnglish);
+  await screenshot('after-390-en-timeout');
+
+  // A saved connection: 「已連線 192.0.2.10」 next to ⚙, and stage 1 lets the owner create a knowledge base of this type.
+  for (const [locale, shown] of [['zh-TW', '已連線 192.0.2.10'], ['en', 'Connected 192.0.2.10']] as const) {
+    await width(locale === 'zh-TW' ? 1440 : 390);
+    await openBuilder(connected.app.pairURL(), locale);
+    await fill(browser, sourceKind, 'service');
+    await browser.ready(`document.querySelector('${indicator}').dataset.state === 'connected'`);
+    assert.equal(await browser.evaluate(`document.querySelector('${indicator}').innerText.trim()`), shown);
+    assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [data-server-missing]').checkVisibility()`), false);
+    await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility() && document.querySelector("[name=service-mode]")?.checkVisibility()');
+    assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), true);
+    await press(browser, serverGear);
+    await browser.ready(`document.querySelector('${serverFields} [data-service-identity]')?.innerText.includes('https://192.0.2.10:3180')`);
+    assert.equal(await browser.evaluate(`document.querySelector('${serverFields} [name=service-url]').value`), 'https://192.0.2.10:3180');
+    await screenshot(`after-${locale === 'zh-TW' ? 1440 : 390}-${locale}-connected`);
+  }
+  // The type filter of the 知識庫 list is unchanged: switching the type keeps its own list.
+  await fill(browser, sourceKind, 'local');
+  await browser.ready(`document.querySelector('${authorPicker} [name=path]')?.checkVisibility()`);
+  assert.equal(await browser.evaluate(`document.querySelector('${indicator}').dataset.state`), 'connected');
 });

@@ -460,6 +460,21 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   .bi-builder > .bi-command-bar > .bi-choice-row > label, #bi-builder-top-summary { grid-column: 1; }
   #bi-builder-top-toggle { grid-column: 2; }
 }
+/* Knowledge-Base Application: ⚙ (Knowledge Server connection) and its state at the top right, above the top row. */
+.bi-page-tools { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
+.bi-server-state { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--muted);
+  font-size: var(--text-sm); overflow-wrap: anywhere; }
+.bi-server-dot { flex: none; inline-size: .6rem; block-size: .6rem; border-radius: 50%; border: 2px solid var(--control-border); }
+.bi-server-state[data-state="connected"] { color: var(--text); }
+.bi-server-state[data-state="connected"] .bi-server-dot { border-color: var(--addition-text); background: var(--addition-text); }
+#bi-builder-server-settings { min-block-size: 2.25rem; min-inline-size: 2.25rem; font-size: 1.1rem; line-height: 1; }
+.kb-server-settings { display: grid; gap: var(--space-2); min-width: 0; }
+.kb-server-settings h3 { margin: 0; }
+.kb-server-missing { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.kb-server-missing[hidden] { display: none; }
+.kb-server-missing p { margin: 0; flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+/* Knowledge Server failures are several lines: the reason, the address and step, and the server's reply. */
+.kb-source-fields [role="status"], .kb-server-settings [role="status"], #bi-builder-source-status { white-space: pre-line; overflow-wrap: anywhere; }
 /* Knowledge-Base Application: 審核 and 發布 are stages 4 and 5 of the bar. */
 #bi-builder-steps:has(> li:nth-child(5)) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 #bi-builder-sources-panel:has(> #kb-build-source) { display: grid; gap: var(--space-3); padding-block-end: var(--space-3); border-block-end: 1px solid var(--line); }
