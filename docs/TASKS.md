@@ -2665,3 +2665,45 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   unavailable text; help page `projects` (en, zh-TW). Browser test `tests/e2e/project-computer-browser.test.ts`
   (zh-TW/en, 1440/960/390 px, light/dark); screenshots in `docs/validation/project-computer`.
 - [ ] Owner check: after upgrading, the cards on each of the owner's PCs show that PC's name.
+
+## 2026-12-11 · Marketplace uploads for agent plugins, Applications and MCP servers (owner request, design on branch `t3/marketplace-package-uploads`)
+
+Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGES_DESIGN.md) ·
+[MARKETPLACE_PACKAGES_V2_CONTRACT.md](design/MARKETPLACE_PACKAGES_V2_CONTRACT.md) ·
+[Decision](DECISIONS.md#2026-12-11--marketplace-uploads-for-agent-plugins-applications-and-mcp-servers-owner-request-design-branch-t3marketplace-package-uploads)
+
+- [x] Design, wire contract v2, five package formats shared with offline import/export, DECISIONS entry.
+- [ ] Owner answers to the ten questions (design note §8).
+
+**AEP track** (repo `agentic-ai-team-platform`, new branch from `6411d20b`; test server on 18775/18776, never 8776):
+- [ ] A1 Kinds (`mcp`, `agent_plugin`, `application`, `skill_package`), `marketplace/features`, `select` for the new
+  kinds, sync excludes download-only kinds, config fields (code 1.0 d, test 0.5 d).
+- [ ] A2 MCP descriptors on `assets/submit` with `team`; inline `assets/download` (code 1.0, test 0.5). Released OEP
+  works after this step.
+- [ ] A3 Package store, inline `submit-package` (`application`, `skill_package`), approval of exact bytes,
+  administrator-only approval (code 1.5, test 1.0).
+- [ ] A4 Upload sessions, chunk `PUT`, sweep, quotas, verification worker, socket timeouts (code 2.0, test 1.0).
+- [ ] A5 Inspection report, ZIP and manifest checks, forbidden paths, secret scan, antivirus hook (code 2.0, test 1.0).
+- [ ] A6 Download link, `GET` with Range, admin package route, deprecated-but-selected rule, audit (code 1.0, test 0.5).
+- [ ] A7 Admin review UI with the inspection report (code 1.0, test 0.5).
+- [ ] AEP docs: `CONTRACTS.md`, `DECISIONS.md`, `docs/phases/MARKETPLACE_PACKAGES.md`, `START-HERE.md` (package store,
+  disk, antivirus, backup before upgrade).
+
+**OEP track** (this repo):
+- [ ] O0 Merge `t3/stream-large-mcp-plugin-export` (prerequisite: 512 MiB streaming, `previewZipFile`, reproducible
+  export) (0.5 + 0.5).
+- [ ] O1 `share-platform/package-formats.ts` with the offline import/export engineer; `.oepmcp.json`, `.oepflow.json`,
+  Skill ZIP export (1.0 + 0.5).
+- [ ] O2 Features v2 parsing, streaming `PUT`/`GET` transport (1.0 + 0.5).
+- [ ] O3 Upload manager: journal, resume, retries, pause/resume/cancel, progress (2.0 + 1.0).
+- [ ] O4 Publish: agent plugin, Application through upload, Skill package, MCP bundle (`agent-plugins/mcp-bundle.ts`),
+  declaration, deprecate (2.5 + 1.0).
+- [ ] O5 Download manager, install routing, plugin consent section, receipts with content digest, settings form after
+  install (2.0 + 1.0).
+- [ ] O6 UI buttons and dialogs (外掛, 應用程式, MCP, 送審), i18n zh-TW/en, help pages (2.0 + 1.5).
+- [ ] O7 Synthetic marketplace v2 fixture (`tests/fixtures/marketplace/`), contract, e2e and browser tests with
+  screenshots (1.0 test).
+
+**Joint:**
+- [ ] Integration against a local test AEP on 18776 (design note §5.3), about 2 days after A4 and O3.
+- [ ] Owner deploys AEP; live checklist with a test namespace.
