@@ -5883,3 +5883,29 @@ level 1 above; stored when deflate does not shrink a file or the ratio would tri
   other tool reads, for what one ZIP in the existing format already carries.
 - Keeping the archive in memory with a higher limit: up to twice 512 MiB in one process.
 - A new dependency for streaming ZIP: node:zlib plus fflate (already used) cover it.
+
+## 2026-12-11 · Owner answers to the Marketplace package questions (design note §8)
+
+All ten answers follow the recommendations of [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGES_DESIGN.md) §8.
+They apply to the OEP client (`t3/marketplace-client-v2`) and the AEP server (`t3/marketplace-packages-v2`).
+
+1. **Kind name.** The new wire kind is `agent_plugin` (not `claude_plugin`): the same package serves Claude Code,
+   Codex and Gateway agents.
+2. **Antivirus.** The production Marketplace scans uploads with Microsoft Defender's command-line scanner. Where it is
+   not configured, uploads are not blocked and the reviewer sees "antivirus not configured" in a warning colour.
+3. **Self-approval.** `agent_plugin` and `application` always need a second administrator, never the submitter, even
+   where `allow_self_review` is on. `skill_package` and `mcp` follow the existing setting.
+4. **Skill packages.** `skill_package` is download-only and OEP-only for now; AEP Hosts keep the v1 Skill manifest.
+   This closes the offline branch's open question Q4: Skill files are shared between OEP installations only.
+5. **Visibility.** Private and Team only, as today.
+6. **Application size.** 16 MiB this release (the Application parser is in-memory).
+7. **Settings after install.** After a plugin install that needs settings or credentials, OEP opens the plugin's
+   settings form at once (same form, same Credential Manager storage).
+8. **Withdrawn versions.** A version that stopped being offered stays re-downloadable by members who already selected
+   it, to repair a PC; no new member can select it.
+9. **Disk budget.** 50 GiB of server disk is reserved for the package store; all published versions are kept and
+   rejected or withdrawn uploads are deleted after 7 days.
+10. **Who may submit.** Every active member; administrator review gates publication.
+
+- **Rejected alternatives:** the options listed beside each question in the design note (for example `claude_plugin`,
+  self-approval for packages with programs, an Organization visibility, 512 MiB Applications).

@@ -14,7 +14,7 @@
 
 - [x] Skill、Workflow、MCP 與應用程式可「匯出成檔案」，在同一頁「從檔案匯入」。檔案格式與市集 v2 設計相同（Skill `.zip`、Workflow `.oepflow.json`、MCP `.oepmcp.json`、應用程式 `.oepapp`），格式程式碼放在共用模組 `package-formats.ts`。匯入走原本的同意與核准：Skill 不對任何智能體開啟、Workflow 是草稿、MCP 關閉且未信任並在對話框輸入密鑰。新增 `npm run test:capability-files`（往返、可重現、密鑰不外流、竄改與種類錯誤、中英文瀏覽器測試）與使用說明「用檔案分享能力（離線）」。 [決策紀錄](DECISIONS.md#2026-12-11--offline-capability-files-one-package-format-for-files-and-the-marketplace-owner-request-branch-t3offline-capability-file-sharing)
 - [ ] 合併 `t3/stream-large-mcp-plugin-export` 後，`reproducibleZip` 改用外掛匯出的 ZIP 寫入器，並把外掛匯出加入 `test:capability-files` 的往返測試。
-- [ ] 待決（設計 Q4）：AEP Host 是否讀取 Skill 套件 ZIP；在那之前，Skill 檔案只能在 OEP 之間分享。
+- [x] 設計 Q4 已決（擁有者 2026-12-11）：Skill 套件只在 OEP 之間分享，AEP Host 繼續用 v1 Skill 清單。 [決策紀錄](DECISIONS.md#2026-12-11--owner-answers-to-the-marketplace-package-questions-design-note-8)
 
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
@@ -2679,7 +2679,7 @@ Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGE
 [Decision](DECISIONS.md#2026-12-11--marketplace-uploads-for-agent-plugins-applications-and-mcp-servers-owner-request-design-branch-t3marketplace-package-uploads)
 
 - [x] Design, wire contract v2, five package formats shared with offline import/export, DECISIONS entry.
-- [ ] Owner answers to the ten questions (design note §8).
+- [x] Owner answers to the ten questions (design note §8), all as recommended. [Decision](DECISIONS.md#2026-12-11--owner-answers-to-the-marketplace-package-questions-design-note-8)
 
 **AEP track** (repo `agentic-ai-team-platform`, new branch from `6411d20b`; test server on 18775/18776, never 8776):
 - [ ] A1 Kinds (`mcp`, `agent_plugin`, `application`, `skill_package`), `marketplace/features`, `select` for the new
