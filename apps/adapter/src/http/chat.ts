@@ -3618,7 +3618,8 @@ export class ChatService {
         }
         if (name === salesInterviewTool) {
           const live = liveScope();
-          if (!this.salesNotes || !allowedModelTool(scope.permissions, name) || !live || !allowedModelTool(live.permissions, name)) {
+          // Only a turn the owner sent saves a record: never an OEP-generated continuation after delegations.
+          if (input.continuation || !this.salesNotes || !allowedModelTool(scope.permissions, name) || !live || !allowedModelTool(live.permissions, name)) {
             return { isError: true, error: 'sales-interview-disabled' };
           }
           try {

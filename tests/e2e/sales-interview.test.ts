@@ -95,7 +95,6 @@ test('業務訪談 assistant: template, follow-up, 待確認, decline, save to S
   mkdirSync(root, { recursive: true });
   const offered = new Map<string, boolean>();
   const systems = new Map<string, string>();
-  const saves: Json[] = [];
   const answer = (model: string, content: string) => completion(model, [{ role: 'assistant', content }], 'stop');
   const synthetic: typeof fetch = async (target, init) => {
     if (String(target).endsWith('/models') || init?.method === 'GET') return Response.json({ object: 'list', data: [{ id: alias }] });

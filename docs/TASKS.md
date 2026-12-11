@@ -2738,7 +2738,7 @@ Decisions: DECISIONS 2026-12-11 「Built-in 業務訪談 (Sales interview) assis
   of an assistant with the Skill only.
 - [x] Template: `POST /api/agents { template: 'sales-interview', locale }` and 「新增業務訪談助手」 in the new-assistant form.
 - [x] Help page `docs/help/usage/sales-interview.md` (en, zh-TW); Workflow builder Skill note (refreshed on the untouched copy).
-- [x] Tests: `tests/e2e/sales-interview.test.ts` in `npm run test:e2e:sales-notes` (template in zh-TW and en, one missing
+- [x] Tests: `tests/e2e/sales-interview.test.ts` in `npm run test:e2e:browser` (runs in Windows CI and the release gates) (template in zh-TW and en, one missing
   field then follow-up, 待確認, decline saves nothing, yes saves one card with the right fields next to a photo note, list
   and search, Main never gets the tool, Telegram en); `tests/contract/sales-interview.test.ts`; default-skills set 7 and
   builder refresh tests.
