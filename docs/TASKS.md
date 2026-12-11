@@ -3062,3 +3062,30 @@ Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGE
 - [ ] Known flake: the 130 MB install memory check in `tests/e2e/agent-plugin-large.test.ts` failed once in three runs on
   a loaded machine (`keptAfterCollection` 87 MiB vs the 32 MiB ceiling); passes when rerun. Investigate before relaxing it.
 - [ ] Merge `t3/stream-large-mcp-plugin-export-fixes` into `t3/marketplace-client-v2`.
+
+
+## 2026-12-11 · Self-contained Application UI (owner decision 選 A, target 1.0.61)
+
+Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md). Decision: DECISIONS 2026-12-11
+「Applications truly independent of the OEP core」. Estimates are AI-agent working days (coding / testing).
+
+- [x] Design document, DECISIONS entry and this task list (branch `t3/application-self-contained-ui-design`).
+- [ ] Owner: answer the six questions in §8 of the design.
+- [ ] Phase 0 · Spike (1.5 / 0.5): opaque iframe in the desktop and browser workbench, asset route with the page grant
+  in the path, CSP, `will-frame-navigate` lock, WebRTC measurement, pdf.js with a `blob:` worker, CDP access to the
+  frame in `tests/e2e/chromium.ts`. Record results in DECISIONS.
+- [ ] Phase 1 · Bridge core (3 / 2): manifest `ui` entry and contract 1.3.0; UI asset route; `apps/web/src/app-frame.js`;
+  `@oep/app-bridge`; forwarding to `runtime.call`; byte transfer; `viewer.*`, `session.*`, theme, locale, `nav.*`,
+  `notify.*`, `secrets.status/request`; only the methods the KB page needs.
+- [ ] Phase 2 · KB builder into `oep.kb-sources` 1.2.0, first value (5 / 4): `plugins/shared-ui`, strings, Git token
+  through `secrets.request`, `localStorage` seeding, legacy fallback and update notice for ≤ 1.1.x, port
+  `tests/e2e/kb-sources.test.ts` into the frame, import-only update test (design §4.4).
+- [ ] Phase 3 · BI Knowledge into `oep.bi-knowledge` 1.9.0 (3 / 3): same for BI; port the builder parts of
+  `tests/e2e/bi-plugin.test.ts`. May slip to 1.0.62 (design Q3).
+- [ ] Phase 4 · App SDK (2 / 1.5): `page-ui` template, UI asset validation, `build`, `preview` with a fake host, help
+  topic `application-development`, bundled-SDK e2e.
+- [ ] Phase 5 · Security hardening (1.5 / 2): bridge fuzzing, permission matrix, exfiltration tests, Marketplace v2
+  inspection report field `components.ui`, independent security review.
+- [ ] Release integration (1 / 1): release notes, upgrade and rollback e2e, screenshots.
+- [ ] Phase 6 · After 1.0.61: remove the legacy builder after the deprecation window (Q2); Application source kinds
+  (Q5); pipeline steps as Application flow (Q4).
