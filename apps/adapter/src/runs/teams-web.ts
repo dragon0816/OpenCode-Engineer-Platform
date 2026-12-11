@@ -12,7 +12,7 @@
 // - Each operation fits the broker's tool budget (teamsOperationMs): a read that runs out of time returns the messages
 //   it loaded, marked partial; oep_teams_meetings asks Outlook and Teams at the same time within one budget.
 import { createHash } from 'node:crypto';
-import { brokerToolBudget } from '../opencode/broker-mcp.ts';
+import { brokerToolBudget } from '../opencode/tool-budget.ts';
 import { localTime, resolveRange, systemTimeZone, type OutlookRange } from './outlook-dates.ts';
 import type { ChatItem, PageMessage, PageResult } from './teams-page.ts';
 
