@@ -2764,13 +2764,14 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
 - [x] Known non-blocking failures (same as 1.0.58): prompt budget (system 3468 estimated tokens, budget 2972);
   `web-browser.test.ts` line 423, English "Gateway" in `#session-gateway-reason`. Not run: `capabilities.test.ts` (not in
   the gate list; 2 known cases fail on main: SOP read 422 and a fetch timeout).
-- [ ] **Not yet passed: packaged isolated install (`npm run test:install`) and packaged upgrade/rollback
-  (`npm run test:upgrade`) against `dist/OEP-1.0.59-windows-x64-desktop.zip`: waiting for the owner to close OEP.** Both
+- [x] ~~Not yet passed: packaged isolated install (`npm run test:install`) and packaged upgrade/rollback
+  (`npm run test:upgrade`) against `dist/OEP-1.0.59-windows-x64-desktop.zip`: waiting for the owner to close OEP.~~
+  Passed on the rebuild from `0c94e6d` (see "Rebuild from main `0c94e6d`" below: install 1/1, upgrade 9/9). Both
   were refused by the maintenance guard (「偵測到正在執行的 OEP 或 OpenCode。請先停止服務。」: install 0/1, upgrade 2/4 with
   the two maintenance cases refused); an `opencode` process was running on this computer and was not stopped. Rerun with
   no OEP or opencode process: `OEP_TEST_RELEASE=dist/OEP-1.0.59-windows-x64-desktop.zip`, fresh `OEP_DATA_DIR`,
   `ELECTRON_RUN_AS_NODE` unset, `npm run test:install` and `npm run test:upgrade`.
-- [x] Artifacts in `dist/` (1.0.58 files kept; the build appended the public setup and the ZIP to `SHA256SUMS`):
+- [x] Artifacts in `dist/` from `aa80e76` (superseded and overwritten by the rebuild from `0c94e6d` below; 1.0.58 files kept; the build appended the public setup and the ZIP to `SHA256SUMS`):
   - `OEP-1.0.59-windows-x64-desktop-setup.exe` — 473,088,304 bytes, SHA-256 `6748064a4db8750a3cfd419146994c810fbcba7e23a279be378ce4ce3afad935`, unsigned;
   - `OEP-1.0.59-windows-x64-desktop-company-setup.exe` — 473,088,506 bytes, SHA-256 `95b503cfe781bf28720f4384b41cf1b2bf83bfe4b02905e1cf839fe458eee65a` (internal distribution only; built with `--company-config` and the company gateway file outside the repository, as for 1.0.58; "company config: present/valid");
   - `OEP-1.0.59-windows-x64-desktop.zip` — 916,170,388 bytes, SHA-256 `1ddfbdfdaf3bd22f6346cb7773059cb00d5cbc472acf33892294e1de13cca14b`; `OEP-1.0.59-windows-x64-desktop.build.json` (8169 installed files); 128 binaries, all allowlisted;
@@ -2796,6 +2797,39 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
   - context line in 進階: in a long conversation open 進階 on the latest turn; it shows how many history messages were
     sent (turn range), how many were dropped by the limit, tool messages and the standing-context size, and
     「複製診斷資訊」 copies these numbers without message text.
+
+### Rebuild from main `0c94e6d` (adds the Teams real-page fixes merged in `dbab39f` and a docs wording commit)
+
+- [x] Gates on main `0c94e6d` (not pushed), the Windows CI list run one after another, each with a fresh `OEP_DATA_DIR`
+  under `%TEMP%` and `ELECTRON_RUN_AS_NODE` unset; `.phase0\assets` and `.phase0\source` real files: lint (1238
+  files), typecheck, `npm test` 1372/1374 (2 skipped, 0 failed), `test:ingest` 16/16, `test:knowledge` 49/49,
+  `test:telegram` 8/9 (see below), `test:compliance` 4/4, `test:release:determinism` 1/1, scan (0 hits in 2186 files),
+  `build:release -- 0.0.0 <temporary folder>` (standard ZIP built and scanned, 2 binaries allowlisted).
+- [x] Packaged tests against the rebuilt `dist/OEP-1.0.59-windows-x64-desktop.zip` (`OEP_TEST_RELEASE`), with no OEP
+  launcher, runtime worker or OpenCode process running: `test:install` 1/1, `test:backup` 1/1, `test:upgrade` 9/9.
+- [x] `test:e2e:browser`, each of its 27 test files run alone: 23 files pass (acceptance-friction 3/3, composer-image-turn
+  1/1, transcript-navigation 1/1, assistant-project-browser (script, passed), office-preview 1/1, web-tools 16/16, attention 1/1,
+  project-terminal 5/5, terminal-copy 1/1, composer-splitter 1/1, project-archive 6/6, project-computer 6/6,
+  secret-entry 1/1, agent-terminal 1/1, long-conversation 2/2, llm-gateway 7/7, helper-install 2/2, build-plan 1/1,
+  turn-routing 1/1, delete-session 1/1, issue-report 1/1, agent-path-card 1/1, context-manifest 1/1).
+  `test:e2e:teams` 32/32.
+- [ ] Failures, all also on `aa80e76` or already known (not caused by the commits since the first 1.0.59 build, which
+  touch only Teams/Outlook files):
+  - known: `composer-assistant-settings` 0/2 ("The gear is disabled without a session"); `web-browser.test.ts` line 423
+    (English "Gateway" in `#session-gateway-reason`); `doctor-self-service` 0/1 (`application` vs `plugin` kind);
+    `test:e2e:prompt-budget` 0/1 (system 3468 estimated tokens, budget 2972; not in the gate list, run separately);
+  - `test:telegram` "paired channel settings verify a third bot, route specialist sessions and drain before rebinding"
+    fails every run (2 of 2 here, and on `aa80e76`): the helper receives the `[OEP conversation handoff]` wrapper where
+    the test expects the plain message `Synthetic input 73 event 5` (`tests/integration/telegram.test.ts:341`). Needs a
+    fix (test or handoff behaviour); not in the first 1.0.59 run's list;
+  - `opencode-recovery-browser` "the OpenCode busy notice uses the warning style" is intermittent: 1/2 in the gate run,
+    reruns 1 pass and 2 fail; on `aa80e76` 2 pass and 1 fail. "Browser evaluation failed" at line 117, clicking the
+    conversation right after the reload (likely a test race).
+- [x] Artifacts in `dist/` (replace the first 1.0.59 build; `SHA256SUMS` updated for the public setup and the ZIP):
+  - `OEP-1.0.59-windows-x64-desktop-setup.exe` — 473,091,308 bytes, SHA-256 `da9377670e50417523bc823ecfcf7e73c90c3b2e9524de80976583a310e14902`, unsigned;
+  - `OEP-1.0.59-windows-x64-desktop-company-setup.exe` — 473,091,509 bytes, SHA-256 `cb9b3f6d36057e522fc494ba04afe1a1ec241a9f61cf8ad36d092801231fa202` (internal distribution only; `--company-config` with the company gateway file outside the repository; "company config: present/valid");
+  - `OEP-1.0.59-windows-x64-desktop.zip` — 916,194,265 bytes, SHA-256 `615688c00d525ac6b54146d5b459f48e6d988ec1709517fa34ad1bd4a5577bb0`; `OEP-1.0.59-windows-x64-desktop.build.json` (8170 installed files); 128 binaries, all allowlisted;
+  - `plugins/Knowledge-Base.oepapp` and `plugins/BI-Knowledge.oepapp` unchanged (same SHA-256 as above).
 
 ## 2026-12-11 · Teams selectors for the real page (company field report, branch `t3/teams-real-layout`)
 
