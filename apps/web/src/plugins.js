@@ -585,7 +585,10 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       if (plugin.status !== 'integrity-failed') {
         const exportFile = button(message('capabilityFiles.export'), () => void exportCapability('application', { id: plugin.id }, status));
         exportFile.dataset.exportApplication = plugin.id;
-        actions.append(exportFile);
+        const share = button(message('share.upload-to-marketplace'), () =>
+          document.dispatchEvent(new CustomEvent('oep:marketplace-publish', { detail: { kinds: ['plugin'], id: 'installed:' + plugin.id } })));
+        share.dataset.shareApplication = plugin.id;
+        actions.append(exportFile, share);
       }
       actions.append(button(actionLabels.uninstall, () => confirmChange(plugin, 'uninstall')));
       const options = element('details', undefined, 'capability-item-details');

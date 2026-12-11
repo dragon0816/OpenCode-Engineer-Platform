@@ -189,8 +189,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       manage.dataset.skill = name;
       manage.open = expanded.has(name);
       // A built-in Skill is on every OEP, so only the owner's own Skills offer 匯出成檔案.
+      // 上傳到市集: as a Skill package when the Marketplace takes uploads, else as a Skill manifest (contract v2 §2.2).
       const exportFile = skill.bundled ? [] : [action(message('capabilityFiles.export'), () =>
-        void exportCapability('skill', { name }, find('skills-status')))];
+        void exportCapability('skill', { name }, find('skills-status'))), action(message('share.upload-to-marketplace'), () =>
+        document.dispatchEvent(new CustomEvent('oep:marketplace-publish', { detail: { kinds: ['skill_package', 'skill'], ids: { skill_package: 'skill:' + name, skill: name } } })))];
       manage.append(element('summary', message('capabilities.manage')), controls, ...exportFile,
         action(message('capabilities.uninstall'), () => {
           if (window.confirm(t('capabilities.skill-remove-confirm', { name }))) {
@@ -220,7 +222,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       manage.dataset.featureFocus = 'workflow-' + id;
       const exportFile = action(message('capabilityFiles.export'), () => void exportCapability('workflow', { id }, find('workflows-status')));
       exportFile.dataset.exportWorkflow = id;
-      row.append(manage, exportFile);
+      const share = action(message('share.upload-to-marketplace'), () =>
+        document.dispatchEvent(new CustomEvent('oep:marketplace-publish', { detail: { kinds: ['workflow'], id } })));
+      share.dataset.shareWorkflow = id;
+      row.append(manage, exportFile, share);
       if (!entries.has(group)) entries.set(group, []);
       entries.get(group).push(row);
     }
@@ -841,6 +846,12 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     });
     document.addEventListener('click', event => { if (menu.open && !menu.contains(event.target)) menu.open = false; });
   }
+
+  // 上傳到市集 on any capability page opens the Marketplace publish form with that capability chosen.
+  document.addEventListener('oep:marketplace-publish', (event) => {
+    openShare.publish(event.detail);
+    select('share');
+  });
 
   return {
     open: (section = 'plugins') => select(section),

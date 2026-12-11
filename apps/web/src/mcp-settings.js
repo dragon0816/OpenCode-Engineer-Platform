@@ -474,10 +474,13 @@ export function bindMcpSettings(projects, selectedProject) {
       // 匯出成檔案: an oep.mcp/v1 file without secrets or folders. OAuth services and plugin servers cannot travel this way.
       const exportFile = control(message('capabilityFiles.export'), (event) => openExport(server, event.currentTarget));
       exportFile.dataset.mcpExport = server.id;
+      // 上傳到市集: the settings alone, or (local programs) the program folder packed as a plugin (owner request 2026-12-11).
+      const share = control(message('share.upload-to-marketplace'), (event) => openShare(server, event.currentTarget));
+      share.dataset.mcpShare = server.id;
       if (owner) actions.append(testConnection);
       else actions.append(control(message('jobs.edit'), (event) => open(server, event.currentTarget)),
         control(server.enabled ? message('tools.disable') : message('tools.enable'), (event) => apply({ action: 'enable', enabled: !server.enabled }, event.currentTarget)),
-        testConnection, ...(server.oauth ? [] : [exportFile]),
+        testConnection, ...(server.oauth ? [] : [exportFile, share]),
         control(message('chat.remove'), (event) => {
           if (window.confirm(t('tools.remove-this-server-configuration'))) void apply({ action: 'remove' }, event.currentTarget);
         }));
@@ -802,6 +805,55 @@ export function bindMcpSettings(projects, selectedProject) {
 
   // The export form asks what the publish form asks: the tools, their effect and the side effects, in plain words.
   const exportDialog = find('mcp-export-dialog');
+  function openShare(server, origin) {
+    const heading = element('h2', message('share.mcp-share-title'));
+    heading.id = 'mcp-export-title';
+    const form = element('form');
+    const choice = (value, text, checked) => {
+      const label = element('label');
+      const input = element('input');
+      input.type = 'radio';
+      input.name = 'mode';
+      input.value = value;
+      input.checked = checked;
+      label.append(input, ' ', element('span', text));
+      return label;
+    };
+    const local = server.transport === 'stdio';
+    const folder = element('input');
+    folder.name = 'folder';
+    folder.maxLength = 2048;
+    folder.value = server.cwd ?? '';
+    folder.disabled = true;
+    const folderLabel = element('label');
+    folderLabel.append(element('span', message('share.mcp-share-folder')), folder);
+    form.append(choice('settings', message('share.mcp-share-settings'), true));
+    if (local) form.append(choice('bundle', message('share.mcp-share-bundle'), false), folderLabel,
+      element('p', message('share.mcp-share-help')));
+    form.addEventListener('change', () => {
+      folder.disabled = form.elements.namedItem('mode').value !== 'bundle';
+      folder.required = !folder.disabled;
+    });
+    const cancel = control(message('ui.cancel'), () => exportDialog.close());
+    const submit = element('button', message('share.upload-to-marketplace'));
+    submit.type = 'submit';
+    submit.className = 'button-primary';
+    const buttons = element('div', '', 'settings-actions');
+    buttons.append(cancel, submit);
+    form.append(buttons);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      const bundle = form.elements.namedItem('mode').value === 'bundle';
+      exportDialog.close();
+      document.dispatchEvent(new CustomEvent('oep:marketplace-publish', { detail: bundle ? { bundle: true, id: server.id, folder: folder.value.trim() }
+        : { kinds: ['mcp'], id: server.id } }));
+    });
+    exportDialog.replaceChildren(heading, form);
+    exportDialog.addEventListener('close', () => { if (origin?.isConnected) origin.focus(); }, { once: true });
+    exportDialog.showModal();
+  }
+
   function openExport(server, origin) {
     const heading = element('h2', message('capabilityFiles.mcp-export-title'));
     heading.id = 'mcp-export-title';

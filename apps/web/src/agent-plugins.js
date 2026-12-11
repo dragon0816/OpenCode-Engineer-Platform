@@ -213,6 +213,12 @@ export function bindAgentPlugins(view) {
       if (plugin.source.kind !== 'zip') actions.append(button(message('agentPlugins.check-update'), () => void lifecycle(plugin, 'update-check')));
       if (plugin.previousVersion) actions.append(button(message('agentPlugins.rollback'), () => confirmRollback(plugin)));
       if (!failed) actions.append(button(message('agentPlugins.export'), () => void exportPlugin(plugin)));
+      if (!failed) {
+        const share = button(message('share.upload-to-marketplace'), () =>
+          document.dispatchEvent(new CustomEvent('oep:marketplace-publish', { detail: { kinds: ['agent_plugin'], id: 'installed:' + plugin.name } })));
+        share.dataset.shareAgentPlugin = plugin.name;
+        actions.append(share);
+      }
       actions.append(button(message('agentPlugins.uninstall'), () => confirmUninstall(plugin)));
       card.append(actions);
       return card;
@@ -354,6 +360,8 @@ export function bindAgentPlugins(view) {
         applied(await request(api + '/install', { data: { token: preview.token, ...(enableFor.length && { enableFor }) } }),
           message('agentPlugins.saved'));
         if (choices) openingAgent = undefined;
+        // Owner decision 2026-12-11 (Q7): a plugin with settings opens them right after it is installed.
+        if (preview.components?.some(component => component.kind === 'setting')) setTimeout(() => void openSettings(preview.name), 0);
       },
     }]);
   }
@@ -415,6 +423,15 @@ export function bindAgentPlugins(view) {
       if (detail.state !== plugin.state) void refresh();
     } catch (error) { setText(status, errorText(error)); }
   }
+
+  async function openSettings(name) {
+    if (dialog.open) return;
+    if (!plugins.some(plugin => plugin.name === name)) await refresh();
+    const plugin = plugins.find(item => item.name === name);
+    if (plugin) await details(plugin);
+  }
+  // A plugin installed from the Marketplace page opens its settings here too.
+  document.addEventListener('oep:agent-plugin-settings', (event) => void openSettings(event.detail.name));
 
   /** Plugin settings (userConfig); a sensitive value is a password field saved in the Windows credential store. */
   function settingsForm(settings) {
