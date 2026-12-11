@@ -147,7 +147,7 @@ export function readWorkflow(bytes: Uint8Array) {
 
 type DefaultSkill = { name: string; enabled: boolean; source?: string; since?: number; category?: string };
 // Each default-set version is seeded once; see defaults.json "since".
-const defaultSkillSets = [1, 2, 3, 4, 5, 6];
+const defaultSkillSets = [1, 2, 3, 4, 5, 6, 7];
 let defaultSkillList: DefaultSkill[] | undefined;
 const defaultSkills = () => defaultSkillList ??=
   JSON.parse(readFileSync(atRepo('apps/adapter/default-skills/defaults.json'), 'utf8')) as DefaultSkill[];
@@ -270,6 +270,14 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
   original: {
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': 'd77dca7433da0103d27d6c33349a52a51bdfceea3b57a7b6f73d7ed4514f7668',
+  },
+}, {
+  // 1.0.60 tells the builder that a request to converse and ask for missing information is a bot or Skill, not a
+  // Workflow (owner request 2026-12-11, 業務訪談). Only the untouched copy shipped before 1.0.60 is refreshed.
+  marker: 'oep-workflow-builder-conversation-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': 'ccf3f925278dea6c92b595fed287108b8b5cf879bc22c60c6217dadc534d6ebb',
   },
 }];
 

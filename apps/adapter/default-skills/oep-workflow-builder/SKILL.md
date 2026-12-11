@@ -10,6 +10,12 @@ An OEP Workflow is a JSON definition: parameters the person gives at each run, a
 OEP runs it after the owner approves it. Your job is to write it, check it, trial it with test values and submit it with
 its test evidence. You can never approve, install or enable it.
 
+**Not a Workflow: conversations.** A Workflow is a fixed pipeline: checkpoint forms appear only when the owner runs it on
+the web, and field extraction reads OCR output. When the request is to converse with the user and ask for missing
+information (for example guiding a salesperson through recording a customer interview), do not build a Workflow. Suggest
+an assistant with a Skill instead: for sales interviews, the built-in 業務訪談 (Sales interview) assistant, created with
+「新增業務訪談助手」 in the new-assistant form; for other topics, a new assistant with its own Skill (`oep-skill-creator`).
+
 ## Tools
 
 | Tool | Use |
