@@ -371,9 +371,10 @@ function turnTiming(run, previous) {
  * blocks, as counts. The copy button copies the manifest JSON, which holds no conversation content.
  */
 function contextLines(manifest) {
-  const call = manifest.calls?.at(-1);
+  // The last call that reached the Gateway: a final call that failed before it was sent has no history counts.
+  const call = manifest.calls?.findLast((entry) => typeof entry.history === 'number');
   const lines = [];
-  if (call && typeof call.history === 'number') {
+  if (call) {
     const history = call.turns
       ? message('chat.context-history-turns', { count: call.history, first: call.firstTurn, last: call.lastTurn })
       : message('chat.context-history', { count: call.history });

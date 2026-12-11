@@ -3326,7 +3326,7 @@ export default {
   'chat.timing-first-token-seconds': "first token {seconds} s",
   'chat.timing-model-count-seconds': "model {count}× {seconds} s",
   'chat.timing-oep-seconds': "OEP {seconds} s",
-  'chat.context-history': "History: {count} messages",
+  'chat.context-history': "Messages in history: {count}",
   'chat.context-history-turns': "History: {count} messages (turns {first}–{last})",
   'chat.context-dropped-messages': "left out by the message limit: {count}",
   'chat.context-dropped-bytes': "left out by the size limit: {count}",
