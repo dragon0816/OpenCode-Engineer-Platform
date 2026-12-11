@@ -2,7 +2,8 @@
 // step O1). One file per kind: what a colleague exports to a USB stick is what the Marketplace accepts and serves.
 // This module only names, detects, writes and reads the formats; each kind's install path stays where it was.
 import { createHash } from 'node:crypto';
-import { unzipSync, zipSync } from 'fflate';
+import { unzipSync } from 'fflate';
+import { zipFiles } from '../agent-plugins/files.ts';
 import { HttpError } from '../http/errors.ts';
 import { strictJSON } from '../plugins/package.ts';
 import { readSkillZip, readWorkflow, skillZipLimit } from '../runs/capability-library.ts';
@@ -66,16 +67,10 @@ export function canonicalJSON(value: Record<string, unknown>, order: readonly st
 }
 
 /**
- * A reproducible ZIP (contract §2.1): every entry under one `<root>/` folder, sorted by path, fixed time 1980-01-01
- * 00:00, deflate, no directory entries, comments or extra fields. Same files in, same bytes out.
- * TODO(O0): use the plugin export writer of agent-plugins/files.ts once t3/stream-large-mcp-plugin-export is merged.
+ * A reproducible ZIP (contract §2.1): every entry under one `<root>/` folder, written by the plugin export writer
+ * (agent-plugins/files.ts) so all ZIP kinds share one layout. Same files in, same bytes out.
  */
-export function reproducibleZip(root: string, files: ReadonlyMap<string, Uint8Array>) {
-  const time = new Date(1980, 0, 1, 0, 0, 0);
-  const entries = [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([path, data]) => [root + '/' + path, [data, { mtime: time, level: 6 }]] as const);
-  return Buffer.from(zipSync(Object.fromEntries(entries) as never));
-}
+export const reproducibleZip = (root: string, files: ReadonlyMap<string, Uint8Array>) => zipFiles(files, root + '/');
 
 /** Content digest of a ZIP package (contract §2.1): SHA-256 over the sorted `"<sha256>  <path>\n"` lines. */
 export function contentDigest(files: ReadonlyMap<string, Uint8Array>) {

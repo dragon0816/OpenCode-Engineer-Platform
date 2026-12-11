@@ -654,99 +654,160 @@ export function* stageZip(source: ZipSource, filename: string, target: string): 
 
 const dosDate = (1 << 5) | 1; // 1980-01-01, the earliest DOS date: every export carries the same time.
 
+/** Where the ZIP writer puts its bytes: a file for a plugin export, memory for a small capability package. */
+type ZipSink = { position: number; write(data: Uint8Array): void; truncate(position: number): void; patch(position: number, data: Uint8Array): void };
+/** Streams one entry's bytes to `each` (the last call has `last` set), checks it against its record and returns its CRC-32. */
+type ZipReader = (path: string, recorded: string, bytes: number, each: (chunk: Buffer, last: boolean) => void) => Work<number>;
+
+function fileSink(out: number): ZipSink {
+  const sink: ZipSink = {
+    position: 0,
+    write(data) {
+      for (let offset = 0; offset < data.length;) offset += writeSync(out, data, offset, data.length - offset, sink.position + offset);
+      sink.position += data.length;
+    },
+    truncate(position) { ftruncateSync(out, position); sink.position = position; },
+    patch(position, data) { writeSync(out, data, 0, data.length, position); },
+  };
+  return sink;
+}
+
+function memorySink() {
+  let buffer = Buffer.alloc(64 * 1024);
+  const sink: ZipSink & { bytes(): Buffer } = {
+    position: 0,
+    write(data) {
+      if (sink.position + data.length > buffer.length) {
+        const grown = Buffer.alloc(Math.max(buffer.length * 2, sink.position + data.length));
+        buffer.copy(grown, 0, 0, sink.position);
+        buffer = grown;
+      }
+      buffer.set(data, sink.position);
+      sink.position += data.length;
+    },
+    truncate(position) { sink.position = position; },
+    patch(position, data) { buffer.set(data, position); },
+    bytes: () => Buffer.from(buffer.subarray(0, sink.position)),
+  };
+  return sink;
+}
+
+/**
+ * The reproducible ZIP layout of every OEP export (MARKETPLACE_PACKAGES_V2_CONTRACT.md §2.1): entries sorted by path under
+ * `prefix`, one fixed date, UTF-8 names, no extra fields, comments, directory entries or ZIP64, and each file deflated in
+ * independent 1 MiB segments (node:zlib, level 6, or 1 above 1 MiB) or stored when deflating does not help or would look
+ * like a ZIP bomb to the reader's ratio check.
+ */
+function* writeZip(entries: readonly FileEntry[], prefix: string, sink: ZipSink, readFile: ZipReader): Work<void> {
+  const central: Buffer[] = [];
+  for (const [path, recorded, bytes] of sortEntries([...entries])) {
+    const name = Buffer.from(prefix + path, 'utf8');
+    const offset = sink.position;
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(0x0800, 6);
+    header.writeUInt16LE(dosDate, 12);
+    header.writeUInt16LE(name.length, 26);
+    sink.write(header);
+    sink.write(name);
+    const dataStart = sink.position;
+    let method = 8;
+    // Level 6 for text-sized files; level 1 for data files, about 2.5 times faster for nearly the same size.
+    const level = bytes > mebibyte ? 1 : 6;
+    const crc = yield* readFile(path, recorded, bytes, (chunk, last) =>
+      sink.write(deflateRawSync(chunk, { level, finishFlush: last ? zlib.Z_FINISH : zlib.Z_SYNC_FLUSH })));
+    let compressed = sink.position - dataStart;
+    if (compressed >= bytes || (bytes > mebibyte && bytes > Math.max(1, compressed) * 200)) {
+      method = 0;
+      sink.truncate(dataStart);
+      yield* readFile(path, recorded, bytes, chunk => sink.write(chunk));
+      compressed = bytes;
+    }
+    const fields = Buffer.alloc(16);
+    fields.writeUInt16LE(method, 0);
+    fields.writeUInt32LE(crc, 4);
+    fields.writeUInt32LE(compressed, 8);
+    fields.writeUInt32LE(bytes, 12);
+    sink.patch(offset + 8, fields.subarray(0, 2));
+    sink.patch(offset + 14, fields.subarray(4, 16));
+    const record = Buffer.alloc(46);
+    record.writeUInt32LE(0x02014b50, 0);
+    record.writeUInt16LE(20, 4);
+    record.writeUInt16LE(20, 6);
+    record.writeUInt16LE(0x0800, 8);
+    record.writeUInt16LE(method, 10);
+    record.writeUInt16LE(dosDate, 14);
+    record.writeUInt32LE(crc, 16);
+    record.writeUInt32LE(compressed, 20);
+    record.writeUInt32LE(bytes, 24);
+    record.writeUInt16LE(name.length, 28);
+    record.writeUInt32LE(offset, 42);
+    central.push(record, name);
+  }
+  const start = sink.position;
+  for (const part of central) sink.write(part);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(sink.position - start, 12);
+  end.writeUInt32LE(start, 16);
+  sink.write(end);
+}
+
 /**
  * Writes the stored copy at `root` as a ZIP at `target` that 從 ZIP 安裝 reads back to the same files and digest. Only the
  * files listed in `entries` (the plugin's own files, as recorded at install) go in, each checked against its recorded
- * SHA-256 while it is read. The archive is reproducible: entries sorted by path, one fixed date, no extra fields, and
- * each file deflated in independent 1 MiB segments (node:zlib, level 6, or 1 above 1 MiB) or stored when deflating does not help or would
- * look like a ZIP bomb to the reader's ratio check.
+ * SHA-256 while it is read, in the reproducible layout of writeZip.
  */
 export function* writePluginZip(root: string, entries: readonly FileEntry[], prefix: string, target: string): Work<void> {
   const out = openSync(target, 'wx');
-  let position = 0;
-  const write = (data: Uint8Array) => {
-    for (let offset = 0; offset < data.length;) offset += writeSync(out, data, offset, data.length - offset, position + offset);
-    position += data.length;
-  };
-  const central: Buffer[] = [];
   try {
-    for (const [path, recorded, bytes] of sortEntries([...entries])) {
-      const name = Buffer.from(prefix + path, 'utf8');
-      const offset = position;
-      const header = Buffer.alloc(30);
-      header.writeUInt32LE(0x04034b50, 0);
-      header.writeUInt16LE(20, 4);
-      header.writeUInt16LE(0x0800, 6);
-      header.writeUInt16LE(dosDate, 12);
-      header.writeUInt16LE(name.length, 26);
-      write(header);
-      write(name);
-      const dataStart = position;
-      const readFile = function* (each: (chunk: Buffer, last: boolean) => void): Work<number> {
-        const file = join(root, ...path.split('/'));
-        const stat = lstatSync(file, { bigint: true });
-        if (!stat.isFile()) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
-        const { fd, size } = openPlainFile(file, path, pluginLimits.totalBytes, stat);
-        try {
-          if (size !== bytes) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
-          const hash = createHash('sha256');
-          let crc = 0;
-          let read = 0;
-          yield* streamFile(fd, size, path, chunk => {
-            hash.update(chunk);
-            crc = crc32(chunk, crc);
-            read += chunk.length;
-            each(chunk, read === size);
-          });
-          if (!size) each(Buffer.alloc(0), true);
-          if (hash.digest('hex') !== recorded) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
-          return crc;
-        } finally { closeSync(fd); }
-      };
-      let method = 8;
-      // Level 6 for text-sized files; level 1 for data files, about 2.5 times faster for nearly the same size.
-      const level = bytes > mebibyte ? 1 : 6;
-      const crc = yield* readFile((chunk, last) =>
-        write(deflateRawSync(chunk, { level, finishFlush: last ? zlib.Z_FINISH : zlib.Z_SYNC_FLUSH })));
-      let compressed = position - dataStart;
-      if (compressed >= bytes || (bytes > mebibyte && bytes > Math.max(1, compressed) * 200)) {
-        method = 0;
-        ftruncateSync(out, dataStart);
-        position = dataStart;
-        yield* readFile(chunk => write(chunk));
-        compressed = bytes;
-      }
-      const fields = Buffer.alloc(16);
-      fields.writeUInt16LE(method, 0);
-      fields.writeUInt32LE(crc, 4);
-      fields.writeUInt32LE(compressed, 8);
-      fields.writeUInt32LE(bytes, 12);
-      writeSync(out, fields, 0, 2, offset + 8);
-      writeSync(out, fields, 4, 12, offset + 14);
-      const record = Buffer.alloc(46);
-      record.writeUInt32LE(0x02014b50, 0);
-      record.writeUInt16LE(20, 4);
-      record.writeUInt16LE(20, 6);
-      record.writeUInt16LE(0x0800, 8);
-      record.writeUInt16LE(method, 10);
-      record.writeUInt16LE(dosDate, 14);
-      record.writeUInt32LE(crc, 16);
-      record.writeUInt32LE(compressed, 20);
-      record.writeUInt32LE(bytes, 24);
-      record.writeUInt16LE(name.length, 28);
-      record.writeUInt32LE(offset, 42);
-      central.push(record, name);
-    }
-    const start = position;
-    for (const part of central) write(part);
-    const end = Buffer.alloc(22);
-    end.writeUInt32LE(0x06054b50, 0);
-    end.writeUInt16LE(entries.length, 8);
-    end.writeUInt16LE(entries.length, 10);
-    end.writeUInt32LE(position - start, 12);
-    end.writeUInt32LE(start, 16);
-    write(end);
+    yield* writeZip(entries, prefix, fileSink(out), function* (path, recorded, bytes, each): Work<number> {
+      const file = join(root, ...path.split('/'));
+      const stat = lstatSync(file, { bigint: true });
+      if (!stat.isFile()) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+      const { fd, size } = openPlainFile(file, path, pluginLimits.totalBytes, stat);
+      try {
+        if (size !== bytes) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+        const hash = createHash('sha256');
+        let crc = 0;
+        let read = 0;
+        yield* streamFile(fd, size, path, chunk => {
+          hash.update(chunk);
+          crc = crc32(chunk, crc);
+          read += chunk.length;
+          each(chunk, read === size);
+        });
+        if (!size) each(Buffer.alloc(0), true);
+        if (hash.digest('hex') !== recorded) throw new AgentPluginError('integrity-failed', `The stored copy changed: ${path}`);
+        return crc;
+      } finally { closeSync(fd); }
+    });
   } finally { closeSync(out); }
+}
+
+/**
+ * The same reproducible ZIP for files already in memory (a Skill package, at most 16 MiB): `prefix` + each path, in the
+ * layout of writePluginZip, so every ZIP OEP exports comes from one writer.
+ */
+export function zipFiles(files: ReadonlyMap<string, Uint8Array>, prefix: string): Buffer {
+  const sink = memorySink();
+  const entries = [...files].map(([path, data]): FileEntry => [path, sha256(data), data.length]);
+  finish(writeZip(entries, prefix, sink, function* (path, _recorded, bytes, each): Work<number> {
+    const data = Buffer.from(files.get(path)!);
+    let crc = 0;
+    for (let offset = 0; offset < bytes || offset === 0; offset += chunkBytes) {
+      const chunk = data.subarray(offset, Math.min(bytes, offset + chunkBytes));
+      crc = crc32(chunk, crc);
+      each(chunk, offset + chunkBytes >= bytes);
+      yield;
+      if (!bytes) break;
+    }
+    return crc;
+  }));
+  return sink.bytes();
 }
 
 // Stored copies ----------------------------------------------------------------------------------------------------------
