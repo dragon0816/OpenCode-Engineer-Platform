@@ -2817,3 +2817,17 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Teams selectors for the real 
 - [ ] Owner live test on TP401555 (structure details still unverified, see DECISIONS): `oep_teams_chats`, a read of a
   1:1, a group and a meeting chat, a search, with the Teams desktop app open; if a `teams-layout-unrecognized` names
   `message-*` or `search-*`, a second structure-only probe of the message pane and the search results page is needed.
+
+## 2026-12-11 · Teams trigger, shown times and message rows (review of `t3/teams-real-layout`)
+
+Design and choices in [DECISIONS](DECISIONS.md) 「Teams trigger, shown times and message rows」. Part of release 1.0.59.
+
+- [x] Bare "teams" needs a messaging word (查/看 + teams still counts); negatives such as 「我們有三個teams」 tested.
+- [x] `parseShownTime` refuses Tomorrow/明天/明日/後天/前天/民國 and re-validates a date rolled back a year (2/29).
+- [x] Typed chat tree with untyped leaf rows and no chat rows → `teams-layout-unrecognized`, empty list still empty.
+- [x] Message pane from the second structure probe: runway rows, parts keyed by `data-mid`, dividers skipped, unknown rows
+  refused (`message-row`), attachment-only messages, no author borrowing on the live pane.
+- [x] Search results from the second structure probe (all-messages treegrid rows, text-only dates); suggestion popup ignored.
+- [x] Fake page mirrors the probed message pane and results page (synthetic content only).
+- [ ] Owner live test on the owner's PC: read a group and a meeting chat (system rows unverified), a search with results and one
+  without, in en and zh-TW, with the Teams desktop app open.

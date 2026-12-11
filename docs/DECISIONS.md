@@ -6024,3 +6024,52 @@ folders and channels); expanding collapsed folders by clicking (it changes the o
 **Also decided (owner requirement 2026-12-11).** Teams queries must work while the Teams desktop app is open. OEP uses its
 own Edge profile, so nothing conflicts. The help topic says the desktop app may stay open, and the TP401555 live checks
 include it.
+
+## 2026-12-11 · Teams trigger, shown times and message rows (review of branch `t3/teams-real-layout`)
+
+**Problem.** A review of the real-page selector fixes found: the CJK trigger for bare "teams" (ec1dbc1) offered the Teams tools for
+ordinary phrases (「我們有三個teams」); `parseShownTime` mapped future words (Tomorrow, 明天) and 民國 dates to a day and
+turned 2/29 rolled into a common year into 3/1; a typed chat tree with untyped leaf rows and no chat rows was answered as an
+empty list; the message pane and the search results page were still unverified. A second structure-only probe of the live
+page (message pane of a 1:1 chat, search results page; no user content recorded, none copied) settled the last point.
+
+**Decisions.**
+- Trigger (`teamsTriggers` in `apps/adapter/src/opencode/tool-groups.ts`): bare "teams" counts only with a messaging word in
+  the same message (訊息 消息 聊天 對話 會議 通知 找我 提到 私訊 回覆 未讀, message, chat, meeting, mention); `teams的` and
+  `teams中` alone no longer count; 查/看 (+一下) + teams counts, so 「查一下teams」 still works. The new patterns are written
+  with `\u` escapes. Rejected: keeping "teams next to any CJK character" (over-matches), dropping 「查一下teams」 (it is a
+  real owner phrasing).
+- Shown times (`teams-time.ts`): only the forms Teams shows are read; Tomorrow/明天/明日/後天/前天 and 民國 dates are
+  refused (kept as text), and a yearless date is validated in the year it lands in (2/29 in a common year is refused). It
+  no longer goes through the Outlook date parser, which accepts the owner's relative words on purpose.
+- Chat list: in a typed tree, untyped leaf rows inside a folder, or carrying a chat title or a time, mean
+  `teams-layout-unrecognized` (`chat-item`) when no chat row is found. The untyped helper entry above the folders (no title,
+  no time) still leaves a genuinely empty list empty.
+- Message pane (probe 2): rows are `[data-tid=message-pane-list-runway] > div > [data-tid=chat-pane-item]` (a nested
+  `chat-pane-item[data-person-mri]` is the sender's avatar). The message is `[data-tid=chat-pane-message]` with `data-mid`
+  (`message-body-<mid>`); its author, time, body and attachments are found by that id (`author-<mid>`,
+  `timestamp-<mid>` with an ISO `datetime`, `content-<mid>` > `[data-ask-copilot-content]`, `attachments-<mid>`), never by
+  order (the header is [author, time] with an avatar and [time, author] without one). Date dividers
+  (`[role=heading] > [id^=divider-]`) are skipped. A row that is neither is `teams-layout-unrecognized` (`message-row`):
+  nothing is read rather than misattributed. An attachment-only message is listed as `[attachment] <file>`. A message
+  without its own author is shown as `(unknown author)`, never with the previous message's author (that borrowing stays
+  only for older layouts without message ids). Panes without the runway keep the older rules.
+- Chat title: `h2[data-tid=chat-title]` has no text of its own; its text (the topic menu's participant span) is used, as before.
+- Search results (OEP's `oep_teams_search` drives Teams search, so adopted): the region is
+  `[role=main] [data-tid=search-content] [role=treegrid][data-tid=all-messages]`, rows `[role=row]`; the conversation is
+  `[role=rowheader] [data-tid=message-app-card-header] span[title]`, the sender
+  `[id^=serp-message-card-content-] > div > span > span`, the date the card content's direct `span` (text only, read like
+  the chat list's times; the driver's row check and the service's range filter accept it), the snippet the row's second
+  gridcell. `[data-tid=search-message-card]` is an avatar wrapper and is never used. Changes inside the suggestion popup
+  `[data-tid=ms-searchux-popup]` never count as a search answer. Enter is already sent as a real key with text `\r`.
+  Not adopted: leaving the results page (Escape does not; `history.back()` does) — the next chat operation opens the chat
+  list through the Chat button as before.
+- Fake page (`tests/fixtures/teams/fake-teams.ts`) mirrors these structures with synthetic names, ids and mris only:
+  wrappers, nested avatar items, swapped headers, dividers per day, an attachment-only message, the topic-menu title, the
+  suggestion popup and the results page with a people carousel. New layouts `no-author` and `system-row` replace
+  `outer-header`.
+
+**Still unverified on the live page.** System or event rows in meeting and group chats (none were in the probed chat:
+they now refuse with `message-row`, so a probe of such a row is the next step if the owner sees it); the live "no results"
+page and a results page without message results (they still time out as `search-results` rather than answer "none");
+the search date text formats beyond the chat list's; zh-TW for both.
