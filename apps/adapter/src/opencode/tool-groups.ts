@@ -33,6 +33,8 @@ export const teamsTriggers = new RegExp([
   /\b(?:on|in|via|from|over|through|into)\s+teams\b|\bmeeting chats?\b|\bgroup chats?\b|\bmy chats?\s+with\b|\bchat history\b/,
   /teams\s*(?:上|裡|裏|的|中|訊息|聊天|會議|頻道|群組|討論|對話)|(?:在|用|從|到)\s*teams/,
   /聊天(?:紀錄|記錄|室|訊息|內容|清單|列表)|的聊天|會議聊天|群組聊天|頻道(?:訊息|裡|裏|上|中|討論|貼文)/,
+  // In a Chinese sentence "teams" next to Chinese text is the product ("今天teams有那些新的訊息", "Teams 有哪些新訊息").
+  /[\u3400-\u9fff]\s*teams\b|\bteams\s*[\u3400-\u9fff]/,
 ].map(pattern => pattern.source).join('|'), 'i');
 
 /**

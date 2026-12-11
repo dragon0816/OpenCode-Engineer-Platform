@@ -153,7 +153,8 @@ test('Teams words bring the Teams tools; ordinary words about teams, chat or cha
   for (const text of ['What did Alice tell me on Teams yesterday?', 'find Teams discussions about Project X', 'summarise my chat with Bob',
     'Alice 昨天在 Teams 跟我說了什麼', '幫我整理 Teams 上 Project Falcon 的討論', '昨天 Weekly sync 的會議聊天說了什麼', '看一下群組聊天的重點',
     '跟 Alice 的聊天紀錄', 'Teams 頻道訊息', 'list my Teams meetings today', 'any new messages in Microsoft Teams', '頻道裡有人提到預算嗎',
-    'search MS Teams for budget', 'read the meeting chat of the weekly sync']) {
+    'search MS Teams for budget', 'read the meeting chat of the weekly sync', '今天teams有那些新的訊息', '今天 Teams 有哪些新訊息',
+    '查一下teams', 'Teams有人找我嗎']) {
     assert.ok(group.triggers.test(text), text);
     assert.ok(!withheldTools([], text).withheld.has('oep_teams_read'), text);
   }
