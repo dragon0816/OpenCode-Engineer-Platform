@@ -5816,3 +5816,6 @@ has a fake-page or contract test that fails on head `d406d88`.
   the live page), otherwise only the name is shown. Mask-before-cut no longer applies because nothing is masked; a cut
   ends where it falls, as in an Outlook body. Rejected: keeping Teams stricter than Outlook (the owner wants the same view
   in both); reading addresses from profile cards (would need clicks on people, more selectors and opened menus).
+- **Meeting times stay on the Outlook calendar (confirmed by the owner, no change).** `oep_teams_meetings` keeps taking
+  times from Outlook calendar events whose location says Teams, under the Outlook calendar switch, with the meeting chats
+  of the Teams chat list as the fallback without times. The Teams calendar page is not driven.

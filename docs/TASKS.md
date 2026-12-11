@@ -2683,7 +2683,8 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
   `apps/adapter/src/runs/teams-page.ts`).
 - [x] ~~Owner decides: full sender addresses in Teams results (today all masked); a Teams calendar-page source for
   meetings instead of the Outlook calendar.~~ Addresses decided 2026-12-11 (DECISIONS 「Teams addresses like Outlook」):
-  shown as the Outlook read tools show them (no masking).
+  shown as the Outlook read tools show them (no masking). Meeting times confirmed by the owner 2026-12-11: they stay on the Outlook
+  calendar, no Teams calendar-page source.
 - [x] Review fixes (branch `t3/teams-readonly-tools-fixes`, DECISIONS 「Teams read-only tools: review fixes」): `public`
   network policy with a loopback test origin only, masking before cuts, fresh search results, layout self-checks
   (unknown rows, tree headers, exact titles, Teams host, scoped "no results", focused search box, scoped Chat button and
