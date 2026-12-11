@@ -11,6 +11,8 @@ export const fakeTeamsNow = Date.parse('2026-12-11T02:00:00Z');
 const hours = (value: number) => new Date(fakeTeamsNow - value * 3_600_000).toISOString();
 
 export type FakeMessage = { author: string; at: string; text: string; sameAuthor?: boolean };
+/** A synthetic address placed so that a cut at 1500 characters falls right after its '@' (masking must come first). */
+export const longAddressText = 'Synthetic padding text. '.repeat(62).slice(0, 1482) + ' bob.longaddress@example.org';
 export type FakeChat = { key: string; title: string; meeting?: boolean; unread?: boolean; messages: FakeMessage[] };
 
 export const fakeChats: FakeChat[] = [
@@ -33,40 +35,62 @@ export const fakeChats: FakeChat[] = [
   ] },
   { key: '19:synthetic-bob', title: 'Bob Example', messages: [
     { author: 'Bob Example', at: hours(400), text: 'Old synthetic message outside every default range.' },
+    { author: 'Bob Example', at: hours(5), text: longAddressText },
   ] },
 ];
 
 export type FakeTeamsState = {
-  /** normal; changed: the chat list has unknown markup; no-times: messages have no time element. */
-  layout: 'normal' | 'changed' | 'no-times';
+  /**
+   * normal; changed: the chat list has unknown markup; no-times: messages have no time element; unknown-items: the chat
+   * list exists but its rows have unknown markup; unknown-rows: message and search result rows have unknown markup;
+   * tree-headers: the chat rows lost their data-tid and the list has untitled tree headers ("Pinned", "Recent");
+   * decoy: a "Chat" button outside the app bar comes first and the app bar's Chat button has no data-tid; join-rows:
+   * chat rows are not tree items and a meeting chat's row carries a Join button.
+   */
+  layout: 'normal' | 'changed' | 'no-times' | 'unknown-items' | 'unknown-rows' | 'tree-headers' | 'decoy' | 'join-rows';
   /** normal; slow: the app never finishes loading; blocked: the tenant refuses web Teams. */
   mode: 'normal' | 'slow' | 'blocked';
   /** The sign-in page signs in by itself (the stand-in for the owner signing in). */
   autoApprove: boolean;
+  /** How long a search takes to show its results (default 300 ms). */
+  searchDelayMs: number;
+  /** How long the next batch of older messages takes after scrolling to the top (default 150 ms). */
+  scrollDelayMs: number;
+  /** The search box cannot take focus. */
+  searchBoxDisabled: boolean;
+  /** More chats after the fixed ones. */
+  extraChats: FakeChat[];
+  /** Chats whose row does nothing when clicked. */
+  inertKeys: string[];
+  /** Addresses an opened chat shows as images (synthetic stand-ins for images, link previews and cards in a chat). */
+  beacons: string[];
 };
 
 const page = (body: string, title = 'Microsoft Teams') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 
 function appPage(state: FakeTeamsState) {
-  const data = JSON.stringify({ chats: fakeChats, layout: state.layout }).replace(/</g, '\\u003c');
+  const data = JSON.stringify({ chats: [...fakeChats, ...state.extraChats], layout: state.layout, searchDelay: state.searchDelayMs, scrollDelay: state.scrollDelayMs,
+    inert: state.inertKeys, beacons: state.beacons }).replace(/</g, '\\u003c');
+  const decoy = state.layout === 'decoy';
   return page(`<style>
   body { margin: 0; font: 14px sans-serif; } #app { display: grid; grid-template-columns: 60px 260px 1fr; height: 100vh; }
   main { display: flex; flex-direction: column; } #viewport { overflow: auto; height: 300px; } .msg { padding: 24px 8px; }
 </style>
+${decoy ? '<header><button aria-label="Chat settings" id="decoy">Chat settings (synthetic)</button></header>' : ''}
 <div id="app">
   <div data-tid="app-bar-wrapper" role="navigation" aria-label="App bar">
     <button aria-label="Activity">A</button>
-    <button data-tid="app-bar-86fcd49b-61a2-4701-b771-54728cd291fb" aria-label="Chat" id="chat-app">C</button>
+    <button ${decoy ? '' : 'data-tid="app-bar-86fcd49b-61a2-4701-b771-54728cd291fb" '}aria-label="Chat" id="chat-app">C</button>
   </div>
   <aside id="side"><p>Activity feed (synthetic)</p></aside>
   <main role="main" id="main">
-    <input id="ms-searchux-input" type="search" aria-label="Search">
+    <input id="ms-searchux-input" type="search" aria-label="Search"${state.searchBoxDisabled ? ' disabled' : ''}>
     <div id="content"><p>Welcome to the synthetic Teams page.</p></div>
   </main>
 </div>
 <script>
-const { chats, layout } = ${data};
+const { chats, layout, searchDelay, scrollDelay, inert, beacons } = ${data};
 const side = document.getElementById('side');
 const content = document.getElementById('content');
 const esc = text => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -76,17 +100,31 @@ function showList() {
     side.innerHTML = '<div data-tid="conversation-rail-v3">' + chats.map(chat => '<div class="rail-row">' + esc(chat.title) + '</div>').join('') + '</div>';
     return;
   }
-  side.innerHTML = '<div data-tid="chat-list" role="tree" aria-label="Chat list">' + chats.map(chat => {
+  if (layout === 'unknown-items') {
+    side.innerHTML = '<div data-tid="chat-list" role="tree" aria-label="Chat list">' + chats.map(chat => '<div class="row-v3">' + esc(chat.title) + '</div>').join('') + '</div>';
+    return;
+  }
+  const header = label => '<div role="treeitem" aria-label="' + label + '"><span>' + label + '</span></div>';
+  side.innerHTML = '<div data-tid="chat-list" role="tree" aria-label="Chat list">' + (layout === 'tree-headers' ? header('Pinned') : '') + chats.map((chat, index) => {
     const last = chat.messages[chat.messages.length - 1];
-    return '<div role="treeitem" data-tid="chat-list-item" data-fui-tree-item-value="' + esc(chat.key) + '">' +
+    return (layout === 'tree-headers' && index === 2 ? header('Recent') : '') +
+      '<div class="chat-row" ' + (layout === 'join-rows' ? '' : 'role="treeitem" ') + (layout === 'tree-headers' ? '' : 'data-tid="chat-list-item" ') +
+      'data-fui-tree-item-value="' + esc(chat.key) + '">' +
       (chat.meeting ? '<span data-tid="chat-list-item-meeting-icon">M</span>' : '') +
+      (layout === 'join-rows' && chat.meeting ? '<button class="join">Join</button>' : '') +
       '<span data-tid="chat-list-item-title">' + esc(chat.title) + '</span> ' + time(last.at) +
       ' <span data-tid="chat-list-item-preview">' + esc(last.text) + '</span>' +
       (chat.unread ? '<span data-tid="chat-list-item-unread">●</span>' : '') + '</div>';
   }).join('') + '</div>';
-  for (const item of side.querySelectorAll('[role=treeitem]')) item.addEventListener('click', () => openChat(item.dataset.fuiTreeItemValue));
+  for (const item of side.querySelectorAll('.chat-row')) item.addEventListener('click', event => {
+    if (event.target.closest('.join')) return;
+    if (!inert.includes(item.dataset.fuiTreeItemValue)) openChat(item.dataset.fuiTreeItemValue);
+  });
+  // A Join button that does something on the server: the read-only tools must never press it.
+  for (const button of side.querySelectorAll('.join')) button.addEventListener('click', () => fetch('/joined', { method: 'POST' }));
 }
 function messageHtml(message) {
+  if (layout === 'unknown-rows') return '<div class="row-v3">' + esc(message.author) + ': ' + esc(message.text) + '</div>';
   return '<div role="listitem" data-tid="chat-pane-item"><div class="msg" data-tid="chat-pane-message">' +
     (message.sameAuthor ? '' : '<span data-tid="message-author-name">' + esc(message.author) + '</span> ') + time(message.at) +
     '<div data-tid="message-body-content" id="content-' + Math.random().toString(16).slice(2) + '">' + esc(message.text) + '</div></div></div>';
@@ -95,21 +133,26 @@ function openChat(key) {
   const chat = chats.find(entry => entry.key === key);
   let shown = Math.min(6, chat.messages.length);
   content.innerHTML = '<h2 data-tid="chat-header-title">' + esc(chat.title) + '</h2><div id="viewport" data-tid="message-pane-list-viewport">' +
-    '<div role="list" aria-label="Chat messages" id="messages"></div></div>';
+    '<div role="list" aria-label="Chat messages" id="messages"></div></div>' +
+    beacons.map(url => '<img alt="" width="1" height="1" src="' + esc(url) + '">').join('');
   const viewport = document.getElementById('viewport');
   const render = () => {
     document.getElementById('messages').innerHTML = chat.messages.slice(chat.messages.length - shown).map(messageHtml).join('');
   };
   render();
   viewport.scrollTop = viewport.scrollHeight;
+  let loading = false;
   viewport.addEventListener('scroll', () => {
-    if (viewport.scrollTop > 0 || shown >= chat.messages.length) return;
+    // One batch per arrival at the top (a scroll can raise more than one event).
+    if (loading || viewport.scrollTop > 0 || shown >= chat.messages.length) return;
+    loading = true;
     setTimeout(() => {
+      loading = false;
       const height = viewport.scrollHeight;
       shown = Math.min(chat.messages.length, shown + 6);
       render();
       viewport.scrollTop = viewport.scrollHeight - height;
-    }, 150);
+    }, scrollDelay);
   });
 }
 document.getElementById('chat-app').addEventListener('click', showList);
@@ -120,10 +163,11 @@ document.getElementById('ms-searchux-input').addEventListener('keydown', event =
     side.innerHTML = '<p>Search (synthetic)</p>';
     const found = chats.flatMap(chat => chat.messages.filter(message => message.text.toLowerCase().includes(query)).map(message => ({ chat, message })));
     content.innerHTML = found.length ? '<div data-tid="search-results-list" role="list" aria-label="Search results">' + found.map(({ chat, message }) =>
+      layout === 'unknown-rows' ? '<div class="row-v3">' + esc(message.text) + '</div>' :
       '<div role="listitem" data-tid="search-result-message"><span data-tid="message-author-name">' + esc(message.author) + '</span> ' + time(message.at) +
       ' <span data-tid="search-result-chat-name">' + esc(chat.title) + '</span><div data-tid="message-body-content">' + esc(message.text) + '</div></div>').join('') + '</div>'
       : '<div data-tid="search-no-results">We didn\\'t find any results for this search.</div>';
-  }, 300);
+  }, searchDelay);
 });
 </script>`);
 }
@@ -138,7 +182,8 @@ const blockedPage = page(`<h1>You can't get there from here</h1><p>Your organiza
 const slowPage = page(`<div id="loadingScreen">Loading Microsoft Teams…</div><img src="/never" alt="">`);
 
 export async function startFakeTeams(initial: Partial<FakeTeamsState> = {}) {
-  const state: FakeTeamsState = { layout: 'normal', mode: 'normal', autoApprove: false, ...initial };
+  const state: FakeTeamsState = { layout: 'normal', mode: 'normal', autoApprove: false, searchDelayMs: 300, scrollDelayMs: 150, searchBoxDisabled: false,
+    extraChats: [], inertKeys: [], beacons: [], ...initial };
   const requests: string[] = [];
   const hanging = new Set<ServerResponse>();
   const route = (request: IncomingMessage, response: ServerResponse) => {

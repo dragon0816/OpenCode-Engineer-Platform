@@ -6,8 +6,12 @@
 // - Prefer accessibility roles, labels, `time[datetime]` and Teams' own data attributes (`data-tid`, Fluent's
 //   `data-fui-tree-item-value`) over CSS classes. Every landmark has an ordered list of candidates; the first that
 //   matches a visible element wins.
-// - Read only. The programs click the app bar, a chat in the chat list and the search box, type a search query and
-//   scroll the message list. They never touch the compose box, reactions or menus.
+// - Read only. The programs click the app bar's Chat button, a chat in the chat list (the row itself, never a button
+//   inside it such as Join) and the search box, type a search query and scroll the message list. They never touch the
+//   compose box, reactions or menus. The only change they make to the page is an invisible `data-oep-stale` mark on the
+//   previous search results, so that a new search is never answered with the old results.
+// - The app counts only on a Teams host (or the configured test host), so another site that copies Teams' markup is
+//   never read as Teams.
 // - When a landmark is missing the program says which one (`missing`), and the driver reports teams-layout-unrecognized
 //   instead of guessing. No token, cookie or storage value is ever read.
 //
@@ -63,7 +67,7 @@ const blockedWords = [
   'access has been blocked', '您的組織不允許', '貴組織不允許', '無法從這裡存取', '存取已遭封鎖'];
 const emptyWords = ["didn't find any", 'did not find any', 'No results', '找不到任何', '沒有結果', '沒有找到'];
 
-const constants = { signInHosts, teamsHosts, blockedWords, emptyWords };
+const constants = { signInHosts, blockedWords, emptyWords };
 
 /**
  * The in-page program. One function for every operation so that the visibility and candidate rules are the same
@@ -89,7 +93,9 @@ const program = String.raw`(S, K, op, args) => {
     return time ? { at: time.getAttribute('datetime') || '', shown: line(time) } : { at: '', shown: '' };
   };
   const host = location.hostname.toLowerCase();
-  const shell = Boolean(first(S.appShell));
+  // The app shell counts only on a Teams host (or the configured test host).
+  const shells = K.appHosts.includes(host) ? all(S.appShell) : [];
+  const shell = shells.length > 0;
   const pageText = (document.title + '\n' + (document.body ? String(document.body.innerText || '').slice(0, 4000) : ''));
   if (op === 'probe') {
     const blocked = K.blockedWords.some(word => pageText.includes(word));
@@ -99,10 +105,21 @@ const program = String.raw`(S, K, op, args) => {
     return { host, ready: document.readyState, shell, blocked: !shell && blocked, signIn, loading };
   }
   if (!shell) return { missing: 'app-shell' };
-  const clickable = element => element.querySelector('a[href], button, [role="button"]') && element.getAttribute('role') !== 'treeitem'
-    ? element.querySelector('a[href], button, [role="button"]') : element;
+  // A row is clicked itself, or through its own link; never through a button inside it (Join, options).
+  const clickable = element => element.matches('a[href]') ? element : element.querySelector(':scope > a[href]') || element;
+  const main = () => first(['[role="main"]']);
+  const STALE = 'data-oep-stale';
+  const stale = element => element.hasAttribute(STALE);
+  // The innermost elements of the main area that say a search found nothing (Teams' own words, en and zh-TW).
+  const emptyNodes = () => {
+    const area = main();
+    if (!area || !K.emptyWords.some(word => line(area).includes(word))) return [];
+    const says = element => K.emptyWords.some(word => line(element).includes(word));
+    return [...area.querySelectorAll('*')].filter(element => visible(element) && says(element) && ![...element.children].some(says));
+  };
+  const chatList = () => first(S.chatList);
   const chatItems = () => {
-    const list = first(S.chatList);
+    const list = chatList();
     if (!list) return undefined;
     return all(S.chatItem, list).map(item => {
       const title = line(first(S.chatTitle, item)) || line(item).split(' ').slice(0, 6).join(' ');
@@ -115,8 +132,10 @@ const program = String.raw`(S, K, op, args) => {
   };
   if (op === 'chats') {
     const items = chatItems();
-    if (items) return { items };
-    const app = first(S.chatApp);
+    // content: the list shows something even when no row matched (a layout OEP does not know).
+    if (items) return { items, content: line(chatList()).length > 0 };
+    // Only the Chat button of the app bar itself, never a "Chat" button elsewhere on the page.
+    const app = shells.map(element => first(S.chatApp, element)).find(Boolean);
     if (!app) return { missing: 'chat-app' };
     clickable(app).click();
     return { navigated: true };
@@ -140,7 +159,7 @@ const program = String.raw`(S, K, op, args) => {
       const body = first(S.body, message);
       return { author: line(first(S.author, message)), at: time.at, shown: time.shown, text: block(body).slice(0, 8000), bodied: Boolean(body) };
     });
-    return { title: titleElement ? line(titleElement) : undefined, messages, top: pane.scrollTop };
+    return { title: titleElement ? line(titleElement) : undefined, messages, content: line(pane).length > 0, top: pane.scrollTop };
   }
   if (op === 'scroll-up') {
     const pane = first(S.messagePane);
@@ -153,6 +172,11 @@ const program = String.raw`(S, K, op, args) => {
   if (op === 'search') {
     const box = first(S.searchBox);
     if (!box) return { missing: 'search-box' };
+    // The results showing now belong to an earlier search: marked, they are never taken for this search's results.
+    const region = first(S.searchResults);
+    for (const element of [region, ...(region ? all(S.searchResult, region) : []), ...all(S.searchEmpty), ...emptyNodes()]) {
+      if (element) element.setAttribute(STALE, '');
+    }
     box.focus();
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(box, String(args.query));
@@ -163,10 +187,17 @@ const program = String.raw`(S, K, op, args) => {
   if (op === 'results') {
     const region = first(S.searchResults);
     if (!region) {
-      const empty = Boolean(first(S.searchEmpty)) || K.emptyWords.some(word => pageText.includes(word));
+      // Only a "no results" state of this search counts, and only in the main area (not a chat preview in the sidebar).
+      const marker = first(S.searchEmpty);
+      const empty = marker ? !stale(marker) : emptyNodes().some(element => !stale(element));
       return empty ? { results: [], empty: true } : { pending: true };
     }
-    const results = all(S.searchResult, region).map(result => {
+    const rows = all(S.searchResult, region);
+    // Rows of the earlier search are still showing: this search has not answered yet.
+    if (rows.some(stale) || !rows.length && stale(region)) return { pending: true };
+    // A results list with content but no row OEP knows is a layout OEP does not know (the driver reports it at its deadline).
+    if (!rows.length) return { pending: true, unmatched: line(region).length > 0 };
+    const results = rows.map(result => {
       const time = stamp(result);
       const body = first(S.body, result);
       return { author: line(first(S.author, result)), at: time.at, shown: time.shown, chat: line(first(S.resultChat, result)),
@@ -180,8 +211,9 @@ const program = String.raw`(S, K, op, args) => {
 export type TeamsOperation = 'probe' | 'chats' | 'open-chat' | 'messages' | 'scroll-up' | 'search' | 'results';
 
 /** The expression that runs one operation in the Teams tab (Runtime.evaluate with returnByValue). */
-export function teamsPageScript(op: TeamsOperation, args: Record<string, unknown> = {}) {
-  return `(${program})(${JSON.stringify(teamsSelectors)}, ${JSON.stringify(constants)}, ${JSON.stringify(op)}, ${JSON.stringify(args)})`;
+export function teamsPageScript(op: TeamsOperation, args: Record<string, unknown> = {}, extraHosts: readonly string[] = []) {
+  const known = { ...constants, appHosts: [...teamsHosts, ...extraHosts.map(host => host.toLowerCase())] };
+  return `(${program})(${JSON.stringify(teamsSelectors)}, ${JSON.stringify(known)}, ${JSON.stringify(op)}, ${JSON.stringify(args)})`;
 }
 
 /**

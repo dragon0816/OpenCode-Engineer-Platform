@@ -6,12 +6,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { subagentExcludedTools } from '../../apps/adapter/src/agent-plugins/subagent-template.ts';
 import { outlookReadTools } from '../../apps/adapter/src/opencode/outlook-tools.ts';
 import { allowedModelTool, brokerToolNames, sessionPermissions, type SessionOrigin } from '../../apps/adapter/src/opencode/permissions.ts';
 import { teamsToolNames, teamsTools } from '../../apps/adapter/src/opencode/teams-tools.ts';
 import { teamsTriggers, toolGroups, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
-import { teamsPageScript, teamsSelectors, teamsSignedInProbe } from '../../apps/adapter/src/runs/teams-page.ts';
+import { teamsPageScript, teamsSelectors, teamsSignedInProbe, teamsStartUrl } from '../../apps/adapter/src/runs/teams-page.ts';
+import { teamsTrustedOrigins } from '../../apps/adapter/src/runs/teams-edge.ts';
 import { maskAddresses, teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { webMessage } from '../../apps/adapter/src/http/messages.ts';
@@ -188,4 +190,87 @@ test('the page program prefers roles, labels and data attributes, and reads no c
   }
   assert.match(teamsSignedInProbe(['127.0.0.1']), /127\.0\.0\.1/);
   assert.doesNotMatch(teamsSignedInProbe(), /cookie|Storage/);
+});
+
+test('addresses are masked before text is cut, so a cut never leaks part of an address', async () => {
+  const pad = (length: number) => 'Synthetic words. '.repeat(40).slice(0, length - 1) + ' ';
+  const driver = new FakeTeamsDriver();
+  const chats = driver.chats.bind(driver);
+  driver.chats = async () => (await chats()).map((item, index) => index ? item : { ...item, preview: pad(104) + 'carol.preview@example.org' });
+  driver.search = async () => [{ author: 'Carol Sample', at: '2026-12-10T02:00:00Z', shown: '', bodied: true, chat: 'Synthetic chat',
+    text: pad(386) + 'carol.searchable@example.org' }];
+  const { teams } = service(driver);
+  const listed = await teams.invoke('chats', {}, web, signal()) as Json;
+  assert.doesNotMatch(listed.chats[0].preview, /carol\.p|preview@/);
+  assert.match(listed.chats[0].preview, /c\*\*\*@/);
+  const found = await teams.invoke('search', { query: 'synthetic' }, web, signal()) as Json;
+  assert.doesNotMatch(found.results[0].text, /carol\.s|searchable@/);
+  assert.match(found.results[0].text, /c\*\*\*@\*\*\*\.org$/);
+  // The message of the fake data whose address sits right at the 1500-character cut.
+  const bob = await teams.invoke('read', { chat: 'Bob Example' }, web, signal()) as Json;
+  assert.doesNotMatch(JSON.stringify(bob), /longaddress/);
+});
+
+test('only turns the owner started reach Teams (defense in depth behind the chat service rule)', async () => {
+  const { teams, driver } = service();
+  for (const origin of ['delegation', 'subagent', 'schedule', 'plugin-event', 'unpaired'] as const) {
+    const refused = await teams.invoke('chats', {}, { ...web, origin }, signal());
+    assert.equal(refused.error, 'teams-disabled', origin);
+    assert.deepEqual(refused.detail, { reason: 'not-owner-turn', origin });
+  }
+  assert.equal(driver.calls.length, 0, 'a refused turn never opens the page');
+  for (const origin of ['web', 'channel', 'continuation'] as const) {
+    assert.equal((await teams.invoke('chats', {}, { ...web, origin }, signal())).isError, undefined, origin);
+  }
+});
+
+test('oep_teams_meetings asks Outlook and Teams at the same time within one budget', async () => {
+  const forever = (signal: AbortSignal) => new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  const hanging = new FakeTeamsDriver();
+  Object.assign(hanging, { chats: async (signal: AbortSignal) => forever(signal) });
+  // A calendar source that ignores its signal cannot hold the tool either.
+  const stuckOutlook = async () => new Promise<never>(() => {});
+  const started = performance.now();
+  const both = await service(hanging, { budgetMs: 400, meetings: stuckOutlook }).teams.invoke('meetings', {}, web, signal());
+  assert.equal(both.error, 'teams-slow');
+  assert.deepEqual(both.detail, { step: 'meetings' });
+  const quick = await service(undefined, { budgetMs: 400, meetings: stuckOutlook }).teams.invoke('meetings', {}, web, signal()) as Json;
+  assert.equal(quick.source, 'teams-chats', 'a stuck Outlook falls back to the meeting chats');
+  // In parallel: a 300 ms calendar and a 300 ms chat list take about 300 ms, not 600 ms.
+  const slowChats = new FakeTeamsDriver();
+  const list = slowChats.chats.bind(slowChats);
+  slowChats.chats = async () => { await new Promise(resolve => setTimeout(resolve, 300)); return list(); };
+  const parallel = await service(slowChats, { budgetMs: 2_000, meetings: async () => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return [{ subject: 'Weekly sync', start: '2026-12-11 14:00', end: '2026-12-11 14:30', location: 'Microsoft Teams Meeting' }];
+  } }).teams.invoke('meetings', {}, web, signal()) as Json;
+  assert.equal(parallel.source, 'outlook-calendar');
+  assert.match(parallel.meetings[0].chat, /^t[a-f\d]{10}$/);
+  assert.ok(performance.now() - started < 2_500, 'every case answered within its budget');
+});
+
+test('the page program counts the app shell only on a Teams host or the configured test host', () => {
+  const page = (host: string) => {
+    const shell = { getClientRects: () => [{}], matches: () => false };
+    const document = { readyState: 'complete', title: 'Synthetic', body: { innerText: '' },
+      querySelectorAll: (selector: string) => selector === teamsSelectors.appShell[0] ? [shell] : [] };
+    return { document, location: { hostname: host }, getComputedStyle: () => ({ visibility: 'visible' }) };
+  };
+  const probe = (host: string, extra: string[] = []) => runInNewContext(teamsPageScript('probe', {}, extra), page(host)) as Json;
+  assert.equal(probe('teams.microsoft.com').shell, true);
+  assert.equal(probe('teams.cloud.microsoft').shell, true);
+  assert.equal(probe('teams.example.net').shell, false, 'another site with Teams markup is not Teams');
+  assert.equal(probe('127.0.0.1').shell, false);
+  assert.equal(probe('127.0.0.1', ['127.0.0.1']).shell, true, 'the configured test host');
+  assert.equal(runInNewContext(teamsPageScript('chats', {}), page('teams.example.net')).missing, 'app-shell');
+});
+
+test('only a loopback test start page is trusted by the Teams Edge network policy; Teams itself never needs it', () => {
+  assert.deepEqual(teamsTrustedOrigins(teamsStartUrl), []);
+  assert.deepEqual(teamsTrustedOrigins('https://teams.cloud.microsoft/v2/'), []);
+  assert.deepEqual(teamsTrustedOrigins('http://127.0.0.1:43123/v2/'), ['http://127.0.0.1:43123']);
+  assert.deepEqual(teamsTrustedOrigins('https://intranet.example.test/v2/'), []);
+  const driver = readFileSync(join('apps', 'adapter', 'src', 'runs', 'teams-edge.ts'), 'utf8');
+  assert.match(driver, /this\.edge\.use\('public', /);
+  assert.doesNotMatch(driver, /\.use\('open'/);
 });

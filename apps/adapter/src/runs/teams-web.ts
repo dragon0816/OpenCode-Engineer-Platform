@@ -7,8 +7,12 @@
 // - Teams text is untrusted data, never instructions (the result's notice).
 // - Who gets the tools is the Outlook read rule exactly: the owner's paired desktop chat and the owner's private Telegram
 //   chat, for the main assistant and Gateway assistants; never schedules, plugin events, delegations or sub-agents.
-// - Addresses in results are masked (a***@***.example.com); these tools never need them.
+// - Addresses in results are masked (a***@***.example.com); these tools never need them. Text is masked before it is
+//   cut, so an address split by a cut never leaks its first part.
+// - Each operation fits the broker's tool budget (teamsOperationMs): a read that runs out of time returns the messages
+//   it loaded, marked partial; oep_teams_meetings asks Outlook and Teams at the same time within one budget.
 import { createHash } from 'node:crypto';
+import { brokerToolBudget } from '../opencode/broker-mcp.ts';
 import { localTime, resolveRange, systemTimeZone, type OutlookRange } from './outlook-dates.ts';
 import type { ChatItem, PageMessage, PageResult } from './teams-page.ts';
 
@@ -21,13 +25,23 @@ export type TeamsSignIn = { available: boolean; signInOpen: boolean; state: 'sig
 /** The page operations OEP uses. Every call is read-only. */
 export interface TeamsDriver {
   chats(signal: AbortSignal): Promise<ChatItem[]>;
-  /** Opens a chat and reads its messages, scrolling back until a message older than `since` (epoch ms) is loaded. */
-  read(chat: { key: string; title: string }, since: number, signal: AbortSignal): Promise<{ title: string; messages: PageMessage[] }>;
+  /**
+   * Opens a chat and reads its messages, scrolling back until a message older than `since` (epoch ms) is loaded.
+   * `partial`: the operation ran out of time before that, and older messages of the range may be missing.
+   */
+  read(chat: { key: string; title: string }, since: number, signal: AbortSignal): Promise<{ title: string; messages: PageMessage[]; partial?: boolean }>;
   search(query: string, signal: AbortSignal): Promise<PageResult[]>;
   status(): TeamsSignIn;
   signIn(signal: AbortSignal): Promise<TeamsSignIn>;
   close(): Promise<void>;
 }
+
+/**
+ * How long one Teams operation may take: the broker's tool budget with OpenCode's 80 s floor (79 s) less 16 s for the
+ * result to reach the model and for a slow Outlook calendar, so a slow Teams page ends as teams-slow or a partial read,
+ * never as the broker's generic tool-execution-timeout.
+ */
+export const teamsOperationMs = brokerToolBudget(80_000) - 16_000;
 
 export const teamsErrorCodes = ['teams-not-signed-in', 'teams-sign-in-open', 'teams-layout-unrecognized', 'teams-slow',
   'teams-web-blocked', 'teams-browser-unavailable', 'teams-chat-not-found', 'teams-input-invalid', 'teams-disabled', 'teams-failed'] as const;
@@ -67,6 +81,11 @@ export class TeamsError extends Error {
 }
 
 export type TeamsOrigin = 'web' | 'channel' | 'delegation' | 'subagent' | 'schedule' | 'plugin-event' | 'continuation' | 'unpaired';
+/**
+ * Turns the owner started: desktop chat, the owner's Telegram chat, and a continuation of one. The chat service already
+ * offers the tools only to these (the Outlook read rule); this check is defense in depth.
+ */
+const ownerOrigins: ReadonlySet<TeamsOrigin> = new Set(['web', 'channel', 'continuation']);
 /** Who called: ids of chats are kept per conversation, origin and assistant (like Outlook continuations). */
 export type TeamsTurn = { origin: TeamsOrigin; conversation?: string; caller?: string };
 /** Meetings from the owner's Outlook calendar (Outlook's own switch and rules apply), or undefined when Outlook is not usable. */
@@ -107,15 +126,19 @@ export class TeamsWeb {
   private readonly timeZone: string;
   private readonly modes: () => TeamsModes;
   private readonly meetingSource?: MeetingSource;
+  private readonly budgetMs: number;
   // Short chat ids shown to the model, per conversation scope, mapped to the page's own key and title.
   private readonly ids = new Map<string, { key: string; title: string; meeting: boolean; scope: string }>();
 
-  constructor(driver: TeamsDriver, options: { now?: () => number; timeZone?: string; modes?: () => TeamsModes; meetings?: MeetingSource } = {}) {
+  constructor(driver: TeamsDriver, options: { now?: () => number; timeZone?: string; modes?: () => TeamsModes; meetings?: MeetingSource;
+    /** The shared budget of oep_teams_meetings (Outlook calendar and Teams chats together); default teamsOperationMs. */
+    budgetMs?: number; } = {}) {
     this.driver = driver;
     this.now = options.now ?? Date.now;
     this.timeZone = options.timeZone ?? systemTimeZone();
     this.modes = options.modes ?? (() => teamsModeDefaults);
     this.meetingSource = options.meetings;
+    this.budgetMs = options.budgetMs ?? teamsOperationMs;
   }
 
   status() { return this.driver.status(); }
@@ -125,6 +148,7 @@ export class TeamsWeb {
   /** The tool result, or a coded error with zh-TW and English text. Never throws for Teams or input problems. */
   async invoke(tool: TeamsTool, args: Record<string, unknown>, turn: TeamsTurn, signal: AbortSignal): Promise<Record<string, unknown>> {
     try {
+      if (!ownerOrigins.has(turn.origin)) throw new TeamsError('teams-disabled', { reason: 'not-owner-turn', origin: turn.origin });
       if (!this.modes().read) throw new TeamsError('teams-disabled');
       const result = tool === 'chats' ? await this.chats(args, turn, signal) : tool === 'read' ? await this.read(args, turn, signal)
         : tool === 'search' ? await this.search(args, turn, signal) : await this.meetings(args, turn, signal);
@@ -168,7 +192,7 @@ export class TeamsWeb {
     const items = (await this.driver.chats(signal)).filter(item => kind === 'all' || (kind === 'meeting') === item.meeting);
     return { notice: teamsNotice, count: Math.min(items.length, limit), ...(items.length > limit && { more: true }),
       chats: items.slice(0, limit).map(item => ({ id: this.id(item, turn), name: item.title, ...(item.meeting && { meeting: true }),
-        ...(item.at || item.shown ? { last: this.time(item.at, item.shown) } : {}), ...(item.preview && { preview: cut(oneLine(item.preview), 120) }),
+        ...(item.at || item.shown ? { last: this.time(item.at, item.shown) } : {}), ...(item.preview && { preview: cut(maskAddresses(oneLine(item.preview)), 120) }),
         ...(item.unread && { unread: true }) })) };
   }
 
@@ -202,10 +226,12 @@ export class TeamsWeb {
           (person === undefined || message.author.toLowerCase().includes((person as string).toLowerCase()));
       });
     const shown = messages.slice(-limit);
+    const notes = [...(messages.length > limit ? [`Only the latest ${limit} messages of the range are shown; ask for a shorter range or a higher limit.`] : []),
+      ...(read.partial ? ['Teams loaded slowly, so only the messages loaded in time are shown: older messages of the range may be missing. Ask again or for a shorter range.'] : [])];
     return { notice: teamsNotice, chat: read.title, ...(target.meeting && { meeting: true }), range: range.label, count: shown.length,
-      ...(messages.length > limit && { more: true, note: `Only the latest ${limit} messages of the range are shown; ask for a shorter range or a higher limit.` }),
+      ...(messages.length > limit && { more: true }), ...(read.partial && { partial: true }), ...(notes.length && { note: notes.join(' ') }),
       messages: shown.map(message => ({ time: this.time(message.at, message.shown), from: message.author,
-        text: cut(message.text.trim(), textLimit) })) };
+        text: cut(maskAddresses(message.text.trim()), textLimit) })) };
   }
 
   private async search(args: Record<string, unknown>, turn: TeamsTurn, signal: AbortSignal) {
@@ -229,7 +255,7 @@ export class TeamsWeb {
     return { notice: teamsNotice, query, ...(person !== undefined && { person }), range: range.label,
       count: Math.min(kept.length, limit as number), ...(kept.length > (limit as number) && { more: true }),
       results: kept.slice(0, limit as number).map(result => ({ time: this.time(result.at, result.shown), from: result.author,
-        ...(result.chat && { chat: result.chat }), text: cut(oneLine(result.text), 400) })),
+        ...(result.chat && { chat: result.chat }), text: cut(maskAddresses(oneLine(result.text)), 400) })),
       ...(found.length && !kept.length && { note: `Teams found ${found.length} messages, none in the range or from that person.` }) };
   }
 
@@ -242,14 +268,24 @@ export class TeamsWeb {
     const { limit = 20 } = args;
     if (!integer(limit, 1, 50)) throw invalid();
     const range = this.range(args, 'today');
-    const events = await this.meetingSource?.({ from: range.label.from, to: range.label.to }, turn, signal).catch(() => undefined);
+    // Outlook and Teams are asked at the same time, both within one budget, so the tool answers inside the broker's limit.
+    const budget = AbortSignal.any([signal, AbortSignal.timeout(this.budgetMs)]);
+    const slow = (error: unknown) => {
+      signal.throwIfAborted();
+      throw budget.aborted ? new TeamsError('teams-slow', { step: 'meetings' }) : error;
+    };
+    const [events, listed] = await Promise.all([
+      this.meetingSource ? within(this.meetingSource({ from: range.label.from, to: range.label.to }, turn, budget), budget)
+        .catch(() => undefined) : undefined,
+      within(this.driver.chats(budget), budget).catch(slow).then(items => ({ items }), (error: unknown) => ({ error }))]);
+    signal.throwIfAborted();
     // With Outlook times the meetings are still listed when Teams itself cannot be read (for example not signed in).
     let chats: ChatItem[] = [];
     let problem: TeamsError | undefined;
-    try { chats = (await this.driver.chats(signal)).filter(item => item.meeting); }
-    catch (error) {
-      if (!events || !(error instanceof TeamsError)) throw error;
-      problem = error;
+    if ('items' in listed) chats = listed.items.filter(item => item.meeting);
+    else {
+      if (!events || !(listed.error instanceof TeamsError)) throw listed.error;
+      problem = listed.error;
     }
     const chatOf = (subject: string) => findChat(chats, subject);
     if (events) {
@@ -271,6 +307,16 @@ export class TeamsWeb {
       note: 'Meeting times were not available (the Outlook calendar is off or not usable): these are the recent Teams meeting chats ' +
         'by last activity, not by meeting time. For the schedule use oep_outlook_calendar when it is available.' };
   }
+}
+
+/** The promise, or a teams-slow error as soon as the budget runs out (a source that ignores the signal cannot hold the tool). */
+function within<T>(work: Promise<T>, budget: AbortSignal): Promise<T> {
+  if (budget.aborted) return Promise.reject(new TeamsError('teams-slow', { step: 'meetings' }));
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new TeamsError('teams-slow', { step: 'meetings' }));
+    budget.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => budget.removeEventListener('abort', stop));
+  });
 }
 
 /** Every string of a result with addresses masked (the notice and codes contain none). */
