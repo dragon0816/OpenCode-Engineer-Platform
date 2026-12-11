@@ -4209,7 +4209,7 @@ export default {
   'teams.state.unavailable': "Microsoft Edge is needed to read Teams and was not found.",
   'server.teams-not-signed-in': "OEP is not signed in to Teams. On the OEP computer: open Settings → Local workbench → Teams, press \"Sign in to Teams\", sign in with your work account in the Edge window that opens, and wait until Teams shows your chats; the window then closes by itself. Then ask again. Never type your password into chat.",
   'server.teams-sign-in-open': "The Teams sign-in window is open on the OEP computer. Finish signing in there (it closes by itself when Teams shows your chats), then ask again.",
-  'server.teams-layout-unrecognized': "OEP did not recognise the Teams page layout (teams-layout-unrecognized), so it returned nothing rather than possibly wrong data. Teams may have changed its page; report it with 「回報問題」 so OEP can be updated.",
+  'server.teams-layout-unrecognized': "OEP did not recognise the Teams page layout (teams-layout-unrecognized), so it returned nothing rather than possibly wrong data. Teams may have changed its page; report it with \"Report an issue\" so OEP can be updated.",
   'server.teams-slow': "Teams on the web took too long to load, so OEP stopped. Try again in a moment, or ask about a shorter period.",
   'server.teams-web-blocked': "Your organisation does not allow Teams on the web for this account or this computer (for example a conditional access policy). OEP can only read Teams through Teams on the web; ask IT whether web Teams can be allowed.",
   'server.teams-browser-unavailable': "OEP could not start its Teams Edge (Microsoft Edge is missing, or its Teams profile is in use). Make sure Edge is installed and try again.",

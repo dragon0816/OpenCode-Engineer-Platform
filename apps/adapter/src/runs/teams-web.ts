@@ -39,7 +39,7 @@ export const teamsMessages: Record<TeamsErrorCode, { en: string; 'zh-TW': string
     'zh-TW': 'OEP 尚未登入 Teams。請在執行 OEP 的電腦上：開啟「設定 → 本機工作台 → Teams」，按「登入 Teams」，在開啟的 Edge 視窗用公司帳號登入，等到 Teams 顯示聊天清單後視窗會自動關閉，再重新詢問。請勿把密碼輸入在對話中。' },
   'teams-sign-in-open': { en: 'The Teams sign-in window is open on the OEP computer. Finish signing in there (it closes by itself when Teams shows your chats), then ask again.',
     'zh-TW': 'OEP 電腦上的 Teams 登入視窗正開著。請在那個視窗完成登入（Teams 顯示聊天清單後會自動關閉），再重新詢問。' },
-  'teams-layout-unrecognized': { en: 'OEP did not recognise the Teams page layout (teams-layout-unrecognized), so it returned nothing rather than possibly wrong data. Teams may have changed its page; report it with 「回報問題」 so OEP can be updated.',
+  'teams-layout-unrecognized': { en: 'OEP did not recognise the Teams page layout (teams-layout-unrecognized), so it returned nothing rather than possibly wrong data. Teams may have changed its page; report it with "Report an issue" so OEP can be updated.',
     'zh-TW': 'OEP 無法辨識 Teams 網頁的版面（teams-layout-unrecognized），為避免回傳錯誤資料，這次沒有回傳任何內容。Teams 可能更新了網頁，請用「回報問題」回報，以便更新 OEP。' },
   'teams-slow': { en: 'Teams on the web took too long to load, so OEP stopped. Try again in a moment, or ask about a shorter period.',
     'zh-TW': 'Teams 網頁載入太久，OEP 已停止。請稍後再試，或縮短詢問的時間範圍。' },

@@ -74,7 +74,9 @@ export function bindHostGrants() {
     for (const input of teamsSwitches) input.checked = view?.teams?.[input.dataset.teamsMode] !== false;
     const signIn = view?.signIn;
     const state = !signIn?.available ? 'unavailable' : signIn.signInOpen ? 'open' : signIn.state ?? 'unknown';
-    if (teamsState) setText(teamsState, message('teams.state.' + state));
+    const stateText = { 'signed-in': () => message('teams.state.signed-in'), 'signed-out': () => message('teams.state.signed-out'),
+      open: () => message('teams.state.open'), unavailable: () => message('teams.state.unavailable') }[state] ?? (() => message('teams.state.unknown'));
+    if (teamsState) setText(teamsState, stateText());
     if (teamsSignIn) teamsSignIn.disabled = !signIn?.available || Boolean(signIn.signInOpen);
   };
   for (const input of teamsSwitches) {
