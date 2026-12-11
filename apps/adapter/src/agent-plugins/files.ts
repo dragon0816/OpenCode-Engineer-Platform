@@ -508,8 +508,8 @@ function centralDirectory(source: ZipSource): CentralRecord[] {
     const name = flags & 0x800 ? utf8Names.decode(raw) : raw.toString('latin1');
     const record = { name, flags, method: central.readUInt16LE(cursor + 10), crc: central.readUInt32LE(cursor + 16),
       compressed: central.readUInt32LE(cursor + 20), size: central.readUInt32LE(cursor + 24), offset: central.readUInt32LE(cursor + 42),
-      // Only Unix-made archives (host 3) carry a file mode in the high 16 bits.
-      mode: host === 3 ? attributes >>> 16 : 0 };
+      // Unix-made (host 3) and macOS-made (host 19, OS X Darwin) archives carry a POSIX file mode in the high 16 bits.
+      mode: host === 3 || host === 19 ? attributes >>> 16 : 0 };
     if (record.compressed === 0xffffffff || record.size === 0xffffffff || record.offset === 0xffffffff) throw invalidPlugin('ZIP64 archives are not supported');
     records.push(record);
     cursor += 46 + nameLength + extra + comment;
