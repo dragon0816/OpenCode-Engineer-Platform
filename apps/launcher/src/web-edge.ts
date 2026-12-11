@@ -66,6 +66,12 @@ export type WebEdgeOptions = {
   byteLimit?: number;
   /** Lets the site's own service and shared workers run (the Teams profile). By default OEP closes them. */
   workers?: boolean;
+  /**
+   * Origin keys (`scheme://host:port`, see edgeOriginKey) that the 'public' policy also reaches, loopback included.
+   * Only for a synthetic test page on this computer (the fake Teams page); production callers leave it empty, so a page
+   * can never make Edge reach this computer's own services.
+   */
+  trustedOrigins?: readonly string[];
 };
 
 export class WebEdgeError extends Error {}
@@ -112,7 +118,7 @@ export const handoffProbe = String.raw`(() => {
  * system proxy (a CONNECT tunnel for https, an absolute-form request for http) when Windows chooses one for the URL.
  */
 export function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port: number) => Socket,
-  blocked: (url: string) => void, network?: SystemNetwork, byteLimit = proxyByteLimit) {
+  blocked: (url: string) => void, network?: SystemNetwork, byteLimit = proxyByteLimit, trusted: ReadonlySet<string> = new Set()) {
   type Mode = { policy: NetworkPolicy; pinned: Map<string, Promise<string>>; grants: Set<string>; bytes: number;
     signal: AbortController; origins?: ReadonlySet<string>; issues: Map<string, NetworkIssue> };
   let mode: Mode | undefined;
@@ -151,6 +157,10 @@ export function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string
     if (current.policy === 'allowlist') {
       const key = `${scheme}://${isIP(host) === 6 ? '[' + host + ']' : host}:${port}`;
       return current.origins?.has(key) ? { address: host, owner: true, route: await routeOf(current, host, scheme, port) } : undefined;
+    }
+    // A test page on this computer that the caller trusts by its exact origin (never set in production).
+    if (current.policy === 'public' && trusted.size && trusted.has(`${scheme}://${isIP(host) === 6 ? '[' + host + ']' : host}:${port}`)) {
+      return { address: host, owner: true, route: directRoute };
     }
     // An owner-initiated read may reach any host its own tab asked for.
     if (current.policy === 'owner' && current.grants.has(host) || current.policy === 'open') {
@@ -352,9 +362,11 @@ export class WebEdge {
   private stopped = false;
   private profileInUse?: boolean;
   private kept = new Map<string, EdgeTab>();
+  private readonly trusted: ReadonlySet<string>;
 
   constructor(options: WebEdgeOptions) {
     this.options = options;
+    this.trusted = new Set(options.trustedOrigins ?? []);
   }
 
   available() {
@@ -554,7 +566,7 @@ export class WebEdge {
     const proxy = policyProxy(this.options.lookup ?? resolveSystem,
       this.options.dial ?? ((address, port) => netConnect({ host: address, port })),
       this.options.ownerDial ?? ((host, port) => netConnect({ host, port })),
-      url => this.options.blocked?.('address', url), this.options.network, this.options.byteLimit);
+      url => this.options.blocked?.('address', url), this.options.network, this.options.byteLimit, this.trusted);
     const port = await proxy.listen();
     const headless = !visible || this.options.visibleHandoff === false;
     const env = Object.fromEntries(['SystemRoot', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
@@ -703,7 +715,7 @@ export class WebEdge {
       if (policy === 'owner') instance.proxy.grant(host);
       else if (policy === 'allowlist') { if (!origins?.has(edgeOriginKey(target))) return deny('address'); }
       else if (policy === 'open') { /* Workflow website steps may reach any http or https host. */ }
-      else if (!(isIP(host) ? reachableAddress(host) : reachableHostname(host))) return deny('address');
+      else if (!this.trusted.has(edgeOriginKey(target)) && !(isIP(host) ? reachableAddress(host) : reachableHostname(host))) return deny('address');
       if (event.request.headers['Service-Worker'] || event.request.headers['service-worker']) return deny('resource');
       void tab.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
     });
