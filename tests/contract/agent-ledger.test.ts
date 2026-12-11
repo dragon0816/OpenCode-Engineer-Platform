@@ -18,7 +18,7 @@ function directory(t: { after: (callback: () => void) => void }) {
   return root;
 }
 
-test('Share workflows preserve verified drafts, revoke grants on removal and retain run history', (t) => {
+test('Share workflows preserve verified drafts, revoke grants on removal, return to the default grant and retain run history', (t) => {
   const root = directory(t);
   const store = new WebStore(join(root, 'web.sqlite'));
   try {
@@ -53,6 +53,9 @@ test('Share workflows preserve verified drafts, revoke grants on removal and ret
     assert.equal(install(), id);
     assert.deepEqual(library.workflow(id), draft);
     assert.equal(workflows.approved(draft), true);
+    // Owner decision 2026-12-12: a reinstalled Workflow follows the Gateway default grant again; an explicit off holds.
+    assert.deepEqual(workflows.grants('main'), [id]);
+    workflows.enable('main', draft, false);
     assert.deepEqual(workflows.grants('main'), []);
   } finally { store.close(); }
 });

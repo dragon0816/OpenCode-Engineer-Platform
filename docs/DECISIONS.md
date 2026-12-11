@@ -6873,3 +6873,24 @@ The owner accepted all five running bar details as built: the keyboard hint is t
 Stop stops without a second question; the sub-agent Stop asks first and stops only the listed sub-agents (permission
 waits are answered on their cards); delegations to other agents and external helpers are all called 子智能體; Details
 marks cards with a blue dashed outline (not red, which the page uses for errors). The bar ships in the combined 1.0.60.
+
+## 2026-12-12 · The Gateway default Workflow grant also covers reinstalls and Application event starts (owner decision, branch `t3/integration-test-fixes`)
+
+- **Question (1.0.60 integration).** After "Gateway assistants get every installed Workflow by default" (2026-12-11, Workflow
+  run panel), two `npm test` cases still expected the old opt-in grant: a Share Workflow removed and installed again was
+  expected to stay off for Main (`tests/contract/agent-ledger.test.ts`), and a Workflow started by an Application event on
+  Main without an explicit grant was expected to be refused with `handler-unavailable`
+  (`tests/contract/plugin-events.test.ts`).
+- **Owner decision (2026-12-12).** Installed Workflows are granted to Gateway assistants by default, and the default also
+  applies when an Application event starts a Workflow; no separate explicit check is needed. A Workflow that changes
+  something (a `write` or `stage` step) still waits for the owner's approval as before. An explicit "off" (`enabled=0`)
+  still refuses it.
+- **Product.** No code change: `WorkflowStore.grants` already applies the default, `AgentTaskRunner.options` (used by the
+  event dispatch) reads `grants`, removing a Share installation deletes its grant rows so a reinstall follows the default
+  again, and `runAgentTask` still asks for the owner's approval of a Workflow's write effect before it starts.
+- **Tests.** Both cases now expect the default. `agent-ledger` also checks that an explicit off after the reinstall
+  removes the grant; `plugin-events` also checks that `enabled=0` refuses the event-started run and that a write Workflow
+  does not start until the owner approves it (and does not start when the owner refuses).
+- **Rejected alternative.** Keep requiring an explicit grant for Workflows started by Application events (opt-in only for
+  event starts). The owner wants one rule for Gateway assistants; the per-effect approval and the explicit off already
+  cover the risk of an event running something unattended.
