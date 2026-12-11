@@ -4493,6 +4493,9 @@ async function removeSession(session, opener) {
     card.addEventListener('close', closed);
     card.showModal();
   });
+  // The answer comes before the dialog has closed, and closing gives focus back to what was focused before it opened.
+  // Return focus to the opener only once the dialog is closed.
+  if (card.open) await new Promise((resolve) => card.addEventListener('close', resolve, { once: true }));
   opener.focus({ preventScroll: true });
   try {
     await request(path + '/remove', { data: { decision } });
