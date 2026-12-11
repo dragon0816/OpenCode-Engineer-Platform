@@ -47,11 +47,14 @@ test('terminal cards warn on replies whose turn read external content, and are u
     { id: 'u6', role: 'user', runId: 'helper', createdAt: 60 },
     { id: 'helper-external-reply', role: 'assistant', runId: 'helper', createdAt: 61 },
     { id: 'a7', role: 'assistant', createdAt: 70 },
+    { id: 'u8', role: 'user', runId: 'custom', createdAt: 80 },
+    { id: 'a8', role: 'assistant', runId: 'custom', createdAt: 81, tools: [{ name: 'oep_custom_' + '0'.repeat(32) + '_oep_file_write' }] },
   ];
-  const runs = [{ id: 'plain' }, { id: 'web' }, { id: 'local' }, { id: 'mail' }, { id: 'attached' }, { id: 'helper', external: true }];
+  const runs = [{ id: 'plain' }, { id: 'web' }, { id: 'local' }, { id: 'mail' }, { id: 'attached' }, { id: 'helper', external: true },
+    { id: 'custom' }];
   const turns = externalTurns({ runs, transcript, attachments: [{ createdAt: 45, kind: 'reference' }] });
   const warned = transcript.filter(item => item.role === 'assistant' && fromExternalContent(item, turns)).map(item => item.id);
-  assert.deepEqual(warned, ['a2', 'a4', 'a5', 'helper-external-reply', 'a7']);
+  assert.deepEqual(warned, ['a2', 'a4', 'a5', 'helper-external-reply', 'a7', 'a8']);
   assert.deepEqual([...externalTurns({})], []);
 });
 
