@@ -347,12 +347,15 @@ if (provider === 'antigravity_cli') {
     'model error': 'The model `synthetic-model` does not exist or you do not have access to it. Request ID: 0123456789abcdef0123456789abcdef',
     'code assist retirement': 'This client is no longer supported for Gemini Code Assist for individuals. Migrate to Antigravity.',
     'key error': `Authentication failed, credential echo: ${geminiKey}`,
+    // Codex 0.174 with a stale ChatGPT sign-in (owner report 2026-12-11): one line on the error stream, exit code 1.
+    'workspace routing': 'workspace routing discovery failed',
   };
   const failure = Object.keys(reported).find(kind => task.includes('reports ' + kind));
   if (failure) {
     const text = reported[failure];
     const emit = event => console.log(JSON.stringify(event));
-    if (provider === 'codex_cli') {
+    if (provider === 'codex_cli' && failure === 'workspace routing') console.error('Error: ' + text);
+    else if (provider === 'codex_cli') {
       emit({ type: 'thread.started' });
       emit({ type: 'turn.started' });
       emit({ type: 'error', message: text });

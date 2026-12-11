@@ -17,6 +17,7 @@ const quoted: Record<HelperFailureCode | 'external-cli-failed' | 'external-cli-i
   'external-cli-sign-in': 'external-cli-sign-in-detail', 'external-cli-rate-limited': 'external-cli-rate-limited-detail',
   'external-cli-model-error': 'external-cli-model-error-detail', 'external-cli-network': 'external-cli-network-detail',
   'external-cli-gemini-google-discontinued': 'external-cli-gemini-google-discontinued-detail',
+  'external-cli-codex-sign-in': 'external-cli-codex-sign-in-detail',
   'external-cli-failed': 'external-cli-failed-detail', 'external-cli-invalid-output': 'external-cli-invalid-output-detail',
 };
 export const externalError = (error: DelegationError) => {
