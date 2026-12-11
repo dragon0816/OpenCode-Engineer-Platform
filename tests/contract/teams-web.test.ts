@@ -157,12 +157,15 @@ test('Teams words bring the Teams tools; ordinary words about teams, chat or cha
     'Alice 昨天在 Teams 跟我說了什麼', '幫我整理 Teams 上 Project Falcon 的討論', '昨天 Weekly sync 的會議聊天說了什麼', '看一下群組聊天的重點',
     '跟 Alice 的聊天紀錄', 'Teams 頻道訊息', 'list my Teams meetings today', 'any new messages in Microsoft Teams', '頻道裡有人提到預算嗎',
     'search MS Teams for budget', 'read the meeting chat of the weekly sync', '今天teams有那些新的訊息', '今天 Teams 有哪些新訊息',
-    '查一下teams', 'Teams有人找我嗎']) {
+    '查一下teams', 'Teams有人找我嗎', '看看 Teams', 'teams的未讀訊息', '有人在teams提到我嗎', 'any teams mentions for me']) {
     assert.ok(group.triggers.test(text), text);
     assert.ok(!withheldTools([], text).withheld.has('oep_teams_read'), text);
   }
   for (const text of ['OK', '請只回覆OK', 'How many teams work on 5G NR?', 'R&D teams in Munich', '我們聊天吧', '跟你聊天很開心',
-    '這個頻道的頻寬是多少', 'CMX500 channel bandwidth', '幫我查 CMX500 的規格', '昨天誰寄信給我', 'team building ideas']) {
+    '這個頻道的頻寬是多少', 'CMX500 channel bandwidth', '幫我查 CMX500 的規格', '昨天誰寄信給我', 'team building ideas',
+    // Bare "teams" next to Chinese text without a messaging word is the ordinary word (DECISIONS "Teams trigger, shown times
+    // and message rows").
+    '我們有三個teams', '這兩個teams的分工', '不同teams之間合作', '各teams負責人', '各teams中誰負責 5G', '三個 teams 的預算']) {
     assert.ok(!group.triggers.test(text), text);
     assert.ok(withheldTools([], text).withheld.has('oep_teams_read'), text);
   }
