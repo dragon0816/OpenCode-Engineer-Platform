@@ -2734,3 +2734,63 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
   counting every message. Decide after manifests from a real case.
 - [ ] Owner: collect 「複製診斷資訊」 from the colleague's long conversation once this ships, to choose between B and C.
 - [ ] Optional: add the latest manifests to the Doctor / 「回報問題」 summary (needs a new allow-listed area).
+
+## 2026-12-11 · Release 1.0.59
+
+- [x] Built from main `aa80e76` (not pushed, not tagged, not published). Includes since 1.0.58 (`c441c45`): read-only
+  Microsoft Teams tools; Outlook mail threads, new drafts and faster resumable keyword search with their review fixes;
+  Outlook in the owner's Telegram DMs; Main's and the owner's Telegram local terminal with the no-send Outlook
+  PowerShell fallback; the outside-path consent card for Gateway assistants with two review rounds; the computer name on
+  each project card; the turn context manifest (context line in 進階), the project orchestrator following the latest
+  instructions and the desktop history limits on Telegram turns; the KB stage-pages test race fix. Release note:
+  [1.0.59](releases/1.0.59.md).
+- [x] Gates on main `aa80e76`, run one after another, each with a fresh `OEP_DATA_DIR` under `%TEMP%\o59\<gate>`
+  (created before the run) and `ELECTRON_RUN_AS_NODE` unset: lint (1237 files), typecheck, scan (0 hits in 2185 files),
+  build, both Applications 9/9 each, desktop 73/73, `npm test` 1369/1372 (2 skipped, 1 failed: see below), llm-gateway
+  84/85 (1 opt-in skip), kb-server 19/19, kb-live 17/17, compliance 4/4, e2e bi 15/15, kb-sources 6/6 (includes the stage
+  pages), knowledge 49/49, e2e knowledge 4/5 in the run (see below), external helpers 44/44 + install/command/attachment
+  10/10, company workflows 8/8, project panel 6/6, gateway catalog 2/2, project orchestration 2/2, delegation 4/4, agent
+  plugins 68/68, `test:plugins` 30/30 (includes application upgrade 1.0.58 `c441c45` → 1.0.59 and rollback, with
+  `OEP_PREVIOUS_REF=c441c45`), terminal copy 6/6, project orchestrator list 3/3, project attachment upload 1/1, delete
+  session 1/1, composer splitter 1/1, contract orchestrator-continuation 10/10, contract local-path-redaction 20/20,
+  `test:e2e:outlook` 44/44, `test:e2e:issue-report` 17/17, `test:e2e:teams` 27/27, context manifest (contract +
+  `context-manifest-browser`) 5/5, project computer name (`project-computer-browser`) 6/6, outside-path card
+  (`gateway-outside-paths` contract + `agent-path-card-browser`) 12/12, determinism (desktop, version 1.0.59) 1/1.
+- [x] Two failures in the sequential run, both passing when rerun alone right after with a fresh `OEP_DATA_DIR`
+  (timeouts while other agents' test runs and several hung test processes from 12/08–12/11 shared this computer; those
+  processes were not touched): `tests/contract/chat-workflow-preview.test.ts` "Probe deadline expired" after 67 s (rerun
+  1/1); `tests/e2e/knowledge.test.ts:1028` "uses the same validated knowledge service from Chromium and OpenCode chat
+  MCP", session state without messages (the OpenCode message list call failed) (rerun `test:e2e:knowledge` 5/5).
+- [x] Known non-blocking failures (same as 1.0.58): prompt budget (system 3468 estimated tokens, budget 2972);
+  `web-browser.test.ts` line 423, English "Gateway" in `#session-gateway-reason`. Not run: `capabilities.test.ts` (not in
+  the gate list; 2 known cases fail on main: SOP read 422 and a fetch timeout).
+- [ ] **Not yet passed: packaged isolated install (`npm run test:install`) and packaged upgrade/rollback
+  (`npm run test:upgrade`) against `dist/OEP-1.0.59-windows-x64-desktop.zip`: waiting for the owner to close OEP.** Both
+  were refused by the maintenance guard (「偵測到正在執行的 OEP 或 OpenCode。請先停止服務。」: install 0/1, upgrade 2/4 with
+  the two maintenance cases refused); an `opencode` process was running on this computer and was not stopped. Rerun with
+  no OEP or opencode process: `OEP_TEST_RELEASE=dist/OEP-1.0.59-windows-x64-desktop.zip`, fresh `OEP_DATA_DIR`,
+  `ELECTRON_RUN_AS_NODE` unset, `npm run test:install` and `npm run test:upgrade`.
+- [x] Artifacts in `dist/` (1.0.58 files kept; the build appended the public setup and the ZIP to `SHA256SUMS`):
+  - `OEP-1.0.59-windows-x64-desktop-setup.exe` — 473,088,304 bytes, SHA-256 `6748064a4db8750a3cfd419146994c810fbcba7e23a279be378ce4ce3afad935`, unsigned;
+  - `OEP-1.0.59-windows-x64-desktop-company-setup.exe` — 473,088,506 bytes, SHA-256 `95b503cfe781bf28720f4384b41cf1b2bf83bfe4b02905e1cf839fe458eee65a` (internal distribution only; built with `--company-config` and the company gateway file outside the repository, as for 1.0.58; "company config: present/valid");
+  - `OEP-1.0.59-windows-x64-desktop.zip` — 916,170,388 bytes, SHA-256 `1ddfbdfdaf3bd22f6346cb7773059cb00d5cbc472acf33892294e1de13cca14b`; `OEP-1.0.59-windows-x64-desktop.build.json` (8169 installed files); 128 binaries, all allowlisted;
+  - `plugins/Knowledge-Base.oepapp` (1.1.1, unchanged, same bytes) — 106,448 bytes, SHA-256 `0754a39cf0cef7500a5de2d92a21e131e982c136eb57712bc565d4c1e097de32`;
+  - `plugins/BI-Knowledge.oepapp` (1.8.0, unchanged, same bytes) — 105,276 bytes, SHA-256 `825535c8d97293c16be584ae8e1bac11b267bce6438f7a3543c10596e538652c`.
+- [ ] Owner: publish the public setup, `Knowledge-Base.oepapp` and `BI-Knowledge.oepapp` with `SHA256SUMS` to the share,
+  archive 1.0.58, and keep the company setup with the internal company material (after the packaged tests above pass).
+- [ ] Owner live checks on TP401555 after installing 1.0.59 (classic Outlook open, real mail untouched except your own
+  test draft):
+  - Outlook threads and drafts: 「幫我在outlook找有關於<keyword>的mail thread，並且把各mail thread 的最後一封信件attached到草稿，並且填好收件人 <your own address>」;
+    the threads are listed, one draft appears in Drafts with To filled in and one .msg per thread (open each), nothing is
+    sent; note the search time and whether a continuation was needed;
+  - Teams: turn on Teams in 設定, sign in in the Edge window OEP opens, then ask 「Teams 最近有誰找我」 and 「明天 Teams 有什麼會議」;
+    answers list real chats and meetings and nothing is posted or changed in Teams;
+  - Outlook in Telegram: in your own Telegram DM with the OEP bot ask 「昨天誰寄信給我」; the answer lists senders; a request
+    to send asks first;
+  - project computer name: every project card (including archived ones) shows this computer's name; hover shows the
+    full name;
+  - Knowledge-Base stage pages: collapse/expand the top row, source fields in stage 1, 檢視原始資料, Markdown selection in
+    stage 2, 審核/發布 as stages 4/5, 「管理領域…」 at the end of the domain list;
+  - context line in 進階: in a long conversation open 進階 on the latest turn; it shows how many history messages were
+    sent (turn range), how many were dropped by the limit, tool messages and the standing-context size, and
+    「複製診斷資訊」 copies these numbers without message text.
