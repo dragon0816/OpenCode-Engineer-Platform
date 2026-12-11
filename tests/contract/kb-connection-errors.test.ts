@@ -98,11 +98,15 @@ test('a closed port is refused, a silent listener times out and an unknown name 
   const port = await listen(silent);
   t.after(() => { for (const socket of sockets) socket.destroy(); silent.close(); });
   const previous = process.env.OEP_KB_CONNECT_TIMEOUT_MS;
+  const restore = () => { if (previous === undefined) delete process.env.OEP_KB_CONNECT_TIMEOUT_MS; else process.env.OEP_KB_CONNECT_TIMEOUT_MS = previous; };
   process.env.OEP_KB_CONNECT_TIMEOUT_MS = '300';
-  t.after(() => { if (previous === undefined) delete process.env.OEP_KB_CONNECT_TIMEOUT_MS; else process.env.OEP_KB_CONNECT_TIMEOUT_MS = previous; });
+  t.after(restore);
   const started = Date.now();
-  await assert.rejects(lab.handle({ action: 'connect', url: '127.0.0.1:' + port }, quickly()), failure('service-timeout', 'info', port));
+  try {
+    await assert.rejects(lab.handle({ action: 'connect', url: '127.0.0.1:' + port }, quickly()), failure('service-timeout', 'info', port));
+  } finally { restore(); }
   assert(Date.now() - started < 10_000, 'the injected time limit applies');
+  // The checks below use the normal limits, so a slow name lookup under load is not taken for a timeout.
 
   // The person's own Stop stays a cancellation, not a timeout.
   const stop = new AbortController();
