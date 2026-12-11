@@ -1,18 +1,19 @@
 {
   "format": "oep.app/v1",
   "formats": ["oep.app/v1", "oep.plugin/v1"],
-  "sdkVersion": "0.3.0",
-  "contractVersion": "1.2.0",
-  "hostCompatibility": ">=1.0.55 <2.0.0",
-  "sdkSource": "Host-side contract 1.2.0 for the Applications rename; the OEP-plugin repository adopts these templates in phase 1c (contract 1.1.0 was commit 4aef94c2da6fbb77c3db10d458f9cf89000a69c1)",
+  "sdkVersion": "0.4.0",
+  "contractVersion": "1.3.0",
+  "hostCompatibility": ">=1.0.60 <2.0.0",
+  "sdkSource": "Host-side contract 1.3.0 for self-contained Application pages (page ui entry, viewer.* methods, @oep/app-bridge 1.0.0); the OEP-plugin repository adopts it after 1.0.60 (1.2.0 was the Applications rename; 1.1.0 was commit 4aef94c2da6fbb77c3db10d458f9cf89000a69c1)",
   "templates": {
-    "hello": { "id": "example.hello", "version": "1.0.0", "sha256": "8c04e00310c4715a433d2f2d063b3adf02e94f3fa1e1d29c46fb5430850a0787" },
-    "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "4e722f5c539f7a422b5995d80411aeff9d9663bbfe9a93fe8e16dcc7d21eaa23" }
+    "hello": { "id": "example.hello", "version": "1.0.0", "sha256": "ca252736d4a898938358d9a2d2dc20cfdc05e81a3ca4a49085b5ead7536dbb8b" },
+    "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "74db65bd9a16f42581decc67700c86ac97e355384ae117327e96c8d213f2c73c" }
   },
   "limits": { "archiveBytes": 16777216, "payloadFileBytes": 8388608, "manifestBytes": 131072 },
   "rpcMethods": [
     "components.list", "jobs.start", "jobs.status", "jobs.cancel",
     "sources.list", "sources.read", "sources.reference", "sources.url",
+    "viewer.delete", "viewer.get", "viewer.list", "viewer.set",
     "data.read", "data.write", "progress.emit", "models.complete",
     "drafts.create", "reviews.propose", "reviews.status", "publish.request", "event.post",
     "knowledge.editions.list", "knowledge.cards.list", "network.request", "settings.read", "settings.write"
@@ -26,6 +27,6 @@
       "apps/adapter/src/plugins/knowledge.ts",
       "apps/adapter/src/plugins/network.ts"
     ],
-    "sha256": "7b3735f782d32eec6369dd0ac8f308b2729a9f7a16ae1c0b62038e0aab40c60f"
+    "sha256": "e47032a08a4ef9746aa8f4cbc5999c67f7733e0326ff9c2476170e7ba61b8cdf"
   }
 }
