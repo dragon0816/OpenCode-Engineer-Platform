@@ -13,6 +13,7 @@
 ### 對話執行列（2026-12-11，擁有者要求，目標 1.0.60，分支 `t3/conversation-running-bar`）
 
 - [x] 訊息框正上方的執行列：對話還有子智能體、交辦、外部幫手或專案協調子工作在執行時，顯示旋轉圖示、「正在執行：N 個子智能體」與名稱（等待確認／許可／排隊會註明），「詳細」捲到並標示卡片，「停止」確認後逐一取消；只有主回合時顯示「主智能體執行中…」，停止沿用「停止處理」。鍵盤提示併入執行列。沒有新增輪詢、權限或時間限制。測試 `npm run test:e2e:running-bar`（中英文），截圖在 `docs/validation/running-bar/`。 [決策紀錄](DECISIONS.md#2026-12-11--running-bar-above-the-composer-owner-request-release-1060-branch-t3conversation-running-bar)
+- [x] 審查修正（分支 `t3/conversation-running-bar-fixes-2`）：等待許可的幫手會列出並註明「（等待許可）」，但「停止」不會取消它，確認框另註明請在卡片上回答；只剩等待許可時隱藏「停止」、「詳細」帶到許可問題。主回合「停止」連點不再出現「沒有可停止」錯誤；停止狀態改為每個對話各自記錄；部分取消失敗時錯誤會保留在畫面上。 [決策紀錄](DECISIONS.md#2026-12-11--running-bar-review-fixes-branch-t3conversation-running-bar-fixes-2)
 - [ ] 擁有者在 1.0.60 實機確認：用一個會叫外掛子智能體或交辦給 Claude Code／Codex 的提示，看執行列是否出現、名稱是否正確、「停止」是否停下所有項目。
 
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）

@@ -5921,3 +5921,31 @@ Owner: 「目前agent在執行的時候，看不太出來在運行，可否像�
   and the adapter's `delegation` activity replayed on the page's event stream. The cancel route itself stays covered by
   the delegation and sub-agent suites. Screenshots: `docs/validation/running-bar/` ("before" is the same build with the
   bar hidden and the keyboard hint back under the buttons, as in 1.0.59).
+
+## 2026-12-11 · Running bar review fixes (branch `t3/conversation-running-bar-fixes-2`)
+
+An independent review of the running bar (entry above) found three problems; each now has a check in
+`tests/e2e/running-bar-browser.test.ts` that fails on ed5dd26. This entry replaces the "What it lists" and "Stop" bullets
+above where they differ.
+
+- **Path-permission waits are listed, but Stop never cancels them.** A helper that asked to read a path outside the
+  project is `status: 'needs_input'` with `reasonCode: 'external-path-request'` and a `pathRequest` without a decision
+  (delegation-ledger.ts). The bar's filter only kept `running` / `queued` / `awaiting_confirmation`, so this wait never
+  showed and its 「（等待許可）」 label was dead code. The bar now also lists `needs_input` rows with an unanswered
+  `pathRequest`. The ledger's `cancel()` only cancels `queued` and `running` rows, and answering the request is the
+  owner's decision, so Stop leaves them alone: the confirmation names only the cancellable items and adds one line,
+  「N 個等待許可的項目請在卡片上回答」 / "Answer the N item(s) awaiting permission on its/their card(s)."
+  (`runningBar.confirm-permission-one` / `-other`), and Stop's label counts only the cancellable items. When only
+  permission waits remain, Stop is hidden and Details stays; it scrolls to the card's permission question. Rejected:
+  making Stop deny the request (an answer the owner did not give); leaving the wait out of the bar (the conversation
+  still waits on it).
+- **The main turn's Stop is disabled while the turn is being stopped.** `setControls()` passes `cancelling` to
+  `runningBar.update`, and Stop's disabled state and 「正在取消…」 text are set before the unchanged-list check, without
+  rewriting the polite live text. A double click no longer reaches `stopTurn()` twice, which showed 「目前沒有可停止的回合。」.
+- **Stop's state belongs to the conversation.** The in-flight flag and the accepted cancels are kept per conversation
+  context (a `WeakMap`), so stopping in one conversation and switching to another no longer shows the other's Stop as
+  「正在取消…」. An accepted cancel keeps Stop disabled for that item until the refreshed state no longer lists it, or for
+  10 s at most (the ledger may still report the row as running after "cancellation-requested"); a refused cancel is
+  offered again at once.
+- **A refused cancel stays on screen.** The refresh after Stop used to clear the error straight away; the bar now reports
+  it through `showStopError`, which marks the conversation's request error as the refused delete does.
