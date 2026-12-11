@@ -2,6 +2,31 @@
 // Source: dragon0816/agentic-engineering-platform@861d0c0ca0813073f3944d4aff88818980beff2a
 import { message, setText } from './i18n.js';
 
+// Run parameters the owner entered are remembered per Workflow in this browser (per viewer) and prefill the next run.
+// Secret-looking fields, granted paths and uploads are never stored, and neither is the preview-only switch.
+const unremembered = /secret|password|passwd|token|credential|authorization|api[-_]?key|private[-_]?key|cookie|session/i;
+const rememberKey = id => 'oep.workflowParameters.' + String(id).split('@')[0];
+
+export function rememberedWorkflowValues(id) {
+  try {
+    const values = JSON.parse(localStorage.getItem(rememberKey(id)) ?? '{}');
+    return values && typeof values === 'object' && !Array.isArray(values) ? values : {};
+  } catch { return {}; }
+}
+
+/** Stores the values worth remembering and returns the fields it kept. */
+export function rememberWorkflowValues(id, fields, values) {
+  const kept = fields.filter(field => Object.hasOwn(values, field.name) && !unremembered.test(field.name) &&
+    !unremembered.test(field.label ?? '') && !['file', 'folder', 'upload'].includes(field.kind) && field.name !== 'dry_run');
+  try {
+    const previous = rememberedWorkflowValues(id);
+    for (const field of fields) delete previous[field.name];
+    localStorage.setItem(rememberKey(id), JSON.stringify({ ...previous,
+      ...Object.fromEntries(kept.map(field => [field.name, values[field.name]])) }));
+  } catch { return []; }
+  return kept;
+}
+
 export function workflowRuntimeFields({ fields = [], trialFiles = [] }) {
   const uploads = new Map(trialFiles.map(({ parameter, name }) => [parameter, name]));
   return fields.filter(field => field.scope === 'runtime' && field.channels.includes('web')).map(field =>
