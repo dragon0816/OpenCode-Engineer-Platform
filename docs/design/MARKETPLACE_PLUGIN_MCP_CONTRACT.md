@@ -2,6 +2,11 @@
 
 2026-11-27 · Client implemented in OEP 1.0.14 · Server changes pending in the Share Platform (AEP Shared Capability Marketplace)
 
+> **2026-12-11:** the server part is superseded by [MARKETPLACE_PACKAGES_V2_CONTRACT.md](MARKETPLACE_PACKAGES_V2_CONTRACT.md),
+> which restates these routes as a complete server specification and adds agent plugins, Skill packages, resumable
+> uploads and streamed downloads. AEP at `6411d20b` implements none of the routes below. This document remains the record
+> of the OEP client's v1 behaviour.
+
 ## 給擁有者的摘要
 
 - OEP 現在可以把外掛（`.oepplugin`）和 MCP 設定送到市集審核，也可以從市集安裝。流程和知識庫一樣：送出 → 待審 → 核准、退回或撤回。
