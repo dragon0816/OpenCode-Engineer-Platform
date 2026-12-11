@@ -6873,3 +6873,47 @@ The owner accepted all five running bar details as built: the keyboard hint is t
 Stop stops without a second question; the sub-agent Stop asks first and stops only the listed sub-agents (permission
 waits are answered on their cards); delegations to other agents and external helpers are all called 子智能體; Details
 marks cards with a blue dashed outline (not red, which the page uses for errors). The bar ships in the combined 1.0.60.
+
+## 2026-12-12 · Self-contained Applications phases 0–1: spike results and bridge core choices (branch `t3/application-self-contained-ui`, release 1.0.60)
+
+Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md). These are choices made within the
+design's room while building the spike and the bridge core.
+
+- **The UI route sends `Cross-Origin-Resource-Policy: cross-origin`, not `same-site`.** The sandboxed frame has an opaque
+  origin, so Chromium treats the frame's own requests for `ui/style.css` and `ui/main.js` as cross-site and refused them
+  under `same-site` (the page rendered without its stylesheet; the e2e caught `color-scheme` staying `normal`). The
+  grant token in the path stays the capability, CSP `frame-ancestors` still limits who may frame the HTML, and HTML is
+  only served to `Sec-Fetch-Dest: iframe` when the browser sends that header. Rejected: `same-site` (breaks every
+  opaque-origin page); `allow-same-origin` in the sandbox (would give the page the workbench origin).
+- **`viewer.*` is stored per Application, not per pairing.** OEP has one owner, and the pairing token changes on every
+  pairing, so keying by it would lose the remembered state. The store is `viewer.json` in the Application's runtime
+  metadata folder, 64 keys × 4 KiB as designed. On first open the host seeds it from the old `localStorage` keys
+  (`oep.kb-sources.*`, `oep.bi.domainScope.*`) and leaves them in place for a rollback.
+- **Builder-only host methods proxy existing core endpoints.** `reviews.action` (progress, publish, use locally),
+  `knowledge.cardpreview`, `knowledge.passage`, `sources.service` (service connection, repositories, branches) and
+  `bi.originalpdf` call the existing `/api/...` routes from the host page and are offered only when the page passes the
+  builder ID gate (`view.builder`). No new server endpoints or approval gates.
+- **Downloads go through the host (`ui.download`).** The desktop `downloadAllowed` refuses `blob:null` URLs that an
+  opaque frame would create, and widening it would let any page start downloads; the host names the file and saves it
+  with the workbench's own download path.
+- **Catalogues ship as JavaScript modules, not JSON fetched at run time,** so the page needs no `connect-src` beyond
+  `'none'` for its own files.
+- **Host pickers return handles.** `bi.sourcepick` from a UI page returns `oep-pick:<uuid>` and the display name; `bi.source`
+  and `bi.create` resolve the handle in the runtime. `bi.status` still returns the bound folders for display, as the
+  legacy page did.
+- **The Git token goes through OEP's secret entry.** `secrets.request` opens the workbench's secret dialog and stores the
+  value with the host-only `bi.gitcredential` method (same Credential Manager naming as the legacy field); the frame only
+  learns whether a token is stored. `secrets.clear` is not offered for Git because the credential store has no delete
+  today; follow-up.
+- **TLS trust confirmation for a Knowledge Server stays in the page** (it shows the fingerprint and calls the existing
+  runtime method under the ID gate); moving it to a host dialog is a follow-up.
+- **The desktop sets `setWebRTCIPHandlingPolicy('disable_non_proxied_udp')`** and locks frame navigation to the frame's
+  own `/api/applications/<id>/ui/<grant>/` prefix (`frameNavigationAllowed` in `apps/desktop/src/policy.ts`). In the
+  browser workbench the CSP (`connect-src 'none'`, no `webrtc` allowance is possible in CSP) is the limit; recorded as a
+  residual risk for phase 5.
+- **SDK contract 1.3.0** (MINOR): the host accepts a page `ui` entry and the `viewer.get/set/delete/list` methods; old
+  packages still pass. `hostCompatibility` is `>=1.0.60 <2.0.0`, SDK target 0.4.0. The fixtures in
+  `tests/fixtures/plugin-sdk/` record the new rule (`x-oep-rules`), the regenerated template digests and the host rule
+  fingerprint. OEP-plugin adopts it after 1.0.60.
+- Tests: `tests/contract/app-bridge.test.ts` (in `npm test`) and `tests/e2e/application-ui-browser.test.ts`
+  (`npm run test:e2e:application-ui`, also in `test:e2e:browser`).

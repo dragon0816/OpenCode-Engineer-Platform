@@ -3078,12 +3078,15 @@ Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md)
 - [x] Design document, DECISIONS entry and this task list (branch `t3/application-self-contained-ui-design`).
 - [x] Owner: answer the six questions in §8 of the design. 2026-12-11: all six recommendations accepted, every release
   number one earlier (design §8.1; DECISIONS 2026-12-11 「Self-contained Applications: owner answers…」).
-- [ ] Phase 0 · Spike (1.5 / 0.5): opaque iframe in the desktop and browser workbench, asset route with the page grant
+- [x] Phase 0 · Spike (1.5 / 0.5): opaque iframe in the desktop and browser workbench, asset route with the page grant
   in the path, CSP, `will-frame-navigate` lock, WebRTC measurement, pdf.js with a `blob:` worker, CDP access to the
   frame in `tests/e2e/chromium.ts`. Record results in DECISIONS.
-- [ ] Phase 1 · Bridge core (3 / 2): manifest `ui` entry and contract 1.3.0; UI asset route; `apps/web/src/app-frame.js`;
+- [x] Phase 1 · Bridge core (3 / 2): manifest `ui` entry and contract 1.3.0; UI asset route; `apps/web/src/app-frame.js`;
   `@oep/app-bridge`; forwarding to `runtime.call`; byte transfer; `viewer.*`, `session.*`, theme, locale, `nav.*`,
   `notify.*`, `secrets.status/request`; only the methods the KB page needs.
+  Done 2026-12-12 (branch `t3/application-self-contained-ui`): results and choices in DECISIONS 2026-12-12
+  「Self-contained Applications phases 0–1」; tests `tests/contract/app-bridge.test.ts` and
+  `npm run test:e2e:application-ui` (zh-TW/en, dark, 390 px, isolation probes, import update, version mismatch).
 - [ ] Phase 2 · KB builder into `oep.kb-sources` 1.2.0, first value (5 / 4): `plugins/shared-ui`, strings, Git token
   through `secrets.request`, `localStorage` seeding, legacy fallback and update notice for ≤ 1.1.x, port
   `tests/e2e/kb-sources.test.ts` into the frame, import-only update test (design §4.4).
