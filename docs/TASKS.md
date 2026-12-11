@@ -2751,3 +2751,8 @@ Decisions: DECISIONS 2026-12-11 "Chat message cards".
 - [ ] Owner: confirm the bash choice (note, no 「執行」) and that 「在終端機執行」 stays beside 「執行」 in project conversations.
 - [ ] Field check on a real install: a project conversation's 「執行」 while an assistant turn holds the writer lock waits
   for the lock like the assistant's own commands (not covered by the e2e test, which uses Main's work folder).
+- [x] Review fixes (Gemini, 2026-12-11; DECISIONS 2026-12-11 "Chat message cards: review fixes"): unattended marker for
+  every agent-task and scheduled conversation (no 「執行」, route 409); external content note on runnable blocks; folder
+  identity and grant re-check for project card runs; global pruning and limits; `lang:file` fences; polling error and
+  missing exit code text; card runs end before the work folder is removed; object URLs revoked on eviction.
+- [ ] Owner: should helper and subagent child conversations (`origin: 'delegation'`) also hide 「執行」? Not changed.

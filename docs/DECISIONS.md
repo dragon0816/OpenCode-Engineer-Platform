@@ -6020,3 +6020,43 @@ is drawn from what the chat state already returns.
 - Running bash blocks through Git Bash from the card, or guessing that a bash block is valid PowerShell (see 2).
 - A sandboxed HTML preview in code cards: not required, and showing source only cannot run anything.
 - Storing attachment IDs on turns to place previews exactly: it changes the stored format, which the owner ruled out.
+
+## 2026-12-11 · Chat message cards: review fixes (Gemini review of `t3/chat-message-cards`)
+
+**Decisions.**
+
+1. **One unattended marker, set at creation.** Every conversation `AgentTaskRunner` opens (a scheduled instruction run,
+   an instruction or Workflow plugin event, any agent task) gets a row in `agent_task_conversations` right after
+   `ChatService.create` stores it and before the page can see it (`markUnattendedConversation`). An instruction run
+   stores an empty `workflow_id`; a Workflow task fills it in (`beginAgentTaskConversation` now upserts).
+   `unattendedConversation(id)` drives both the page (`agentTask: true` hides 「執行」) and the route (409
+   `terminal-command-unavailable`). `agentTaskConversation` now returns only Workflow rows, so instruction conversations
+   do not show a Workflow input. Before this, scheduled and instruction plugin-event conversations had no row, showed
+   「執行」 and the route ran the command, although plugin events carry untrusted event data.
+   - Rejected: a new table or a new `origin` value on sessions (needs a migration and touches permissions); patching the
+     two paths separately (a third unattended path would be missed again).
+   - Not covered: helper and subagent child conversations (`origin: 'delegation'`). They are not agent tasks; whether
+     they should offer 「執行」 is an open question for the owner.
+2. **External content warning, no gate.** A terminal card with 「執行」 in a reply whose turn read external content shows
+   a warning-toned note (`.shell-command-notice`, role `note`): 「這段指令出自讀取外部內容的回覆，執行前請確認內容」 / "This
+   command comes from a reply that read external content. Check it before running." No dialog: the owner forbids new
+   approval steps. A turn counts (`apps/web/src/external-turns.js`) when it called any tool other than
+   `oep_list_specialists`, `oep_file_write` or `oep_workbook_write`, had files attached, or was answered by a helper
+   (`run.external`); a reply OEP cannot place in a turn counts too. Conservative by design: most tool-using replies
+   show it. Rejected: a per-tool allow-list of "external" tools (misses new tools and MCP tools).
+3. **Project card runs use the interactive terminal's folder check.** `runProjectCardCommand` calls
+   `terminalDirectory(agent, revision)` (revision, folder identity, grant) before queueing and again under the writer
+   lock, and runs in the path it returns. A swapped junction or a revoked grant fails closed.
+4. **Registry limits.** `CardCommands.prune` sweeps finished runs of every conversation (older than an hour), then the
+   conversation's oldest past 20, then the oldest anywhere past the global limits: 200 runs kept, 16 running, 8 MB
+   output held. A start past 16 running or 200 kept is refused with 429 `terminal-input-busy`.
+5. **Small fixes.** `codeLanguage` reads the language before `:` (```` ```yaml:config.yml ````). A card shows the request
+   error after 5 failed progress requests in a row (the count resets on success) and says "stopped/ended without an
+   exit code" instead of an empty "Exit code". On conversation removal, card runs end before Main's work folder is
+   removed. Image previews evicted from the cache revoke their object URLs, evicting previews no longer on the page first.
+
+**Tests.** `tests/contract/scheduled-tasks.test.ts` (unattended marker for both paths, fails on the old runner);
+`tests/contract/card-commands.test.ts` (junction swap and revoked grant while waiting for the lock fail closed, fails on
+the old path use; global pruning and limits); `tests/contract/chat-cards-web.test.ts` (external turns, `lang:file`,
+status text, polling error, object URL revocation); `tests/e2e/chat-cards-browser.test.ts` (the note in zh-TW and en,
+a `yaml:deploy.yml` card).
