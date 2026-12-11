@@ -3169,6 +3169,47 @@ function renderProjectNotice(entries) {
   notice.hidden = !lines.length;
 }
 
+const svgNamespace = 'http://www.w3.org/2000/svg';
+function computerIcon() {
+  const svg = document.createElementNS(svgNamespace, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const shape of ['M4 5h16v11H4z', 'M9 20h6', 'M12 16v4']) {
+    const path = document.createElementNS(svgNamespace, 'path');
+    path.setAttribute('d', shape);
+    svg.append(path);
+  }
+  return svg;
+}
+
+// The computer the project was opened on (migration 050), with the host's unavailable state beside it.
+function projectComputerLine(entry) {
+  const { computerName, hostAvailable } = entry.projectFolder;
+  const unavailable = hostAvailable === false;
+  if (!computerName && !unavailable) return [];
+  const line = node('small', undefined, 'project-rail-computer');
+  line.dataset.projectComputer = computerName ?? '';
+  // The icon and the name stay together; the unavailable state wraps below them when both do not fit.
+  const label = node('span', undefined, 'project-rail-computer-label');
+  label.append(computerIcon());
+  line.append(label);
+  const title = [];
+  if (computerName) {
+    const name = node('span', computerName, 'project-rail-computer-name');
+    name.toggleAttribute('data-ui-content', true);
+    label.append(name);
+    title.push(message('project.computer-title', { name: computerName }));
+  }
+  if (unavailable) {
+    const state = node('span', message('server.project-host-unavailable'), 'project-rail-host-unavailable');
+    line.dataset.hostUnavailable = '';
+    line.append(state);
+    title.push(message('server.project-host-unavailable'));
+  }
+  setAttribute(line, 'title', joinText(title));
+  return [line];
+}
+
 function renderProjectRail() {
   const rail = find('project-rail-list');
   const entries = assistantEntries.filter((entry) => entry.state === 'active' && isProjectEntry(entry));
@@ -3181,7 +3222,7 @@ function renderProjectRail() {
     open.className = 'project-rail-open';
     open.dataset.featureFocus = 'open-project-' + entry.id;
     open.title = entry.projectFolder.path;
-    open.append(node('strong', folder), node('small', agentName(entry)));
+    open.append(node('strong', folder), node('small', agentName(entry)), ...projectComputerLine(entry));
     const menu = node('details');
     const trigger = node('summary', '⋯', 'menu-trigger');
     setAttribute(trigger, 'aria-label', message('agents.more-named', { name: folder }));
@@ -3220,7 +3261,7 @@ function renderProjectRail() {
     row.dataset.archivedProject = entry.id;
     const label = node('span', undefined, 'archived-project-name');
     label.title = entry.projectFolder.path;
-    label.append(node('strong', projectFolderName(entry)), node('small', agentName(entry)));
+    label.append(node('strong', projectFolderName(entry)), node('small', agentName(entry)), ...projectComputerLine(entry));
     const restore = action(message('project.unarchive'), () => void unarchiveProject(entry));
     restore.dataset.unarchiveProject = '';
     setAttribute(restore, 'aria-label', message('project.unarchive-named', { name: projectFolderName(entry) }));
