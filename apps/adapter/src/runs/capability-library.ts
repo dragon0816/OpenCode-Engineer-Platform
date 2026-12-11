@@ -4,9 +4,11 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { join, relative } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { crc32 } from 'node:zlib';
 import { inc, rsort, valid } from 'semver';
 import { parseDocument, stringify } from 'yaml';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { centralDirectory } from '../agent-plugins/files.ts';
 import { isOfficeTarget } from './office-input.ts';
 import { HttpError } from '../http/errors.ts';
 import { payloadPath } from '../plugins/zip.ts';
@@ -89,20 +91,31 @@ export function readSkillFolder(folder: string) {
 export function readSkillZip(bytes: Uint8Array) {
   if (bytes.length > skillZipLimit) throw invalidSkill();
   try {
+    // ZIP64 and symlink entries are refused before extraction, as for agent plugins (agent-plugins/files.ts).
+    const records = centralDirectory(bytes);
+    const checksums = new Map(records.map(({ name, crc }) => [name, crc]));
     let total = 0;
     const names = new Set<string>();
-    const files = Object.entries(unzipSync(bytes, { filter({ name, originalSize }) {
+    const declared = new Map<string, number>();
+    const files = Object.entries(unzipSync(bytes, { filter({ name, originalSize, size }) {
       const directory = name.endsWith('/');
       const path = directory ? name.slice(0, -1) : name;
       const key = path.toLowerCase();
-      total += originalSize;
-      if (!payloadPath(path) || names.has(key) || names.size === maxFiles || originalSize > perFileLimit || total > expandedLimit ||
+      // A STORED entry is copied at its stored size, a DEFLATE one into a buffer of its declared size: check both.
+      const largest = Math.max(size, originalSize);
+      total += largest;
+      if (!payloadPath(path) || names.has(key) || names.size === maxFiles || largest > perFileLimit || total > expandedLimit ||
         path.split('/').some((part) => ['__proto__', 'prototype', 'constructor'].includes(part.toLowerCase())) || directory && originalSize) {
         throw invalidSkill();
       }
       names.add(key);
+      declared.set(name, originalSize);
       return !directory;
     } }));
+    // A spoofed size cuts or pads the data without an error from the extractor; its length and CRC-32 then disagree.
+    for (const [name, data] of files) {
+      if (data.length !== declared.get(name) || crc32(data) !== checksums.get(name)) throw invalidSkill();
+    }
     const root = files.some(([name]) => name === 'SKILL.md') ? '' : `${files[0]?.[0].split('/')[0]}/`;
     if (files.some(([name]) => !name.startsWith(root)) || !files.some(([name]) => name === root + 'SKILL.md')) throw invalidSkill();
     return new Map(files.map(([name, data]) => [name.slice(root.length), data]));
