@@ -6,13 +6,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { GitError, type GitCredential } from '../knowledge-git/git.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { SourceError } from './folder.ts';
-import { marketplaceAudience } from '../../../../packages/contracts/src/kb-server.ts';
+import { knowledgeServerOrigin, marketplaceAudience } from '../../../../packages/contracts/src/kb-server.ts';
 import { gitBranch, type SourceGit } from './git.ts';
 import { GitEditionError } from '../../../../packages/knowledge/src/git/edition.ts';
 import { AttachmentError, attachmentBranch, isAttachmentBranch, readAttachmentBundle } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { CertificateOffer, currentFingerprint, discover, memberToken, type LeafPin, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin,
-  type Branch, type Repository, type ServiceInfo } from './openlab-client.ts';
+  type Branch, isTimeout, type Repository, ServiceFailure, type ServiceInfo, unreachableIssues } from './openlab-client.ts';
 
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
@@ -46,7 +46,7 @@ type Access = { connection: Connection; client: OpenLabClient; credential: GitCr
 type Checkout = (id: string, repo: Pick<Repository, 'kbId' | 'kind'>, signal: AbortSignal) => SourceGit;
 type Failure = (error: unknown) => { issue: string };
 const isBusy = (issue: string) => issue === 'git-busy' || issue === 'service-busy';
-const offline = (issue: string) => issue === 'service-offline' || issue === 'git-offline';
+const offline = (issue: string) => unreachableIssues.includes(issue) || issue === 'git-offline';
 const needsSignIn = (issue: string) => issue === 'service-auth' || issue === 'git-auth';
 // Renew a Marketplace token this long before it expires. A Git transfer takes at most 5 minutes on the server, so one
 // that starts with the old token still finishes before that token expires.
@@ -254,11 +254,11 @@ export class OpenLab {
 
   /** A single-use identity ticket for the KB origin OEP is about to send it to, and the signed-in actor. */
   private async marketplaceTicket(origin: string) {
-    if (!this.#marketplace) throw new SourceError('service-marketplace-sign-in');
+    if (!this.#marketplace) throw new ServiceFailure('service-marketplace-sign-in', origin, 'marketplace-ticket');
     const audience = marketplaceAudience(origin);
     if (!audience) throw new SourceError('service-url');
     try { return { audience, ...await this.#marketplace(audience) }; }
-    catch (error) { throw marketplaceIssue(error); }
+    catch (error) { throw new ServiceFailure(marketplaceIssue(error).issue, origin, 'marketplace-ticket'); }
   }
 
   /**
@@ -274,13 +274,13 @@ export class OpenLab {
         const connection = this.connection(serviceId);
         // The renewal's time limit covers the Marketplace ticket request too.
         const { ticket, audience, actor } = await waitForMetadata(this.marketplaceTicket(connection.origin), own)
-          .catch(error => { throw own.aborted ? new SourceError('service-marketplace-offline') : error; });
+          .catch(error => { throw own.aborted ? new ServiceFailure('service-marketplace-offline', connection.origin, 'marketplace-ticket') : error; });
         own.throwIfAborted();
         const client = new OpenLabClient(connection.origin, '', connection.certificate, connection.pin?.fingerprint);
         const grant = await client.exchangeMarketplace(ticket, audience, own);
-        if (grant.actor !== actor) throw new SourceError('service-protocol');
+        if (grant.actor !== actor) throw new ServiceFailure('service-protocol', connection.origin, 'marketplace-exchange');
         const username = await new OpenLabClient(connection.origin, grant.token, connection.certificate, connection.pin?.fingerprint).member(own);
-        if (username !== grant.username) throw new SourceError('service-protocol');
+        if (username !== grant.username) throw new ServiceFailure('service-protocol', connection.origin, 'member');
         if (this.#closed) throw new GitError('cancelled');
         this.saveToken({ ...this.connection(serviceId), username, auth: 'marketplace', actor: grant.actor,
           tokenExpires: Date.parse(grant.expiresAt) }, grant.token);
@@ -313,7 +313,25 @@ export class OpenLab {
     return info;
   }
 
+  /**
+   * Connects or reconnects. A failure that is not one of the known source issues (a local file or credential error,
+   * a bug) still names the address and the step, so the page never shows only the generic message.
+   */
   private async connect(input: Record<string, unknown>, signal: AbortSignal) {
+    try { return await this.connectOnce(input, signal); }
+    catch (error) {
+      // Someone pressed Stop: that is not a failure of the server.
+      if (error instanceof SourceError || error instanceof GitError || signal.aborted && !isTimeout(signal.reason) || this.#closed) throw error;
+      const origin = input.action === 'reconnect' ? this.#state.connections[String(input.serviceId)]?.origin :
+        knowledgeServerOrigin(input.url);
+      if (!origin) throw error;
+      // A time limit that ran out anywhere in the steps is a timeout of this address.
+      if (isTimeout(error)) throw new ServiceFailure('service-timeout', origin, 'request');
+      throw new ServiceFailure('service-failed', origin, 'request', { detail: error instanceof Error ? error.name : undefined });
+    }
+  }
+
+  private async connectOnce(input: Record<string, unknown>, signal: AbortSignal) {
     if (input.action === 'reconnect') {
       const connection = this.connection(input.serviceId);
       // A changed certificate is trusted here only with the fingerprint OEP showed the person.
@@ -378,12 +396,12 @@ export class OpenLab {
     const pinChanged = (error: unknown): never => {
       // The leaf changed after the identity check. Neither the ticket nor a token was sent to it.
       if (error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue)) {
-        throw new SourceError('service-pin-changed');
+        throw new ServiceFailure('service-pin-changed', origin, error instanceof ServiceFailure ? error.step : 'request');
       }
       throw error;
     };
     const grant = await new OpenLabClient(origin, '', discovered.cert, confirmed).exchangeMarketplace(ticket, audience, signal).catch(pinChanged);
-    if (grant.actor !== actor) throw new SourceError('service-protocol');
+    if (grant.actor !== actor) throw new ServiceFailure('service-protocol', origin, 'marketplace-exchange');
     return this.signIn(origin, grant.token, discovered, signal, grant.username, confirmed,
       { auth: 'marketplace', actor: grant.actor, tokenExpires: Date.parse(grant.expiresAt) }).catch(pinChanged);
   }
@@ -395,7 +413,7 @@ export class OpenLab {
   private async signInPinned(known: Connection, pin: LeafPin, token: string, signal: AbortSignal) {
     const changed = (error: unknown): never => {
       if (error instanceof CertificateOffer || error instanceof SourceError && error.issue === 'service-certificate') {
-        throw new SourceError('service-pin-changed');
+        throw new ServiceFailure('service-pin-changed', known.origin, error instanceof ServiceFailure ? error.step : 'connect');
       }
       throw error;
     };
@@ -407,7 +425,7 @@ export class OpenLab {
   private async signIn(origin: string, token: string, { info, cert, pin, trustedNow }: Discovered & { trustedNow?: boolean },
     signal: AbortSignal, member?: string, confirmed = pin?.fingerprint, marketplace?: Pick<Connection, 'auth' | 'actor' | 'tokenExpires'>) {
     const username = await new OpenLabClient(origin, token, cert, confirmed).member(signal);
-    if (member !== undefined && username !== member) throw new SourceError('service-protocol');
+    if (member !== undefined && username !== member) throw new ServiceFailure('service-protocol', origin, 'member');
     signal.throwIfAborted();
     if (this.#closed) throw new GitError('cancelled');
     const connection: Connection = { ...info, origin, username, certificate: cert, ...(pin && { pin }), ...marketplace };

@@ -17,7 +17,7 @@ import { AttachmentSecretError, gitBranch, SourceDivergence, SourceGit, sourceRe
 import { projectAttachments, type AttachmentBinding } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { OpenLab, type CredentialStore, type ManagedSource } from './openlab.ts';
-import { CertificateOffer, type Repository } from './openlab-client.ts';
+import { CertificateOffer, type Repository, ServiceFailure } from './openlab-client.ts';
 
 export const kbSourcesPlugin = 'oep.kb-sources';
 export const sourceVaultPrefix = 'kb-src-';
@@ -53,13 +53,38 @@ export function sourceFailure(error: unknown) {
     ...(error.issuer !== undefined && { issuer: error.issuer }) };
   if (error instanceof SourceDivergence) return { issue: error.issue, comparison: error.comparison };
   if (error instanceof AttachmentSecretError) return { issue: error.issue, attachment: error.attachment };
+  // The address and port the person typed, the step and the server's own safe error text, so the message can name
+  // what OEP tried and where it stopped. Nothing else of the request.
+  if (error instanceof ServiceFailure) return { issue: error.issue, address: error.address, port: error.port, step: error.step,
+    ...(error.status && { status: error.status }), ...(error.detail && { detail: error.detail }) };
   if (error instanceof SourceError) return { issue: error.issue, ...(error.file && { file: error.file }) };
   if (error instanceof PortableError) return { issue: error.code };
   if (error instanceof GitError) return { issue: error.reason === 'git-missing' ? error.reason : 'git-' + error.reason };
   if (error instanceof DOMException && error.name === 'AbortError') return { issue: 'git-cancelled' };
+  // A time limit that ran out without an address attached; never the generic message (field report 2026-12-11).
+  if (error instanceof DOMException && error.name === 'TimeoutError') return { issue: 'service-timeout' };
   if (error instanceof WorkspacePathError || error instanceof GitEditionError || error instanceof SyntaxError) return { issue: 'invalid-folder' };
   if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { issue: 'incomplete' };
   return { issue: 'operation-failed' };
+}
+
+/**
+ * `sourceFailure` for a request the person made, which also writes one line to the adapter log: the issue code and,
+ * for a Knowledge Server, the step and the host:port tried; for an unexpected error its class and system code. Never
+ * a token, ticket, path or message text.
+ */
+export function reportSourceFailure(error: unknown) {
+  const failure = sourceFailure(error);
+  let line = 'Knowledge source request failed: code=' + failure.issue;
+  if (error instanceof ServiceFailure) {
+    line += ` step=${error.step} address=${error.address}:${error.port}` + (error.status ? ` status=${error.status}` : '');
+  } else if (failure.issue === 'operation-failed') {
+    const code = (error as { code?: unknown } | undefined)?.code;
+    line += ' error=' + (error instanceof Error ? error.name : typeof error) +
+      (typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? ' system=' + code : '');
+  }
+  console.warn(line);
+  return failure;
 }
 
 const sameBinding = (a: AttachmentBinding, b: AttachmentBinding) =>

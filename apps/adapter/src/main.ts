@@ -127,7 +127,7 @@ import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
 import { knowledgeGitManagement } from './http/knowledge-git.ts';
-import { kbSourcesPlugin, KnowledgeSources, sourceFailure, sourceVaultPrefix } from './knowledge-sources/service.ts';
+import { kbSourcesPlugin, KnowledgeSources, reportSourceFailure, sourceVaultPrefix } from './knowledge-sources/service.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
@@ -1715,7 +1715,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (!response.destroyed) send(response, 200, { path });
       } else {
         const result = await (input.kind === 'service' ? knowledgeSources.openLab.handle(input, client.signal) :
-          knowledgeSources.import(input, client.signal)).catch(sourceFailure);
+          knowledgeSources.import(input, client.signal)).catch(reportSourceFailure);
         if (!response.destroyed) send(response, 200, result);
       }
       return;
