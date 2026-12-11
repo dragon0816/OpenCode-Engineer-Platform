@@ -182,7 +182,7 @@ test('the page program prefers roles, labels and data attributes, and reads no c
     assert.ok(candidates.length > 0, landmark);
     for (const selector of candidates) assert.doesNotMatch(selector, /(?:^|\s)\.[a-z]|\[class/i, `${landmark}: no CSS class selectors (${selector})`);
   }
-  for (const op of ['probe', 'chats', 'open-chat', 'messages', 'scroll-up', 'search', 'results'] as const) {
+  for (const op of ['probe', 'chats', 'open-chat', 'messages', 'scroll-up', 'search', 'arm', 'results'] as const) {
     const script = teamsPageScript(op, { query: 'x' });
     assert.doesNotMatch(script, /document\.cookie|localStorage|sessionStorage|indexedDB|Authorization|access_?token|skypetoken/i, op);
     // Nothing in the program types into the compose box or presses a send control.
