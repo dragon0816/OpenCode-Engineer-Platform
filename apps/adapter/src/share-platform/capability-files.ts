@@ -69,7 +69,8 @@ export function exportMcp(server: CustomMcp | undefined, input: McpExportInput):
 export function findProgram(program: string, path = process.env.PATH ?? '') {
   for (const folder of path.split(delimiter)) {
     const trimmed = folder.trim().replace(/^"(.*)"$/, '$1');
-    if (!trimmed || !win32.isAbsolute(trimmed)) continue;
+    // Local drive folders only: a UNC or drive-relative PATH entry would probe a share and give a path install refuses.
+    if (!trimmed || !/^[a-z]:[\\/]/i.test(trimmed)) continue;
     const candidate = join(trimmed, program);
     try { if (existsSync(candidate) && statSync(candidate).isFile()) return candidate; } catch { /* Unreadable folder. */ }
   }

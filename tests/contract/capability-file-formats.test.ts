@@ -2,12 +2,14 @@
 // crafted ZIPs, Skill ZIPs are read as strictly as agent plugin ZIPs, and the MCP program check stays local. Synthetic only.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { WebMessageError } from '../../apps/adapter/src/http/errors.ts';
 import { readSkillZip } from '../../apps/adapter/src/runs/capability-library.ts';
-import { requireProgram } from '../../apps/adapter/src/share-platform/capability-files.ts';
+import { findProgram, requireProgram } from '../../apps/adapter/src/share-platform/capability-files.ts';
 import type { McpDescriptor } from '../../apps/adapter/src/share-platform/mcp-descriptor.ts';
 
 const skillText = strToU8('---\nname: synthetic-zip\ndescription: Synthetic.\n---\nBody text for the synthetic Skill.\n'.repeat(4));
@@ -88,4 +90,16 @@ test('the MCP program check refuses a UNC path before touching the network and k
   // The install dialog's folder autofill uses executableFolder, which keeps C:\ for a program at a drive root.
   const dialog = readFileSync(new URL('../../apps/web/src/mcp-consent.js', import.meta.url), 'utf8');
   assert.match(dialog, /folder\.value = executableFolder\(found\);/);
+});
+
+test('the MCP program search on PATH skips UNC and drive-relative folders', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'oep-path-'));
+  try {
+    writeFileSync(join(folder, 'tool.exe'), 'synthetic');
+    const driveRelative = folder.replace(/^[a-z]:/i, '');
+    assert.equal(findProgram('tool.exe', ['\\\\127.0.0.1\\synthetic-share', driveRelative].join(delimiter)), undefined);
+    assert.equal(findProgram('tool.exe', [driveRelative, folder].join(delimiter)), join(folder, 'tool.exe'));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
