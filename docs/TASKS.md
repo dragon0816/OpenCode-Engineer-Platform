@@ -2728,3 +2728,30 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
   counting every message. Decide after manifests from a real case.
 - [ ] Owner: collect 「複製診斷資訊」 from the colleague's long conversation once this ships, to choose between B and C.
 - [ ] Optional: add the latest manifests to the Doctor / 「回報問題」 summary (needs a new allow-listed area).
+
+## 2026-12-11 · Built-in 業務訪談 (Sales interview) assistant (branch `t3/sales-interview-bot`, target 1.0.60)
+
+Decisions: DECISIONS 2026-12-11 「Built-in 業務訪談 (Sales interview) assistant instead of a Workflow」.
+
+- [x] Skill `sales-interview` (zh-TW first, en), default set 7, off by default; `End customer` (終端客戶) field key.
+- [x] Tool `oep_sales_interview_save`: saves to Sales 筆記 through `saveKnowledgeCard`; owner desktop and Telegram turns
+  of an assistant with the Skill only.
+- [x] Template: `POST /api/agents { template: 'sales-interview', locale }` and 「新增業務訪談助手」 in the new-assistant form.
+- [x] Help page `docs/help/usage/sales-interview.md` (en, zh-TW); Workflow builder Skill note (refreshed on the untouched copy).
+- [x] Tests: `tests/e2e/sales-interview.test.ts` in `npm run test:e2e:sales-notes` (template in zh-TW and en, one missing
+  field then follow-up, 待確認, decline saves nothing, yes saves one card with the right fields next to a photo note, list
+  and search, Main never gets the tool, Telegram en); `tests/contract/sales-interview.test.ts`; default-skills set 7 and
+  builder refresh tests.
+- [ ] **Standing live acceptance (every release, alongside the Application acceptance), including TP401555:**
+  1. In the agent list press + → 「新增業務訪談助手」; check the new assistant 「業務訪談」 runs on the LLM Gateway and has only
+     the `sales-interview` Skill (its Ability tab). Switch the UI to English once and check "Add a Sales interview assistant".
+  2. Desktop chat with it: paste synthetic notes missing one required field (for example no decision maker); the reply
+     shows 已有／還缺 and asks only for that field. Answer 「不知道」: it becomes 待確認 and is not asked again.
+  3. The full record and 「要儲存這筆訪談紀錄嗎？」 appear; answer 「先不要」: nothing new in 知識 → Sales 筆記. Edit one field,
+     answer 「要」: the reply names the card title and ID; the card appears in Sales 筆記 with the same values (wording,
+     currency, qualifiers unchanged; Date today when none was given) next to the photo-note cards, and search finds it.
+  4. Bind a Telegram bot to the assistant (Channel tab) and repeat a short interview in English from the owner's private
+     chat; the record saves with origin telegram-interview.
+  5. Ask the main agent for "a Workflow that guides a salesperson through recording a customer interview": it should
+     suggest the 業務訪談 assistant instead of building a Workflow.
+  Record the OEP version, pass/fail per step and any error code.
