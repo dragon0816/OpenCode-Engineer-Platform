@@ -6043,3 +6043,40 @@ the week empty, a Gateway assistant keeping an unchecked Workflow off), `tests/c
 (default grant for Main and the turn tool; no default for an external helper; the "not granted" path now turns the
 Workflow off explicitly — the expectation changed because the default changed), `tests/e2e/workflow-run-panel-browser.test.ts`
 (Chromium, zh-TW and en; screenshots in `docs/validation/workflow-run-panel`).
+
+## 2026-12-11 · Workflow run panel review fixes (branch `t3/workflow-run-panel-fixes`, target 1.0.60)
+
+A review of the entry above found five problems. Each fix has a test that fails on the code before it.
+
+- **New Gateway assistants started with every Workflow off.** The creation wizard and the project dialog sent
+  `workflows: []`, and the save wrote `enabled=0` for every installed Workflow. Decision: the forms show a Gateway
+  assistant every installed Workflow checked and an external CLI assistant none (`apps/web/src/workflow-grants.js`). The
+  default follows a model source change until the owner changes the choice. A save now sends `workflowsShown`, the
+  Workflows the form listed: only a listed Workflow left unchecked is saved as off, a Workflow installed after the form
+  opened keeps the default, and an earlier "off" for a Workflow the form did not list is kept. Without `workflowsShown`
+  (API callers) every installed Workflow counts as listed, as before. An edit that changes only the model source also
+  sends the Workflow choice, because what "no row" means differs between Gateway and external assistants.
+  `workflowsShown` without `workflows` is refused (400). Rejected: writing no "off" rows on creation at all (an owner who
+  unticked a Workflow in the wizard would still get it), and a server-side "is new" flag (the form, not the server, knows
+  what the owner saw).
+- **Help text made required fields optional.** `documentsDefault` matched 留空 and "defaults to", so 「不可留空」,
+  「無預設值」, "no default" and "fails when left blank" relaxed required runtime inputs, static settings and checkpoint
+  fields. Decision: only a declared `default` makes a field optional; the help-text heuristic is removed. The company
+  weekly reports keep their explicit `week` override. This replaces the "Optional with a default" rule above. Rejected: a
+  narrower positive-phrase list with negation detection (still guesses meaning from free text in two languages).
+- **Remembered run values could keep secrets.** Field exclusion now also covers `pat`, `access_key`, `secret_key`, the
+  zh-TW labels 密碼, 金鑰, 密鑰, 權杖, 憑證, 認證, 驗證碼 and password-kind fields. A value that looks like a credential (a
+  URL with userinfo, `ghp_`/`github_pat_`/`glpat-`/`xoxb-`/`xoxp-`/`sk-` tokens, AWS `AKIA` keys) is not stored, and is
+  dropped when read back. Shared PCs: storage stays per browser profile with no session scope; the help page says so.
+  No new gate was added.
+- **Chat context showed the raw `required`.** The chat's authorized-Workflow metadata now reads fields through
+  `workflowFields`, so the model sees the weekly report v2 `week` as optional like the panel.
+- **Small items.** 「儲存設定」 lists fields with the interface language's separator (`ui.list-separator`). Telegram's
+  weekly `week` help names its 本週 button instead of "left empty", because Telegram still asks for the week. The run
+  panel browser test also checks 390 px.
+- **Unserved web module.** The adapter serves web files from a fixed list in `apps/adapter/src/main.ts`; the new
+  `workflow-grants.js` first broke page load because it was not listed. `tests/contract/web-static-files.test.ts` now
+  checks that every module a web script imports is listed.
+
+**Tests.** `tests/contract/workflow-run-panel.test.ts`, `tests/contract/workflow-chat-availability.test.ts`,
+`tests/contract/web-static-files.test.ts`, `tests/e2e/workflow-run-panel-browser.test.ts`.
