@@ -2831,3 +2831,13 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Teams trigger, shown times an
 - [x] Fake page mirrors the probed message pane and results page (synthetic content only).
 - [ ] Owner live test on the owner's PC: read a group and a meeting chat (system rows unverified), a search with results and one
   without, in en and zh-TW, with the Teams desktop app open.
+
+## 2026-12-11 · Teams review fixes: unknown rows in older history, search busy marks, trigger guard
+
+- [x] Unknown message rows / ids (`message-row`, `message-id`) end the wait and refuse at once, for the asked chat's title
+  only; an unknown row reached by scrolling back refuses the read instead of returning only the newer messages.
+- [x] Search busy check and observer cover every main area (the results page's own `[role=main]` and the layout's
+  `app-layout-area--main`), so a busy mark or change in the search header counts.
+- [x] Teams trigger: bare teams + 會議 no longer fires for 會議紀錄/記錄 (meeting minutes), as in the Outlook trigger.
+- [x] Verified: lint, typecheck, scan 0 hits, contract (Teams + Outlook + tool-group users) 90/90, `test:e2e:teams` 32/32;
+  both new e2e tests fail without the fixes.
