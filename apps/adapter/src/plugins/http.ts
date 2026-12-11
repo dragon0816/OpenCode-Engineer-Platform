@@ -4,6 +4,7 @@ import { header } from '../http/auth.ts';
 import { sendDocumentPreview } from '../http/document-preview.ts';
 import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
+import { readAs } from '../share-platform/package-formats.ts';
 import { pluginID } from './package.ts';
 import type { PluginRegistry } from './registry.ts';
 import type { PluginEvents } from './events.ts';
@@ -48,12 +49,13 @@ export function applicationRoute(path: string) {
   }
 }
 
-export async function upload(request: IncomingMessage) {
+/** The request body as bytes. `minimum` is 22 (an empty ZIP) unless the caller also explains files of other kinds. */
+export async function upload(request: IncomingMessage, minimum = 22) {
   if (header(request, 'content-type') !== 'application/octet-stream' || header(request, 'content-encoding')) {
     throw new HttpError(415, 'plugin-invalid-package');
   }
   const length = Number(header(request, 'content-length'));
-  if (!Number.isSafeInteger(length) || length < 22 || length > archiveLimit) throw new HttpError(413, 'plugin-invalid-package');
+  if (!Number.isSafeInteger(length) || length < minimum || length > archiveLimit) throw new HttpError(413, 'plugin-invalid-package');
   const bytes = Buffer.alloc(length);
   let offset = 0;
   for await (const chunk of request as AsyncIterable<Buffer>) {
@@ -76,7 +78,10 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
       return;
     }
     if (path === applicationsRoute + '/preview' && !get) {
-      send(response, 200, registry.preview(await upload(request), owner));
+      // 從檔案匯入 on the Applications page: a Skill, Workflow, MCP, plugin or knowledge file gets the message that names its
+      // page (capability-file-is-*), so small JSON files are read too; the package check still refuses anything else.
+      const bytes = await upload(request, 1);
+      send(response, 200, readAs(bytes, 'application', () => registry.preview(bytes, owner)));
       return;
     }
     if (path === applicationsRoute + '/install' && !get) {

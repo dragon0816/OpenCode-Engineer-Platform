@@ -257,6 +257,15 @@ test('exports every capability kind to a file and imports it on a fresh OEP thro
     await refused(b.bytes(cap + 'workflows/import', 'x.json', bytesOf(agentPlugin)), 422, 'capability-file-is-agent-plugin');
     await refused(b.bytes(files + '/mcp/preview', 'x.oepmcp.json', bytesOf(exported.skill.data)), 422, 'capability-file-is-skill');
     await refused(b.bytes(files + '/mcp/preview', 'x.oepmcp.json', bytesOf(exported.workflow.data)), 422, 'capability-file-is-workflow');
+    // The Applications page's 從檔案匯入 (and drag and drop) names the right page too, even for a file under 22 bytes.
+    const application = '/api/applications/preview';
+    await refused(b.bytes(application, 'x.oepapp', bytesOf(exported.skill.data)), 422, 'capability-file-is-skill');
+    await refused(b.bytes(application, 'x.oepapp', bytesOf(exported.workflow.data)), 422, 'capability-file-is-workflow');
+    await refused(b.bytes(application, 'x.oepapp', bytesOf(exported.mcp.data)), 422, 'capability-file-is-mcp');
+    await refused(b.bytes(application, 'x.oepapp', bytesOf(agentPlugin)), 422, 'capability-file-is-agent-plugin');
+    await refused(b.bytes(application, 'x.oepapp', encode('OEPKB/1\nsynthetic')), 422, 'capability-file-is-knowledge');
+    await refused(b.bytes(application, 'x.oepapp', encode('{"steps":[]}')), 422, 'capability-file-is-workflow');
+    await refused(b.bytes(application, 'x.oepapp', encode('not a package')), 400, 'plugin-invalid-package');
     await refused(b.bytes(files + '/mcp/preview', 'x.oepmcp.json', encode('{"format":"oep.mcp/v1","format":"oep.mcp/v1"}')), 422,
       'capability-file-invalid');
     const workflow = JSON.parse(new TextDecoder().decode(exported.workflow.data));
