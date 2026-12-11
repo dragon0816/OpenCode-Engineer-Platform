@@ -1,5 +1,8 @@
 import { getLocale, hasMessage, joinText, LocalizedError, message, resolveText } from './i18n.js';
 let csrf;
+// Settles when the first bootstrap answers (or fails), so requests that need the pairing token wait for it.
+const pairing = Promise.withResolvers();
+const pairingWaitMs = 15_000;
 let workbenchSettings;
 let workbenchWrites = Promise.resolve();
 
@@ -57,9 +60,12 @@ export async function request(path, { data, file, bytes, sha256, audio, signal, 
   if (pluginFile) headers['X-OEP-Filename'] = encodeURIComponent(pluginFile);
   if (pluginMime) headers['X-OEP-Source-Mime'] = pluginMime;
   if (proposal) headers['X-OEP-Chat-Proposal'] = proposal;
-  if (csrf && (body !== undefined || /^\/api\/(?:agents|python-envs)(?:\/|$)/.test(path) ||
+  const needsToken = body !== undefined || /^\/api\/(?:agents|python-envs)(?:\/|$)/.test(path) ||
       ['/api/settings/channels', '/api/settings/delegation-budgets', '/api/settings/model/gateway',
-        '/api/settings/model/gateway/search', '/api/settings/model/search', '/api/web/browser-handoff', '/api/settings/host-grants', '/api/settings/outlook', '/api/settings/teams'].includes(path))) headers['X-OEP-CSRF'] = csrf;
+        '/api/settings/model/gateway/search', '/api/settings/model/search', '/api/web/browser-handoff', '/api/settings/host-grants', '/api/settings/outlook', '/api/settings/teams'].includes(path);
+  // /api/pair runs before bootstrap and authenticates with its ticket, so it must never wait for the token.
+  if (needsToken && csrf === undefined && path !== '/api/pair') await waitForPairing(signal);
+  if (needsToken && csrf) headers['X-OEP-CSRF'] = csrf;
   let response;
   let result;
   try {
@@ -80,6 +86,22 @@ export async function request(path, { data, file, bytes, sha256, audio, signal, 
     throw new RequestError(response.status, result?.errorPath ? joinText([result.errorPath, text]) : text, result?.errorDetail);
   }
   return result;
+}
+
+// A request opened right after the page loads waits for the pairing token instead of going out without it and failing
+// with pairing-expired. After the bound (or once bootstrap has failed) it is sent anyway and shows the existing error.
+async function waitForPairing(signal) {
+  signal?.throwIfAborted();
+  const done = Promise.withResolvers();
+  const timer = setTimeout(done.resolve, pairingWaitMs);
+  const abort = () => done.reject(signal.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  void pairing.promise.then(done.resolve);
+  try { await done.promise; }
+  finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
 }
 
 export async function uploadAttachment(sessionPath, file) {
@@ -134,8 +156,10 @@ export function rememberWorkbenchPreference(name, value) {
 }
 
 export async function loadBootstrap() {
-  const bootstrap = await request('/api/bootstrap');
-  csrf = bootstrap.csrf;
-  workbenchSettings ??= bootstrap.workbenchSettings ?? {};
-  return bootstrap;
+  try {
+    const bootstrap = await request('/api/bootstrap');
+    csrf = bootstrap.csrf;
+    workbenchSettings ??= bootstrap.workbenchSettings ?? {};
+    return bootstrap;
+  } finally { pairing.resolve(); }
 }
