@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { gt, prerelease } from 'semver';
 import { stringify } from 'yaml';
 import { HttpError } from '../http/errors.ts';
-import { readWorkflow } from '../runs/capability-library.ts';
+import { rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { parseSkill, readWorkflow } from '../runs/capability-library.ts';
 import type { ShareContent } from '../runs/capability-library.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { array, assetKey, familyKey, identity, identityFromKey, readPackage, record, text } from './catalog.ts';
@@ -10,7 +12,9 @@ import type { CatalogItem, Identity, ShareCatalog } from './catalog.ts';
 import type { ShareKnowledge } from './knowledge.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
 import { datasetLimit, portableDatasetItem } from './portable-dataset.ts';
-import { itemKindOf } from './features.ts';
+import { itemKindOf, packageSupport } from './features.ts';
+import type { ShareDownloads } from './downloads.ts';
+import { maxPackageBytes, readSkillPackage } from './package-formats.ts';
 import type { ShareItems } from './items.ts';
 import { descriptorLimit } from './mcp-descriptor.ts';
 import { archiveLimit } from '../plugins/zip.ts';
@@ -138,15 +142,24 @@ export class ShareInstallations {
   private readonly catalog: ShareCatalog;
   private readonly knowledge?: ShareKnowledge;
   private readonly items?: ShareItems;
+  private readonly downloads?: ShareDownloads;
 
-  constructor(store: WebStore, catalog: ShareCatalog, knowledge?: ShareKnowledge, items?: ShareItems) {
+  constructor(store: WebStore, catalog: ShareCatalog, knowledge?: ShareKnowledge, items?: ShareItems, downloads?: ShareDownloads) {
     this.store = store;
     this.catalog = catalog;
     this.knowledge = knowledge;
     this.items = items;
+    this.downloads = downloads;
   }
 
   private installable(item: CatalogItem) {
+    // v2 package kinds (contract v2 §1.4): an agent plugin streams (§5.2), a Skill package may come inline (§5.1).
+    if (item.kind === 'agent_plugin') {
+      const features = this.catalog.supported();
+      return Boolean(this.items?.available('agent_plugin') && this.downloads && features.downloads?.stream &&
+        packageSupport(features, 'agent_plugin').install);
+    }
+    if (item.kind === 'skill_package') return packageSupport(this.catalog.supported(), 'skill_package').install;
     // Plugins and MCP servers need both a local installer and the marketplace's advertised support.
     const local = itemKindOf(item.kind);
     if (local) return Boolean(this.items?.available(local) && this.catalog.supported()[local].install);
@@ -199,7 +212,7 @@ export class ShareInstallations {
     const library = this.store.capabilityLibrary();
     const dataset = portableDatasetItem(item);
     const seen = item.kind === 'knowledge' || dataset ? this.knowledge!.seen(item, binding.key)
-      : itemKindOf(item.kind) ? this.items!.seen(binding.key, item) : library.shareSeenDigest(binding.key, exact);
+      : itemKindOf(item.kind) || item.kind === 'agent_plugin' ? this.items!.seen(binding.key, item) : library.shareSeenDigest(binding.key, exact);
     if (seen !== undefined && seen !== item.sha256) throw hashMismatch();
     const receipts = this.receipts(binding);
     if (receipts.some((receipt) => assetKey(receipt.asset) === exact)) {
@@ -235,6 +248,22 @@ export class ShareInstallations {
     exact: string, family: string, dataset: boolean, owner: string) {
     const connection = this.catalog.connection;
     const library = this.store.capabilityLibrary();
+    if (item.kind === 'agent_plugin') {
+      // The package streams to a part file and is verified against the catalog digest before it is read (§5.4).
+      const file = await this.downloads!.fetch(item, maxPackageBytes.agent_plugin);
+      try { return await this.items!.consentAgentPlugin(item, binding, file, owner); }
+      finally { rmSync(file, { force: true }); }
+    }
+    if (item.kind === 'skill_package') {
+      const bytes = await this.packageBytes(item, exact, maxPackageBytes.skill_package);
+      const files = readSkillPackage(bytes);
+      // The Skill keeps its own name (SKILL.md frontmatter), which is the asset name (contract v2 §2.1).
+      const { name } = parseSkill(files);
+      if (name !== item.asset.name) throw hashMismatch();
+      library.installShare({ binding, family, identity: exact, sha256: item.sha256 }, { kind: 'skill', name, files });
+      this.store.capabilitiesChanged();
+      return this.view(true);
+    }
     const local = itemKindOf(item.kind);
     if (local) {
       // Applications and MCP descriptors are downloaded directly and then go through the same local consent as a local file.
@@ -266,6 +295,24 @@ export class ShareInstallations {
       this.store.capabilitiesChanged();
     }
     return this.view(true);
+  }
+
+  /** A package up to 16 MiB comes inline (§5.1); a larger one, or one the marketplace refuses inline, streams (§5.2). */
+  private async packageBytes(item: CatalogItem, exact: string, limit: number) {
+    const connection = this.catalog.connection;
+    if (this.downloads && this.catalog.supported().downloads?.stream && (item.size ?? 0) > 16 * 1024 * 1024) {
+      const file = await this.downloads.fetch(item, limit);
+      try { return await readFile(file); }
+      finally { rmSync(file, { force: true }); }
+    }
+    const reply = await connection.memberRequest(portalRoutes.download, { asset: item.asset });
+    if (assetKey(identity(reply.asset)) !== exact || reply.kind !== item.kind || reply.sha256 !== item.sha256 ||
+        typeof reply.content !== 'string' || reply.content.length > Math.ceil(limit / 3) * 4 ||
+        typeof reply.size !== 'number' || !Number.isSafeInteger(reply.size) || reply.size < 1 || reply.size > limit) throw invalidReply();
+    const bytes = Buffer.from(reply.content, 'base64');
+    if (bytes.toString('base64') !== reply.content) throw invalidReply();
+    if (bytes.length !== reply.size || digest(bytes) !== item.sha256) throw hashMismatch();
+    return bytes;
   }
 
   private async select(item: CatalogItem, device: Device) {

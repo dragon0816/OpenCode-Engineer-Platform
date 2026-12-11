@@ -15,12 +15,18 @@ import type { ItemKind } from './features.ts';
 import { readDescriptor, summary } from './mcp-descriptor.ts';
 import type { McpDescriptor } from './mcp-descriptor.ts';
 import type { ShareStorage } from './storage.ts';
+import { AgentPluginError } from '../agent-plugins/files.ts';
+import type { AgentPluginRegistry } from '../agent-plugins/registry.ts';
 
 // Marketplace receipts for plugins and MCP servers. The Plugins registry and MCP settings stay authoritative.
-type Receipt = { binding: string; kind: ItemKind; asset: string; family: string; sha256: string; localId: string;
-  state: 'installing' | 'installed'; at: string };
+// An agent plugin (外掛) is installed while the registry holds that plugin with the same content digest: OEP keeps the
+// files, not the ZIP, so the receipt records both the package digest and the plugin's set digest (contract v2 §2.1).
+type ReceiptKind = ItemKind | 'agent_plugin';
+type Receipt = { binding: string; kind: ReceiptKind; asset: string; family: string; sha256: string; localId: string;
+  contentDigest?: string; state: 'installing' | 'installed'; at: string };
 type PendingBase = { owner: string; binding: string; item: CatalogItem };
-type PendingInput = PendingBase & ({ kind: 'plugin'; registryToken: string; pluginId: string } | { kind: 'mcp'; descriptor: McpDescriptor });
+type PendingInput = PendingBase & ({ kind: 'plugin'; registryToken: string; pluginId: string } | { kind: 'mcp'; descriptor: McpDescriptor } |
+  { kind: 'agent_plugin'; registryToken: string; pluginName: string; contentDigest: string });
 type Pending = PendingInput & { expires: number };
 type ItemState = { receipts: Receipt[] };
 
@@ -67,22 +73,33 @@ export function mcpDefinition(descriptor: McpDescriptor, input: Record<string, u
 
 function provenance(item: CatalogItem) {
   return { asset: item.asset, kind: item.kind, publisher: item.publisher, sha256: item.sha256, review: 'approved' as const,
-    ...(item.reviewedAt && { reviewedAt: item.reviewedAt }) };
+    ...(item.reviewedAt && { reviewedAt: item.reviewedAt }), ...(item.declaration && { declaration: item.declaration }),
+    ...(item.inspection && { inspection: item.inspection }) };
+}
+
+/** Whether an installed plugin declares settings or `${NAME}` credential variables the owner must fill in (owner Q7). */
+export function needsSettings(components: readonly { kind: string; details: Record<string, unknown> }[]) {
+  const credential = /\$\{(?!CLAUDE_(?:PLUGIN_ROOT|PLUGIN_DATA|SKILL_DIR|PROJECT_DIR)\})[A-Za-z_][A-Za-z0-9_]*\}/;
+  return components.some(({ kind, details }) => kind === 'setting' || kind === 'mcp' &&
+    [details.env, details.headers].some(values => values && typeof values === 'object' &&
+      Object.values(values as Record<string, unknown>).some(value => typeof value === 'string' && credential.test(value))));
 }
 
 export class ShareItems {
   private readonly storage: ShareStorage;
   private readonly store: WebStore;
   private readonly registry?: PluginRegistry;
+  private readonly agentPlugins?: AgentPluginRegistry;
   private readonly pending = new Map<string, Pending>();
 
-  constructor(storage: ShareStorage, store: WebStore, registry?: PluginRegistry) {
+  constructor(storage: ShareStorage, store: WebStore, registry?: PluginRegistry, agentPlugins?: AgentPluginRegistry) {
     this.storage = storage;
     this.store = store;
     this.registry = registry;
+    this.agentPlugins = agentPlugins;
   }
 
-  available(kind: ItemKind) { return kind === 'mcp' || Boolean(this.registry); }
+  available(kind: ItemKind | 'agent_plugin') { return kind === 'mcp' || Boolean(kind === 'agent_plugin' ? this.agentPlugins : this.registry); }
 
   private state(): ItemState { return this.storage.read<ItemState>('items.json', stateLimit) ?? { receipts: [] }; }
 
@@ -94,6 +111,9 @@ export class ShareItems {
   private installedLocally(receipt: Receipt) {
     if (receipt.state !== 'installed') return false;
     if (receipt.kind === 'mcp') return this.store.customMcpServers().some(({ id }) => id === receipt.localId);
+    if (receipt.kind === 'agent_plugin') {
+      return Boolean(this.agentPlugins?.list().some(({ name, digest: current }) => name === receipt.localId && current === receipt.contentDigest));
+    }
     return Boolean(this.registry?.list().some(({ id, digest: current }) => id === receipt.localId && current === receipt.sha256));
   }
 
@@ -117,7 +137,7 @@ export class ShareItems {
     return token;
   }
 
-  private take(token: unknown, owner: string, kind: ItemKind) {
+  private take(token: unknown, owner: string, kind: ReceiptKind) {
     const entry = typeof token === 'string' ? this.pending.get(token) : undefined;
     if (!entry || entry.owner !== owner || entry.kind !== kind || entry.expires <= Date.now()) {
       if (typeof token === 'string') this.pending.delete(token);
@@ -155,13 +175,56 @@ export class ShareItems {
     return { consent: { kind: 'mcp' as const, token, descriptor: summary(descriptor), marketplace: provenance(item) } };
   }
 
-  private record(entry: Pending, localId: string, state: Receipt['state']) {
+  /**
+   * A downloaded, verified agent plugin ZIP goes through the same preview and consent as 從 ZIP 安裝 (contract v2 §5.4,
+   * design §1.5). The preview must describe the catalog item: its name, version and, when listed, its content digest.
+   */
+  async consentAgentPlugin(item: CatalogItem, binding: string, file: string, owner: string, signal?: AbortSignal) {
+    if (!this.agentPlugins) throw unsupported();
+    let preview: Awaited<ReturnType<AgentPluginRegistry['previewZipFile']>>;
+    try { preview = await this.agentPlugins.previewZipFile(file, `${item.asset.name}-${item.asset.version}.zip`, owner, undefined, signal); }
+    catch (error) {
+      if (error instanceof AgentPluginError) throw new HttpError(400, 'agent-plugin-invalid', { reason: error.reason ?? '' });
+      throw error;
+    }
+    if (preview.name.replaceAll('_', '-').replaceAll('.', '-') !== item.asset.name || preview.version !== item.asset.version ||
+        item.contentDigest && preview.digest !== item.contentDigest) {
+      this.agentPlugins.discardPreview(preview.token, owner);
+      throw mismatch();
+    }
+    const { token: registryToken, paths: _paths, ...visible } = preview;
+    const token = this.remember({ kind: 'agent_plugin', owner, binding, item, registryToken, pluginName: preview.name,
+      contentDigest: preview.digest });
+    return { consent: { kind: 'agent_plugin' as const, token, preview: visible, marketplace: provenance(item) } };
+  }
+
+  /** 安裝: installs the previewed plugin; the settings form opens next when it needs settings (owner Q7). */
+  async installAgentPlugin(token: unknown, owner: string, signal?: AbortSignal) {
+    const entry = this.take(token, owner, 'agent_plugin');
+    if (entry.kind !== 'agent_plugin' || !this.agentPlugins) throw unsupported();
+    let installed: Awaited<ReturnType<AgentPluginRegistry['installAsync']>>;
+    try { installed = await this.agentPlugins.installAsync(entry.registryToken, owner, signal); }
+    catch (error) {
+      if (error instanceof AgentPluginError && error.code === 'preview-expired') this.pending.delete(token as string);
+      if (error instanceof AgentPluginError) throw new HttpError(409, 'share-install-conflict');
+      throw error;
+    }
+    this.pending.delete(token as string);
+    const current = this.agentPlugins.list().find(({ name }) => name === entry.pluginName);
+    if (!current || current.digest !== entry.contentDigest || current.version !== entry.item.asset.version) {
+      throw new HttpError(409, 'share-install-conflict');
+    }
+    this.record(entry, entry.pluginName, 'installed', entry.contentDigest);
+    return { pluginName: current.name, settingsRequired: needsSettings(this.agentPlugins.detail(current.name).components), installed };
+  }
+
+  private record(entry: Pending, localId: string, state: Receipt['state'], contentDigest?: string) {
     const current = this.state();
     const asset = assetKey(entry.item.asset);
     const receipts = current.receipts.filter((receipt) => !(receipt.binding === entry.binding &&
       (receipt.asset === asset || receipt.family === familyKey(entry.item) && state === 'installed')));
     receipts.push({ binding: entry.binding, kind: entry.kind, asset, family: familyKey(entry.item), sha256: entry.item.sha256,
-      localId, state, at: new Date().toISOString() });
+      localId, ...(contentDigest && { contentDigest }), state, at: new Date().toISOString() });
     this.save({ receipts });
   }
 
