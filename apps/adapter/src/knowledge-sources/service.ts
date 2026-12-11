@@ -199,6 +199,23 @@ export class KnowledgeSources {
     return { kind: 'git', remote };
   }
 
+  /**
+   * The Git token of a source, kept under the credential name gitSource() uses. A page with its own code never sees the
+   * value: OEP's secret entry stores it here and the page learns only whether one is set (§3.2).
+   */
+  gitCredential(action: 'status' | 'store', input: Record<string, unknown>) {
+    const remote = sourceRemote(input.remote);
+    if (!remote?.startsWith('https://')) throw new SourceError('git-credentials');
+    const account = inputString(input.username, 200);
+    if (account.includes(':')) throw new SourceError('git-credentials');
+    const name = credentialName(remote, account);
+    if (action === 'status') return Boolean(this.credentials.read(name));
+    const credential = projectCredential(account, input.token);
+    if (!credential || Buffer.byteLength(credential.token) > 2560) throw new SourceError('git-credentials');
+    this.credentials.write(name, credential.token);
+    return true;
+  }
+
   private credential({ remote, account }: GitSource): GitCredential | undefined {
     if (!account || !remote) return;
     const token = this.credentials.read(credentialName(remote, account));

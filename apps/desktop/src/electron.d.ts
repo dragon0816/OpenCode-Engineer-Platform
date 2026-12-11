@@ -5,7 +5,7 @@ declare module 'electron' {
   type Listener<T extends unknown[]> = (...args: T) => void;
 
   export interface Event { preventDefault(): void }
-  export interface FrameNavigateEvent extends Event { url: string; isMainFrame: boolean }
+  export interface FrameNavigateEvent extends Event { url: string; isMainFrame: boolean; frame?: { url: string } | null }
 
   export interface NativeImage { isEmpty(): boolean }
   export const nativeImage: { createFromPath(path: string): NativeImage; createFromBuffer(buffer: Buffer): NativeImage };
@@ -49,6 +49,7 @@ declare module 'electron' {
     getZoomLevel(): number;
     setZoomLevel(level: number): void;
     setWindowOpenHandler(handler: (details: { url: string }) => WindowOpenHandlerResponse): void;
+    setWebRTCIPHandlingPolicy?(policy: 'default' | 'default_public_interface_only' | 'default_public_and_private_interfaces' | 'disable_non_proxied_udp'): void;
   }
 
   export class BrowserWindow {

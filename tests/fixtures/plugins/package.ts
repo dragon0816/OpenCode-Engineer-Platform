@@ -5,13 +5,18 @@ import { zipSync } from 'fflate';
 import { sha256 } from '../../../apps/adapter/src/plugins/package.ts';
 
 export const sampleDirectory = fileURLToPath(new URL('synthetic/', import.meta.url));
+/** The synthetic page code of the ui option (docs/design/APPLICATION_SELF_CONTAINED_UI.md), with the SDK's bridge client. */
+export const sampleUiDirectory = fileURLToPath(new URL('ui/', import.meta.url));
+export const appBridgeClient = fileURLToPath(new URL('../../../apps/app-sdk/lib/app-bridge.js', import.meta.url));
+export type SampleUi = { bridge?: string; files?: Record<string, Buffer | string | undefined>; minHeight?: number };
 export const sampleID = 'oep.synthetic';
 export const samplePage = 'oep.synthetic.page';
 
 export function samplePlugin(options: { version?: string; range?: string; body?: string; dataRead?: boolean;
   runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted'; events?: unknown;
   permissions?: { operations?: string[]; knowledgeBases?: string[]; credentialNames?: string[]; outboundHosts?: string[] };
-  workerSource?: Buffer; settings?: true; format?: 'oep.app/v1' | 'oep.plugin/v1' } = {}) {
+  workerSource?: Buffer; settings?: true; format?: 'oep.app/v1' | 'oep.plugin/v1'; ui?: true | SampleUi } = {}) {
+  if (options.ui) options = { range: '0.0.0 || >=1.0.60 <2.0.0', ...options, format: 'oep.app/v1' };
   const root = join(sampleDirectory, 'payload');
   const entries: Record<string, Buffer> = {};
   for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -83,6 +88,17 @@ export function samplePlugin(options: { version?: string; range?: string; body?:
     for (const name of ['payload/page.json', 'payload/panel.json']) {
       entries[name] = Buffer.from(entries[name].toString().replace('"oep.plugin.page/v1"', '"oep.app.page/v1"'));
     }
+  }
+  if (options.ui) {
+    const ui = options.ui === true ? {} : options.ui;
+    for (const name of readdirSync(sampleUiDirectory)) entries['payload/ui/' + name] = readFileSync(join(sampleUiDirectory, name));
+    entries['payload/ui/app-bridge.js'] = readFileSync(appBridgeClient);
+    for (const [name, value] of Object.entries(ui.files ?? {})) {
+      if (value === undefined) delete entries['payload/ui/' + name];
+      else entries['payload/ui/' + name] = Buffer.from(value);
+    }
+    manifest.components.pages[0].ui = { entry: 'ui/index.html', bridge: ui.bridge ?? '^1.0',
+      ...(ui.minHeight !== undefined && { minHeight: ui.minHeight }) };
   }
   manifest.files = Object.entries(entries).map(([path, bytes]) => ({ path: path.slice(8), size: bytes.length, sha256: sha256(bytes) }));
   entries['manifest.json'] = Buffer.from(JSON.stringify(manifest));

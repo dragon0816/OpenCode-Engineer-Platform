@@ -13,6 +13,7 @@ import { archiveLimit, PluginError } from './zip.ts';
 
 export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'invalid-package': [400, 'plugin-invalid-package'],
+  'bridge-unsupported': [409, 'plugin-bridge-unsupported'],
   'digest-mismatch': [400, 'plugin-digest-mismatch'],
   'compatibility-consent': [409, 'plugin-compatibility-consent'],
   'preview-expired': [409, 'plugin-preview-expired'],
@@ -47,6 +48,56 @@ export function applicationRoute(path: string) {
   for (const prefix of [applicationsRoute, legacyApplicationsRoute]) {
     if (path === prefix || path.startsWith(prefix + '/')) return applicationsRoute + path.slice(prefix.length);
   }
+}
+
+const uiRoute = /^\/api\/applications\/([a-z][a-z\d.-]{0,127})\/ui\/([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\/((?:[a-z\d_][a-z\d._-]*\/){0,8}[a-z\d_][a-z\d._-]*)$/i;
+
+/** The Content-Security-Policy of every file of a page's own code (§2.2). `'self'` is the UI route of that grant. */
+export function applicationUiPolicy(workbenchOrigin: string) {
+  return ["default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob: data:", "font-src 'self'",
+    'worker-src blob:', "connect-src 'none'", 'frame-src blob:', "form-action 'none'", "base-uri 'none'", "object-src 'none'",
+    'frame-ancestors ' + workbenchOrigin, 'sandbox allow-scripts allow-forms allow-downloads'].join('; ');
+}
+
+export const applicationUiPermissions = 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=(), clipboard-read=(), payment=()';
+
+/**
+ * GET /api/applications/<id>/ui/<grant>/<path>: a file of a page's own code. It is answered before the workbench's
+ * cookie check: the frame has an opaque origin, so its script and style requests carry no cookies and count as
+ * cross-site. The page grant in the path is the capability (bound to the Application, its package and expiry). Returns
+ * false when the path is not a UI route.
+ */
+export function serveApplicationUi(runtime: PluginRuntime, path: string, request: IncomingMessage, response: ServerResponse,
+  workbenchOrigin: string) {
+  if (!path.startsWith(applicationsRoute + '/') || !path.includes('/ui/')) return false;
+  const match = uiRoute.exec(path);
+  if (!match) return false;
+  if (request.method !== 'GET') throw new HttpError(405, 'method-not-allowed');
+  if (header(request, 'host') !== new URL(workbenchOrigin).host) throw new HttpError(403, 'unexpected-host');
+  const [, id, token, file] = match;
+  let asset: ReturnType<PluginRuntime['uiAsset']>;
+  try { asset = runtime.uiAsset(id, token, file); }
+  catch (error) {
+    if (error instanceof PluginError) throw new HttpError(404, 'plugin-page-unavailable');
+    throw error;
+  }
+  // A page document only in a frame, never as a top-level page or an object.
+  const destination = header(request, 'sec-fetch-dest');
+  if (asset.html && destination && destination !== 'iframe') throw new HttpError(404, 'plugin-page-unavailable');
+  response.removeHeader('X-Frame-Options');
+  response.setHeader('Content-Security-Policy', applicationUiPolicy(workbenchOrigin));
+  // Not same-site as first designed: the frame's opaque origin makes its own no-cors requests (stylesheets, images)
+  // cross-site, and same-site would block them (phase 0 spike, DECISIONS 2026-12-12). The grant in the path still
+  // limits who can read the files.
+  response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('Permissions-Policy', applicationUiPermissions);
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Cache-Control', 'no-store');
+  // Module scripts and fonts are CORS requests from the frame's opaque origin. They carry no credentials.
+  response.setHeader('Access-Control-Allow-Origin', '*');
+  response.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.bytes.length }).end(asset.bytes);
+  return true;
 }
 
 /** The request body as bytes. `minimum` is 22 (an empty ZIP) unless the caller also explains files of other kinds. */
@@ -113,6 +164,12 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
     }
     if (action === 'runtime') {
       runtimeRoute = true;
+      if (!get && page === 'revoke' && digest === undefined) {
+        // The host ends a frame's grant after a second document load or when the page closes (§2.2 navigation lock).
+        runtime.revoke(id, owner, header(request, 'x-oep-plugin') ?? '');
+        send(response, 200, {});
+        return;
+      }
       const grant = runtime.authorize(id, owner, header(request, 'x-oep-plugin'));
       if (get && page === 'events' && digest) runtime.stream(grant, digest, response);
       else if (get && page === 'panels' && digest) send(response, 200, runtime.panel(grant, digest));

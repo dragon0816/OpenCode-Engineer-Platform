@@ -37,6 +37,26 @@ export function navigationDecision(url: string, origin: string | undefined): Nav
   return externalURL(url) ? 'external' : 'deny';
 }
 
+// The UI route of an Application page grant: /api/applications/<id>/ui/<grant>/ (docs/design/APPLICATION_SELF_CONTAINED_UI.md).
+const applicationUi = /^\/api\/applications\/[a-z][a-z\d.-]{0,127}\/ui\/[a-f\d-]{36}\//i;
+
+/** The UI-route prefix of a URL on the OEP origin, or undefined when the URL is not a page frame of an Application. */
+export function applicationUiPrefix(url: string | undefined, origin: string | undefined) {
+  const parsed = url ? parse(url) : undefined;
+  if (!parsed || !sameOrigin(parsed.href, origin)) return;
+  return applicationUi.exec(parsed.pathname)?.[0];
+}
+
+/**
+ * Sub-frame navigation (§2.2 navigation lock): OEP-origin pages and about:blank/srcdoc as before, except that an
+ * Application's page frame may only move within its own UI route, and nothing else may be loaded into a UI route.
+ */
+export function frameNavigationAllowed(url: string, frameUrl: string | undefined, origin: string | undefined) {
+  const current = applicationUiPrefix(frameUrl, origin);
+  if (current) return Boolean(parse(url)?.pathname.startsWith(current)) && sameOrigin(url, origin);
+  return sameOrigin(url, origin) || /^about:(?:blank|srcdoc)$/.test(url);
+}
+
 export type PermissionRequest = {
   permission: string;
   origin: string | undefined;

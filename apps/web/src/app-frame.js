@@ -1,0 +1,315 @@
+// The Application page host (docs/design/APPLICATION_SELF_CONTAINED_UI.md §2.2–§2.5). An Application page with its own
+// code runs in a sandboxed frame with an opaque origin, loaded from the UI route with its page grant. The frame reaches
+// OEP only through the bridge served here; runtime methods are checked against the manifest by the adapter.
+import { errorText, request } from './api.js';
+import { bridgeMethods, bridgeVersion, BridgeError, serveBridge } from './app-bridge-host.js';
+import { externalURL, openReader } from './document-preview.js';
+import { getLocale, message, resolveText, setText } from './i18n.js';
+import { openKnowledgeExport } from './knowledge-export.js';
+
+// Runtime methods a page may call (forwarded to the adapter, which checks the manifest), listed for host.info().methods.
+const runtimeMethods = ['jobs.start', 'jobs.status', 'jobs.cancel', 'sources.list', 'sources.reference', 'sources.url',
+  'data.read', 'data.write', 'settings.read', 'settings.write', 'reviews.status', 'publish.request', 'components.list',
+  'knowledge.editions.list', 'knowledge.cards.list', 'intake.list', 'intake.resume', 'intake.submit',
+  'viewer.get', 'viewer.set', 'viewer.delete', 'viewer.list'];
+// Host methods only the first-party builder pages may use (the builder ID gate stays, owner answer 1).
+const builderOnly = new Set(['reviews.action', 'knowledge.cardpreview', 'knowledge.passage', 'sources.service',
+  'bi.originalpdf', 'secrets.status', 'secrets.request']);
+const reviewActions = new Set(['progress', 'publish', 'use-locally']);
+const serviceActions = new Set(['connection', 'connect', 'repositories', 'branches', 'create-branch']);
+const navTargets = new Set(['knowledge', 'review', 'project', 'export', 'reader', 'marketplace', 'applications']);
+// Workbench localStorage keys the builder pages used before they moved into their Applications (§4.2). They are copied
+// into viewer.* once, on the first open of a page with its own code; the old keys stay for a rollback.
+const legacyViewerKeys = {
+  'oep.kb-sources': key => key === 'oep.kb-sources.topRowCollapsed' || key.startsWith('oep.kb-sources.domainScope.'),
+  'oep.bi-knowledge': key => key.startsWith('oep.bi.domainScope.'),
+};
+const sessionLimit = { keys: 64, bytes: 64 * 1024 };
+const readyTimeoutMs = 30_000;
+
+let tokenNames;
+/** The workbench's design tokens (custom properties on :root), sent as host.theme (§2.4). */
+function themeTokens() {
+  if (!tokenNames) {
+    tokenNames = new Set();
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = sheet.cssRules; } catch { continue; }
+      for (const rule of rules) {
+        if (rule.selectorText !== ':root') continue;
+        for (const name of rule.style) if (name.startsWith('--')) tokenNames.add(name);
+      }
+    }
+  }
+  const style = getComputedStyle(document.documentElement);
+  return Object.fromEntries([...tokenNames].map(name => [name, style.getPropertyValue(name).trim()]).filter(([, value]) => value));
+}
+
+export function hostTheme() {
+  const root = document.documentElement;
+  const chosen = root.dataset.theme;
+  const dark = chosen === 'dark' || (chosen !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+  return { scheme: dark ? 'dark' : 'light', density: root.dataset.density ?? 'comfortable', tokens: themeTokens() };
+}
+
+const plainText = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit && !/[\p{Cc}]/u.test(value) ? value : undefined;
+const safeName = name => (plainText(name, 200) ?? 'download').replace(/[\\/:*?"<>|]/g, '_');
+
+/**
+ * Shows a page with its own code inside `area`. `view` is the page grant from /pages; `api` is the runtime client of that
+ * grant (plugins.js pageAPI). `services` are the workbench functions the bridge may call on the page's behalf.
+ */
+export function mountApplicationPage(area, { plugin, view, api, signal, fallback, title, session, services }) {
+  const frame = document.createElement('iframe');
+  frame.className = 'application-frame';
+  frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-downloads');
+  frame.setAttribute('allow', '');
+  frame.setAttribute('referrerpolicy', 'no-referrer');
+  frame.dataset.application = plugin.id;
+  frame.title = resolveText(title);
+  frame.style.setProperty('--application-frame-min', view.ui.minHeight + 'px');
+  const status = document.createElement('p');
+  status.className = 'application-frame-status';
+  status.setAttribute('role', 'status');
+  const toast = document.createElement('p');
+  toast.className = 'application-frame-toast';
+  toast.setAttribute('role', 'status');
+  toast.setAttribute('aria-live', 'polite');
+  area.append(status, toast, frame);
+  const base = `/api/applications/${plugin.id}/ui/${view.token}/`;
+  const navigations = new Map();
+  const watchers = new Map();
+  let loads = 0;
+  let bridge;
+  let ready = false;
+  let closed = false;
+
+  const fail = (text) => {
+    if (closed) return;
+    close(true);
+    fallback.hidden = false;
+    setText(status, text ?? message('server.plugin-page-unavailable'));
+  };
+  const timer = setTimeout(() => { if (!ready) fail(); }, readyTimeoutMs);
+
+  function close(revoke) {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    bridge?.close();
+    for (const stop of watchers.values()) stop.abort();
+    watchers.clear();
+    for (const observer of observers) observer.disconnect();
+    scheme.removeEventListener('change', themeChanged);
+    if (revoke) void request(`/api/applications/${plugin.id}/runtime/revoke`, { data: {}, pluginToken: view.token }).catch(() => {});
+  }
+  signal.addEventListener('abort', () => { close(true); frame.remove(); }, { once: true });
+
+  const builder = view.builder === true;
+  const allowed = method => !builderOnly.has(method) || builder;
+  const handlers = {
+    'host.info': () => ({ bridge: bridgeVersion, locale: getLocale(), theme: hostTheme(),
+      application: { id: plugin.id, version: plugin.version, name: plugin.name },
+      page: { id: view.id, title: view.title }, permissions: plugin.permissions, builder, knowledgeSources: view.knowledgeSources === true,
+      approvedSources: view.approvedSources === true, methods: bridgeMethods(handlers, runtimeMethods).filter(allowed) }),
+    'ui.ready': params => {
+      if (params.error === 'version-mismatch') {
+        fail(message('server.plugin-bridge-unsupported'));
+        return null;
+      }
+      ready = true;
+      clearTimeout(timer);
+      fallback.hidden = true;
+      setText(status, '');
+      frame.dataset.ready = '';
+      return { ok: true };
+    },
+    'ui.title': ({ title: next }) => {
+      const text = plainText(next, 200);
+      if (!text) throw new BridgeError('bridge-invalid', 'A title is a short text.');
+      // Text only: a page never puts markup into the workbench (§6.2).
+      services.setTitle?.(text);
+      frame.title = text;
+      return null;
+    },
+    'ui.key': ({ key, shift }) => {
+      if (key === 'F6') (shift ? services.focusRegion?.('previous') : services.focusRegion?.('next')) ?? services.focusTitle?.();
+      else if (key === 'Escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return null;
+    },
+    'ui.focusExit': ({ direction }) => {
+      if (direction === 'backward') services.focusTitle?.();
+      else (frame.parentElement?.nextElementSibling?.querySelector('button, a[href], input, select, textarea, summary') ?? null)?.focus() ??
+        services.focusTitle?.();
+      return null;
+    },
+    'ui.download': ({ name, bytes, type }) => {
+      if (!(bytes instanceof ArrayBuffer)) throw new BridgeError('bridge-invalid', 'A download needs bytes.');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([bytes], { type: plainText(type, 100) ?? 'application/octet-stream' }));
+      link.download = safeName(name);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      return null;
+    },
+    'session.get': ({ key }) => ({ value: session.has(sessionKey(key)) ? JSON.parse(session.get(sessionKey(key))) : null }),
+    'session.set': ({ key, value }) => {
+      const name = sessionKey(key);
+      const text = JSON.stringify(value ?? null);
+      if (text.length > sessionLimit.bytes) throw new BridgeError('bridge-too-large', 'A session value is at most 64 KiB.');
+      if (!session.has(name) && [...session.keys()].length >= sessionLimit.keys) throw new BridgeError('bridge-busy', 'Too many session values.');
+      session.set(name, text);
+      return null;
+    },
+    'session.delete': ({ key }) => { session.delete(sessionKey(key)); return null; },
+    'notify.toast': ({ text }) => {
+      const value = plainText(text, 400);
+      if (!value) throw new BridgeError('bridge-invalid', 'A toast is a short text.');
+      toast.textContent = value;
+      return null;
+    },
+    'nav.external': async ({ url }) => {
+      const target = externalURL(url);
+      if (!target) throw new BridgeError('bridge-invalid', 'Only http and https links open in the browser.');
+      await request('/api/preview/open', { data: { url: target }, signal });
+      return null;
+    },
+    'nav.open': async params => {
+      const target = params.target;
+      if (!navTargets.has(target)) throw new BridgeError('bridge-invalid', 'Unknown navigation target.');
+      if (target === 'knowledge') services.openKnowledge?.(plainText(params.vault, 192), params.access === true ? { access: true } : undefined);
+      else if (target === 'project') await services.openProject?.(plainText(params.project, 80));
+      else if (target === 'marketplace') document.dispatchEvent(new CustomEvent('oep:open-marketplace', { detail: { returnTo: 'knowledge' } }));
+      else if (target === 'applications') document.getElementById('open-capabilities')?.click();
+      else if (target === 'reader') {
+        if (!externalURL(params.url)) throw new BridgeError('bridge-invalid', 'Only http and https pages open in the reader.');
+        openReader(services.openPanel, params.url, frame);
+      } else if (target === 'export') {
+        if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not export knowledge.');
+        const edition = params.id !== undefined ? { id: plainText(params.id, 64) } :
+          { vault: plainText(params.vault, 192), revision: plainText(params.revision, 192) };
+        void openKnowledgeExport(services.openPanel, edition, frame);
+      } else if (target === 'review') {
+        if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not open reviews.');
+        const preview = await services.openReview(plainText(params.id, 64), frame, signal, plainText(params.scope, 100));
+        if (!preview) return { handle: null };
+        const handle = crypto.randomUUID();
+        navigations.set(handle, preview);
+        preview.signal?.addEventListener('abort', () => {
+          navigations.delete(handle);
+          bridge?.emit('nav.closed', { handle });
+        }, { once: true });
+        return { handle };
+      }
+      return { handle: null };
+    },
+    'sources.add': async ({ name, bytes, mime }) => {
+      if (!view.approvedSources) throw new BridgeError('bridge-forbidden', 'This Application does not take sources.');
+      if (!(bytes instanceof ArrayBuffer) || !plainText(name, 200)) throw new BridgeError('bridge-invalid', 'A source needs a name and bytes.');
+      return api.source(new File([bytes], name, { type: plainText(mime, 150) ?? '' }), Boolean(mime));
+    },
+    'jobs.watch': ({ id }, context) => {
+      const key = 'job:' + plainText(id, 36);
+      const stop = new AbortController();
+      context.subscribe(key, () => stop.abort());
+      watchers.set(key, stop);
+      void api.stream(id, AbortSignal.any([signal, stop.signal]), update => bridge?.emit('job.update', update))
+        .catch(error => { if (!stop.signal.aborted && !signal.aborted) bridge?.emit('job.error', { id, message: resolveText(errorText(error)) }); })
+        .finally(() => { watchers.delete(key); });
+      return null;
+    },
+    'jobs.unwatch': ({ id }, context) => { context.unsubscribe('job:' + plainText(id, 36)); return null; },
+    'panels.get': ({ id }) => api.panel(plainText(id, 200)),
+    'bi.originalpdf': async ({ id }) => {
+      const response = await api.pdf(plainText(id, 36), signal);
+      return { bytes: await response.arrayBuffer(), type: response.headers.get('Content-Type') ?? 'application/pdf' };
+    },
+    'reviews.action': ({ action, id, edit }) => {
+      if (!reviewActions.has(action)) throw new BridgeError('bridge-invalid', 'Unknown review action.');
+      return request('/api/knowledge/reviews', { data: { action, id: plainText(id, 64), ...(action === 'progress' && edit !== undefined && { edit }) }, signal });
+    },
+    'knowledge.cardpreview': ({ markdown }) => request('/api/knowledge/card-markdown/preview', { data: { markdown: String(markdown ?? '') }, signal }),
+    'knowledge.passage': ({ locator }) => request('/api/knowledge/conversion-passage', { data: { locator: plainText(locator, 2048) }, signal }),
+    'sources.service': params => {
+      if (!view.knowledgeSources || !serviceActions.has(params.action)) throw new BridgeError('bridge-forbidden', 'Unknown Knowledge Server action.');
+      return request('/api/knowledge/sources', { data: { ...params, kind: 'service' }, signal });
+    },
+    'secrets.status': async params => api.call('bi.gitcredential', { action: 'status', ...gitSecret(params) }),
+    'secrets.request': async (params) => {
+      const target = gitSecret(params);
+      const done = Promise.withResolvers();
+      // OEP's own masked dialog, outside the frame (§6.2 UI spoofing). The value goes to the adapter and never to the page.
+      services.openSecretEntry({
+        title: message('applications.secret-title', { name: plugin.name?.[getLocale()] ?? plugin.id }),
+        rows: [[message('kbSources.remote'), target.remote], [message('kbSources.username'), target.username]],
+        save: value => api.call('bi.gitcredential', { action: 'store', ...target, token: value }),
+        done: () => done.resolve({ set: true }),
+        cancel: () => done.resolve({ set: false }),
+        opener: frame,
+      });
+      return done.promise;
+    },
+  };
+
+  function gitSecret(params) {
+    if (params.kind !== 'git' || !view.knowledgeSources) throw new BridgeError('bridge-forbidden', 'Only Git source tokens are requested here.');
+    const remote = plainText(params.remote, 2048);
+    const username = plainText(params.username, 200);
+    if (!remote || !username) throw new BridgeError('bridge-invalid', 'A Git token needs the remote and the user name.');
+    return { remote, username };
+  }
+  function sessionKey(key) {
+    const name = plainText(key, 128);
+    if (!name) throw new BridgeError('bridge-invalid', 'A session key is a short text.');
+    return name;
+  }
+
+  // Theme, density and language follow the workbench while the page is open.
+  const scheme = matchMedia('(prefers-color-scheme: dark)');
+  const themeChanged = () => bridge?.emit('host.theme', hostTheme());
+  scheme.addEventListener('change', themeChanged);
+  let locale = getLocale();
+  const observers = [new MutationObserver(() => {
+    themeChanged();
+    if (getLocale() !== locale) {
+      locale = getLocale();
+      bridge?.emit('locale.changed', { locale });
+    }
+  })];
+  observers[0].observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-density', 'lang'] });
+
+  frame.addEventListener('load', () => {
+    loads += 1;
+    if (loads > 1) {
+      // A second document in the frame is a navigation the page should not make: end its grant (§2.2 navigation lock).
+      fail();
+      return;
+    }
+    const channel = new MessageChannel();
+    bridge = serveBridge(channel.port1, {
+      handlers, allowed,
+      forward: (method, params) => api.call(method, params, signal),
+      onError: () => {},
+    });
+    // The frame has an opaque origin, so the target origin is '*'. The host posts once, to the window it created.
+    frame.contentWindow?.postMessage({ type: 'oep.bridge', version: bridgeVersion }, '*', [channel.port2]);
+  });
+  // Older viewer choices are copied before the page starts, so it reads them on its first viewer.list.
+  void seedViewer().finally(() => { if (!closed) frame.src = base + view.ui.entry; });
+
+  async function seedViewer() {
+    const matches = builder && legacyViewerKeys[plugin.id];
+    const marker = 'oep.app.' + plugin.id + '.viewerSeeded';
+    try {
+      if (!matches || localStorage.getItem(marker)) return;
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (!key || !matches(key)) continue;
+        await api.call('viewer.set', { key: key.slice(0, 128), value: String(localStorage.getItem(key)).slice(0, 4096) }, signal);
+      }
+      localStorage.setItem(marker, '1');
+    } catch { /* The page starts with its defaults. */ }
+  }
+
+  return { frame, close: () => close(true), get bridge() { return bridge; } };
+}

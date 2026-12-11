@@ -1,4 +1,7 @@
 import { errorText, request } from './api.js';
+import { mountApplicationPage } from './app-frame.js';
+// The frozen legacy builder for Knowledge-Base ≤ 1.1.x and BI Knowledge ≤ 1.8.x packages without page code. It stays in
+// 1.0.60 and 1.0.61 and is removed in 1.0.62 (owner answer 2, docs/design/APPLICATION_SELF_CONTAINED_UI.md §8.1).
 import { openBiBuilder } from './bi-builder.js';
 import { bindCapabilityTabs } from './capabilities.js';
 import { formatDate, getLocale, message, setAttribute, setText } from './i18n.js';
@@ -149,7 +152,8 @@ const jobLabels = {
   cancelled: message('applications.job-cancelled'), 'timed-out': message('applications.job-timed-out'),
 };
 
-export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnowledge, openSkillChat, activateKnowledge, openProject) {
+export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnowledge, openSkillChat, activateKnowledge, openProject,
+  openSecretEntry) {
   const rail = find('open-capabilities');
   const capabilityView = find('capabilities-view');
   const pageView = find('plugin-page-view');
@@ -172,6 +176,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   rail.append(mailboxBadge);
   const biDraft = {};
   const sourceDraft = {};
+  // session.* of pages with their own code (§2.5): kept for the workbench window, like the drafts above.
+  const pageSessions = new Map();
   // Marketplace plugin installs use this same consent dialog, with the marketplace details added.
   const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge,
     (consent, installed, proposal, decline) => review(consent.preview, undefined,
@@ -214,7 +220,18 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
       const api = pageAPI(plugin, view.token, selection.stop.signal);
       const mailbox = hasMailbox(plugin) ? mailboxPanel(plugin, selection.stop.signal) : undefined;
-      if (view.biBuilder) {
+      if (view.updateNotice) pageActions.append(updateNotice());
+      if (view.ui) {
+        const key = plugin.id + '/' + view.id;
+        if (!pageSessions.has(key)) pageSessions.set(key, new Map());
+        mountApplicationPage(pageActions, { plugin, view, api, signal: selection.stop.signal, fallback: pageContent,
+          title: localized(view.title), session: pageSessions.get(key), services: {
+            openPanel, openKnowledge, openProject, openSecretEntry,
+            openReview: openBiReview,
+            focusTitle: () => pageTitle.focus(),
+            setTitle: text => setText(pageTitle, text),
+          } });
+      } else if (view.biBuilder) {
         await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, view.knowledgeSources ? sourceDraft : biDraft,
           openPanel, openKnowledge, openProject, view.knowledgeSources);
       } else {
@@ -228,6 +245,12 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       setText(pageContent, errorText(error));
       void refresh().catch(() => {});
     }
+  }
+
+  function updateNotice() {
+    const notice = element('p', message('applications.update-notice'), 'application-update-notice');
+    notice.setAttribute('role', 'note');
+    return notice;
   }
 
   function mailboxPanel(plugin, signal) {
@@ -727,6 +750,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       declared.append(element('li', preview.previousPermissions && !previous.has(key) ? message('applications.new-permission', { label }) : label));
     }
     sections.push(element('h3', message('applications.permissions')), declared);
+    // §6.3: the owner sees that the package brings code of its own, which runs in an isolated frame.
+    if (preview.ui) sections.push(element('p', message('applications.page-code', { files: preview.ui.files, size: Math.ceil(preview.ui.bytes / 1024) })));
     if (preview.intake?.length) {
       const rules = element('ul');
       rules.append(...preview.intake.map(rule => {

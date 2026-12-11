@@ -133,7 +133,7 @@ import { kbSourcesPlugin, KnowledgeSources, reportSourceFailure, sourceVaultPref
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
-import { applicationRoute, applicationsRoute, servePlugins, upload as pluginUpload } from './plugins/http.ts';
+import { applicationRoute, applicationsRoute, serveApplicationUi, servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { serveAgentPlugins } from './agent-plugins/http.ts';
 import { armBodyDeadline } from './http/body-deadline.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
@@ -189,6 +189,8 @@ const assets = new Map([
   ['/google-embed.js', ['src/google-embed.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
+  ['/app-frame.js', ['src/app-frame.js', 'text/javascript; charset=utf-8']],
+  ['/app-bridge-host.js', ['src/app-bridge-host.js', 'text/javascript; charset=utf-8']],
   ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
   ['/host-grants.js', ['src/host-grants.js', 'text/javascript; charset=utf-8']],
@@ -1284,6 +1286,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   let pickingProjectFolder = false;
   async function handle(request: IncomingMessage, response: ServerResponse) {
     secureHeaders(response);
+    // A page's own code (docs/design/APPLICATION_SELF_CONTAINED_UI.md §2.2) is fetched by a sandboxed frame without
+    // cookies; its page grant in the path is checked instead of the pairing.
+    if (pluginRuntime && serveApplicationUi(pluginRuntime, request.url ?? '', request, response, auth.workbenchURL().slice(0, -1))) return;
     auth.check(request);
     if (restarting) throw new HttpError(503, 'runtime-restarting');
     let path = request.url ?? '';

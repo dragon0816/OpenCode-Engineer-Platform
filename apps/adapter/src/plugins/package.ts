@@ -1,12 +1,37 @@
 import { createHash } from 'node:crypto';
 import semver from 'semver';
 import { workflowRef } from '../runs/capability-library.ts';
-import { fileLimit, manifestLimit, payloadPath, readArchive, requirePlugin } from './zip.ts';
+import { fileLimit, manifestLimit, payloadPath, PluginError, readArchive, requirePlugin } from './zip.ts';
 
 export const pluginID = /^[a-z][a-z\d-]{0,29}(?:\.[a-z][a-z\d-]{0,29}){1,3}$/;
 export const digestPattern = /^[a-f\d]{64}$/;
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 export const compatibleWith = (oepVersion: string, range: string) => semver.satisfies(oepVersion, range);
+
+/**
+ * The page bridge this OEP speaks (docs/design/APPLICATION_SELF_CONTAINED_UI.md §2.3, §2.5). A page with a `ui` entry
+ * names the bridge versions it needs as a SemVer range; the parser refuses a range this OEP cannot serve.
+ */
+export const bridgeVersion = '1.0.0';
+/** The first OEP release that shows Application page code (owner answers 2026-12-11, §8.1). */
+export const uiMinimumOep = '1.0.60';
+/** The file types an Application page may ship under ui/, with the exact Content-Type the UI route sends. */
+export const uiTypes: Readonly<Record<string, string>> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.wasm': 'application/wasm',
+};
+export const uiByteLimit = 8 * 1024 * 1024;
+export const uiFolder = 'ui/';
+const uiEntryPattern = /^ui\/(?:[a-z\d_-]+\/)*[a-z\d_-][a-z\d_.-]*\.html$/i;
+export const uiExtension = (path: string) => /\.[a-z\d]+$/i.exec(path)?.[0].toLowerCase() ?? '';
+
+/** A readable refusal for page code, so the SDK and the install preview say what to fix. */
+function refuseUi(detail: string): never {
+  const error = new PluginError('invalid-package');
+  error.message = 'invalid-package: ' + detail;
+  throw error;
+}
 
 export function strictJSON(bytes: Uint8Array): unknown {
   let source: string;
@@ -218,11 +243,33 @@ export function parseManifest(raw: Buffer) {
     const component = object(value, ['id', 'version', 'entry']);
     return { id: componentID(component.id), version: version(component.version), entry: file(component.entry, extension) };
   };
-  const view = (value: unknown) => {
-    const component = object(value, ['id', 'version', 'entry', 'titleKey', 'strings']);
+  const view = (withUi: boolean) => (value: unknown) => {
+    const component = object(value, ['id', 'version', 'entry', 'titleKey', 'strings'], withUi ? ['ui'] : []);
     const strings = object(component.strings, locales);
     return { id: componentID(component.id), version: version(component.version), entry: file(component.entry, '.json'),
-      titleKey: messageKey(component.titleKey), strings: { 'zh-TW': file(strings['zh-TW'], '.json'), en: file(strings.en, '.json') } };
+      titleKey: messageKey(component.titleKey), strings: { 'zh-TW': file(strings['zh-TW'], '.json'), en: file(strings.en, '.json') },
+      ...(component.ui !== undefined && { ui: pageUi(component.ui) }) };
+  };
+  // Page code (§2.2): only in oep.app/v1 manifests, only for packages that refuse every OEP before 1.0.60 except the
+  // 0.0.0 development build, and only for a bridge range this OEP serves.
+  const pageUi = (value: unknown) => {
+    if (format !== 'oep.app/v1') refuseUi('a page ui entry needs the oep.app/v1 manifest format');
+    const ui = object(value, ['entry', 'bridge'], ['minHeight']);
+    const entry = string(ui.entry, 200);
+    if (!uiEntryPattern.test(entry) || !fileNames.has(entry)) refuseUi('ui.entry must name an .html file under ui/ listed in files');
+    const bridge = string(ui.bridge, 64);
+    if (semver.validRange(bridge) === null) refuseUi('ui.bridge must be a SemVer range such as ^1.0');
+    if (!semver.satisfies(bridgeVersion, bridge)) {
+      const error = new PluginError('bridge-unsupported');
+      error.message = `bridge-unsupported: this OEP serves page bridge ${bridgeVersion}, the page needs ${bridge}`;
+      throw error;
+    }
+    if (semver.intersects(oepCompatibility, '>0.0.0 <' + uiMinimumOep)) {
+      refuseUi(`a package with page code must declare oepCompatibility >=${uiMinimumOep} (older OEP releases cannot show it)`);
+    }
+    const minHeight = ui.minHeight ?? 480;
+    requirePlugin(typeof minHeight === 'number' && Number.isInteger(minHeight) && minHeight >= 200 && minHeight <= 4000);
+    return { entry, bridge, minHeight };
   };
   const components = {
     skills: array(definitions.skills, entry('.json')),
@@ -242,8 +289,8 @@ export function parseManifest(raw: Buffer) {
       return { ...entry('.py')({ id: worker.id, version: worker.version, entry: worker.entry }), dependencies, timeoutMs };
     }),
     dataSchemas: array(definitions.dataSchemas, entry('.json')),
-    pages: array(definitions.pages, view),
-    panels: array(definitions.panels, view),
+    pages: array(definitions.pages, view(true)),
+    panels: array(definitions.panels, view(false)),
     reviewTypes: array(definitions.reviewTypes, (value) => {
       const item = object(value, ['id', 'version', 'schema']);
       return { id: componentID(item.id), version: version(item.version), schema: componentID(item.schema) };
@@ -327,7 +374,7 @@ export type PluginManifest = ReturnType<typeof parseManifest>;
 export type IntakeRule = PluginManifest['components']['intake'][number];
 export type PluginEvent = PluginManifest['events'][number];
 type View = { id: string; title: Localized; paragraphs: Localized[];
-  settings?: true;
+  settings?: true; ui?: { entry: string; bridge: string; minHeight: number };
   actions?: { worker: string; label: Localized; panel?: string; reviewType?: string }[] };
 
 function readViews(manifest: PluginManifest, payload: ReadonlyMap<string, Buffer>) {
@@ -358,8 +405,9 @@ function readViews(manifest: PluginManifest, payload: ReadonlyMap<string, Buffer
     const catalogs = locales.map((language) => object(json(component.strings[language]),
       [...new Set([component.titleKey, ...keys, ...actions.map(({ labelKey }) => labelKey)])]));
     const label = (key: string): Localized => ({ 'zh-TW': string(catalogs[0][key], 2000), en: string(catalogs[1][key], 2000) });
+    const ui = 'ui' in component ? component.ui : undefined;
     views.push({ id: component.id, title: label(component.titleKey), paragraphs: keys.map(label),
-      ...(settings && { settings }),
+      ...(settings && { settings }), ...(ui && { ui }),
       ...(actions.length ? { actions: actions.map(({ labelKey, ...action }) => ({ ...action, label: label(labelKey) })) } : {}) });
   }
   for (const component of [...manifest.components.dataSchemas, ...manifest.components.skills, ...manifest.components.workflows]) {
@@ -386,7 +434,64 @@ export function verifyPackage(bytes: Buffer) {
     }
   }
   const views = readViews(manifest, entries);
-  return { manifest, digest: sha256(bytes), views, bytes, payload: entries };
+  const ui = checkUi(manifest, entries);
+  return { manifest, digest: sha256(bytes), views, bytes, payload: entries, ui };
+}
+
+const decodeText = (bytes: Buffer, path: string) => {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { refuseUi(path + ' is not UTF-8 text'); }
+};
+const externalReference = /\b(?:src|href|action|data|poster|srcset)\s*=\s*["']?\s*(?:https?:)?\/\//i;
+
+/**
+ * The UI files of a package (§5 "Validation of UI assets"), checked the same way by the SDK and at install: only the
+ * page file types, no HTML except the declared entries, 8 MiB in all, no inline script, event attributes,
+ * `javascript:` URLs, `<base>` or remote references in HTML, and no remote imports in scripts. The production CSP
+ * blocks all of these anyway; the check gives a readable error instead of a blank page. `eval` and `new Function`
+ * are warnings: the CSP refuses them at run time.
+ */
+export function checkUi(manifest: PluginManifest, entries: ReadonlyMap<string, Buffer>) {
+  const pages = manifest.components.pages.flatMap(page => 'ui' in page && page.ui ? [page.ui] : []);
+  const files = manifest.files.filter(({ path }) => path.startsWith(uiFolder));
+  if (!pages.length) {
+    if (files.length && manifest.format === 'oep.app/v1') refuseUi('files under ui/ need a page with a ui entry');
+    return undefined;
+  }
+  const declared = new Set(pages.map(({ entry }) => entry));
+  const warnings: string[] = [];
+  let bytes = 0;
+  for (const { path, size } of files) {
+    const extension = uiExtension(path);
+    if (!Object.hasOwn(uiTypes, extension)) refuseUi(`${path}: page files may be ${Object.keys(uiTypes).join(' ')}`);
+    bytes += size;
+    if (bytes > uiByteLimit) refuseUi('the files under ui/ exceed 8 MiB');
+    const data = entries.get('payload/' + path)!;
+    if (extension === '.html') {
+      if (!declared.has(path)) refuseUi(`${path}: only the declared ui.entry pages may be HTML`);
+      const html = decodeText(data, path);
+      for (const [, attributes, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+        if (body.trim() || !/\bsrc\s*=/i.test(attributes)) refuseUi(`${path}: inline <script> is not allowed; load a .js file`);
+      }
+      if (/<[a-z][^>]*\son[a-z]+\s*=/i.test(html)) refuseUi(`${path}: event attributes such as onclick are not allowed`);
+      if (/javascript:/i.test(html)) refuseUi(`${path}: javascript: URLs are not allowed`);
+      if (/<base\b/i.test(html)) refuseUi(`${path}: <base> is not allowed`);
+      if (/<meta\b[^>]*http-equiv/i.test(html)) refuseUi(`${path}: <meta http-equiv> is not allowed`);
+      if (/\sstyle\s*=/i.test(html) || /<style\b/i.test(html)) refuseUi(`${path}: inline styles are not allowed; load a .css file`);
+      if (externalReference.test(html)) refuseUi(`${path}: remote references are not allowed; ship the file under ui/`);
+    } else if (extension === '.js' || extension === '.mjs') {
+      const script = decodeText(data, path);
+      if (/\bimport\s*(?:[\w*{}\s,$]*\bfrom\s*)?\(?\s*['"`](?:https?:)?\/\//.test(script)) {
+        refuseUi(`${path}: remote imports are not allowed; bundle the module under ui/`);
+      }
+      if (/\beval\s*\(|\bnew\s+Function\s*\(/.test(script)) warnings.push(`${path}: eval or new Function is blocked by the page CSP`);
+    } else if (extension === '.css') {
+      if (/@import\s+(?:url\()?\s*['"]?(?:https?:)?\/\//i.test(decodeText(data, path)) ||
+        /url\(\s*['"]?(?:https?:)?\/\//i.test(decodeText(data, path))) refuseUi(`${path}: remote URLs are not allowed in CSS`);
+    }
+  }
+  for (const entry of declared) if (!files.some(({ path }) => path === entry)) refuseUi(`${entry} is missing`);
+  return { pages: pages.length, files: files.length, bytes, bridge: [...new Set(pages.map(({ bridge }) => bridge))].join(' '), warnings };
 }
 
 export type VerifiedPlugin = ReturnType<typeof verifyPackage>;
