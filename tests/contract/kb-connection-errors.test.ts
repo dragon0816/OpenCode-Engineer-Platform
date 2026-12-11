@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
@@ -40,11 +40,13 @@ function selfSigned(root: string, name: string, san = 'IP:127.0.0.1', subject = 
 async function fakeServer(t: TestContext, tls: { key: Buffer; cert: string }) {
   const serviceId = randomUUID();
   const tokens = new Set<string>();
-  const state = { exchange: 200, exchangeError: 'synthetic refusal', me: 200, meError: undefined as string | undefined };
+  const state = { exchange: 200, exchangeError: 'synthetic refusal', me: 200, meError: undefined as string | undefined, infoHtml: false };
   const server = createServer(tls, async (req: IncomingMessage, res: ServerResponse) => {
     const json = (value: object, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
     for await (const _ of req) { /* drain */ }
-    if (req.url === '/v1/info') {
+    if (req.url === '/v1/info' && state.infoHtml) {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html>synthetic proxy page</html>');
+    } else if (req.url === '/v1/info') {
       json({ serviceId, version: '0.1.0', giteaVersion: 'synthetic', features: { git: true, branches: true, events: true, maxPushBytes: 1000 } });
     } else if (req.url === marketplaceAuthPath) {
       if (state.exchange !== 200) { json({ error: state.exchangeError }, state.exchange); return; }
@@ -135,6 +137,18 @@ test('a certificate for another address and a changed pinned certificate have th
   assert.equal((await new OpenLabClient(pinned.origin, '', first.cert).info(quickly())).version, '0.1.0');
   pinned.server.setSecureContext(second);
   await assert.rejects(new OpenLabClient(pinned.origin, '', first.cert).info(quickly()), failure('service-pin-changed', 'info', pinned.port));
+  // A connection pinned by fingerprint only (a system-trusted leaf) that now meets an untrusted self-signed one is a
+  // changed pin too, also for later requests that do not go through the connect flow.
+  const fingerprint = new X509Certificate(first.cert).fingerprint256;
+  await assert.rejects(new OpenLabClient(pinned.origin, '', undefined, fingerprint).info(quickly()), failure('service-pin-changed', 'info', pinned.port));
+});
+
+test('an answer that is not the expected JSON names the address and the step', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-err-'));
+  const tls = selfSigned(root, 'leaf');
+  const service = await fakeServer(t, tls);
+  service.state.infoHtml = true;
+  await assert.rejects(new OpenLabClient(service.origin, '', tls.cert).info(quickly()), failure('service-protocol', 'info', service.port));
 });
 
 test('each sign-in step names where it stopped: Marketplace ticket, token exchange and /v1/me', async t => {

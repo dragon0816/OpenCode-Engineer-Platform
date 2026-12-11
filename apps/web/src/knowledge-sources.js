@@ -250,7 +250,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     openMarketplaceSignIn({ id, url: url.value.trim() });
   });
   marketplace.dataset.serviceAction = 'marketplace-sign-in';
-  const list = button(message('kbSources.refresh-repositories'), () => void run(loadRepositories, stageFeedback));
+  const list = button(message('kbSources.refresh-repositories'), () => void run(signal => loadRepositories(signal, stageFeedback), stageFeedback));
   const create = button(message('kbSources.create-remote-branch'), () => void run(async signal => {
     const { branch: created } = sourceResult(await serviceRequest('create-branch', { serviceId: connection.serviceId,
       repositoryId: repository.value, branch: branchName.value.trim(), from: branch.value }, signal));
@@ -338,7 +338,8 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     if (branches.some(item => item.name === preferred)) branch.value = preferred;
   }
 
-  async function loadRepositories(signal) {
+  // `out` is where an empty list is reported: stage 1 when it asked, the ⚙ panel after a sign-in.
+  async function loadRepositories(signal, out = feedback) {
     const selected = repository.value;
     const selectedBranch = branch.value;
     repository.replaceChildren();
@@ -348,7 +349,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     repository.append(...choices.map(item => optionText(item.name, item.id)));
     if (choices.some(item => item.id === selected)) repository.value = selected;
     await loadBranches(signal, selected === repository.value && selectedBranch || choices.find(item => item.id === repository.value)?.defaultBranch);
-    if (!choices.length) setText(feedback, message('kbSources.no-repositories'));
+    if (!choices.length) setText(out, message('kbSources.no-repositories'));
   }
 
   async function run(action, out = feedback) {
@@ -405,7 +406,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   repository.addEventListener('change', () => void run(loadBranches, stageFeedback));
   mode.addEventListener('change', () => {
     draw();
-    if (needsRepository() && connection) void run(loadRepositories, stageFeedback);
+    if (needsRepository() && connection) void run(signal => loadRepositories(signal, stageFeedback), stageFeedback);
   });
   return { panel, settings, load, show(visible) {
     panel.hidden = !visible;

@@ -1299,7 +1299,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setAttribute(gear, 'aria-label', message('kbSources.server-settings'));
     setAttribute(gear, 'title', message('kbSources.server-settings'));
     gear.setAttribute('aria-expanded', 'false');
-    gear.setAttribute('aria-haspopup', 'dialog');
     const indicator = element('span', undefined, 'server-state');
     indicator.className = 'bi-server-state';
     indicator.setAttribute('role', 'status');

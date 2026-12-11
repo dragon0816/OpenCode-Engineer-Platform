@@ -323,7 +323,7 @@ export class OpenLabClient {
       if (options.stream) req.setTimeout(65_000, () => req.destroy());
       req.once('error', reject);
       req.end(bytes);
-    }).catch(error => socketFailure(error, signal, this.origin, pathStep(url.pathname), Boolean(cert)));
+    }).catch(error => socketFailure(error, signal, this.origin, pathStep(url.pathname), Boolean(cert || pin)));
     const status = response.statusCode ?? 502;
     if (status < 200 || status >= 300) {
       if (status === 429) {
@@ -347,15 +347,20 @@ export class OpenLabClient {
     try {
       for await (const data of response) {
         total += data.length;
-        if (total > maxMetadata) throw new SourceError('service-protocol');
+        if (total > maxMetadata) throw this.protocol(path);
         chunks.push(data);
       }
     } catch (error) {
       if (error instanceof SourceError) throw error;
-      socketFailure(error, signal, this.origin, pathStep(path), Boolean(this.#cert));
+      socketFailure(error, signal, this.origin, pathStep(path), Boolean(this.#cert || this.#pin));
     }
     try { return record(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-    catch { throw new SourceError('service-protocol'); }
+    catch { throw this.protocol(path); }
+  }
+
+  /** An answer that is not the expected JSON (for example a proxy's HTML page), naming the address and the step. */
+  private protocol(path: string) {
+    return new ServiceFailure('service-protocol', this.origin, pathStep(path));
   }
 
   async info(signal: AbortSignal, peer?: (cert: X509Certificate) => void): Promise<ServiceInfo> {
@@ -363,7 +368,7 @@ export class OpenLabClient {
     const { git, branches, events, serviceEvents, maxPushBytes } = record(features);
     if (typeof serviceId !== 'string' || !uuid.test(serviceId) || typeof version !== 'string' || !/^0\.1\.\d+$/.test(version) ||
         typeof giteaVersion !== 'string' || git !== true || branches !== true || typeof events !== 'boolean' ||
-        typeof maxPushBytes !== 'number' || !Number.isSafeInteger(maxPushBytes) || maxPushBytes <= 0) throw new SourceError('service-protocol');
+        typeof maxPushBytes !== 'number' || !Number.isSafeInteger(maxPushBytes) || maxPushBytes <= 0) throw this.protocol('/v1/info');
     return { serviceId, version, giteaVersion, events, serviceEvents: serviceEvents === true, maxPushBytes };
   }
 
@@ -375,13 +380,13 @@ export class OpenLabClient {
   async exchangeMarketplace(ticket: string, audience: string, signal: AbortSignal) {
     const grant = marketplaceGrant(await this.json(marketplaceAuthPath, signal, { ticket, audience }, undefined, undefined,
       { issue: exchangeIssue }));
-    if (!grant) throw new SourceError('service-protocol');
+    if (!grant) throw this.protocol(marketplaceAuthPath);
     return grant;
   }
 
   async member(signal: AbortSignal) {
     const { username } = await this.json('/v1/me', signal);
-    if (typeof username !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(username)) throw new SourceError('service-protocol');
+    if (typeof username !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(username)) throw this.protocol('/v1/me');
     return username;
   }
 
