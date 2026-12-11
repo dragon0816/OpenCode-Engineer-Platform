@@ -6751,3 +6751,28 @@ regression test that fails on `fe43649`.
 - **Open.** The six questions in §8 of the design (builder engine access, legacy window, BI timing, pipeline
   orchestration, Application source kinds, developer live reload) await the owner; the design records a
   recommendation for each.
+
+## 2026-12-11 · Self-contained Applications: owner answers to the six design questions and the combined 1.0.60 release (owner decision)
+
+**Context.** `docs/design/APPLICATION_SELF_CONTAINED_UI.md` §8 asked the owner six questions, each with a
+recommendation, for a target release of 1.0.61. The same day the owner decided that the Teams fixes, the planned 1.0.60
+features and self-contained Applications ship together as one release, OEP 1.0.60 (entry 「Never rebuild a shipped
+version number」 above).
+
+**Decision.** The owner accepted all six recommendations, with every release number moved one release earlier
+(recorded in §8.1 of the design):
+1. The builder engine (`bi.*`) keeps the first-party ID gate (`biAccess`) in 1.0.60; a declared `knowledgeBuilder`
+   permission for Marketplace-approved Applications comes later.
+2. The legacy built-in builder stays for old packages in 1.0.60 and 1.0.61, with the update notice; it is removed in
+   1.0.62.
+3. KB (multi-source) and BI Knowledge both move in 1.0.60; BI may slip to 1.0.61 if the critical path runs over.
+4. Pipeline orchestration (`bi.start automatic` order) stays in core for 1.0.60.
+5. Application source kinds (worker connectors, design §3.3) come after 1.0.60.
+6. No developer live-reload into a running OEP; `preview` with the fake host plus pack-and-import keeps one consent and
+   digest path.
+
+Self-contained Applications are implemented next, after the 1.0.60 integration merges, and ship in 1.0.60.
+
+**Rejected alternatives.** Shipping self-contained Applications separately as 1.0.61 (the owner wants one release);
+widening builder-engine access now (the page moves, the privilege does not); a shorter legacy window of one release
+(old packages need time to be re-imported); a separate developer install path (a second consent route).

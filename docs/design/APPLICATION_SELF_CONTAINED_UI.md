@@ -1,7 +1,7 @@
 # Self-contained Applications: page UI and flow inside the `.oepapp`
 
 Design · 2026-12-11 · branch `t3/application-self-contained-ui-design` at `4dc2a8c` · no product code changes ·
-target release **1.0.61**
+target release **1.0.60** (combined release; originally 1.0.61, see §8.1)
 
 Owner decision (2026-12-11, DECISIONS 「Applications truly independent of the OEP core」): **選 A**. An Application
 (`.oepapp`) ships its own page UI and its own logic. Updating the UI or the flow of an Application must only need
@@ -396,3 +396,23 @@ legacy builder until 1.0.62 (Q3).
    registration is not needed to deliver the owner's requirement.
 6. **Developer live-reload into a running OEP (`install --dev`)?**
    *Recommendation:* no; `preview` with the fake host plus pack-and-import keeps a single consent and digest path.
+
+### 8.1 Owner answers (2026-12-11)
+
+The owner accepted all six recommendations above. The same day the owner also decided that this work ships in the
+combined OEP **1.0.60** together with the Teams fixes and the other 1.0.60 features (DECISIONS 2026-12-11 「Never
+rebuild a shipped version number」), so every release number in this document moves one release earlier: 1.0.61 reads
+1.0.60, 1.0.62 reads 1.0.61 and 1.0.63 reads 1.0.62. The other sections keep their original wording; this list is the
+version that applies.
+
+1. The builder engine keeps the first-party ID gate (`biAccess`) in 1.0.60; a declared `knowledgeBuilder` permission
+   comes in a later release.
+2. The legacy builder stays for old packages in 1.0.60 and 1.0.61, with the update notice, and is removed in 1.0.62.
+3. KB (multi-source) and BI Knowledge both move in 1.0.60; BI may slip to 1.0.61 if the critical path runs over.
+4. Pipeline orchestration (`bi.start automatic` order) stays in core for 1.0.60.
+5. Application source kinds (§3.3) come after 1.0.60.
+6. No developer live-reload (`install --dev`); `preview` with the fake host plus pack-and-import.
+
+Consequences for the rest of the document: a package with a `ui` entry declares `oepCompatibility` ≥ 1.0.60 (§2.5,
+§4.1); the bridge is `1.0.0` in 1.0.60; the upgrade and rollback matrix (§4.3) reads "OEP 1.0.60" for the new OEP and
+"OEP ≤ 1.0.59" for the old one; the 17 + 14 day estimate (§7) is now for 1.0.60.
