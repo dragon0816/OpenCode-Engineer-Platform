@@ -16,6 +16,7 @@ import { brokerToolBudget } from '../opencode/tool-budget.ts';
 import { localTime, resolveRange, systemTimeZone, type OutlookRange } from './outlook-dates.ts';
 import { personLabel } from './outlook-mail.ts';
 import type { ChatItem, PageMessage, PageResult } from './teams-page.ts';
+import { parseShownTime } from './teams-time.ts';
 
 export type TeamsTool = 'chats' | 'read' | 'search' | 'meetings';
 /** The owner's Teams switch (Settings → Local workbench). Default on, like the Outlook read switch. */
@@ -74,6 +75,12 @@ export const teamsMessages: Record<TeamsErrorCode, { en: string; 'zh-TW': string
     'zh-TW': '「讀取 Teams」已在「設定 → 本機工作台」關閉。' },
   'teams-failed': { en: 'OEP could not complete the Teams operation.', 'zh-TW': 'OEP 無法完成這項 Teams 操作。' },
 };
+
+/** The layout error's text with the part of the page OEP did not find (for the owner's report). */
+export function layoutMessage(missing: string) {
+  const base = teamsMessages['teams-layout-unrecognized'];
+  return { en: `${base.en} Missing part: ${missing}.`, 'zh-TW': `${base['zh-TW']}缺少的部分：${missing}。` };
+}
 
 export class TeamsError extends Error {
   readonly code: TeamsErrorCode;
@@ -158,7 +165,8 @@ export class TeamsWeb {
       signal.throwIfAborted();
       const known = error instanceof TeamsError ? error : undefined;
       const code: TeamsErrorCode = known?.code ?? 'teams-failed';
-      return { isError: true, error: code, message: teamsMessages[code], ...(known?.detail && { detail: known.detail }) };
+      const missing = code === 'teams-layout-unrecognized' && typeof known?.detail?.missing === 'string' ? known.detail.missing : undefined;
+      return { isError: true, error: code, message: missing ? layoutMessage(missing) : teamsMessages[code], ...(known?.detail && { detail: known.detail }) };
     }
   }
 
@@ -181,9 +189,17 @@ export class TeamsWeb {
     return range;
   }
 
+  /**
+   * A row's time as local `YYYY-MM-DD HH:mm`: from its datetime, else from the text Teams shows (the live chat list shows
+   * only text; a day without a time is `YYYY-MM-DD`), else that text as it is.
+   */
   private time(at: string, shown: string) {
     const parsed = Date.parse(at);
-    return Number.isFinite(parsed) ? localTime(parsed, this.timeZone) : oneLine(shown);
+    if (Number.isFinite(parsed)) return localTime(parsed, this.timeZone);
+    const read = parseShownTime(shown, this.now(), this.timeZone);
+    if (!read) return oneLine(shown);
+    const text = localTime(read.at, this.timeZone);
+    return read.precision === 'day' ? text.slice(0, 10) : text;
   }
 
   private async chats(args: Record<string, unknown>, turn: TeamsTurn, call: Call) {

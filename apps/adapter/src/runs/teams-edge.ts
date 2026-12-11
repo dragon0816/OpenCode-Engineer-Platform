@@ -108,7 +108,8 @@ export class EdgeTeamsDriver implements TeamsDriver {
         !value.missing && typeof value.title === 'string' && sameTitle(value.title, chat.title), this.stepMs);
       if (!view) {
         const last = await page.run<{ title?: string; missing?: string }>('messages');
-        throw unrecognized(last.missing ?? 'chat-title');
+        // The pane shows another chat (or a header OEP cannot read): nothing is read from it.
+        throw unrecognized(last.missing ?? 'chat-pane-title');
       }
       view = await this.settled(page, view);
       let partial = false;
@@ -172,12 +173,14 @@ export class EdgeTeamsDriver implements TeamsDriver {
 
   /** The chat list, opening the Chat app first when another view (search, calendar) is showing. */
   private async chatList(page: TeamsPage) {
-    type Listed = { items?: ChatItem[]; content?: boolean; navigated?: boolean; missing?: string };
+    type Listed = { items?: ChatItem[]; content?: boolean; collapsed?: boolean; navigated?: boolean; missing?: string };
     const listed = await page.until<Listed>('chats',
       value => Boolean(value.missing) || Array.isArray(value.items) && value.items.length > 0, this.stepMs);
     if (!listed) {
       const last = await page.run<Listed>('chats');
       // A list that shows something but no row OEP knows is a layout OEP does not know; only a truly empty list is empty.
+      // Folders that are all collapsed hide the chats: that is said, never answered as "no chats".
+      if (Array.isArray(last.items) && !last.items.length && last.collapsed && !last.content) throw unrecognized('chat-folders-collapsed');
       if (Array.isArray(last.items) && !last.items.length && !last.content) return [];
       throw unrecognized(last.missing ?? (Array.isArray(last.items) ? 'chat-item' : 'chat-list'));
     }
@@ -188,7 +191,7 @@ export class EdgeTeamsDriver implements TeamsDriver {
     // read: when the list has such rows and not one titled chat, it is not the chat list OEP knows (self-check, no guessing).
     const titled = items.filter(item => item.titled && item.title);
     const unknown = items.filter(item => !(item.titled && item.title) && (item.at || item.shown));
-    if (!titled.length && unknown.length) throw unrecognized('chat-item');
+    if (!titled.length && unknown.length) throw unrecognized('chat-item-title');
     return titled;
   }
 
@@ -385,14 +388,19 @@ async function alive(tab: EdgeTab, signal: AbortSignal) {
 }
 
 /**
- * Rows must carry a time and a body; when most do not, the page is not the one OEP knows and nothing is returned. No rows
- * in a container that shows something is the same.
+ * Rows must carry a time and a body; when most do not, the page is not the one OEP knows and nothing is returned. The error
+ * names the part the rows lack (`<landmark>-time`, `<landmark>-body`). No rows in a container that shows something is the
+ * landmark itself.
  */
 function checkRows(rows: { at: string; bodied: boolean }[], landmark: string, content = false) {
   if (!rows.length) {
     if (content) throw unrecognized(landmark);
     return;
   }
-  const good = rows.filter(row => Number.isFinite(Date.parse(row.at)) && row.bodied).length;
-  if (good * 2 < rows.length) throw unrecognized(landmark);
+  const timed = (row: { at: string }) => Number.isFinite(Date.parse(row.at));
+  const good = rows.filter(row => timed(row) && row.bodied).length;
+  if (good * 2 >= rows.length) return;
+  const untimed = rows.filter(row => !timed(row)).length;
+  const unbodied = rows.filter(row => !row.bodied).length;
+  throw unrecognized(untimed >= unbodied ? `${landmark}-time` : `${landmark}-body`);
 }
