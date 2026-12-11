@@ -749,8 +749,10 @@ try {
           { selector: `${visiblePreview} td`, property: 'borderTopColor', against: visiblePreview },
         ]);
         assert.ok(await page.evaluate<number>("document.querySelector('#work-area').getBoundingClientRect().width") < wideContent);
+        // A workbook is shown as sheet tabs in the panel, so it offers no browser view of the old text outline
+        // (DECISIONS 2026-12-02 「Show PowerPoint, Word, Excel, CSV and Google links in the right panel」).
         assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('${visiblePreview} .file-actions a')].map(link => [link.textContent, link.target, Boolean(link.download)])`),
-          [['在瀏覽器開啟', '_blank', false], ['下載', '', true]]);
+          [['下載', '', true]]);
         await tab();
         await page.ready("document.activeElement.matches('.close-tab')");
         await enter();
@@ -1454,18 +1456,17 @@ try {
         assert.equal(await page.evaluate("!window.previewScript && document.querySelector('#file-preview iframe').getAttribute('sandbox') === ''"), true);
         await previewAttachment('sample.md');
         await page.ready("document.querySelector('#file-preview .preview-body')?.textContent.includes('合成標題')");
+        // CSV and workbooks open in the sheet view: 200 rows first, more while scrolling, and one tab per sheet
+        // (DECISIONS 2026-12-02 「Show PowerPoint, Word, Excel, CSV and Google links in the right panel」).
         await previewAttachment('sample.csv');
-        await page.ready("document.querySelectorAll('#file-preview tr').length === 200");
-        await page.evaluate("[...document.querySelectorAll('#file-preview button')].find(b => b.textContent === '顯示更多').click()");
-        assert.equal(await page.evaluate("document.querySelectorAll('#file-preview tr').length"), 203);
+        await page.ready("document.querySelector('#file-preview .sheet-table')?.dataset.renderedRows === '200'", 60_000);
+        await page.evaluate("(() => { const grid = document.querySelector('#file-preview .sheet-grid'); grid.scrollTop = grid.scrollHeight; })()");
+        await page.ready("document.querySelector('#file-preview .sheet-table').dataset.renderedRows === '203'");
+        assert.equal(await page.evaluate("document.querySelectorAll('#file-preview .sheet-table tbody tr[data-row]').length"), 203);
         await previewAttachment('table.xlsx');
-        await page.ready("document.querySelectorAll('#file-preview option').length === 2");
-        await page.evaluate(`(() => {
-          const select = document.querySelector('#file-preview select');
-          select.value = 'Notes';
-          select.dispatchEvent(new Event('change'));
-        })()`);
-        await page.ready("document.querySelector('#file-preview table').textContent.includes('合成資料')");
+        await page.ready("document.querySelectorAll('#file-preview .sheet-tab').length === 2", 60_000);
+        await page.evaluate("[...document.querySelectorAll('#file-preview .sheet-tab')].find(tab => tab.textContent === 'Notes').click()");
+        await page.ready("document.querySelector('#file-preview .sheet-table').textContent.includes('合成資料')");
         const { root: uploadDocument } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
         const { nodeId: uploadInput } = await page.command<{ nodeId: number }>('DOM.querySelector',
           { nodeId: uploadDocument.nodeId, selector: '#file-input' });
@@ -1490,8 +1491,8 @@ try {
         const previews = [
           ['sample.txt', 'text', "document.querySelector('#file-preview pre')?.textContent === '合成文字'"],
           ['sample.md', 'markdown', "document.querySelector('#file-preview .preview-body')?.textContent.includes('合成標題')"],
-          ['sample.csv', 'csv', "document.querySelectorAll('#file-preview tr').length === 200"],
-          ['table.xlsx', 'xlsx', "document.querySelectorAll('#file-preview option').length === 2"],
+          ['sample.csv', 'csv', "document.querySelector('#file-preview .sheet-table')?.dataset.renderedRows === '200'"],
+          ['table.xlsx', 'xlsx', "document.querySelectorAll('#file-preview .sheet-tab').length === 2"],
           ['marker.png', 'png', "document.querySelector('#file-preview img')?.naturalWidth > 0"],
           ['sample.jpg', 'jpeg', "document.querySelector('#file-preview img')?.naturalWidth > 0"],
           ['marker.pdf', 'pdf', "document.querySelector('#file-preview .pdf-paper')?.dataset.rendered === '1'"],

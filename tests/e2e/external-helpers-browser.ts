@@ -189,6 +189,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         includeReference ? [name, 'picker-reference.csv'] : [name]);
     }
   }
+  // The checks after the layout loop use the wide layout, where Settings stays in the visible sidebar.
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const setSource = async (modelSource: string) => {
     const { agent } = await json(await api.get('/api/agents/main'));
     await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource }));

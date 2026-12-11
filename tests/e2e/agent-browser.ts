@@ -103,7 +103,9 @@ export async function verifyAgentWorkbench({ page, runtime, click, key, reload, 
   await step(4);
   await mapping.check('agent-wizard', '#agent-view', { selectors: ['.agent-steps [aria-current=step]', '.agent-choices', '#agent-next', '#agent-cancel'],
     labels: ['上一步', '下一步', '取消'] });
-  assert.equal(await page.evaluate("document.querySelectorAll('#agent-fields .agent-choices').length"), 3);
+  // Skills, Workflows, external tools and, since 792536e, plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS D.3).
+  assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#agent-fields .agent-choices legend')].map(legend => legend.textContent)"),
+    ['技能', '工作流程', '外部工具', '外掛']);
   await step(5);
   await setValue('#agent-reply-locale', 'en');
   await activate('#agent-wizard-add-channel');
