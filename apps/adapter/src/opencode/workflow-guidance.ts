@@ -48,6 +48,8 @@ export function workflowChatGuidance({ workflows, grantedWorkflows, workflowTool
     workflowTools && grantedWorkflows.length && `Workflows authorized for this turn: ${names(grantedWorkflows)}.`,
     missing.length && `Company Workflows not imported: ${names(missing)}. To import: ${importCompany}.`,
     drafts.length && `Workflows imported but not installed: ${names(drafts)}. To install: ${workflowCard} → Preview run → Approve and install (預覽試跑 → 核准並安裝). Then enable it for this assistant: ${enableWorkflow}.`,
+    'Installed Workflows are available to every LLM Gateway assistant unless the owner turned one off for an assistant. ' +
+    'Never say that a Workflow requires, or can only be used by, another named assistant.',
     disabled.length && `Installed Workflows not granted to this assistant: ${names(disabled)}. To enable: ${enableWorkflow}.`,
     blocked.length && `Granted Workflows whose tool is unavailable in this session: ${names(blocked)}. Say that the chat Workflow tool is unavailable. To run one manually: ${workflowCard} → Run (執行).`,
     disabledSkills.length && `Installed Skills not granted to this assistant: ${names(disabledSkills)}. To enable: Capabilities → Skills → select this assistant → enable the named Skill (能力 → Skill → 選擇此智能體 → 啟用該技能).`,

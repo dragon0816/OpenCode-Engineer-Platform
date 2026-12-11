@@ -207,8 +207,9 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const workflow = workflows.get(id);
         if (action === 'check') return workflows.check(workflow);
         const grants = store.workflowStore();
+        // Any active assistant may run an owner run; Gateway assistants also get chat use by default (owner decision 2026-12-11).
         const assistants = store.agents().filter(({ state }) => state === 'active').map(({ id, name, builtin, defaultModel }) =>
-          ({ id, name, builtin, defaultModel, enabled: grants.grants(id).includes(workflow.id) }));
+          ({ id, name, builtin, defaultModel, enabled: grants.grants(id).includes(workflow.id), defaultGrant: grants.defaultGrant(id) }));
         if (action === 'inspect') {
           // A draft submitted by the built-in agent carries its proof bundle (test evidence) for the review panel.
           const proof = proofs?.workflow(workflow.id);

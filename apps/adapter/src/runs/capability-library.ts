@@ -698,7 +698,8 @@ export class CapabilityLibrary {
           createHash('sha256').update(JSON.stringify(previous.definition)).digest('hex') === previousDigests?.get(workflow.id)) {
           this.db.prepare('UPDATE imported_workflows SET definition=? WHERE id=?').run(JSON.stringify(workflow), workflow.id);
           this.db.prepare('DELETE FROM workflow_approvals WHERE workflow_id=?').run(workflow.id);
-          this.db.prepare("UPDATE agent_capabilities SET enabled=0 WHERE kind='workflow' AND capability_id=?").run(workflow.id);
+          // The changed definition needs a new install; afterwards it follows the default grant again (owner decision 2026-12-11).
+          this.db.prepare("DELETE FROM agent_capabilities WHERE kind='workflow' AND capability_id=?").run(workflow.id);
         } else this.importWorkflow(bytes);
       }
     });

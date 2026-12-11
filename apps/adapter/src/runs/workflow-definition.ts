@@ -190,6 +190,15 @@ function parameterProblem(field: Record<string, unknown> | undefined, company: b
     'minimum and maximum numbers, min_length an integer).';
 }
 
+/**
+ * Company weekly reports compute the current week themselves (weeklyWindow), so their week field is optional even where the
+ * fixed definition marks it required. OEP overrides that metadata for runs instead of changing the installed definition.
+ */
+const companyDefaults: Partial<Record<string, Record<string, string>>> = {
+  weekly: { week: '留空時使用本週 / Defaults to the current week when left empty.' },
+  weeklyV2: { week: '留空時使用本週 / Defaults to the current week when left empty.' },
+};
+
 function parseParameter(value: unknown, company = false) {
   const field = objectRecord(value);
   if (!field || typeof field.name !== 'string' || !(company ? companyParameter : symbol).test(field.name) || !text(field.label ?? field.name, 180) ||
@@ -231,11 +240,14 @@ function parseParameter(value: unknown, company = false) {
   }
   const labels = choices.length ? choices.map(choice => ({ value: String(choice.value), label: String(choice.label ?? choice.value) }))
     : options.map(option => ({ value: String(option), label: String(option) }));
+  const help = [field.help, field.description].find(item => text(item, 1000)) as string | undefined;
   return { name: field.name, label: String(field.label ?? field.name), kind, scope: field.scope ?? 'runtime',
-    help: [field.help, field.description].find(item => text(item, 1000)), order: field.order, group: field.group,
+    help, order: field.order, group: field.group,
     channels: (field.channels ?? ['web', 'telegram', 'schedule', 'agent']) as string[],
     trueLabel: text(field.true_label, 180) ? field.true_label : undefined, falseLabel: text(field.false_label, 180) ? field.false_label : undefined,
-    required: field.required === true, default: field.default,
+    // Only a declared default makes a field optional. Help text never does: it may say the opposite ("不可留空", "no
+    // default"). The company weekly reports' week is overridden in workflowFields.
+    required: field.required === true && field.default == null, default: field.default,
     minimum: field.minimum, maximum: field.maximum, minLength: Number(field.min_length ?? 0), multiple: field.multiple === true,
     allowOther: field.allow_other === true, choices: labels, accept: accept as string[],
     access: field.access === 'output' ? 'output' : undefined,
@@ -550,7 +562,9 @@ function webDeclaration(definition: Record<string, unknown>, plan: PlannedStep[]
 
 export function workflowFields(workflow: Workflow, companyKind = companyWorkflowKind(workflow.id, workflow.definition)) {
   if (workflow.parameters.length > maxWorkflowParameters) throw failure('parameters', `Up to ${maxWorkflowParameters} parameters.`);
-  const parameters = workflow.parameters.map(value => parseParameter(value, !!companyKind));
+  const overrides = companyKind ? companyDefaults[companyKind] : undefined;
+  const parameters = workflow.parameters.map(value => parseParameter(value, !!companyKind)).map(field =>
+    overrides?.[field.name] ? { ...field, required: false, help: field.help ?? overrides[field.name] } : field);
   if (new Set(parameters.map(field => field.name)).size !== parameters.length) throw failure('parameters', 'Parameter names must be unique.');
   for (const field of parameters) {
     if (field.default != null && !parameterMatches(field, field.default)) {

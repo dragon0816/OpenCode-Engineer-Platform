@@ -2,6 +2,44 @@
 // Source: dragon0816/agentic-engineering-platform@861d0c0ca0813073f3944d4aff88818980beff2a
 import { message, setText } from './i18n.js';
 
+// Run parameters the owner entered are remembered per Workflow in this browser (per viewer) and prefill the next run.
+// Secret-looking fields and values, granted paths and uploads are never stored, and neither is the preview-only switch.
+// localStorage is shared by everyone who uses this browser profile; the help page says so.
+const unremembered = new RegExp(['secret', 'password', 'passwd', 'token', 'credential', 'authorization', 'api[-_]?key',
+  'private[-_]?key', 'access[-_]?key', 'cookie', 'session', '(?:^|[^a-z])pat(?:[^a-z]|$)',
+  '密碼', '金鑰', '密鑰', '權杖', '憑證', '認證', '驗證碼'].join('|'), 'i');
+// A URL that carries a user name, password or token (scheme://user:pass@ or scheme://token@), and common token shapes.
+const secretValue = new RegExp(['[a-z][a-z0-9+.-]*://[^/?#\\s@]+@', '\\bgh[pousr]_[A-Za-z0-9]{20,}', '\\bgithub_pat_[A-Za-z0-9_]{20,}',
+  '\\bglpat-[A-Za-z0-9_-]{16,}', '\\bxox[bp]-[A-Za-z0-9-]{10,}', '\\bsk-[A-Za-z0-9_-]{20,}', '\\bAKIA[0-9A-Z]{16}\\b'].join('|'), 'i');
+const rememberKey = id => 'oep.workflowParameters.' + String(id).split('@')[0];
+
+/** Whether a value looks like a credential, anywhere in a string or a list of strings. */
+export const looksSecret = value => Array.isArray(value) ? value.some(looksSecret) : typeof value === 'string' && secretValue.test(value);
+
+/** Whether a field may be remembered at all, whatever its value. */
+export const rememberable = field => !unremembered.test(field.name) && !unremembered.test(field.label ?? '') &&
+  !['file', 'folder', 'upload', 'password', 'secret'].includes(field.kind) && field.secret !== true && field.name !== 'dry_run';
+
+export function rememberedWorkflowValues(id) {
+  try {
+    const values = JSON.parse(localStorage.getItem(rememberKey(id)) ?? '{}');
+    return values && typeof values === 'object' && !Array.isArray(values)
+      ? Object.fromEntries(Object.entries(values).filter(([, value]) => !looksSecret(value))) : {};
+  } catch { return {}; }
+}
+
+/** Stores the values worth remembering and returns the fields it kept. */
+export function rememberWorkflowValues(id, fields, values) {
+  const kept = fields.filter(field => Object.hasOwn(values, field.name) && rememberable(field) && !looksSecret(values[field.name]));
+  try {
+    const previous = rememberedWorkflowValues(id);
+    for (const field of fields) delete previous[field.name];
+    localStorage.setItem(rememberKey(id), JSON.stringify({ ...previous,
+      ...Object.fromEntries(kept.map(field => [field.name, values[field.name]])) }));
+  } catch { return []; }
+  return kept;
+}
+
 export function workflowRuntimeFields({ fields = [], trialFiles = [] }) {
   const uploads = new Map(trialFiles.map(({ parameter, name }) => [parameter, name]));
   return fields.filter(field => field.scope === 'runtime' && field.channels.includes('web')).map(field =>

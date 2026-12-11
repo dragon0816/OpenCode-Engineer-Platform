@@ -2,6 +2,7 @@ import { errorText, request } from './api.js';
 import { agentName, vaultChoiceName } from './agents.js';
 import { getLocale, joinText, message, optionText, setText, t } from './i18n.js';
 import { providerLogo } from './provider-logos.js';
+import { followWorkflowDefault } from './workflow-grants.js';
 
 const codingHelpers = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent', 'antigravity_cli'];
 const codingSkills = new Set([
@@ -35,7 +36,7 @@ export function bindProjectDialog(onSaved) {
   const repoUrl = get('create-repo-url');
   const repoUser = get('create-repo-username');
   const repoToken = get('create-repo-token');
-  let snapshot, controller, opener, saving, previewPath, previewRequest, previewTimer, preferredHelper, proposed;
+  let snapshot, controller, opener, saving, previewPath, previewRequest, previewTimer, preferredHelper, proposed, workflowDefault;
   const selected = () => snapshot.agents.find(({ id }) => id === assistant.value);
 
   // Capability groups follow the owner's order: Skills, MCP, knowledge bases and RAG (DECISIONS 2026-11-27 Project dialog cleanup).
@@ -104,7 +105,18 @@ export function bindProjectDialog(onSaved) {
     const rag = grantGroup(message('project.rag'), message('project.rag-soon'));
     rag.disabled = true;
     rag.dataset.group = 'rag';
-    grantList('workflows', message('agents.workflows'), snapshot.workflows, entry?.workflows);
+    workflowDefault = undefined;
+    grantList('workflows', message('agents.workflows'), snapshot.workflows, entry?.workflows ?? followDefault());
+  }
+
+  // A new assistant shows the default Workflows of the chosen helper until the owner changes them (workflow-grants.js).
+  function followDefault() {
+    const boxes = [...capabilities.querySelectorAll('input[name="workflows"]')];
+    const next = followWorkflowDefault(boxes.filter(box => box.checked).map(box => box.value), workflowDefault, helper.value,
+      snapshot.workflows);
+    workflowDefault = next.applied;
+    for (const box of boxes) box.checked = next.workflows.includes(box.value);
+    return next.workflows;
   }
 
   const cloning = () => form.elements.repositoryMode.value === 'clone';
@@ -139,8 +151,8 @@ export function bindProjectDialog(onSaved) {
 
   for (const radio of form.elements.repositoryMode) radio.addEventListener('change', () => { showClone(); updatePreview(); });
   assistant.addEventListener('change', () => { useAssistant(); updatePreview(); });
-  confidential.addEventListener('change', () => { helperChoices(preferredHelper); });
-  helper.addEventListener('change', () => { preferredHelper = helper.value; });
+  confidential.addEventListener('change', () => { helperChoices(preferredHelper); if (!selected()) followDefault(); });
+  helper.addEventListener('change', () => { preferredHelper = helper.value; if (!selected()) followDefault(); });
   for (const input of [path, name, projectName, repoUrl]) input.addEventListener('input', updatePreview);
   picker.addEventListener('click', async () => {
     const { signal } = controller;
@@ -174,7 +186,7 @@ export function bindProjectDialog(onSaved) {
     const repository = cloning() ? { mode: 'clone', url: repoUrl.value.trim(),
       ...(repoUser.value.trim() || repoToken.value ? { username: repoUser.value.trim(), token: repoToken.value } : {}) } : undefined;
     const data = { modelSource: helper.value, skills: values.getAll('skills'), knowledgeReads: values.getAll('knowledgeReads'),
-      mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'),
+      mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'), workflowsShown: snapshot.workflows.map(({ id }) => id),
       projectCreation: { name: projectName.value.trim(), locale: getLocale(), ...(!path.value.trim() && { expectedPath: previewPath }) },
       projectFolder: { path: path.value.trim(), mode: 'review', classification: confidential.checked ? 'confidential' : 'unclassified', confirm: true,
         defaultBranch: get('create-branch').value.trim() || null, hostId: host.value, ...(repository && { repository }) } };

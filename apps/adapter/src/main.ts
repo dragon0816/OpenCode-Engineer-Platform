@@ -193,6 +193,7 @@ const assets = new Map([
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
   ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],
   ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
+  ['/workflow-grants.js', ['src/workflow-grants.js', 'text/javascript; charset=utf-8']],
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],

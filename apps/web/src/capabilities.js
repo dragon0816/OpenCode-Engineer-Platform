@@ -1,8 +1,8 @@
 import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
 import { assistantsNote } from './bi-publication.js';
-import { getLocale, message, setText, t } from './i18n.js';
-import { renderWorkflowFields, workflowRuntimeFields } from './workflow-form.js';
+import { formatList, getLocale, message, setText, t } from './i18n.js';
+import { rememberWorkflowValues, rememberedWorkflowValues, renderWorkflowFields, workflowRuntimeFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityGroup, nameFromSlug } from './capability-cards.js';
 import { bindSkillDetails } from './skill-details.js';
@@ -211,10 +211,21 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         original.dataset.uiContent = '';
         row.append(original);
       }
-      const manage = action(primary, () => void manageWorkflow(id, manage));
+      const name = workflowTitle(revisionOf || id, title);
+      const manage = action(primary, () => void manageWorkflow(id, manage, undefined, 'run'));
       manage.className = 'button-primary';
       manage.dataset.featureFocus = 'workflow-' + id;
-      row.append(manage);
+      if (state !== 'installed') row.append(manage);
+      else {
+        const buttons = element('div', undefined, 'plugin-actions');
+        manage.dataset.workflowCard = 'run';
+        manage.setAttribute('aria-label', t('capabilities.workflow-run-aria', { name }));
+        const view = action(message('capabilities.workflow-view'), () => void manageWorkflow(id, view, undefined, 'view'));
+        view.dataset.workflowCard = 'view';
+        view.setAttribute('aria-label', t('capabilities.workflow-view-aria', { name }));
+        buttons.append(manage, view);
+        row.append(buttons);
+      }
       if (!entries.has(group)) entries.set(group, []);
       entries.get(group).push(row);
     }
@@ -223,14 +234,17 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     filterWorkflows();
   }
 
-  async function manageWorkflow(id, opener, offer) {
+  async function manageWorkflow(id, opener, offer, initialMode = 'run') {
     const entry = states.get('workflows')?.find(workflow => workflow.id === id);
     const title = workflowTitle(entry?.revisionOf || id, entry?.title);
     const label = entry?.revisionOf ? message('capabilities.revision-title', { title, revision: id.split('@').at(-1) }) : title;
     const offerKey = offer?.run ? '-run-' + offer.run :
       offer?.projectKey ? '-project-' + offer.assistant + '-' + offer.projectKey : offer ? '-chat-' + offer.assistant : '';
     const { body, signal } = openPanel('workflow-' + id + offerKey, label, opener);
-    if (body.classList.contains('workflow-preview')) return;
+    if (body.classList.contains('workflow-preview')) {
+      body.workflowMode?.(initialMode);
+      return;
+    }
     body.classList.add('workflow-preview');
     const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });
     const fromChat = Boolean(offer && !offer.projectKey && !offer.owner);
@@ -243,7 +257,11 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     const settings = element('fieldset', undefined, 'workflow-fields');
     const checkpoint = element('fieldset', undefined, 'workflow-fields');
     checkpoint.hidden = true;
-    let readParameters = () => offer?.prefill ?? {};
+    let readParameters = () => offer?.prefill ?? (offer ? {} : rememberedWorkflowValues(id));
+    // An installed Workflow opens to run it ('run') or to read about it ('view'); a draft or chat offer keeps one review layout.
+    let mode = initialMode === 'view' ? 'view' : 'run';
+    let runtimeFields = [];
+    let staticFields = [];
     let readSettings = () => ({});
     const chooser = element('select');
     const enabled = element('input');
@@ -340,6 +358,17 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         for (const element of [advanced, check, dryRun, approve, permission, settings]) element.hidden = true;
         chooser.disabled = true;
       }
+      const current = layout();
+      const selected = state?.assistants?.find(item => item.id === chooser.value);
+      permissionHint.hidden = permission.hidden || !selected?.defaultGrant;
+      toRun.hidden = current !== 'view';
+      toView.hidden = current !== 'run';
+      input.hidden = runtimeFields.length === 0 || current === 'view';
+      settings.hidden = staticFields.length === 0 || Boolean(offer);
+      settingsDisclosure.hidden = staticFields.length === 0;
+      if (current === 'view') run.hidden = permission.hidden = permissionHint.hidden = assistantLabel.hidden = true;
+      else assistantLabel.hidden = false;
+      if (current === 'run') revise.hidden = true;
     };
     const work = async fn => {
       if (taskBusy || signal.aborted) return;
@@ -371,6 +400,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       if (!await putDefinition()) return;
       const parameters = readParameters(true);
       if (!parameters) return;
+      if (!offer) rememberWorkflowValues(id, runtimeFields, parameters);
       const installing = operation === 'run' && state?.approved !== true;
       const job = await send(operation, { assistant: chooser.value, parameters, ...(fromChat && { fromChat }) });
       preview = undefined;
@@ -436,9 +466,12 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     };
     const saveSettings = action(message('capabilities.workflow-save-settings'), () => void work(async () => {
       const values = readSettings();
+      const parameters = readParameters();
       await send('settings', { values });
+      const kept = offer ? [] : rememberWorkflowValues(id, runtimeFields, parameters);
       await refresh();
-      setText(status, message('capabilities.saved'));
+      const saved = [...staticFields.filter(field => Object.hasOwn(values, field.name)), ...kept].map(field => field.label);
+      setText(status, saved.length ? message('capabilities.workflow-saved-fields', { fields: formatList(saved) }) : message('capabilities.saved'));
     }));
     saveSettings.dataset.workflowAction = 'settings';
     const approve = action(message('capabilities.workflow-approve'), () => void work(async () => {
@@ -455,6 +488,29 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     }));
     const permission = element('label', undefined, 'workflow-chat-permission');
     permission.append(enabled, element('span', message('capabilities.workflow-enable-chat')));
+    const permissionHint = element('small', message('capabilities.workflow-enable-chat-default'), 'muted');
+    permissionHint.dataset.workflowDefaultGrant = '';
+    const assistantLabel = labeled(message('capabilities.workflow-assistant'), chooser);
+    chooser.dataset.workflowAssistant = '';
+    // Mode switch, version and source line, the steps the Workflow uses, and where settings go in run mode.
+    const modeBar = element('div', undefined, 'plugin-actions');
+    const toRun = action(message('capabilities.workflow-run'), () => setMode('run'));
+    toRun.className = 'button-primary';
+    toRun.dataset.workflowMode = 'run';
+    const toView = action(message('capabilities.workflow-view'), () => setMode('view'));
+    toView.dataset.workflowMode = 'view';
+    modeBar.append(toRun, toView);
+    const source = element('p', undefined, 'muted');
+    source.dataset.workflowSource = '';
+    const steps = element('ol');
+    steps.dataset.workflowSteps = '';
+    const stepsSection = element('section');
+    stepsSection.append(element('h3', message('capabilities.workflow-steps')), steps);
+    const settingsNote = element('p', message('capabilities.workflow-settings-required'), 'muted');
+    settingsNote.dataset.workflowSettingsNote = '';
+    const settingsDisclosure = element('details', undefined, 'workflow-advanced');
+    settingsDisclosure.dataset.workflowSettingsDisclosure = '';
+    const settingsSummary = element('summary', message('capabilities.workflow-settings-disclosure'));
     const controls = element('div', undefined, 'plugin-actions');
     check.dataset.workflowAction = 'check';
     dryRun.dataset.workflowAction = 'preview';
@@ -465,10 +521,36 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     controls.append(check, dryRun, approve, run, revise);
     advancedActions.append(save, discard);
     advanced.append(element('summary', message('ui.advanced')), definitionLabel, advancedActions, catalog);
-    body.replaceChildren(summary, webSection, revisionHint, suggest,
-      settings, input, labeled(message('capabilities.workflow-assistant'), chooser),
-      permission, controls, status, advanced, element('h3', message('capabilities.workflow-history')), history,
-      element('h3', message('capabilities.workflow-log')), result, checkpoint, cancel, log, outputDetails, files);
+    const historyTitle = element('h3', message('capabilities.workflow-history'));
+    const logTitle = element('h3', message('capabilities.workflow-log'));
+    const runOutput = [historyTitle, history, logTitle, result, checkpoint, cancel, log, outputDetails, files];
+    const layout = () => state?.approved === true && !offer ? mode : 'review';
+    function arrange() {
+      const current = layout();
+      const missing = Boolean(state?.missingSettings?.length);
+      if (current === 'run') {
+        settingsDisclosure.replaceChildren(settingsSummary);
+        if (!missing) settingsDisclosure.append(settings);
+        body.replaceChildren(modeBar, ...(missing ? [settingsNote, settings] : []), input, assistantLabel, permission,
+          permissionHint, controls, status, ...(missing ? [] : [settingsDisclosure]), ...runOutput);
+      } else if (current === 'view') {
+        body.replaceChildren(modeBar, summary, source, stepsSection, webSection, revisionHint, suggest, settings, controls, status,
+          advanced, ...runOutput);
+      } else {
+        body.replaceChildren(summary, webSection, revisionHint, suggest, settings, input, assistantLabel,
+          permission, permissionHint, controls, status, advanced, ...runOutput);
+      }
+      body.dataset.workflowLayout = current;
+    }
+    function setMode(next) {
+      if (next !== 'run' && next !== 'view') return;
+      mode = next;
+      arrange();
+      hideWhen();
+      (mode === 'run' ? input.querySelector('input, select, textarea') ?? run : toRun).focus?.();
+    }
+    body.workflowMode = setMode;
+    arrange();
 
     function renderWebOrigins(section, web) {
       section.hidden = !web?.origins?.length;
@@ -504,7 +586,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         await refresh();
       });
     });
-    chooser.addEventListener('change', refreshPermission);
+    chooser.addEventListener('change', () => { refreshPermission(); hideWhen(); });
     definition.addEventListener('input', () => { preview = undefined; checked = false; hideWhen(); });
 
     async function refresh() {
@@ -523,15 +605,27 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       }
       const fields = state.fields ?? [];
       // An upload the assistant's passing trial filled starts with that conversation attachment; the owner can pick another.
-      const runtimeFields = workflowRuntimeFields(state);
-      const staticFields = fields.filter(field => field.scope === 'static');
+      runtimeFields = workflowRuntimeFields(state);
+      staticFields = fields.filter(field => field.scope === 'static');
       readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace, uploadFiles, resolveChoices);
       input.prepend(element('legend', message('capabilities.workflow-input')));
-      input.hidden = runtimeFields.length === 0;
       readSettings = renderWorkflowFields(settings, staticFields, state.settings, chooseWorkspace, uploadFiles);
       settings.prepend(element('legend', message('capabilities.workflow-settings')));
       settings.append(saveSettings);
-      settings.hidden = staticFields.length === 0;
+      setText(source, message('capabilities.workflow-version-source', { version: id.split('@').at(-1),
+        source: state.builtIn ? message('capabilities.workflow-source-builtin') : state.revisionOf
+          ? message('capabilities.revision-of', { id: state.revisionOf }) : message('capabilities.workflow-source-imported') }));
+      const effects = new Map(state.catalog.map(item => [item.target, item.effect]));
+      replaceList(steps, (Array.isArray(state.definition?.steps) ? state.definition.steps : []).map((step, index) => {
+        const row = element('li');
+        const target = element('code', String(step?.capability ?? step?.uses ?? ''));
+        target.setAttribute('data-ui-content', '');
+        row.append(element('span', message('capabilities.workflow-step', { step: index + 1 })), document.createTextNode(' · '), target);
+        const effect = effects.get(step?.capability);
+        if (effect) row.append(document.createTextNode(' · '), element('span', effectLabels[effect]));
+        return row;
+      }), message('capabilities.workflow-no-steps'));
+      arrange();
       const previous = offer?.assistant ?? (chooser.value || 'main');
       chooser.replaceChildren(...state.assistants.map(item => {
         const name = agentName(item);

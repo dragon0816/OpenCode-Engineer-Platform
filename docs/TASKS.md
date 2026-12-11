@@ -16,6 +16,17 @@
 - [x] 同一輪驗證時，`test:e2e:outlook` 的設定頁瀏覽器測試整組跑 3 次失敗 2 次（單獨跑 3/3 通過）：重新整理後，測試在網頁取得配對權杖前就打開「設定」；記住的「本機工作台」分頁送出沒有 CSRF 的 host-grants 要求，顯示「無法驗證這次操作」。原因是測試等的 `#open-capabilities` 從不停用，等於沒等。Outlook 與 Teams 設定測試改等 `#connection` 顯示「已連線」；修正後 Outlook 整組 5/5、Teams 2/2 通過。
 - [x] 產品邊界情況（擁有者 2026-12-11 核准，1.0.60，分支 `t3/api-wait-for-pairing`）：網頁啟動完成前打開「設定 → 本機工作台」，會因缺少 CSRF 顯示「無法驗證這次操作」，且不會自動重試。已修：共用的 `apps/web/src/api.js` 讓需要權杖的要求先等配對完成（最多 15 秒，逾時或啟動失敗則照舊送出並顯示原錯誤）；不需要權杖的要求、`/api/pair` 與 `/api/bootstrap` 不等待。新增瀏覽器測試 `tests/e2e/pairing-wait-browser.test.ts`（已加入 `test:e2e:browser`），舊程式會失敗。 [決策紀錄](DECISIONS.md#2026-12-11--requests-that-need-the-pairing-token-wait-for-pairing-owner-approved-for-1060-branch-t3api-wait-for-pairing)
 
+### 工作流程執行面板（2026-12-11，分支 `t3/workflow-run-panel-fixes`，預定 1.0.60）
+
+- [x] 使用 LLM Gateway 的智能體預設可在對話中執行所有已安裝的工作流程，勾選框預設勾選，取消即關閉；外部 CLI 模型來源的智能體仍需勾選。試跑、核准與機密規則不變。 [決策紀錄](DECISIONS.md#2026-12-11--workflow-run-panel-default-grant-for-gateway-assistants-run-and-view-remembered-values-optional-week-owner-decision-branch-t3workflow-run-panel-fixes-target-1060)
+- [x] 對話指引不再暗示工作流程只能由某個指定智能體使用（原因：授權原本需逐一開啟，只開在一個智能體上）。
+- [x] 執行參數依工作流程記在此瀏覽器，下次自動帶入（不記密碼類欄位、檔案／資料夾與「只試跑」）；「儲存設定」顯示「已儲存：欄位」。
+- [x] 有預設值的欄位不再必填；公司週報的「報告週次」留空時使用本週。（審查修正：說明文字不再讓欄位變選填，避免「不可留空」被誤判。）
+- [x] 已安裝卡片改為「執行」與「檢視」兩個按鈕，執行面板先顯示參數、智能體與執行按鈕，設定收在「設定」；檢視顯示說明、步驟、版本與來源及設定。
+- [x] 審查修正（2026-12-11）：新建 Gateway 智能體的工作流程預設全勾、只把擁有者取消的項目存為關閉；記住的執行參數排除更多密碼類欄位與看起來像憑證的值；對話內容與面板的必填狀態一致；英文介面的欄位分隔符號、Telegram 週次說明、390 像素檢查；補上網頁模組清單檢查。 [決策紀錄](DECISIONS.md#2026-12-11--workflow-run-panel-review-fixes-branch-t3workflow-run-panel-fixes-target-1060)
+- [ ] 擁有者在 1.0.60 以實際的 SDE 週報 V2 重測：主智能體預設可用、GitHub URL 重新開啟後仍在、週次留空可試跑。
+- [ ] 複查留下的小問題（不擋合併）：精靈停在確認步驟時若有新 Workflow 安裝，按「重新載入」後送出會把未顯示過的新 Workflow 記為關閉；舊版已記住、名稱後來才列入排除的純文字值，第一次讀取時仍會帶入，下次儲存才清掉。
+
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
 - [x] 開啟「專案面板」的 ⋯ 按鈕從上方深色列移到對話標題列，緊鄰資料夾按鈕左側，外觀與大小相同；面板改在按鈕正下方開啟、右緣對齊，視窗太矮時退回右上角，不超出視窗。沒有資料夾按鈕時仍在標題列最右側，長標題換行不會擠掉按鈕。更新 `tests/e2e/project-panel-browser.test.ts`（390／1440 像素、中英文）與使用說明。
