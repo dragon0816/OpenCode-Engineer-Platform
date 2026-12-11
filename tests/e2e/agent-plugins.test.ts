@@ -8,8 +8,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { zipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 import { AgentPluginError, pluginLimits, readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
@@ -284,6 +285,27 @@ test('Chromium: 能力 → 外掛 previews a folder with 「Hook（尚未支援�
     for (const expected of ['Synthetic Notes', 'synthetic-notes@1.0.0', '2 個 Skill、1 個指令、1 個智能體範本、1 個 MCP', '已啟用於 0 個智能體',
       '2 個 Hook（尚未支援）']) assert.ok(card.includes(expected), `${expected} in ${card}`);
 
+    // 匯出 saves through the browser's own download from a one-time link (the page never holds the ZIP), and the held
+    // file is gone from the staging folder once it was fetched.
+    const downloads = join(root, 'chromium', 'downloads');
+    const exportButton = `[...document.querySelectorAll('[data-agent-plugin="synthetic-notes"] button')].find(button => button.textContent === '匯出')`;
+    await page.evaluate(`${exportButton}.click()`);
+    await page.ready('document.querySelector("#agent-plugins-status").dataset.exported === "synthetic-notes-1.0.0.zip"', 20_000);
+    await until(async () => existsSync(join(downloads, 'synthetic-notes-1.0.0.zip')) &&
+      !readdirSync(downloads).some(name => name.endsWith('.crdownload')) || undefined, 20_000);
+    assert.ok(Object.keys(unzipSync(readFileSync(join(downloads, 'synthetic-notes-1.0.0.zip')))).includes('synthetic-notes/commands/hello.md'));
+    await until(async () => !readdirSync(join(root, 'agent-plugins', '.staging')).some(name => name.startsWith('export-')) || undefined, 10_000);
+    // A changed stored copy: 匯出 is refused, and the card turns to 「需要檢查」 without reopening the page.
+    const [version] = readdirSync(join(root, 'agent-plugins', 'synthetic-notes'));
+    const stored = join(root, 'agent-plugins', 'synthetic-notes', version, 'commands', 'hello.md');
+    const original = readFileSync(stored);
+    chmodSync(stored, 0o666);
+    writeFileSync(stored, 'Changed.');
+    await page.evaluate(`${exportButton}.click()`);
+    await page.ready(`!${exportButton} && [...document.querySelectorAll('[data-agent-plugin="synthetic-notes"] button')].some(button => button.textContent === '信任目前版本')`, 20_000);
+    writeFileSync(stored, original);
+    chmodSync(stored, 0o444);
+
     await page.evaluate(`[...document.querySelectorAll('[data-agent-plugin="synthetic-notes"] button')].find(button => button.textContent === '移除外掛').click()`);
     await page.ready('document.querySelector("#agent-plugin-dialog").open && !!document.querySelector("#agent-plugin-keep-data")');
     assert.match(await page.evaluate<string>('document.querySelector("#agent-plugin-dialog").innerText'), /保留外掛資料/);
@@ -343,7 +365,10 @@ test('a Git commit with more files or bytes than a plugin may have is refused be
     assert.match(await refused(), /^The plugin is larger than 0\.0009765625 MiB \(Git commit [0-9a-f]{12}\)$/);
     Object.assign(pluginLimits, limits);
     assert.equal((await registry.previewGit({ url: work }, 'owner')).name, 'synthetic-notes');
-    assert.deepEqual(readdirSync(join(root, 'agent-plugins', '.staging')), []);
+    // The Git checkout is gone; what stays is the one staged copy the preview installs from (DECISIONS 2026-12-10).
+    const staging = readdirSync(join(root, 'agent-plugins', '.staging'));
+    assert.deepEqual(staging.filter(name => !name.startsWith('preview-')), []);
+    assert.equal(staging.length, 1);
   } finally {
     Object.assign(pluginLimits, limits);
     registry.close();

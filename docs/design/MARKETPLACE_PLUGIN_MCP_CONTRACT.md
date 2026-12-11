@@ -2,6 +2,11 @@
 
 2026-11-27 · Client implemented in OEP 1.0.14 · Server changes pending in the Share Platform (AEP Shared Capability Marketplace)
 
+> **2026-12-11:** the server part is superseded by [MARKETPLACE_PACKAGES_V2_CONTRACT.md](MARKETPLACE_PACKAGES_V2_CONTRACT.md),
+> which restates these routes as a complete server specification and adds agent plugins, Skill packages, resumable
+> uploads and streamed downloads. AEP at `6411d20b` implements none of the routes below. This document remains the record
+> of the OEP client's v1 behaviour.
+
 ## 給擁有者的摘要
 
 - OEP 現在可以把外掛（`.oepplugin`）和 MCP 設定送到市集審核，也可以從市集安裝。流程和知識庫一樣：送出 → 待審 → 核准、退回或撤回。
@@ -193,3 +198,20 @@ Use only synthetic items in a test namespace and a second reviewer account.
 10. Try to submit a plugin version that already exists: expect a refusal, no duplicate.
 11. Interrupt the network during a plugin submission: expect "result unknown", then reconcile.
 12. Clean up: withdraw or deprecate test items, revoke selections, sign out, delete the test profiles.
+
+## 7. Offline files (2026-12-11)
+
+Owner rule: a file exported or imported offline is the same package the Marketplace uploads and serves. The formats,
+default file names, media types, digests and reproducibility rules are in
+`MARKETPLACE_PACKAGES_V2_CONTRACT.md` §2 (branch `t3/marketplace-package-uploads`) and in code in
+`apps/adapter/src/share-platform/package-formats.ts`:
+
+- Skill `<name>.zip` (`skill_package`), Workflow `<name>-<version>.oepflow.json`, MCP `<name>.oepmcp.json` (the §3.4
+  descriptor without `metadata`), agent plugin `<name>-<version>.zip`, Application `<id>-<version>.oepapp`
+  (`.oepplugin` for `oep.plugin/v1`).
+- Import decides the kind from the content and goes through each kind's local path: Skill install, unapproved Workflow
+  draft, the §4 MCP consent dialog with the descriptor marked as a file (disabled, untrusted, secrets entered in the
+  dialog), the Application preview and consent, the agent plugin ZIP install.
+- Routes: `POST /api/capabilities/files/{skill,workflow,mcp,application}/export`, `POST /api/capabilities/files/mcp/preview`
+  and `/install`; Skill and Workflow imports use `skills/file` and `workflows/import`; agent plugins use their own
+  export on `t3/stream-large-mcp-plugin-export`.

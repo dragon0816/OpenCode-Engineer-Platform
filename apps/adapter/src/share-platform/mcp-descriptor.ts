@@ -123,6 +123,14 @@ export function readDescriptor(bytes: Uint8Array) {
   return descriptor;
 }
 
+/** Tool names typed one per line or comma-separated, as the publish and export forms send them. */
+export function toolNames(tools: unknown) {
+  if (typeof tools !== 'string' || tools.length > 8000) throw new HttpError(400, 'share-mcp-tools');
+  const names = [...new Set(tools.split(/[\r\n,]+/).map((name) => name.trim()).filter(Boolean))];
+  if (!names.length || names.length > 128 || !names.every((name) => oauthMcpTool.test(name))) throw new HttpError(400, 'share-mcp-tools');
+  return names;
+}
+
 export type DescriptorInput = { tools: string[]; effect: ToolEffect; sideEffects: string; note?: string };
 
 // Builds a descriptor from a configured server. Folders, header values and secrets are never included.

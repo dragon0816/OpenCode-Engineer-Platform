@@ -1,12 +1,42 @@
 // 能力 → 外掛: Claude Code-style plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS D.3). Install from a folder, a ZIP or Git,
 // review the preview (the install consent), and update, roll back or remove. Phase 3: choose the agents a new plugin is
 // turned on for (only the agent whose settings opened the install is preselected, §F 6) and fill in plugin settings.
-import { errorText, request } from './api.js';
+import { errorText, request, uploadWithProgress } from './api.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityText as element } from './capability-cards.js';
 import { getLocale, message, setText, t } from './i18n.js';
 
 const find = (id) => document.getElementById(id);
 const api = '/api/agent-plugins';
+/** The largest plugin ZIP OEP accepts, the same as the installed-size limit (DECISIONS 2026-12-10). */
+const zipLimit = 512 * 1024 * 1024;
+
+function roundedSize(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(bytes >= 100 * 1024 * 1024 ? 0 : 1)} MiB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KiB`;
+}
+
+/**
+ * A size in MiB or KiB, as the install dialog and the size error show it. Given the `limit` it is over, a size that would
+ * read the same as the limit (512 MiB + 1 B) gets one decimal place, rounded up, so it never reads as equal.
+ */
+export function sizeText(bytes, limit) {
+  const text = roundedSize(bytes);
+  if (limit === undefined || bytes <= limit || text !== roundedSize(limit)) return text;
+  if (bytes >= 1024 * 1024) return `${(Math.ceil(bytes / 1024 / 1024 * 10) / 10).toFixed(1)} MiB`;
+  return `${(Math.ceil(bytes / 1024 * 10) / 10).toFixed(1)} KiB`;
+}
+
+/** A status line with a progress bar: `value` from 0 to 1, or undefined while the length of the work is unknown. */
+function progressLine(target, text, value) {
+  const bar = element('progress', undefined, 'agent-plugin-progress');
+  bar.max = 1;
+  if (value !== undefined) bar.value = value;
+  setText(target, text);
+  target.append(' ', bar);
+  target.setAttribute('aria-busy', 'true');
+}
+
+function doneLine(target) { target.removeAttribute('aria-busy'); }
 const statusLabels = {
   available: message('agentPlugins.status-available'),
   'claude-code-only': message('agentPlugins.status-claude-code-only'),
@@ -192,6 +222,13 @@ export function bindAgentPlugins(view) {
       if (plugin.source.kind === 'folder') actions.append(button(message('agentPlugins.reload-folder'), () => void lifecycle(plugin, 'reload-folder')));
       if (plugin.source.kind !== 'zip') actions.append(button(message('agentPlugins.check-update'), () => void lifecycle(plugin, 'update-check')));
       if (plugin.previousVersion) actions.append(button(message('agentPlugins.rollback'), () => confirmRollback(plugin)));
+      if (!failed) actions.append(button(message('agentPlugins.export'), () => void exportPlugin(plugin)));
+      if (!failed) {
+        const share = button(message('share.upload-to-marketplace'), () =>
+          document.dispatchEvent(new CustomEvent('oep:marketplace-publish', { detail: { kinds: ['agent_plugin'], id: 'installed:' + plugin.name } })));
+        share.dataset.shareAgentPlugin = plugin.name;
+        actions.append(share);
+      }
       actions.append(button(message('agentPlugins.uninstall'), () => confirmUninstall(plugin)));
       card.append(actions);
       return card;
@@ -217,10 +254,14 @@ export function bindAgentPlugins(view) {
     const cancel = button(message('ui.cancel'), () => dialog.close());
     cancel.autofocus = true;
     controls.append(cancel);
-    for (const { text, run, className } of actions) {
+    const working = element('p', undefined, 'agent-plugin-working');
+    working.setAttribute('aria-live', 'polite');
+    for (const { text, run, className, busyText } of actions) {
       const confirm = button(text, async () => {
         for (const control of controls.querySelectorAll('button')) control.disabled = true;
         alert.replaceChildren();
+        // A large plugin takes a few seconds to check and store: the dialog says so instead of looking stuck.
+        if (busyText) progressLine(working, busyText);
         busy = true;
         try {
           await run();
@@ -228,12 +269,14 @@ export function bindAgentPlugins(view) {
         } catch (error) { setText(alert, errorText(error)); }
         finally {
           busy = false;
+          working.replaceChildren();
+          doneLine(working);
           for (const control of controls.querySelectorAll('button')) control.disabled = false;
         }
       }, className);
       controls.append(confirm);
     }
-    dialog.replaceChildren(heading, ...content, alert, controls);
+    dialog.replaceChildren(heading, ...content, working, alert, controls);
     dialog.addEventListener('close', () => { if (opener?.isConnected) opener.focus(); }, { once: true });
     dialog.showModal();
   }
@@ -280,7 +323,7 @@ export function bindAgentPlugins(view) {
       content.push(text);
     }
     content.push(element('p', sourceText(preview.source)), element('p', message('agentPlugins.digest', { digest: preview.digest })),
-      element('p', message('agentPlugins.files', { count: preview.fileCount })));
+      element('p', message('agentPlugins.files-size', { count: preview.fileCount, size: sizeText(preview.totalBytes ?? 0) })));
     if (preview.trustCurrent) content.push(element('p', message('agentPlugins.trust-help')));
     else if (preview.unchanged) content.push(element('p', message('agentPlugins.unchanged')));
     if (preview.changes) {
@@ -321,12 +364,14 @@ export function bindAgentPlugins(view) {
     const verb = preview.trustCurrent ? message('agentPlugins.trust-current') : preview.current ? message('agentPlugins.update') :
       message('agentPlugins.install-action');
     openDialog(preview.current ? message('agentPlugins.review-update') : message('agentPlugins.review-install'), content, [{
-      text: verb, className: 'button-primary',
+      text: verb, className: 'button-primary', busyText: message('agentPlugins.installing'),
       run: async () => {
         const enableFor = choices?.selected() ?? [];
         applied(await request(api + '/install', { data: { token: preview.token, ...(enableFor.length && { enableFor }) } }),
           message('agentPlugins.saved'));
         if (choices) openingAgent = undefined;
+        // Owner decision 2026-12-11 (Q7): a plugin with settings still to fill in opens them right after it is installed.
+        if (preview.components?.some(component => component.kind === 'setting')) setTimeout(() => void openSettings(preview.name, true), 0);
       },
     }]);
   }
@@ -334,13 +379,43 @@ export function bindAgentPlugins(view) {
   async function previewWith(run) {
     if (busy || dialog.open) return;
     busy = true;
-    setText(status, message('agentPlugins.reading'));
+    progressLine(status, message('agentPlugins.reading'));
     try {
       const preview = await run();
       status.replaceChildren();
       if (!preview.cancelled) review(preview);
     } catch (error) { setText(status, errorText(error)); }
-    finally { busy = false; }
+    finally {
+      busy = false;
+      doneLine(status);
+    }
+  }
+
+  /**
+   * 匯出: the plugin's own files as a ZIP (no settings or secrets), saved with the browser's or the desktop app's download.
+   * OEP writes the ZIP and answers with a one-time link for this session; the download streams it to disk, so a 512 MiB
+   * plugin is never held in the page.
+   */
+  async function exportPlugin(plugin) {
+    if (busy) return;
+    busy = true;
+    progressLine(status, message('agentPlugins.exporting'));
+    try {
+      const { download, filename } = await request(`${api}/${encodeURIComponent(plugin.name)}/export`, { data: { link: true } });
+      const link = element('a');
+      link.href = download;
+      link.download = filename;
+      link.click();
+      status.dataset.exported = filename;
+      setText(status, message('agentPlugins.exported', { file: filename }));
+    } catch (error) {
+      setText(status, errorText(error));
+      // The stored copy changed: OEP marked the plugin, so its card stops showing 「Ready」.
+      if (error.detail?.code === 'agent-plugin-integrity-failed') void refresh();
+    } finally {
+      busy = false;
+      doneLine(status);
+    }
   }
 
   async function details(plugin) {
@@ -364,6 +439,24 @@ export function bindAgentPlugins(view) {
       if (detail.state !== plugin.state) void refresh();
     } catch (error) { setText(status, errorText(error)); }
   }
+
+  /** A setting with no saved value: a credential not stored yet, or an empty text or number. */
+  const unset = (setting) => setting.sensitive ? !setting.configured : setting.type !== 'boolean' && (setting.value ?? '') === '';
+
+  async function openSettings(name, onlyUnset = false) {
+    if (dialog.open) return;
+    if (onlyUnset) {
+      try {
+        const detail = await request(`${api}/${encodeURIComponent(name)}`);
+        if (!detail.settings?.some(unset) || dialog.open) return;
+      } catch { return; }
+    }
+    if (!plugins.some(plugin => plugin.name === name)) await refresh();
+    const plugin = plugins.find(item => item.name === name);
+    if (plugin) await details(plugin);
+  }
+  // A plugin installed from the Marketplace page opens its settings here too.
+  document.addEventListener('oep:agent-plugin-settings', (event) => void openSettings(event.detail.name, true));
 
   /** Plugin settings (userConfig); a sensitive value is a password field saved in the Windows credential store. */
   function settingsForm(settings) {
@@ -448,9 +541,18 @@ export function bindAgentPlugins(view) {
     file.click();
   }
 
+  /** Uploads a plugin ZIP with a progress bar, then shows a busy line while OEP checks and unpacks it. */
   function previewZip(input, target) {
-    return previewWith(() => request(target ? `${api}/${encodeURIComponent(target)}/update` : api + '/preview',
-      { bytes: input, pluginFile: input.name }));
+    if (input.size > zipLimit) {
+      setText(status, message('agentPlugins.too-large', { file: input.name, size: sizeText(input.size, zipLimit), limit: sizeText(zipLimit) }));
+      return;
+    }
+    return previewWith(() => uploadWithProgress(target ? `${api}/${encodeURIComponent(target)}/update` : api + '/preview', input, {
+      pluginFile: input.name,
+      onProgress: (sent, total) => sent < total ?
+        progressLine(status, message('agentPlugins.uploading', { percent: Math.floor(sent / total * 100) }), sent / total) :
+        progressLine(status, message('agentPlugins.unpacking')),
+    }));
   }
 
   find('agent-plugin-choose-zip').addEventListener('click', () => chooseZip());

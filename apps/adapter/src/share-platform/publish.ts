@@ -13,18 +13,18 @@ import { verifyPackage } from '../plugins/package.ts';
 import type { VerifiedPlugin } from '../plugins/package.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import type { CustomMcp } from '../runs/custom-mcp.ts';
-import { oauthMcpTool } from '../runs/custom-mcp.ts';
 import { applicationWireKind } from './features.ts';
 import type { ShareFeatures, ItemKind } from './features.ts';
-import { describeServer, toolEffects } from './mcp-descriptor.ts';
+import { describeServer, toolEffects, toolNames } from './mcp-descriptor.ts';
 import type { ToolEffect } from './mcp-descriptor.ts';
 import { pluginAssetName, pluginFailure } from './items.ts';
+import type { AgentPluginRegistry } from '../agent-plugins/registry.ts';
+import { isPackageKind, SharePackageSources } from './package-sources.ts';
+import { readSubmission } from './uploads.ts';
+import type { ShareUploads, Submission } from './uploads.ts';
 
 type Kind = 'skill' | 'workflow' | 'bi_dataset' | ItemKind | 'application';
-const submissionKinds: readonly string[] = ['skill', 'workflow', 'bi_dataset', 'plugin', 'application', 'mcp'];
 type Change = 'patch' | 'minor' | 'major';
-type ReviewState = 'pending' | 'approved' | 'rejected' | 'withdrawn';
-type Submission = { id: string; kind: Kind; asset: Identity; status: ReviewState; submittedAt: string };
 type Attempt = { binding: string; family: string; digest: string; kind: Kind; baseline: string[];
   status: 'unknown' | 'received'; receipt?: Submission };
 const invalid = () => new HttpError(400, 'share-invalid-input');
@@ -36,15 +36,7 @@ const maxJournalBytes = 512 * 1024;
 const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const symbol = /^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$/;
 
-function submission(value: unknown, actor: string): Submission {
-  const reply = record(value);
-  const { submission_id: id, kind, status, submitted_at: submittedAt } = reply;
-  if (typeof id !== 'string' || !symbol.test(id) || reply.submitter !== actor ||
-      typeof kind !== 'string' || !submissionKinds.includes(kind) ||
-      status !== 'pending' && status !== 'approved' && status !== 'rejected' && status !== 'withdrawn' ||
-      typeof submittedAt !== 'string' || !Number.isFinite(Date.parse(submittedAt))) throw invalidReply();
-  return { id, kind: kind as Kind, status, asset: identity(reply.identity), submittedAt: new Date(submittedAt).toISOString() };
-}
+const submission = readSubmission;
 
 // The Skill manifest OEP submits; installing it back into OEP is covered by tests/contract/share-skill-roundtrip.test.ts.
 export function skillSubmissionManifest(source: { name: string; description: string; instructions: string }): Record<string, unknown> {
@@ -53,7 +45,9 @@ export function skillSubmissionManifest(source: { name: string; description: str
 }
 
 // Optional plugin and MCP sources. Their publishing depends on the marketplace advertising support.
-export type ItemSources = { registry?: PluginRegistry; mcpServers: () => CustomMcp[]; features: ShareFeatures };
+export type ItemSources = { registry?: PluginRegistry; mcpServers: () => CustomMcp[]; features: ShareFeatures;
+  // Package uploads (contract v2 §4): agent plugins (外掛), Skill packages and Applications through upload sessions.
+  agentPlugins?: AgentPluginRegistry; uploads?: ShareUploads };
 type StagedPackage = { plugin: VerifiedPlugin; expires: number };
 const stagedLifetime = 30 * 60_000;
 const textDecoder = new TextDecoder('utf-8', { fatal: true });
@@ -66,6 +60,7 @@ export class SharePublishing {
   private readonly portable?: PortableContext;
   private readonly items?: ItemSources;
   private readonly staged = new Map<string, StagedPackage>();
+  private readonly packages?: SharePackageSources;
 
   constructor(connection: ShareConnection, library: CapabilityLibrary, knowledge?: KnowledgeStore, portable?: PortableContext,
     items?: ItemSources) {
@@ -74,7 +69,14 @@ export class SharePublishing {
     this.knowledge = knowledge;
     this.portable = portable;
     this.items = items;
+    if (items?.uploads) {
+      this.packages = new SharePackageSources({ connection, library, features: () => items.features.current(), uploads: items.uploads,
+        agentPlugins: items.agentPlugins, applications: items.registry, mcpServers: items.mcpServers });
+    }
   }
+
+  /** The upload manager, when this OEP can upload packages. */
+  get uploads() { return this.items?.uploads; }
 
   private supported(kind: ItemKind) {
     return Boolean(this.items && (kind === 'mcp' || this.items.registry) && this.items.features.current()[kind].submit);
@@ -95,13 +97,17 @@ export class SharePublishing {
   }
 
   // A packed Application (.oepapp or .oepplugin) chosen in the publish form. It stays in memory only until submitted or expired.
-  stagePlugin(bytes: Buffer) {
+  stagePlugin(bytes: Buffer, owner = '') {
     this.account();
     if (!this.supported('plugin')) throw new HttpError(422, 'share-item-unsupported');
     let plugin: VerifiedPlugin;
     try { plugin = verifyPackage(bytes); }
     catch (error) { pluginFailure(error); }
     this.applicationKind(plugin);
+    // A Marketplace that takes uploads receives every Application through an upload session (contract v2 §4).
+    if (this.packages?.supports('application')) {
+      return { ...this.localState(), staged: this.packages.stageApplicationSource('', owner, plugin) };
+    }
     const staged = this.stagedPackages();
     if (staged.size >= 4) staged.delete(staged.keys().next().value!);
     const token = randomUUID();
@@ -114,7 +120,7 @@ export class SharePublishing {
     const plugins = !this.supported('plugin') ? [] : [
       ...(this.items.registry?.list() ?? []).filter(({ status }) => status !== 'integrity-failed')
         .map(({ id, version }) => ({ kind: 'plugin' as const, id: 'installed:' + id, title: id, revision: version })),
-      ...[...this.stagedPackages()].map(([token, { plugin }]) => ({ kind: 'plugin' as const, id: 'file:' + token,
+      ...[...this.stagedPackages()].filter(() => !this.packages?.supports('application')).map(([token, { plugin }]) => ({ kind: 'plugin' as const, id: 'file:' + token,
         title: plugin.manifest.id, revision: plugin.manifest.version, file: true })),
     ];
     const servers = !this.supported('mcp') ? [] : this.items.mcpServers()
@@ -149,7 +155,8 @@ export class SharePublishing {
     const editions = this.knowledge?.overview().filter(({ id, ready, marketplace, revision }) => ready && !marketplace &&
       id !== 'oep-synthetic-demo' && !this.portable?.localEdition?.(id, revision))
       .map(({ id, title, revision }) => ({ kind: 'bi_dataset' as const, id, title, revision })) ?? [];
-    return { ready, sources: [...this.library.sharePublicationSources(), ...editions, ...this.itemSources()], unresolved, features };
+    return { ready, sources: [...this.library.sharePublicationSources(), ...editions, ...this.itemSources(), ...this.packages?.sources() ?? []],
+      unresolved, features, uploads: this.items?.uploads?.list() ?? [] };
   }
 
   async list() {
@@ -270,8 +277,7 @@ export class SharePublishing {
     if (change !== 'patch' && change !== 'minor' && change !== 'major' || typeof tools !== 'string' || tools.length > 8000 ||
         !toolEffects.includes(effect as ToolEffect) || typeof sideEffects !== 'string' || !sideEffects.trim() ||
         sideEffects.length > 500) throw invalid();
-    const names = [...new Set(tools.split(/[\r\n,]+/).map((name) => name.trim()).filter(Boolean))];
-    if (!names.length || names.length > 128 || !names.every((name) => oauthMcpTool.test(name))) throw new HttpError(400, 'share-mcp-tools');
+    const names = toolNames(tools);
     const server = this.items!.mcpServers().find((entry) => entry.id === id);
     if (!server) throw new HttpError(404, 'share-source-missing');
     let descriptor: ReturnType<typeof describeServer>;
@@ -322,7 +328,81 @@ export class SharePublishing {
         excerpts: decoded.snapshot.passages.length, size: artifact.length } };
   }
 
-  async preview(input: Record<string, unknown>) {
+  /** A package file chosen in 送審, written to disk by the HTTP route; the kind comes from its content. */
+  async stageFile(file: string, fileName: string, owner: string, signal?: AbortSignal) {
+    this.account();
+    if (!this.packages) throw new HttpError(422, 'share-item-unsupported');
+    const staged = await this.packages.stageFile(file, fileName, owner, signal);
+    return { ...this.localState(), staged };
+  }
+
+  /** 「連同程式和資料一起分享」 on an MCP server: packs it with its folder and stages the plugin for the publish form. */
+  async stageBundle(input: Record<string, unknown>, owner: string, signal?: AbortSignal) {
+    this.account();
+    if (!this.packages) throw new HttpError(422, 'share-item-unsupported');
+    const { staged, bundle } = await this.packages.stageBundle(input, owner, signal);
+    return { ...this.localState(), staged, bundle };
+  }
+
+  private packageRoute(input: Record<string, unknown>) {
+    return isPackageKind(input.kind) || input.kind === 'plugin' && Boolean(this.packages?.supports('application'));
+  }
+
+  /** The summary and digest the person confirms for a package (contract v2 §6.1); the package stays staged. */
+  private async previewPackage(input: Record<string, unknown>, owner: string) {
+    const { origin, actor } = this.account();
+    const kind = input.kind as string;
+    if (!this.packages || !this.packages.supports(kind === 'plugin' ? 'application' : kind as 'agent_plugin' | 'skill_package')) {
+      throw new HttpError(422, 'share-item-unsupported');
+    }
+    if (typeof input.id !== 'string' || !input.id || input.id.length > 200) throw invalid();
+    const token = await this.packages.resolve(kind, input.id, owner);
+    const entry = this.packages.stagedEntry(token, owner);
+    const draft = this.packages.draft(entry, input, this.sensitivity());
+    let nextVersion = entry.version;
+    if (draft.change) {
+      try {
+        const guessed = await this.connection.memberRequest(portalRoutes.nextVersion, { namespace: draft.namespace, name: draft.name,
+          change: draft.change });
+        if (guessed.namespace === draft.namespace && guessed.name === draft.name) nextVersion = version(guessed.version);
+      } catch { /* The Marketplace assigns the version at submission; the preview then shows no number. */ }
+    }
+    const digest = sha256(JSON.stringify([origin, actor, token, entry.sha256, draft]));
+    return { origin, asset: { namespace: draft.namespace, name: draft.name, ...(entry.version && { version: entry.version }) },
+      payload: { ...entry.summary, kind: entry.kind, fileName: entry.fileName, size: entry.size, sha256: entry.sha256,
+        ...(entry.contentDigest && { contentDigest: entry.contentDigest }) },
+      digest, nextVersion, visibility: draft.visibility, staged: token,
+      review: entry.kind === 'skill_package' ? undefined : 'administrator' };
+  }
+
+  /** Hands the confirmed package to the upload manager; progress and the review state follow in `uploads`. */
+  private submitPackage(input: Record<string, unknown>, owner: string) {
+    const { origin, actor } = this.account();
+    if (!this.packages || typeof input.staged !== 'string') throw invalid();
+    const entry = this.packages.stagedEntry(input.staged, owner);
+    const draft = this.packages.draft(entry, input, this.sensitivity());
+    if (input.digest !== sha256(JSON.stringify([origin, actor, input.staged, entry.sha256, draft]))) {
+      throw new HttpError(409, 'share-draft-changed');
+    }
+    const upload = this.packages.start(input.staged, entry, draft);
+    return { ...this.localState(), upload };
+  }
+
+  /** 停止提供: the Marketplace stops new installs of a published version; installed copies stay (contract v2 §6.3). */
+  async deprecate(input: Record<string, unknown>) {
+    this.account();
+    const { asset, reason, confirmed } = input;
+    if (confirmed !== true || typeof reason !== 'string' || !reason.trim() || reason.length > 500) throw invalid();
+    let target: Identity;
+    try { target = identity(asset); } catch { throw invalid(); }
+    const text = reason.trim();
+    if (this.sensitivity()(text)) throw new HttpError(422, 'share-publication-sensitive');
+    await this.connection.memberRequest(portalRoutes.deprecate, { ...target, reason: text });
+    return this.list();
+  }
+
+  async preview(input: Record<string, unknown>, owner = '') {
+    if (this.packageRoute(input)) return this.previewPackage(input, owner);
     if (input.kind === 'bi_dataset') {
       const { origin, asset, digest, summary, exportedAt } = this.draftDataset(input, new Date().toISOString());
       return { origin, asset, payload: summary, digest, nextVersion: asset.version, visibility: 'team', exportedAt };
@@ -338,8 +418,9 @@ export class SharePublishing {
     return { origin, asset, payload, digest, nextVersion: version(guessed.version), visibility: payload.visibility };
   }
 
-  async submit(input: Record<string, unknown>) {
+  async submit(input: Record<string, unknown>, owner = '') {
     if (input.confirmed !== true || input.authorized !== true) throw invalid();
+    if (this.packageRoute(input)) return this.submitPackage(input, owner);
     if (input.kind === 'bi_dataset') return this.submitDataset(input);
     const { key, actor, asset, payload, digest } = input.kind === 'plugin' ? this.draftPlugin(input)
       : input.kind === 'mcp' ? this.draftMcp(input) : this.draft(input);

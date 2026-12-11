@@ -1,4 +1,5 @@
 import { X509Certificate } from 'node:crypto';
+import type { IncomingHttpHeaders } from 'node:http';
 import { Agent, request } from 'node:https';
 import { isIP } from 'node:net';
 import { checkServerIdentity, connect, getCACertificates } from 'node:tls';
@@ -120,7 +121,25 @@ export const portalRoutes = {
   // Plugin and MCP items, docs/design/MARKETPLACE_PLUGIN_MCP_CONTRACT.md.
   features: '/v1/member/marketplace/features', download: '/v1/member/assets/download',
   submitPackage: '/v1/member/assets/submit-package',
+  // Package uploads and streamed downloads, docs/design/MARKETPLACE_PACKAGES_V2_CONTRACT.md §4-§6.
+  uploads: '/v1/member/uploads', uploadStatus: '/v1/member/uploads/status', uploadComplete: '/v1/member/uploads/complete',
+  uploadAbort: '/v1/member/uploads/abort', downloadLink: '/v1/member/assets/download-link', deprecate: '/v1/member/assets/deprecate',
 } as const;
+/** `PUT` of one upload chunk (contract v2 §4.3). */
+export const chunkRoute = (upload: string, index: number) => `/v1/member/uploads/${upload}/chunks/${index}`;
+/** `GET` of a package's bytes (contract v2 §5.3). */
+export const downloadRoute = (download: string) => `/v1/member/assets/downloads/${download}`;
+
+/** A raw reply of the package routes: the status, the headers and either the JSON body or nothing (streamed bytes). */
+export type Exchange = { status: number; headers: IncomingHttpHeaders; body: Buffer };
+export type ExchangeOptions = {
+  method: 'GET' | 'POST' | 'PUT'; path: string; authorization: string; body?: Buffer; headers?: Record<string, string>;
+  /** Whole-request limit; 0 for none. */ timeout: number;
+  /** Time allowed without bytes in either direction (contract v2 §4.7: 60 s). */ idle?: number;
+  /** Called with each body chunk of a 200 or 206 reply instead of keeping the body (streamed downloads). */
+  onData?: (chunk: Buffer, headers: IncomingHttpHeaders, status: number) => void;
+  signal?: AbortSignal;
+};
 
 export const bridgeRoutes = { health: '/v1/health', probe: '/v1/probe', sync: '/v1/sync' } as const;
 type Route = typeof portalRoutes[keyof typeof portalRoutes] | typeof bridgeRoutes[keyof typeof bridgeRoutes];
@@ -189,6 +208,89 @@ export class ShareTransport {
     } finally {
       agent.destroy();
       socket.destroy();
+    }
+  }
+
+  /**
+   * One request of the package routes (contract v2 §4-§5): JSON or raw bytes out, a JSON body or streamed bytes back, and
+   * every status returned to the caller, which reads the `{code}` of a refusal itself. Over the pinned TLS connection only.
+   */
+  async exchange(endpoint: Endpoint, options: ExchangeOptions) {
+    if (endpoint.awaitingPin) throw certificateError();
+    const origin = new URL(endpoint.origin);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    options.signal?.addEventListener('abort', abort, { once: true });
+    const timers: NodeJS.Timeout[] = [];
+    if (options.timeout) timers.push(setTimeout(abort, options.timeout));
+    let idle: NodeJS.Timeout | undefined;
+    const touch = () => {
+      if (!options.idle) return;
+      clearTimeout(idle);
+      idle = setTimeout(abort, options.idle);
+    };
+    touch();
+    let socket: TLSSocket | undefined;
+    const agent = new Agent({ keepAlive: false });
+    try {
+      ({ socket } = await openTLS(origin, endpoint.fingerprint, controller.signal, this.ca));
+      const connected = socket;
+      agent.createConnection = () => connected;
+      return await new Promise<Exchange>((resolve, reject) => {
+        const headers: Record<string, string | number> = { Accept: 'application/json', Connection: 'close',
+          Authorization: options.authorization, ...options.headers };
+        if (options.body) headers['Content-Length'] = options.body.length;
+        const outgoing = request(new URL(options.path, origin), { method: options.method, agent, headers, signal: controller.signal },
+          (response) => {
+            touch();
+            const status = response.statusCode ?? 0;
+            const streamed = Boolean(options.onData) && (status === 200 || status === 206);
+            const limit = status >= 200 && status < 300 ? responseLimit : refusalLimit;
+            const chunks: Buffer[] = [];
+            let received = 0;
+            response.on('data', (chunk: Buffer) => {
+              touch();
+              if (streamed) {
+                try { options.onData!(chunk, response.headers, status); }
+                catch (error) { reject(error); response.destroy(); }
+                return;
+              }
+              received += chunk.length;
+              if (received > limit) {
+                if (status >= 400) { resolve({ status, headers: response.headers, body: Buffer.alloc(0) }); response.destroy(); }
+                else { reject(invalidReply()); response.destroy(); }
+              } else chunks.push(chunk);
+            });
+            response.once('end', () => resolve({ status, headers: response.headers, body: Buffer.concat(chunks) }));
+            response.once('error', () => reject(offline()));
+            response.once('close', () => reject(offline()));
+          });
+        outgoing.once('error', () => reject(offline()));
+        if (options.body) {
+          // Write in slices so the idle timer sees progress on a slow link.
+          const body = options.body;
+          let offset = 0;
+          const next = () => {
+            while (offset < body.length) {
+              const slice = body.subarray(offset, offset + 64 * 1024);
+              offset += slice.length;
+              touch();
+              if (!outgoing.write(slice)) { outgoing.once('drain', next); return; }
+            }
+            outgoing.end();
+          };
+          next();
+        } else outgoing.end();
+      });
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw offline();
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      clearTimeout(idle);
+      options.signal?.removeEventListener('abort', abort);
+      agent.destroy();
+      socket?.destroy();
     }
   }
 

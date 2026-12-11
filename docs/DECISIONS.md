@@ -6452,3 +6452,276 @@ is drawn from what the chat state already returns.
 the old path use; global pruning and limits); `tests/contract/chat-cards-web.test.ts` (external turns, `lang:file`,
 status text, polling error, object URL revocation); `tests/e2e/chat-cards-browser.test.ts` (the note in zh-TW and en,
 a `yaml:deploy.yml` card).
+
+
+## 2026-12-11 · Marketplace uploads for agent plugins, Applications and MCP servers (owner request, design, branch `t3/marketplace-package-uploads`)
+
+Design only; nothing is implemented. Contract: [MARKETPLACE_PACKAGES_V2_CONTRACT.md](design/MARKETPLACE_PACKAGES_V2_CONTRACT.md).
+Design note, file lists, order and owner questions: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGES_DESIGN.md).
+
+- **Owner request (2026-12-11).** OEP uploads MCP servers, agent plugins (外掛) and Applications (.oepapp) to the
+  Marketplace and installs them from it where that is missing, for the next release.
+- **Owner decisions (2026-12-11).**
+  - The AEP Marketplace server may change, on a branch tested against a test Marketplace. The owner deploys to
+    production.
+  - MCP servers may travel with their programs and data (for example a 100 MB server that is mostly data), packed as a
+    Claude Code-format plugin (`.mcp.json` + `${CLAUDE_PLUGIN_ROOT}`) up to 512 MiB.
+  - Such a package is listed only after a Marketplace administrator approves it. Installing still shows OEP's normal
+    consent; colleagues then install it in one click.
+  - Every capability kind (Skill, Workflow, MCP server, agent plugin, Application) imports and exports as an offline
+    file, and that file is the same package format as the Marketplace upload and download. Offline import/export is
+    implemented by another engineer.
+- **Finding.** AEP at `6411d20b` has none of the v1 routes (`marketplace/features`, `assets/download`,
+  `assets/submit-package`). `assets/submit` takes only Skills and Workflows and refuses `team`. Approval
+  re-serialises the manifest, so the published bytes differ from the submitted ones. Artifacts are BLOBs in the
+  registry SQLite file. Requests are capped at 256 KiB, with no `PUT`, no ranges and no read timeout. The v2 contract
+  is therefore the complete server specification, v1 routes included. The v1 contract remains the record of the
+  client's earlier behaviour.
+- **Chosen design.**
+  - **Kinds on the wire.** `agent_plugin` (new), `application` (new on the server; also accepts `oep.plugin/v1`; no
+    legacy `plugin` kind, because released OEP switches to `application` once advertised), `mcp` (v1 descriptor
+    unchanged), `skill_package` (new, Skill ZIP with resources) and `workflow` (unchanged). "MCP with its program"
+    is an agent plugin. OEP's MCP upload asks 「只分享設定」 or 「連同程式和資料一起分享」, and the second option
+    packs the server and its folder into a plugin.
+  - **Formats.** One package file per kind for offline use and for the Marketplace: Skill `.zip`, Workflow
+    `.oepflow.json` (new; the manifest itself), MCP `.oepmcp.json` (new; the `oep.mcp/v1` descriptor), agent plugin
+    `<name>-<version>.zip` (the 2026-12-10 export), Application `.oepapp`.
+    - Package digest: SHA-256 of the file bytes.
+    - ZIP kinds also have a content digest (sorted `"<sha>  <path>"` lines).
+    - Exports are byte-reproducible.
+    - Both tracks share one `package-formats.ts`.
+  - **Large uploads.** Resumable upload sessions:
+    - 4 MiB chunks, each with its own SHA-256 header, and the whole-file SHA-256 declared up front.
+    - Resume by status, or by recreating the session with the same digest.
+    - Asynchronous assembly and inspection (`202` then status polling).
+    - Server temp area with a 15-minute sweep and 24-hour expiry.
+    - Quotas: 2 open uploads and 1 GiB per member; 8 GiB for the server.
+    - Socket timeouts on the new routes.
+    - Sized to fit Cloudflare as well as LAN: 100 MB body, 30 s write and 125 s read timeouts.
+  - **Download.** A download link (entitlement and selection re-checked), then `GET` with an open-ended `Range` and
+    `If-Range` bound to the catalog digest. OEP verifies the size and SHA-256 of the `.part` file before any preview.
+    Bridge sync never carries package kinds.
+  - **Review.**
+    - The server builds an `oep.inspection/v1` report for the admin view: every file with size and SHA-256,
+      executables typed and highlighted, `.mcp.json` commands, components and settings, the submitter's declared side
+      effects and data scope, and check results.
+    - Automatic checks: ZIP safety mirroring OEP's reader, limits, manifest and identity, forbidden paths, secret scan
+      and an optional antivirus hook.
+    - Blobs are content-addressed and immutable, and approval changes only metadata, so the published bytes are the
+      submitted bytes.
+    - Plugins and Applications need an administrator other than the submitter.
+    - Withdraw (pending) and the existing `assets/deprecate` (published) cover withdrawal; a new version is a new
+      submission.
+    - Visibility stays Private or Team. With Team, the asset is owned by that group.
+  - **Secrets.** Packages carry names only. After an install OEP opens the plugin's settings form, the existing path to
+    Windows Credential Manager. The install dialog does not show it today, so this is the one flow change.
+  - **Install.** Download, digest check, then the existing preview and consent of the kind (`previewZipFile` for
+    plugins), with a Marketplace section. Receipts stay in `items.json` and also keep the plugin's content digest. No
+    Web migration.
+  - **Compatibility.** `schema_version` stays `"1"` with added kinds and the `uploads`/`downloads` objects, so one
+    answer serves released and new OEP. A missing feature hides the buttons with a plain-language note.
+  - **Identity.** The member session bearer, as today. Uploads and links are bound to the actor, so renewal loses
+    nothing. Identity tickets are not involved.
+- **Rejected.**
+  - Publishing executables inside the `mcp` descriptor kind: a second review and integrity path for what a plugin
+    already carries.
+  - A separate data-pack format: same reason as 2026-12-10.
+  - One large request, or raising AEP's body limit to 512 MiB: Cloudflare's 100 MB body limit, the whole body held in
+    memory, and no resume.
+  - Multipart or tus: AEP has no framework, and a few routes on the standard library are simpler.
+  - Keeping packages as SQLite BLOBs: 512 MiB rows, and whole-file reads at download time.
+  - Re-stamping review data into the package: it breaks the digest that consent binds to.
+  - Bumping `schema_version` to `"2"`: released OEP would then hide everything.
+  - A `claude_plugin` kind name (PROPOSAL_APPLICATIONS_AND_PLUGINS §C): the package also serves Codex and Gateway
+    agents.
+  - Identity tickets for uploads: the Marketplace is the audience itself.
+  - Raising Applications to 512 MiB in this release: their parser is in-memory.
+- **Open.** Ten owner questions with recommendations in the design note §8: kind name, antivirus, self-approval,
+  Skill packages on AEP Hosts, visibility, Application size, settings after install, deprecated downloads, disk
+  budget, who may submit.
+
+## 2026-12-11 · Offline capability files: one package format for files and the Marketplace (owner request, branch `t3/offline-capability-file-sharing`)
+
+- **Request.** Every capability kind can be exported to a file and imported from it with no Marketplace or network
+  (USB, mail, shared folder). The file is the same package the Marketplace uploads and serves, and import goes through
+  each kind's existing consent and approval, with no shortcut and no new gate.
+- **Audit (main `4f3313b`).** Skill: ZIP and folder install, no export. Workflow: JSON import as a draft, no export.
+  MCP: Marketplace descriptor install and the `mcp.json` snippet import (a different format), no file import or export.
+  Agent plugin: ZIP install on main, 「匯出」 on the unmerged `t3/stream-large-mcp-plugin-export` (not duplicated here).
+  Application: `.oepapp`/`.oepplugin` preview and install, no export.
+- **Formats** follow `MARKETPLACE_PACKAGES_V2_CONTRACT.md` §2 (branch `t3/marketplace-package-uploads`) and live in the
+  shared module `apps/adapter/src/share-platform/package-formats.ts` (design step O1), which the Marketplace upload
+  track reuses: kind detection by content, default names, media types, size limits, canonical JSON, the reproducible
+  ZIP writer, content digest and per-kind readers that wrap the existing parsers.
+  - Skill: `<name>.zip`, the Skill folder under `<name>/`, sorted, time 1980-01-01, deflate. Bundled Skills are not
+    exported (every OEP has them).
+  - Workflow: `<name>-<version>.oepflow.json`, canonical JSON in the contract's key order, without `metadata.package`,
+    `replacement`, `deprecation_reason` and `owner`, marked `lifecycle: draft`, `visibility: private`. Duplicate keys
+    are now refused on import.
+  - MCP: `<name>.oepmcp.json`, the `oep.mcp/v1` descriptor without `metadata`, after the Marketplace's secret and
+    local-path checks. Plugin-owned servers point to the plugin export; OAuth servers are not exportable (as in v1).
+  - Application: the exact installed package bytes, re-verified; `.oepapp`, or `.oepplugin` for `oep.plugin/v1`.
+- **Import paths.** Skill: `skills/file` = the ZIP install (enabled for no agent). Workflow: `workflows/import` (draft
+  needing preview and approval). MCP: `/api/capabilities/files/mcp/preview` + `/install` reuse the Marketplace MCP
+  consent dialog (`mcp-consent.js`, extracted from `share-platform.js`) and `ShareItems`' definition builder
+  (`mcpDefinition`, the MCP settings validators): created disabled and untrusted; secrets go to Credential Manager from
+  the dialog; a program missing from this PC is named before anything is created (`capability-file-mcp-program-missing`).
+  Application: the existing preview and consent. A file of another kind gets a message naming the right page.
+- **Rejected.**
+  - A separate Skill manifest file (`.oepskill`) for one-file Skills: an earlier draft of this branch did it; the
+    design makes the Skill ZIP the only Skill package, so the v1 manifest stays a Marketplace submission form only.
+  - New extensions `.oepworkflow` / `.oepmcp`: replaced by the design's `.oepflow.json` / `.oepmcp.json`.
+  - Bundling programs in an MCP file: a server that travels with its program is an agent plugin (mcp-bundle, a later
+    Marketplace task).
+  - Re-serialising the Application on export: the stored package is exported as is, so its digest matches the
+    original.
+- **Known limits.** The ZIP writer is fflate's `zipSync` with fixed time and order until the plugin export writer of
+  `t3/stream-large-mcp-plugin-export` is merged (TODO in `reproducibleZip`). The Workflow import route keeps its 1 MiB
+  limit for files made before this format; the 192 KiB package limit applies on Marketplace upload. The static web
+  allowlist in `main.ts` must list every new web module (`/mcp-consent.js`, `/capability-files.js`); the browser test
+  caught the omission.
+
+## 2026-12-10 · Large plugins with their data, streamed install and 匯出 (owner request, branch `t3/stream-large-mcp-plugin-export`)
+
+**Field request.** A colleague's MCP server is about 100 MB, more than 90% of it data files the server reads at run
+time. It must install in one step from one file, with its configuration, and move to another PC the same way.
+
+**Limits.** `pluginLimits.totalBytes` and `archiveBytes` go from 64 MiB to 512 MiB; 5000 files, path length 1024 and
+depth 32 stay. A new `markdownTotalBytes` (64 MiB) caps the Markdown kept in memory for the parser (each file still at
+most 1 MiB). 512 MiB covers the request five times over and keeps every size field below ZIP64 (refused as before). It
+also keeps the start-up check short: SHA-256 runs at about 1 GB/s on the reference PC, so a full 512 MiB check is about
+half a second (and runs in the background, see below). An upload over the limit gets 413 `agent-plugin-too-large`
+naming the limit, and the page refuses a larger file before it uploads anything.
+
+**Streaming design** (`apps/adapter/src/agent-plugins/files.ts`).
+- Long work is a generator stepping about 1 MiB at a time. `finish()` runs it synchronously (tests, old sync APIs);
+  `finishAsync()` yields to the event loop every 20 ms, so the adapter keeps answering during a 512 MiB install.
+- An upload is written to `.staging/upload-<uuid>.zip` as it arrives (never held in memory) and read through its
+  central directory from a file handle. Every check from before runs before anything is written: zip-slip and path
+  rules, reserved device names, length and depth, duplicate and case-colliding names (the last duplicate wins), symlink
+  modes, ZIP64, method 0/8 only, no encryption, the size budget and the expansion ratio (over 1 MiB and over 200×).
+- Each entry is inflated in steps: native `inflateRawSync` with `maxOutputLength` up to 4 MiB, fflate's streaming
+  `Inflate` above it (64 KiB input steps). Output may never pass the declared size, must equal it and must match the
+  CRC-32. Files go straight into `.staging/preview-<uuid>`, hashed as they are written and made read-only; only Markdown
+  and JSON up to 1 MiB (16 MiB in total) are kept in memory for the parser. Install hashes the staged copy again,
+  renames it into place (atomic on the same volume) and commits the record. A preview's staged copy is removed when it
+  is installed, replaced or expires (10 minutes).
+- Memory bound: the 1 MiB read/write buffers, at most about 66 MiB of transient inflate output for a crafted entry
+  (normally a few hundred KiB), at most 64 MiB of Markdown and 16 MiB of JSON for the parser, and a central directory
+  of at most 16 MiB. Measured for a 130 MiB plugin through HTTP: nothing kept after a forced collection (0 MiB); the
+  working set peaks 179 MiB above its start because V8 collects the finished buffers lazily, independent of plugin size.
+- Integrity: files up to 1 MiB and every MCP program file (command and arguments under `${CLAUDE_PLUGIN_ROOT}` or
+  relative) are hashed at start-up, so a changed server script disables the plugin before its server starts. Larger
+  files are hashed in the background right after start-up (`checkLater`); a difference turns the plugin
+  integrity-failed. Between full checks, a large file whose signature (size, mtime, ctime, inode, device) is unchanged
+  since it was hashed is not read again. The launcher's sha256 check and `monitorMcpTrust` still guard the program.
+- Readers: the Claude Code helper view copies data files with `copyFileSync` (no memory), Codex gets resources as
+  before, and data files are never read into a prompt. Backup, restore and upgrade (`data-snapshot.mjs`) already
+  stream; uninstall reads nothing.
+
+**匯出 (Export).** 能力 → 外掛 → 匯出 writes the plugin's stored files as a ZIP that the existing ZIP install accepts
+on another OEP. Rules: only the plugin's own files (no setting values, secrets, credential references, install keys or
+OEP records), so the other PC asks for the settings again; files under a `<name>/` folder; byte-reproducible (sorted
+entries, fixed 1980-01-01 time, UTF-8 names, no extra fields, independent 1 MiB deflate segments: level 6 up to 1 MiB,
+level 1 above; stored when deflate does not shrink a file or the ratio would trip the reader's bomb check). Named
+`<name>-<version>.zip`. A plugin whose copy fails its check is not exported. The desktop app shows a save dialog
+(Electron `will-download`); the browser uses the existing download.
+
+**Rejected.**
+- Keep 64 MiB and point the server at data outside the plugin through a `userConfig` path: two steps on every PC, the
+  data is unchecked and outside backup, and the one-file install the owner asked for is lost.
+- A separate data-pack format next to the plugin: a second install path, a second integrity model and a format no
+  other tool reads, for what one ZIP in the existing format already carries.
+- Keeping the archive in memory with a higher limit: up to twice 512 MiB in one process.
+- A new dependency for streaming ZIP: node:zlib plus fflate (already used) cover it.
+
+## 2026-12-11 · Owner answers to the Marketplace package questions (design note §8)
+
+All ten answers follow the recommendations of [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGES_DESIGN.md) §8.
+They apply to the OEP client (`t3/marketplace-client-v2`) and the AEP server (`t3/marketplace-packages-v2`).
+
+1. **Kind name.** The new wire kind is `agent_plugin` (not `claude_plugin`): the same package serves Claude Code,
+   Codex and Gateway agents.
+2. **Antivirus.** The production Marketplace scans uploads with Microsoft Defender's command-line scanner. Where it is
+   not configured, uploads are not blocked and the reviewer sees "antivirus not configured" in a warning colour.
+3. **Self-approval.** `agent_plugin` and `application` always need a second administrator, never the submitter, even
+   where `allow_self_review` is on. `skill_package` and `mcp` follow the existing setting.
+4. **Skill packages.** `skill_package` is download-only and OEP-only for now; AEP Hosts keep the v1 Skill manifest.
+   This closes the offline branch's open question Q4: Skill files are shared between OEP installations only.
+5. **Visibility.** Private and Team only, as today.
+6. **Application size.** 16 MiB this release (the Application parser is in-memory).
+7. **Settings after install.** After a plugin install that needs settings or credentials, OEP opens the plugin's
+   settings form at once (same form, same Credential Manager storage).
+8. **Withdrawn versions.** A version that stopped being offered stays re-downloadable by members who already selected
+   it, to repair a PC; no new member can select it.
+9. **Disk budget.** 50 GiB of server disk is reserved for the package store; all published versions are kept and
+   rejected or withdrawn uploads are deleted after 7 days.
+10. **Who may submit.** Every active member; administrator review gates publication.
+
+- **Rejected alternatives:** the options listed beside each question in the design note (for example `claude_plugin`,
+  self-approval for packages with programs, an Organization visibility, 512 MiB Applications).
+
+## 2026-12-11 · Marketplace v2 client: uploads, downloads and installs of packages (branch `t3/marketplace-client-v2`)
+
+Implements the OEP track O0–O7 of [MARKETPLACE_PACKAGES_V2_CONTRACT.md](design/MARKETPLACE_PACKAGES_V2_CONTRACT.md)
+against a synthetic Marketplace (`tests/fixtures/marketplace/synthetic-marketplace.ts`); no AEP change.
+
+- **One upload manager, one journal.** `share-platform/uploads.ts` keeps `uploads.json` and an `outbox/` copy of each
+  file under the OEP data folder, sends 4 MiB chunks (or the server's `chunk_bytes`) with a per-chunk and a whole-file
+  SHA-256, and resumes from the server's `received` list after a network drop, an expired session (renew, then
+  continue) or an OEP restart. Timings come from one `ShareTiming` object (contract §4.8) so tests can shorten them;
+  no new limit was added. *Rejected:* uploading straight from the source file (a moved or edited source would corrupt
+  a resumed upload), and one HTTP request per file (no resume past the server's request size).
+- **Downloads** (`downloads.ts`) write `<sha>.part`, resume with `Range`/`If-Range` and keep a file only when its
+  SHA-256 equals the catalog digest and the signed link's digest; otherwise nothing is installed.
+- **Installs use the offline paths.** An `agent_plugin` goes through `AgentPluginRegistry.previewZipFile` and the
+  same consent dialog; the name, version and content digest must match the catalog. A `skill_package` goes through
+  `library.installShare` under its frontmatter name. The reply says `settingsRequired` (a `setting` component, or an
+  MCP `${NAME}` credential variable) and the page opens the plugin's settings form, as the owner decided.
+- **Capability pages start the upload.** 上傳到市集 / Upload to Marketplace on MCP, plugin, Application, Skill and
+  Workflow cards opens the Marketplace page with that source selected; an MCP server can be packed with its program
+  folder as a plugin (`agent-plugins/mcp-bundle.ts`, stdio only, every path inside the folder, no secret values).
+
+**Ambiguities, decided by the contract text:**
+
+1. `assets/submissions` rows carry no SHA-256, so an unknown submit result is reconciled by family, version and
+   baseline; a `version_exists` whose `detail.sha256` equals ours counts as already submitted.
+2. The upload status `inspection` is the §7.2 *summary*; a full `oep.inspection/v1` report is also accepted.
+3. A chunk `PUT` answered `409 upload_state` is treated as already stored; the next status call settles it.
+4. Auto-resume after a restart first reads `marketplace/features`; uploads paused by the person stay paused.
+5. A Skill package whose frontmatter name differs from the asset name is refused as `share-hash-mismatch`.
+6. 停止提供 (deprecate) is offered on approved rows of every kind, with the reason the contract requires.
+7. An Application in the catalog may have no `content_digest`; then only the download SHA-256 is checked.
+
+- **Known unrelated failure:** `tests/e2e/prompt-budget.test.ts` reports 3459 system tokens against a 2972 budget,
+  the same at this branch's merge base `4f3313b`; not caused by this work.
+## 2026-12-11 · Review fixes for large plugins and 匯出 (branch `t3/stream-large-mcp-plugin-export-fixes`)
+
+Addendum to 2026-12-10 · Large plugins with their data, streamed install and 匯出. Six review findings, each with a
+regression test that fails on `fe43649`.
+
+- **Cancelled preview.** `stagedPreview` removes its staging folder in `finally` unless the preview was created. A
+  cancelled request closes the Work with `return()`, which skips `catch`, so a folder of up to 512 MiB was left until
+  the next start.
+- **Slow uploads.** Node's `requestTimeout` bounds receiving the whole body on every route and cannot be lifted for
+  one, so a 512 MiB upload over a slow link got 408 after 30 s. The workbench listener now has a one-hour ceiling
+  (`workbenchRequestCeilingMs`, about 150 KB/s for 512 MiB) and arms a 30 s body deadline on every request
+  (`http/body-deadline.ts`, same 408 and close as Node). Only the agent plugin ZIP upload lifts it, inside `zipUpload`,
+  which runs after the session and CSRF checks. Rejected: no server limit at all (an unauthenticated slow body could
+  hold a connection forever); raising the 30 s for every route (loses the protection the JSON routes had).
+- **Missing stored file during 匯出.** A stored file that is missing, replaced, of another type, too large or shortened
+  while read is `integrity-failed`: the plugin is marked changed and the route answers 409
+  `agent-plugin-integrity-failed` instead of 500. Errors writing the export (a full disk) are not reported as
+  tampering.
+- **Streamed 匯出 download.** The page asks `POST …/export` with `{ "link": true }` (CSRF-checked as before); OEP
+  writes the ZIP and holds it for one `GET /api/agent-plugins/-/exports/<uuid>` by the same session (cookie; owner =
+  the session), for at most two minutes. The page navigates an `<a download>` to it, so the browser or the desktop app
+  (`will-download`, same origin) streams it to disk. The ticket is single use and bound to the session, so finding it
+  in the download history gives nothing. `POST …/export` without `link` still answers the ZIP itself (scripts, the
+  large e2e test). After `agent-plugin-integrity-failed` the page reloads the list, so the card shows 「需要檢查」.
+  Rejected: a GET export that does the work (no CSRF on a request that marks the plugin and writes 512 MiB, and the
+  page could not show the error); the CSRF token in the URL (kept in the download history).
+- **Size in the limit message.** A size over a limit that would read the same as the limit gets one decimal place,
+  rounded up (512 MiB + 1 B → 512.1 MiB). Other sizes keep their rounding.
+- **macOS ZIPs.** POSIX mode bits are read for host 19 (OS X) as for host 3, so symlink entries from macOS archives
+  are refused.

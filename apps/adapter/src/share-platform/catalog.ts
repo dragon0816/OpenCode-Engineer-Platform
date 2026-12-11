@@ -12,6 +12,10 @@ export type CatalogItem = {
   displayName?: string; changelog?: string; reviewedAt?: string;
   visibility: string; permissions: string[]; dependencies: Identity[]; risk?: string;
   sha256: string; artifact: string; selected: boolean;
+  // Package kinds (contract v2 §6.4): size, media type and content digest of the stored package, and display hints. Only
+  // what OEP reads from the downloaded, verified package is authoritative.
+  size?: number; mediaType?: string; contentDigest?: string;
+  declaration?: { sideEffects: string; dataScope: string }; inspection?: Record<string, number | string>;
 };
 type CachedCatalog = { binding: string; refreshed: string; items: CatalogItem[]; features?: Features };
 const cacheLimit = 4 * 1024 * 1024;
@@ -87,6 +91,26 @@ function reviewDate(value: unknown) {
     ? new Date(at).toISOString() : undefined;
 }
 
+function declaration(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { side_effects: sideEffects, data_scope: dataScope } = value as Record<string, unknown>;
+  return typeof sideEffects === 'string' && sideEffects.length <= 500 && typeof dataScope === 'string' && dataScope.length <= 2000
+    ? { sideEffects, dataScope } : undefined;
+}
+
+// The members' part of the inspection report (contract v2 §7.2 `summary`): counts and the antivirus state only.
+function inspectionSummary(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const summary: Record<string, number | string> = {};
+  for (const key of ['files', 'bytes', 'executables', 'mcp_servers', 'hooks', 'warnings']) {
+    const count = (value as Record<string, unknown>)[key];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) summary[key] = count;
+  }
+  const antivirus = (value as Record<string, unknown>).antivirus;
+  if (antivirus === 'pass' || antivirus === 'error' || antivirus === 'not_configured') summary.antivirus = antivirus;
+  return Object.keys(summary).length ? summary : undefined;
+}
+
 export function readPackage(value: unknown, selected: boolean): CatalogItem {
   const item = record(value);
   const metadata = record(item.metadata);
@@ -103,6 +127,11 @@ export function readPackage(value: unknown, selected: boolean): CatalogItem {
     permissions: labels(technical.required_permissions, symbol), dependencies: array(metadata.dependencies ?? [], 128).map(identity),
     risk: technical.risk === undefined ? undefined : enumText(technical.risk, ['low', 'medium', 'high', 'critical']),
     sha256: String(pkg.sha256), artifact: text(pkg.artifact_ref, 1024), selected,
+    ...(typeof pkg.size === 'number' && Number.isSafeInteger(pkg.size) && pkg.size > 0 && { size: pkg.size }),
+    ...(match(pkg.media_type, /^application\/[a-z0-9.+-]+$/) && { mediaType: String(pkg.media_type) }),
+    ...(match(pkg.content_digest, /^[a-f0-9]{64}$/) && { contentDigest: String(pkg.content_digest) }),
+    ...(declaration(metadata.declaration) && { declaration: declaration(metadata.declaration) }),
+    ...(inspectionSummary(metadata.inspection_summary) && { inspection: inspectionSummary(metadata.inspection_summary) }),
   };
 }
 

@@ -106,6 +106,7 @@ import { legacyWorkspace, prepareBiWorkspace } from './runs/agent-ledger.ts';
 import { agentManagement, projectGitFolder } from './http/agents.ts';
 import { dpapiStorage } from './opencode/mcp-oauth-storage.ts';
 import { capabilityManagement } from './http/capabilities.ts';
+import { capabilityFiles, capabilityFilesRoute } from './http/capability-files.ts';
 import { pythonEnvironmentRoutes } from './http/python-envs.ts';
 import { Builder } from './runs/builder/builder.ts';
 import { installedSalesScript } from './runs/builder/sales-template.ts';
@@ -126,6 +127,7 @@ import { editionAttachmentTargets } from './knowledge-attachments/targets.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
+import type { ShareTiming } from './share-platform/uploads.ts';
 import { knowledgeGitManagement } from './http/knowledge-git.ts';
 import { kbSourcesPlugin, KnowledgeSources, reportSourceFailure, sourceVaultPrefix } from './knowledge-sources/service.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
@@ -133,6 +135,7 @@ import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { applicationRoute, applicationsRoute, servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { serveAgentPlugins } from './agent-plugins/http.ts';
+import { armBodyDeadline } from './http/body-deadline.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
@@ -197,6 +200,8 @@ const assets = new Map([
   ['/workflow-form.js', ['src/workflow-form.js', 'text/javascript; charset=utf-8']],
   ['/workflow-grants.js', ['src/workflow-grants.js', 'text/javascript; charset=utf-8']],
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
+  ['/mcp-consent.js', ['src/mcp-consent.js', 'text/javascript; charset=utf-8']],
+  ['/capability-files.js', ['src/capability-files.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
   ['/project-panel.js', ['src/project-panel.js', 'text/javascript; charset=utf-8']],
@@ -327,7 +332,16 @@ function secureHeaders(response: ServerResponse, styleNonce?: string) {
 /** How long the workbench listener keeps an idle connection open (see workbenchListener). */
 export const workbenchKeepAliveMs = 10 * 60_000;
 
-export function workbenchListener() {
+/** How long a request body may take to arrive, except on a route that lifts it (see http/body-deadline.ts). */
+export const workbenchBodyTimeoutMs = 30_000;
+/**
+ * The listener-wide limit on receiving a whole request, which a lifted route is still held to: one hour, so a 512 MiB
+ * agent plugin upload may arrive at about 150 KB/s.
+ */
+export const workbenchRequestCeilingMs = 60 * 60_000;
+
+export function workbenchListener(options: { bodyTimeoutMs?: number } = {}) {
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? workbenchBodyTimeoutMs;
   const listener: { handle?: (request: IncomingMessage, response: ServerResponse) => void;
     server: ReturnType<typeof createServer>; auth?: LocalAuth } = {
     // Node closes an idle keep-alive connection after 5 s by default (6 s with its own margin). A client that sends its
@@ -335,7 +349,8 @@ export function workbenchListener() {
     // 6 s apart. Chromium sends such a request again by itself; a script, an agent or another HTTP client does not, and
     // its message is lost. Ten minutes is longer than any client keeps an idle connection (Chromium: five), so the
     // client closes first and the two never cross. The listener is on loopback and has few connections.
-    server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: workbenchKeepAliveMs }, (request, response) => {
+    server: createServer({ requestTimeout: workbenchRequestCeilingMs, headersTimeout: 10_000, keepAliveTimeout: workbenchKeepAliveMs }, (request, response) => {
+      armBodyDeadline(request, response, bodyTimeoutMs);
       if (listener.handle) listener.handle(request, response);
       else response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
     }),
@@ -365,6 +380,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle;
     /** Tests only: the Git program for plugin (外掛) Git sources, and whether the daily update check starts. */
     agentPluginGit?: string; agentPluginDailyChecks?: boolean;
+    /** Tests only: shorter Marketplace upload and download retry and polling intervals (contract v2 §4.8). */
+    shareTiming?: ShareTiming;
     /** Tests only: 「回報問題」 against a local GitHub stub with an in-memory sign-in and a synthetic client ID. */
     issueReport?: { endpoints: GitHubEndpoints; credentials: IssueReportCredentials; clientId: string } }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
@@ -808,7 +825,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           return { name: read.name, data: read.data };
         } catch { return undefined; }
       } });
-  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
+  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins, agentPlugins, pluginOptions?.shareTiming);
+  const offlineFiles = capabilityFiles(store, plugins, () => enabledPreviews().includes('workflows'));
   knowledgeSources?.openLab.useMarketplace(audience => sharePlatform.marketplaceTicket(audience));
   const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext, { freezeSubscriptions: true });
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
@@ -1670,7 +1688,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     const sharePath = '/api/capabilities/share';
     if (path === sharePath + '/plugin-package' && method === 'POST') {
-      send(response, 200, await sharePlatform.stagePlugin(await pluginUpload(request)));
+      send(response, 200, await sharePlatform.stagePlugin(await pluginUpload(request), csrf));
+      return;
+    }
+    if (path === sharePath + '/package-file' && method === 'POST') {
+      const stop = new AbortController();
+      response.once('close', () => stop.abort());
+      send(response, 200, await sharePlatform.stageFile(request, csrf, stop.signal));
       return;
     }
     if (path === sharePath || path.startsWith(sharePath + '/')) {
@@ -1682,8 +1706,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           csrf, approved ? undo => { cancel = undo; } : undefined);
         let next: ProposalPlan | undefined;
         const consent = objectRecord(objectRecord(result)?.consent);
-        if (consent && (consent.kind === 'plugin' || consent.kind === 'mcp')) {
-          next = { route: sharePath + '/install-' + consent.kind, label: '', prefill: {}, cancel,
+        if (consent && (consent.kind === 'plugin' || consent.kind === 'mcp' || consent.kind === 'agent_plugin')) {
+          next = { route: sharePath + '/install-' + String(consent.kind).replace('_', '-'), label: '', prefill: {}, cancel,
             check: candidate => candidate.token === consent.token };
         }
         const proposalContinuation = approved?.finish(true, next);
@@ -1758,6 +1782,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         response.setHeader('Cache-Control', 'no-store');
         sendDownload(response, (result as { download: Parameters<typeof sendDownload>[1] }).download);
       } else send(response, 200, result ?? null);
+      return;
+    }
+    if (path.startsWith(capabilityFilesRoute + '/')) {
+      // 匯出成檔案 and MCP 從檔案匯入 (capability-files.ts). Exports are downloads; nothing is cached.
+      const result = await offlineFiles(path, request, () => body(request, 16 * 1024), csrf);
+      response.setHeader('Cache-Control', 'no-store');
+      if ('download' in result) sendDownload(response, result.download as Parameters<typeof sendDownload>[1]);
+      else send(response, 200, result);
       return;
     }
     if (path.startsWith('/api/capabilities/')) {
@@ -3875,6 +3907,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
       agentPlugins.close();
+      sharePlatform.close();
       const mailboxStopped = mailbox.close();
       const intakeStopped = intake.close();
       const workflowStopped = Promise.all([workflows.close(), workflowAuthoring.close()]);

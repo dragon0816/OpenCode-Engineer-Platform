@@ -3,7 +3,7 @@ import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import type { EndpointName, Settings } from './storage.ts';
 import { ShareStorage } from './storage.ts';
-import type { Endpoint } from './transport.ts';
+import type { Endpoint, Exchange, ExchangeOptions } from './transport.ts';
 import { bridgeRoutes, certificateFingerprint, endpointOrigin, invalidReply, portalRoutes, ShareTransport } from './transport.ts';
 import { marketplaceTicket } from '../../../../packages/contracts/src/kb-server.ts';
 
@@ -351,6 +351,29 @@ export class ShareConnection {
     }
     const renewed = await this.memberSession();
     return this.portal(route, body, 'Bearer ' + renewed.value);
+  }
+
+  /**
+   * A package-route request with the member session (contract v2 §4.8): a `401` renews the session once and repeats the
+   * request; a second `401` asks the person to sign in again. Uploads and links belong to the member, not the session.
+   */
+  async memberExchange(options: Omit<ExchangeOptions, 'authorization'>): Promise<Exchange> {
+    const send = async (session: Session) => {
+      try {
+        const reply = await this.transport.exchange(this.endpoint('portal'), { ...options, authorization: 'Bearer ' + session.value });
+        this.health.portal = 'online';
+        return reply;
+      } catch (error) {
+        if (error instanceof HttpError && error.status >= 500) this.recordFailure('portal', error);
+        throw error;
+      }
+    };
+    const first = await send(await this.memberSession());
+    if (first.status !== 401) return first;
+    this.session = undefined;
+    const second = await send(await this.memberSession());
+    if (second.status === 401) throw signInRequired();
+    return second;
   }
 
   private revokeLogin(login: string, session: Session) {

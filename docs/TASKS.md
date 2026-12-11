@@ -27,6 +27,13 @@
 - [ ] 擁有者在 1.0.60 以實際的 SDE 週報 V2 重測：主智能體預設可用、GitHub URL 重新開啟後仍在、週次留空可試跑。
 - [ ] 複查留下的小問題（不擋合併）：精靈停在確認步驟時若有新 Workflow 安裝，按「重新載入」後送出會把未顯示過的新 Workflow 記為關閉；舊版已記住、名稱後來才列入排除的純文字值，第一次讀取時仍會帶入，下次儲存才清掉。
 
+### 用檔案離線分享能力（2026-12-11，分支 `t3/offline-capability-file-sharing`）
+
+- [x] Skill、Workflow、MCP 與應用程式可「匯出成檔案」，在同一頁「從檔案匯入」。檔案格式與市集 v2 設計相同（Skill `.zip`、Workflow `.oepflow.json`、MCP `.oepmcp.json`、應用程式 `.oepapp`），格式程式碼放在共用模組 `package-formats.ts`。匯入走原本的同意與核准：Skill 不對任何智能體開啟、Workflow 是草稿、MCP 關閉且未信任並在對話框輸入密鑰。新增 `npm run test:capability-files`（往返、可重現、密鑰不外流、竄改與種類錯誤、中英文瀏覽器測試）與使用說明「用檔案分享能力（離線）」。 [決策紀錄](DECISIONS.md#2026-12-11--offline-capability-files-one-package-format-for-files-and-the-marketplace-owner-request-branch-t3offline-capability-file-sharing)
+- [x] 合併 `t3/stream-large-mcp-plugin-export` 後，`reproducibleZip` 改用外掛匯出的 ZIP 寫入器（分支 `t3/marketplace-client-v2`，commit `204692f`）。
+- [ ] 把外掛匯出加入 `test:capability-files` 的往返測試（目前由 `test:e2e:agent-plugins-large` 驗證外掛匯出可重現）。
+- [x] 設計 Q4 已決（擁有者 2026-12-11）：Skill 套件只在 OEP 之間分享，AEP Host 繼續用 v1 Skill 清單。 [決策紀錄](DECISIONS.md#2026-12-11--owner-answers-to-the-marketplace-package-questions-design-note-8)
+
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
 - [x] 開啟「專案面板」的 ⋯ 按鈕從上方深色列移到對話標題列，緊鄰資料夾按鈕左側，外觀與大小相同；面板改在按鈕正下方開啟、右緣對齊，視窗太矮時退回右上角，不超出視窗。沒有資料夾按鈕時仍在標題列最右側，長標題換行不會擠掉按鈕。更新 `tests/e2e/project-panel-browser.test.ts`（390／1440 像素、中英文）與使用說明。
@@ -2985,3 +2992,73 @@ Decisions: DECISIONS 2026-12-11 "Chat message cards".
   identity and grant re-check for project card runs; global pruning and limits; `lang:file` fences; polling error and
   missing exit code text; card runs end before the work folder is removed; object URLs revoked on eviction.
 - [ ] Owner: should helper and subagent child conversations (`origin: 'delegation'`) also hide 「執行」? Not changed.
+
+
+## 2026-12-11 · Marketplace uploads for agent plugins, Applications and MCP servers (owner request, design on branch `t3/marketplace-package-uploads`)
+
+Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGES_DESIGN.md) ·
+[MARKETPLACE_PACKAGES_V2_CONTRACT.md](design/MARKETPLACE_PACKAGES_V2_CONTRACT.md) ·
+[Decision](DECISIONS.md#2026-12-11--marketplace-uploads-for-agent-plugins-applications-and-mcp-servers-owner-request-design-branch-t3marketplace-package-uploads)
+
+- [x] Design, wire contract v2, five package formats shared with offline import/export, DECISIONS entry.
+- [x] Owner answers to the ten questions (design note §8), all as recommended. [Decision](DECISIONS.md#2026-12-11--owner-answers-to-the-marketplace-package-questions-design-note-8)
+
+**AEP track** (repo `agentic-ai-team-platform`, new branch from `6411d20b`; test server on 18775/18776, never 8776):
+- [ ] A1 Kinds (`mcp`, `agent_plugin`, `application`, `skill_package`), `marketplace/features`, `select` for the new
+  kinds, sync excludes download-only kinds, config fields (code 1.0 d, test 0.5 d).
+- [ ] A2 MCP descriptors on `assets/submit` with `team`; inline `assets/download` (code 1.0, test 0.5). Released OEP
+  works after this step.
+- [ ] A3 Package store, inline `submit-package` (`application`, `skill_package`), approval of exact bytes,
+  administrator-only approval (code 1.5, test 1.0).
+- [ ] A4 Upload sessions, chunk `PUT`, sweep, quotas, verification worker, socket timeouts (code 2.0, test 1.0).
+- [ ] A5 Inspection report, ZIP and manifest checks, forbidden paths, secret scan, antivirus hook (code 2.0, test 1.0).
+- [ ] A6 Download link, `GET` with Range, admin package route, deprecated-but-selected rule, audit (code 1.0, test 0.5).
+- [ ] A7 Admin review UI with the inspection report (code 1.0, test 0.5).
+- [ ] AEP docs: `CONTRACTS.md`, `DECISIONS.md`, `docs/phases/MARKETPLACE_PACKAGES.md`, `START-HERE.md` (package store,
+  disk, antivirus, backup before upgrade).
+
+**OEP track** (this repo, branch `t3/marketplace-client-v2`, 2026-12-11): [Decision](DECISIONS.md#2026-12-11--marketplace-v2-client-uploads-downloads-and-installs-of-packages-branch-t3marketplace-client-v2)
+- [x] O0 Merged `t3/marketplace-package-uploads`, `t3/offline-capability-file-sharing` and
+  `t3/stream-large-mcp-plugin-export` (conflicts only in DECISIONS/TASKS, both sides kept).
+- [x] O1 `share-platform/package-formats.ts` shared with offline import/export; ZIPs use the plugin export writer.
+- [x] O2 Features v2 parsing, streaming `PUT`/`GET` transport.
+- [x] O3 Upload manager `share-platform/uploads.ts`: journal, outbox copy, chunk retries, renewal, restart resume,
+  pause/resume/cancel, progress, inspection and review status.
+- [x] O4 Publish: agent plugin, Application and Skill package through uploads, MCP bundle
+  (`agent-plugins/mcp-bundle.ts`), declaration, deprecate.
+- [x] O5 Download manager `share-platform/downloads.ts` (Range resume, digest checks), install routing, plugin consent
+  dialog, receipts with content digest, plugin settings opened after install.
+- [x] O6 上傳到市集 buttons on MCP, plugin, Application, Skill and Workflow cards; upload list and dialogs; zh-TW/en;
+  help page `marketplace-upload` plus `marketplace-install` and `marketplace-publish` updates.
+- [x] O7 Synthetic Marketplace v2 fixture, `tests/contract/share-package-transfers.test.ts` (in `npm test`),
+  `tests/e2e/share-packages.test.ts` (in `test:share-platform`), Chromium test
+  `tests/e2e/share-packages-browser.test.ts` (`npm run test:share-packages-browser`, zh-TW and en).
+- [ ] Screenshots of the upload list and plugin consent dialog for `docs/validation/` (not taken yet).
+
+**Joint:**
+- [ ] Integration against a local test AEP on 18776 (design note §5.3), about 2 days after A4 and O3.
+- [ ] Owner deploys AEP; live checklist with a test namespace.
+
+## 2026-12-10 · Large plugins with their data, streamed install and 匯出 (owner request, branch `t3/stream-large-mcp-plugin-export`)
+
+- [x] Plugin and ZIP limits 512 MiB (5000 files and depth unchanged); streamed upload, extraction, hashing and staged
+  install with atomic rename; every ZIP safety check kept. [Decision](DECISIONS.md#2026-12-10--large-plugins-with-their-data-streamed-install-and-匯出-owner-request-branch-t3stream-large-mcp-plugin-export)
+- [x] Start-up check: small files and MCP programs now, large data files in the background.
+- [x] 匯出 on each plugin card: reproducible ZIP without settings; save dialog in the desktop app.
+- [x] Upload progress and busy lines; a ZIP over the limit is refused with the limit named.
+- [x] Tests: `tests/contract/agent-plugin-streaming.test.ts`, `tests/e2e/agent-plugin-large.test.ts`
+  (`npm run test:e2e:agent-plugins-large`; screenshots with `OEP_CAPTURE_AGENT_PLUGIN_EXPORT=1` in
+  `docs/validation/agent-plugin-export/`); help page `agent-plugins` (en, zh-TW).
+- [ ] Owner confirms: the Claude Code helper view copies a plugin's data files into its per-turn folder (streamed, no
+  memory; skipping data files there is the alternative); the new 64 MiB Markdown total; export file name
+  `<name>-<version>.zip`; level-1 deflate for large files; preview staging uses disk for up to 10 minutes.
+- [ ] Try the colleague's real MCP server ZIP on a PC with OEP once the branch is released.
+- [x] Review fixes (branch `t3/stream-large-mcp-plugin-export-fixes`): cancelled preview removes its staging folder;
+  slow ZIP uploads lift the 30 s body deadline (one-hour ceiling); a missing stored file makes 匯出 answer 409 and marks
+  the plugin; 匯出 streams through a one-time download link and refreshes the card after an integrity failure; sizes
+  just over the limit show 512.1 MiB; macOS (host 19) symlink entries refused. [Decision](DECISIONS.md#2026-12-11--review-fixes-for-large-plugins-and-匯出-branch-t3stream-large-mcp-plugin-export-fixes)
+- [x] Re-check fixes: the body deadline is kept until the request body ends or closes (a keep-alive response that ended
+  before an unread body arrived no longer clears it); unfetched one-time export links keep at most four ZIPs on disk.
+- [ ] Known flake: the 130 MB install memory check in `tests/e2e/agent-plugin-large.test.ts` failed once in three runs on
+  a loaded machine (`keptAfterCollection` 87 MiB vs the 32 MiB ceiling); passes when rerun. Investigate before relaxing it.
+- [ ] Merge `t3/stream-large-mcp-plugin-export-fixes` into `t3/marketplace-client-v2`.

@@ -1,12 +1,16 @@
 // /api/agent-plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS D.6). Separate from the Application routes under /api/plugins.
+import { createReadStream, rmSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import { send } from '../../../../scripts/phase0/probe-http.ts';
 import { isLocalAbsoluteFolder } from '../../../../packages/knowledge/src/repository-files.ts';
 import { header } from '../http/auth.ts';
+import { liftBodyDeadline } from '../http/body-deadline.ts';
 import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
-import { AgentPluginError, type AgentPluginFailure, pluginLimits } from './files.ts';
+import { AgentPluginError, type AgentPluginFailure, mib, pluginLimits } from './files.ts';
 import { gitSource } from './git.ts';
 import type { AgentPluginBindings } from './bindings.ts';
 import type { AgentPluginRegistry } from './registry.ts';
@@ -32,29 +36,53 @@ const failures: Record<AgentPluginFailure, [number, WebMessageCode]> = {
   unchanged: [409, 'agent-plugin-unchanged'],
 };
 const withReason = new Set<AgentPluginFailure>(['invalid', 'source-unavailable', 'wrong-plugin']);
-const lifecycle = ['update', 'reload-folder', 'update-check', 'rollback', 'uninstall', 'trust-current', 'settings'];
+const lifecycle = ['update', 'reload-folder', 'update-check', 'rollback', 'uninstall', 'trust-current', 'settings', 'export'];
 const agentId = /^[A-Za-z0-9_-]{1,80}$/;
 const pluginName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const requestInvalid = () => new HttpError(400, 'agent-plugin-request-invalid');
 
-async function zipUpload(request: IncomingMessage) {
+/**
+ * Writes an uploaded plugin ZIP to a file in the staging folder as it arrives (up to 512 MiB, never held in memory) and
+ * previews it. The file is removed afterwards; the preview keeps its own staged copy.
+ */
+async function zipUpload(registry: AgentPluginRegistry, request: IncomingMessage, preview: (file: string, filename: string) => Promise<unknown>) {
   const length = Number(header(request, 'content-length'));
-  if (header(request, 'content-encoding') || !Number.isSafeInteger(length) || length < 22 || length > pluginLimits.archiveBytes) {
-    throw new HttpError(413, 'agent-plugin-invalid', { reason: 'The ZIP file is empty or too large' });
+  if (header(request, 'content-encoding') || !Number.isSafeInteger(length) || length < 22) {
+    throw new HttpError(413, 'agent-plugin-invalid', { reason: 'The ZIP file is empty' });
+  }
+  if (length > pluginLimits.archiveBytes) {
+    throw new HttpError(413, 'agent-plugin-too-large', { limit: mib(pluginLimits.archiveBytes) });
   }
   let filename = 'plugin.zip';
   try {
     const value = decodeURIComponent(header(request, 'x-oep-filename') ?? '');
     if (value && value.length <= 255 && !/[\\/:\p{Cc}]/u.test(value)) filename = value;
   } catch { /* Keep the default name; the ZIP content decides. */ }
-  const bytes = Buffer.alloc(length);
-  let offset = 0;
-  for await (const chunk of request as AsyncIterable<Buffer>) {
-    if (offset + chunk.length > length) throw requestInvalid();
-    offset += chunk.copy(bytes, offset);
-  }
-  if (offset !== length) throw requestInvalid();
-  return { bytes, filename };
+  // A 512 MiB upload may take longer than the 30 s other request bodies get; the listener's one-hour ceiling still applies.
+  liftBodyDeadline(request);
+  const file = registry.uploadFile();
+  try {
+    const handle = await open(file, 'wx');
+    let offset = 0;
+    try {
+      for await (const chunk of request as AsyncIterable<Buffer>) {
+        if (offset + chunk.length > length) throw requestInvalid();
+        await handle.write(chunk, 0, chunk.length, offset);
+        offset += chunk.length;
+      }
+    } finally { await handle.close(); }
+    if (offset !== length) throw requestInvalid();
+    return await preview(file, filename);
+  } finally { rmSync(file, { force: true }); }
+}
+
+/** Sends an exported plugin ZIP as a download and removes the file afterwards. */
+async function sendExport(response: ServerResponse, exported: { file: string; filename: string; bytes: number }) {
+  try {
+    response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': String(exported.bytes), 'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(exported.filename)}` });
+    await pipeline(createReadStream(exported.file), response);
+  } finally { rmSync(exported.file, { force: true }); }
 }
 
 function only(input: Record<string, unknown>, keys: string[]) {
@@ -72,6 +100,13 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
       send(response, 200, { plugins: list(), agents: plugins?.agents() ?? [] });
       return;
     }
+    // An export held by 匯出 for this browser session, streamed to the browser's download once (see holdExport).
+    if (path.startsWith('/api/agent-plugins/-/exports/') && get) {
+      const ticket = path.slice('/api/agent-plugins/-/exports/'.length);
+      if (!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/.test(ticket)) throw new HttpError(404, 'agent-plugin-not-found');
+      await sendExport(response, registry.takeExport(ticket, owner));
+      return;
+    }
     // The `/plugin:command` entries of an agent's enabled plugins, for the composer (C.3). "-" is never a plugin name.
     if (path.startsWith('/api/agent-plugins/-/commands/') && get) {
       const agent = path.slice('/api/agent-plugins/-/commands/'.length);
@@ -81,8 +116,7 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
     }
     if (path === '/api/agent-plugins/preview' && !get) {
       if (zip) {
-        const { bytes, filename } = await zipUpload(request);
-        send(response, 200, registry.previewZip(bytes, filename, owner));
+        send(response, 200, await zipUpload(registry, request, (file, filename) => registry.previewZipFile(file, filename, owner, undefined, signal)));
         return;
       }
       const input = await body();
@@ -100,7 +134,7 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
         if (typeof folder !== 'string' || folder.length > 2048 || !isLocalAbsoluteFolder(folder)) {
           throw new HttpError(400, 'agent-plugin-invalid', { reason: 'Choose a local folder by its full path' });
         }
-        send(response, 200, registry.previewFolder(folder, owner));
+        send(response, 200, await registry.previewFolderAsync(folder, owner, undefined, signal));
         return;
       }
       if (source.kind === 'git') {
@@ -119,7 +153,7 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
       if (enableFor.length && !plugins) throw requestInvalid();
       const active = new Set(plugins?.agents().map(({ id }) => id));
       if (enableFor.some(id => !active.has(id as string))) throw new AgentPluginError('invalid', 'Choose active agents');
-      const installed = registry.install(input.token, owner);
+      const installed = await registry.installAsync(input.token, owner);
       // 「同時啟用於」: only the agents the owner left checked in the dialog (§F 6).
       if (plugins && enableFor.length) {
         plugins.bindings.enable(installed.name, enableFor as string[]);
@@ -141,8 +175,7 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
     }
     if (get || !lifecycle.includes(action)) throw new HttpError(404, 'agent-plugin-not-found');
     if (action === 'update' && zip) {
-      const { bytes, filename } = await zipUpload(request);
-      send(response, 200, registry.previewZip(bytes, filename, owner, name));
+      send(response, 200, await zipUpload(registry, request, (file, filename) => registry.previewZipFile(file, filename, owner, name, signal)));
       return;
     }
     const input = await body();
@@ -155,9 +188,26 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
       send(response, 200, { settings: plugins.bindings.settings(name), ...await restart() });
       return;
     }
-    only(input, action === 'uninstall' ? ['keepData'] : []);
+    only(input, action === 'uninstall' ? ['keepData'] : action === 'export' ? ['link'] : []);
+    // 匯出: the plugin's own files as a ZIP for 從 ZIP 安裝 on another OEP (no settings, secrets or OEP records). With
+    // `link`, the ZIP is held for one GET by this session instead (the page's download link), else it is the response.
+    if (action === 'export') {
+      if (input.link !== undefined && typeof input.link !== 'boolean') throw requestInvalid();
+      const exported = await registry.exportZip(name, signal);
+      if (input.link !== true) {
+        await sendExport(response, exported);
+        return;
+      }
+      if (signal.aborted) {
+        rmSync(exported.file, { force: true });
+        return;
+      }
+      const ticket = registry.holdExport(exported, owner);
+      send(response, 200, { download: `/api/agent-plugins/-/exports/${ticket}`, filename: exported.filename, bytes: exported.bytes });
+      return;
+    }
     if (action === 'update' || action === 'reload-folder') send(response, 200, await registry.previewUpdate(name, owner, signal));
-    else if (action === 'trust-current') send(response, 200, { ...registry.trustCurrent(name, owner), ...await restart() });
+    else if (action === 'trust-current') send(response, 200, { ...await registry.trustCurrentAsync(name, owner, signal), ...await restart() });
     else if (action === 'update-check') send(response, 200, { plugin: await registry.checkUpdate(name, signal), plugins: list() });
     else if (action === 'rollback') {
       registry.rollback(name);

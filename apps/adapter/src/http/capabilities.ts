@@ -8,6 +8,7 @@ import { portableFailure } from './knowledge-portable.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { readSkillFolder, readSkillZip, skillZipLimit } from '../runs/capability-library.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
+import { readSkillPackage, readWorkflowPackage } from '../share-platform/package-formats.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { workflowCatalog, workflowDigest } from '../runs/workflow-definition.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
@@ -89,6 +90,10 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         const filename = artifact?.name ?? sourceName(request, 'skill-package-invalid');
         const bytes = artifact?.bytes ?? await upload(request, skillZipLimit, 'skill-package-invalid');
         library.install(readSkillZip(bytes), filename);
+      } else if (action === 'file') {
+        // 從檔案匯入: a Skill package (package-formats.ts). Same install as a ZIP; a file of another kind is named.
+        const filename = sourceName(request, 'skill-package-invalid');
+        library.install(readSkillPackage(await upload(request, skillZipLimit, 'skill-package-invalid')), filename);
       } else if (action === 'folder') {
         const folder = await folderInput(await body(), signal);
         if (folder === undefined) return null;
@@ -119,7 +124,12 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       return skills();
     }
     if (section === 'workflows') {
-      if (action === 'import') library.importWorkflow(artifact?.bytes ?? await upload(request, 1024 * 1024, 'workflow-package-invalid'));
+      // A Workflow file (.oepflow.json or .json) arrives as an unapproved draft; the owner previews and approves it as usual.
+      if (action === 'import') {
+        const bytes = artifact?.bytes ?? await upload(request, 1024 * 1024, 'workflow-package-invalid');
+        readWorkflowPackage(bytes);
+        library.importWorkflow(bytes);
+      }
       else if (action === 'upload') {
         const filename = sourceName(request, 'workflow-upload-invalid');
         const bytes = await upload(request, workflowUploadLimit, 'workflow-upload-invalid');

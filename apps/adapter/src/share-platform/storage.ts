@@ -8,7 +8,7 @@ import type { Endpoint } from './transport.ts';
 
 export const sharePlatformFolder = 'share-platform';
 export type EndpointName = 'portal' | 'bridge';
-type StateFile = 'settings.json' | 'catalog.json' | 'submissions.json' | 'items.json';
+type StateFile = 'settings.json' | 'catalog.json' | 'submissions.json' | 'items.json' | 'uploads.json';
 export type Binding = { ref: string; expiresAt?: string };
 export type Settings = {
   profile: string;
@@ -56,6 +56,20 @@ export class ShareStorage {
       renameSync(temporary, target);
     } catch { throw new HttpError(500, 'share-storage'); }
     finally { rmSync(temporary, { force: true }); }
+  }
+
+  /**
+   * A folder of the Share Platform state for package files: `outbox` holds packages waiting to finish uploading (so an
+   * upload resumes after a restart), `downloads` holds `<sha256>.part` files of streamed downloads (contract v2 §5.4).
+   */
+  folder(name: 'outbox' | 'downloads') {
+    const folder = join(this.directory, name);
+    try {
+      mkdirSync(folder, { recursive: true });
+      checkDirectory(this.directory);
+      checkDirectory(folder);
+    } catch { throw new HttpError(500, 'share-storage'); }
+    return folder;
   }
 
   credential(ref: string): unknown {
