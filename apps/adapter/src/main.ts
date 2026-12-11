@@ -126,6 +126,7 @@ import { editionAttachmentTargets } from './knowledge-attachments/targets.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
+import type { ShareTiming } from './share-platform/uploads.ts';
 import { knowledgeGitManagement } from './http/knowledge-git.ts';
 import { kbSourcesPlugin, KnowledgeSources, sourceFailure, sourceVaultPrefix } from './knowledge-sources/service.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
@@ -359,6 +360,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle;
     /** Tests only: the Git program for plugin (外掛) Git sources, and whether the daily update check starts. */
     agentPluginGit?: string; agentPluginDailyChecks?: boolean;
+    /** Tests only: shorter Marketplace upload and download retry and polling intervals (contract v2 §4.8). */
+    shareTiming?: ShareTiming;
     /** Tests only: 「回報問題」 against a local GitHub stub with an in-memory sign-in and a synthetic client ID. */
     issueReport?: { endpoints: GitHubEndpoints; credentials: IssueReportCredentials; clientId: string } }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
@@ -780,7 +783,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           return { name: read.name, data: read.data };
         } catch { return undefined; }
       } });
-  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
+  const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins, agentPlugins, pluginOptions?.shareTiming);
   const offlineFiles = capabilityFiles(store, plugins, () => enabledPreviews().includes('workflows'));
   knowledgeSources?.openLab.useMarketplace(audience => sharePlatform.marketplaceTicket(audience));
   const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext, { freezeSubscriptions: true });
@@ -1626,7 +1629,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     const sharePath = '/api/capabilities/share';
     if (path === sharePath + '/plugin-package' && method === 'POST') {
-      send(response, 200, await sharePlatform.stagePlugin(await pluginUpload(request)));
+      send(response, 200, await sharePlatform.stagePlugin(await pluginUpload(request), csrf));
+      return;
+    }
+    if (path === sharePath + '/package-file' && method === 'POST') {
+      const stop = new AbortController();
+      response.once('close', () => stop.abort());
+      send(response, 200, await sharePlatform.stageFile(request, csrf, stop.signal));
       return;
     }
     if (path === sharePath || path.startsWith(sharePath + '/')) {
@@ -1638,8 +1647,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           csrf, approved ? undo => { cancel = undo; } : undefined);
         let next: ProposalPlan | undefined;
         const consent = objectRecord(objectRecord(result)?.consent);
-        if (consent && (consent.kind === 'plugin' || consent.kind === 'mcp')) {
-          next = { route: sharePath + '/install-' + consent.kind, label: '', prefill: {}, cancel,
+        if (consent && (consent.kind === 'plugin' || consent.kind === 'mcp' || consent.kind === 'agent_plugin')) {
+          next = { route: sharePath + '/install-' + String(consent.kind).replace('_', '-'), label: '', prefill: {}, cancel,
             check: candidate => candidate.token === consent.token };
         }
         const proposalContinuation = approved?.finish(true, next);
@@ -3810,6 +3819,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
       agentPlugins.close();
+      sharePlatform.close();
       const mailboxStopped = mailbox.close();
       const intakeStopped = intake.close();
       const workflowStopped = Promise.all([workflows.close(), workflowAuthoring.close()]);
