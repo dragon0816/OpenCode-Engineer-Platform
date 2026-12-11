@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { formatDate, getLocale, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
+import { formatDate, getLocale, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
 
 const endpoint = '/api/knowledge/sources';
 const kinds = {
@@ -51,6 +51,10 @@ const issues = {
   'service-credentials': message('kbSources.service-credentials'),
   'service-certificate': message('kbSources.service-certificate'),
   'service-offline': message('kbSources.service-offline'),
+  'service-refused': message('kbSources.service-refused'),
+  'service-timeout': message('kbSources.service-timeout'),
+  'service-dns': message('kbSources.service-dns'),
+  'service-failed': message('kbSources.service-failed'),
   'service-auth': message('kbSources.service-auth'),
   'service-too-large': message('kbSources.service-too-large'),
   'service-conflict': message('kbSources.service-conflict'),
@@ -85,13 +89,49 @@ export function sourceResult(result) {
       message('kbSources.attachment-secret-name', { name, excerpt }));
   }
   if (result?.issue) {
-    throw new LocalizedError(issueMessage(result.issue));
+    throw new LocalizedError(failureText(result));
   }
   return result;
 }
 
 function issueMessage(issue) {
   return Object.hasOwn(issues, issue) ? issues[issue] : message('kbSources.operation-failed');
+}
+
+// Issues whose message names the address itself; the others get a separate line with the address and step.
+const addressed = new Set(['service-refused', 'service-timeout', 'service-dns', 'service-certificate', 'service-auth',
+  'service-offline', 'service-failed']);
+const steps = new Set(['connect', 'info', 'marketplace-ticket', 'marketplace-exchange', 'member', 'request']);
+
+/**
+ * The message for a failed source result. A Knowledge Server failure names the address and port OEP tried, the step
+ * that failed (certificate check, /v1/info, Marketplace ticket, token exchange, /v1/me) and the server's own reply.
+ */
+export function failureText(result) {
+  const { issue, address, port, step, detail } = result ?? {};
+  if (typeof address !== 'string' || !Number.isInteger(port) || !Object.hasOwn(issues, issue)) return issueMessage(issue);
+  const where = { address, port };
+  const stepName = steps.has(step) ? message('kbSources.step-' + step) : undefined;
+  // The step name is resolved when the text is drawn, so a language switch translates it too.
+  const withStep = (key, params = {}) => () => resolveText(message(key, { ...params, step: resolveText(stepName) }));
+  if (issue === 'service-failed') {
+    return joinText([message('kbSources.service-failed-at', { ...where, detail: detail ?? '-' }),
+      stepName && withStep('kbSources.service-step')].filter(Boolean), '\n');
+  }
+  const lines = [addressed.has(issue) ? message('kbSources.' + issue + '-at', where) : issues[issue]];
+  if (step === 'marketplace-ticket') lines.push(message('kbSources.service-tried-marketplace', where));
+  else if (addressed.has(issue)) { if (stepName) lines.push(withStep('kbSources.service-step')); }
+  else lines.push(stepName ? withStep('kbSources.service-tried', where) : message('kbSources.service-tried-address', where));
+  if (typeof detail === 'string' && detail) lines.push(message('kbSources.service-detail', { detail }));
+  return joinText(lines, '\n');
+}
+
+/** The address of a saved connection as people typed it: the host, with the port only when it is not 3180. */
+export function serviceAddress(origin) {
+  try {
+    const url = new URL(origin);
+    return url.port && url.port !== '3180' ? url.host : url.hostname;
+  } catch { return String(origin ?? ''); }
 }
 
 const serviceRequest = (action, data = {}, signal) => request(endpoint, { data: { ...data, kind: 'service', action }, signal });
@@ -166,7 +206,14 @@ export function openMarketplaceSignIn(resume) {
   document.dispatchEvent(new CustomEvent('oep:open-marketplace', { detail: { returnTo: 'knowledge' } }));
 }
 
-function servicePicker(id, importing, changed) {
+/**
+ * The Knowledge Server fields. With `openSettings` (the builder), the connection itself (address, hint, connect,
+ * status and identity) is a separate `settings` section that the page shows behind its ⚙ button, and the fieldset
+ * keeps only the repository choice plus a line that points to ⚙ while not connected. `stateChanged` hears every
+ * change of the connection state, for the indicator next to ⚙.
+ */
+function servicePicker(id, importing, changed, { openSettings, stateChanged } = {}) {
+  const separate = typeof openSettings === 'function';
   const panel = node('div');
   panel.hidden = true;
   // People sign in with their Marketplace account; the form asks only for the server address.
@@ -175,6 +222,8 @@ function servicePicker(id, importing, changed) {
   url.placeholder = '192.0.2.10';
   const identity = status();
   const feedback = status();
+  // Repository and branch messages stay next to those lists when the connection lives behind ⚙.
+  const stageFeedback = separate ? status() : feedback;
   const trustConfirmation = node('p', message('kbSources.confirm-system-trust'));
   const mode = node('select');
   mode.name = 'service-mode';
@@ -189,7 +238,7 @@ function servicePicker(id, importing, changed) {
   const modeField = label(message('kbSources.git-mode'), mode);
   const catalog = node('div');
   const operation = sourceStop(id + '-service-stop');
-  let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace;
+  let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace, checked = false;
   const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
@@ -201,13 +250,13 @@ function servicePicker(id, importing, changed) {
     openMarketplaceSignIn({ id, url: url.value.trim() });
   });
   marketplace.dataset.serviceAction = 'marketplace-sign-in';
-  const list = button(message('kbSources.refresh-repositories'), () => void run(loadRepositories));
+  const list = button(message('kbSources.refresh-repositories'), () => void run(signal => loadRepositories(signal, stageFeedback), stageFeedback));
   const create = button(message('kbSources.create-remote-branch'), () => void run(async signal => {
     const { branch: created } = sourceResult(await serviceRequest('create-branch', { serviceId: connection.serviceId,
       repositoryId: repository.value, branch: branchName.value.trim(), from: branch.value }, signal));
     branchName.value = '';
     await loadBranches(signal, created.name);
-  }));
+  }, stageFeedback));
   branchActions.append(node('summary', message('kbSources.create-remote-branch')), label(message('kbSources.new-branch'), branchName), create);
   catalog.append(label(message('kbSources.repositories'), repository), label(message('kbSources.remote-branches'), branch), list);
   if (!importing) catalog.append(branchActions);
@@ -216,7 +265,24 @@ function servicePicker(id, importing, changed) {
   connectFields.className = 'kb-service-connect';
   connectFields.append(label(message('kbSources.service-url-label'), url), node('p', message('kbSources.service-hint')),
     connect, trust, unpin, marketplace, trustConfirmation);
-  panel.append(connectFields, operation.button, feedback, identity, picker);
+  const settings = separate ? node('section') : undefined;
+  // Shown in the fieldset while there is no connection: the connection is set up behind ⚙.
+  const notConnected = separate ? node('div') : undefined;
+  if (separate) {
+    settings.className = 'kb-server-settings';
+    settings.id = id + '-server';
+    const heading = node('h3', message('kbSources.server-section'));
+    heading.id = id + '-server-heading';
+    settings.setAttribute('aria-labelledby', heading.id);
+    identity.dataset.serviceIdentity = '';
+    settings.append(heading, connectFields, operation.button, feedback, identity);
+    notConnected.className = 'kb-server-missing';
+    notConnected.dataset.serverMissing = '';
+    const openButton = button(message('kbSources.server-open-settings'), event => openSettings(event.currentTarget));
+    openButton.dataset.serviceAction = 'open-settings';
+    notConnected.append(node('p', message('kbSources.server-not-connected')), openButton);
+    panel.append(notConnected, stageFeedback, picker);
+  } else panel.append(connectFields, operation.button, feedback, identity, picker);
 
   const needsRepository = () => importing || mode.value === 'clone';
   function draw() {
@@ -231,6 +297,8 @@ function servicePicker(id, importing, changed) {
     trust.disabled = unpin.disabled = marketplace.disabled = connect.disabled;
     create.disabled = busy || !branchName.value.trim() || !branch.value;
     for (const field of [url, mode, repository, branch, list, branchName]) field.disabled = Boolean(busy);
+    if (notConnected) notConnected.hidden = Boolean(connection) || !checked;
+    stateChanged?.({ connected: Boolean(connection), checking: !checked, address: connection ? serviceAddress(connection.origin) : undefined });
     changed();
   }
 
@@ -254,7 +322,7 @@ function servicePicker(id, importing, changed) {
     }
     if (result.issue === 'service-pin-changed' && result.fingerprint) {
       offer = result.fingerprint;
-      setText(feedback, joinText([issueMessage(result.issue), message('kbSources.fingerprint', { fingerprint: offer })]));
+      setText(feedback, joinText([failureText(result), message('kbSources.fingerprint', { fingerprint: offer })]));
       return;
     }
     sourceResult(result);
@@ -270,7 +338,8 @@ function servicePicker(id, importing, changed) {
     if (branches.some(item => item.name === preferred)) branch.value = preferred;
   }
 
-  async function loadRepositories(signal) {
+  // `out` is where an empty list is reported: stage 1 when it asked, the ⚙ panel after a sign-in.
+  async function loadRepositories(signal, out = feedback) {
     const selected = repository.value;
     const selectedBranch = branch.value;
     repository.replaceChildren();
@@ -280,18 +349,38 @@ function servicePicker(id, importing, changed) {
     repository.append(...choices.map(item => optionText(item.name, item.id)));
     if (choices.some(item => item.id === selected)) repository.value = selected;
     await loadBranches(signal, selected === repository.value && selectedBranch || choices.find(item => item.id === repository.value)?.defaultBranch);
-    if (!choices.length) setText(feedback, message('kbSources.no-repositories'));
+    if (!choices.length) setText(out, message('kbSources.no-repositories'));
   }
 
-  async function run(action) {
+  async function run(action, out = feedback) {
     if (busy) return;
     busy = true;
-    setText(feedback, message('kbSources.working'));
+    setText(out, message('kbSources.working'));
     draw();
     try {
-      await operation.run(async signal => { setText(feedback, ''); await action(signal); });
-    } catch (error) { setText(feedback, errorText(error)); }
+      await operation.run(async signal => { setText(out, ''); await action(signal); });
+    } catch (error) { setText(out, errorText(error)); }
     finally { busy = false; draw(); }
+  }
+
+  // Reads the saved connection once, or continues a connection that waited for the Marketplace sign-in.
+  function load() {
+    if (loaded) return;
+    loaded = true;
+    const resume = resumeFor(id);
+    if (resume) {
+      marketplaceResume = undefined;
+      url.value = resume.url;
+      checked = true;
+      openSettings?.();
+      void run(signal => signIn(signal));
+      return;
+    }
+    void run(async signal => {
+      try { show(sourceResult(await serviceRequest('connection', {}, signal)).connection); }
+      finally { checked = true; }
+      if (connection && needsRepository()) await loadRepositories(signal);
+    });
   }
 
   // After the Marketplace sign-in succeeds, continue connecting without another click.
@@ -299,6 +388,8 @@ function servicePicker(id, importing, changed) {
     if (!awaitingMarketplace || !panel.isConnected) return;
     awaitingMarketplace = false;
     marketplaceResume = undefined;
+    // The person sees the connection finish where they started it.
+    openSettings?.();
     void run(signal => signIn(signal));
   });
   url.addEventListener('input', () => {
@@ -312,27 +403,14 @@ function servicePicker(id, importing, changed) {
   });
   branchName.addEventListener('input', draw);
   branch.addEventListener('change', draw);
-  repository.addEventListener('change', () => void run(loadBranches));
+  repository.addEventListener('change', () => void run(loadBranches, stageFeedback));
   mode.addEventListener('change', () => {
     draw();
-    if (needsRepository() && connection) void run(loadRepositories);
+    if (needsRepository() && connection) void run(signal => loadRepositories(signal, stageFeedback), stageFeedback);
   });
-  return { panel, show(visible) {
+  return { panel, settings, load, show(visible) {
     panel.hidden = !visible;
-    if (visible && !loaded) {
-      loaded = true;
-      const resume = resumeFor(id);
-      if (resume) {
-        marketplaceResume = undefined;
-        url.value = resume.url;
-        void run(signal => signIn(signal));
-        return;
-      }
-      void run(async signal => {
-        show(sourceResult(await serviceRequest('connection', {}, signal)).connection);
-        if (connection && needsRepository()) await loadRepositories(signal);
-      });
-    }
+    if (visible) load();
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
   needsTitle: () => Boolean(connection) && !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { offer = undefined; }, read(title) {
     if (!importing && mode.value === 'init' && (!initialization || initialization.title !== title || initialization.serviceId !== connection?.serviceId)) {
@@ -353,9 +431,11 @@ export function sourceKindSelect() {
 
 /**
  * `kind` is an external 來源類型 select shown elsewhere on the page; the fieldset then has no type select of its own and
- * its fields follow that select. `kindChanged` runs after the fields were redrawn for a new type.
+ * its fields follow that select. `kindChanged` runs after the fields were redrawn for a new type. With `openSettings`,
+ * the Knowledge Server connection is returned as `serverSettings` for the page's ⚙ panel (see `servicePicker`).
  */
-export function sourcePicker(id, choose, { importing = false, changed = () => {}, kind: external, kindChanged = () => {} } = {}) {
+export function sourcePicker(id, choose, { importing = false, changed = () => {}, kind: external, kindChanged = () => {},
+  openSettings, stateChanged } = {}) {
   const container = node('fieldset');
   container.id = id;
   container.className = 'kb-source-fields';
@@ -397,7 +477,7 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   sshHelp.append(node('summary', message('kbSources.ssh-help-title')), node('p', message('kbSources.ssh-help')));
   if (!importing) git.append(label(message('kbSources.git-mode'), mode));
   git.append(label(message('kbSources.remote'), remote), label(message('kbSources.branch'), branch), credentials, sshHelp);
-  const service = servicePicker(id, importing, changed);
+  const service = servicePicker(id, importing, changed, { openSettings, stateChanged });
   container.append(node('legend', message('kbSources.source')), ...(external ? [] : [label(message('kbSources.source-type'), kind)]),
     pathFields, git, service.panel, feedback);
   function draw() {
@@ -425,7 +505,7 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
     kind.value = 'service';
     setTimeout(draw);
   }
-  return { container, usable, read, created: service.created, kind: () => kind.value,
+  return { container, usable, read, created: service.created, kind: () => kind.value, serverSettings: service.settings, loadServer: service.load,
     setKind(value) { if (kind.value !== value) { kind.value = value; draw(); } }, clearSecret: () => { secret.value = ''; service.clearSecret(); },
     needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
 }

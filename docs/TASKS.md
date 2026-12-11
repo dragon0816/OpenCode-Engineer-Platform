@@ -2896,3 +2896,32 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Teams trigger, shown times an
   exit code 1).
 - [ ] Owner check on 1.0.60: if the message appears again, run `codex login` in a terminal (or sign in again under
   Settings → LLM Provider) and resend the message.
+
+## 2026-12-11 · Knowledge Server connection behind ⚙ and clear connection errors (owner request, branch `t3/kb-server-connection-settings-2`, target 1.0.60)
+
+DECISIONS 「Knowledge Server connection behind ⚙ and clear connection errors」. OEP core only; Knowledge-Base Application
+package unchanged (1.1.1, no bump).
+
+- [x] Adapter: `ServiceFailure` with address, port, step and the server's safe error text; codes `service-refused`,
+  `service-timeout`, `service-dns`, `service-certificate`, `service-pin-changed`, `service-auth`, `service-marketplace-*`
+  (with step), `service-offline`, `service-failed`. A time limit is never `operation-failed` (field case: unroutable
+  address, 15 s `TimeoutError`). One adapter log line per failed source request (code, step, host:port).
+  `OEP_KB_CONNECT_TIMEOUT_MS` for tests.
+- [x] Page: ⚙ and the connection state (dot, 「已連線 192.0.2.10」 / 「未連線」) at the top right above the top row; the
+  side panel holds address, hint, connect, trust buttons, status and identity; stage 1 keeps the repository choice and,
+  while not connected, 「尚未連線知識庫伺服器 — 按右上角 ⚙ 設定」 with a button. Messages name address, port and step in
+  zh-TW and en. Help `docs/help/usage/knowledge-build.md` (en and zh-TW) updated.
+- [x] Tests: `tests/contract/kb-connection-errors.test.ts` (closed port, silent listener, Stop, DNS, wrong-host and changed
+  certificate, Marketplace ticket, exchange refusals, `/v1/me` 401/403, unexpected error, log lines, safe text);
+  `tests/e2e/kb-sources.test.ts` new Chromium test in zh-TW and en, earlier tests use ⚙.
+- [x] Screenshots `docs/validation/kb-server-settings/` (before from `main`: the generic message; after: not connected,
+  timeout, connected, at 1440 px zh-TW and 390 px en; synthetic addresses only).
+- [x] Gates (2026-12-11, `ELECTRON_RUN_AS_NODE` unset, fresh `OEP_DATA_DIR` under `%TEMP%`): typecheck, lint (1234 files),
+  scan (0 hits in 2186 files); `test:e2e:kb-sources` 7/7 (stage-pages test included), `test:e2e:knowledge` 5/5,
+  `test:e2e:bi-plugin` 15/15, `test:plugins` 30/30; KB contract tests (`kb-connection-errors`, `kb-marketplace`,
+  `kb-openlab-client`, `kb-sources`, `knowledge-attachments`) 42/42 three runs in a row; `oep-help` 15/15. Full `npm test`
+  not run (not required for this task).
+- [ ] **Owner live check (build with this branch, synthetic steps only on your own network):** 1) open 建立知識庫, check
+  ⚙ and 「未連線」 or 「已連線 <address>」 at the top right; 2) press ⚙, type the Knowledge Server's install-time LAN address,
+  press 「以我的市集帳號連線」; 3) if it fails, the panel now names the address, port and step; report that text (not a
+  screenshot of credentials) with 「回報問題」. The adapter log has one `Knowledge source request failed: code=…` line.

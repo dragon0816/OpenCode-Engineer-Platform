@@ -13,6 +13,19 @@ const oid = /^[a-f0-9]{40}$/;
 const maxMetadata = 4 * 1024 * 1024;
 const metadataTimeout = 30_000;
 const metadataSpacing = 1250;
+
+/**
+ * Time limits of a connection: the certificate probe (5 s) and the `/v1/info` discovery (15 s). The OEP_KB_CONNECT_TIMEOUT_MS
+ * variable shortens or lengthens both (100 ms to 2 minutes; the probe gets a third of it), so tests can reach a timeout quickly.
+ */
+function connectTimeouts() {
+  const requested = Number(process.env.OEP_KB_CONNECT_TIMEOUT_MS);
+  if (!Number.isSafeInteger(requested) || requested < 100 || requested > 120_000) return { probe: 5_000, discover: 15_000 };
+  return { probe: Math.max(100, Math.round(requested / 3)), discover: requested };
+}
+
+/** A time limit that ran out (an `AbortSignal.timeout`), as opposed to someone pressing Stop. */
+export const isTimeout = (value: unknown) => value instanceof DOMException && value.name === 'TimeoutError';
 type Cached<T> = { until: number; value: Promise<T> };
 export const memberToken = (value: unknown): value is string => typeof value === 'string' && oid.test(value);
 
@@ -42,6 +55,112 @@ export class CertificateOffer extends SourceError {
   }
 }
 
+/**
+ * The step of a connection a failure happened in: the certificate probe (`connect`), `GET /v1/info`, OEP asking its
+ * Marketplace for an identity ticket, the KB server exchanging that ticket for a token, `GET /v1/me`, or any later
+ * request. The page and the adapter log name it, so a failure can be told apart from the others.
+ */
+export type ServiceStep = 'connect' | 'info' | 'marketplace-ticket' | 'marketplace-exchange' | 'member' | 'request';
+export const serviceSteps: readonly ServiceStep[] = ['connect', 'info', 'marketplace-ticket', 'marketplace-exchange', 'member', 'request'];
+
+/**
+ * A failure to reach or use the server at an address the person typed. `address` and `port` are that address (never a
+ * path or token), so the page can say which one OEP tried. `detail` is the server's own error text, kept only when it
+ * is short, printable and holds nothing that looks like a credential.
+ */
+export class ServiceFailure extends SourceError {
+  readonly address: string;
+  readonly port: number;
+  readonly step: ServiceStep;
+  readonly detail?: string;
+  readonly status?: number;
+  constructor(issue: string, origin: string, step: ServiceStep = 'request', extra: { detail?: string; status?: number } = {}) {
+    super(issue);
+    const url = new URL(origin);
+    // An IPv6 address keeps its brackets, so "address:port" reads unambiguously.
+    this.address = url.hostname;
+    this.port = Number(url.port || 443);
+    this.step = step;
+    if (extra.detail) this.detail = extra.detail;
+    if (extra.status) this.status = extra.status;
+  }
+}
+
+/** The step of a request path, for messages and the log. */
+export function pathStep(path: string): ServiceStep {
+  if (path === '/v1/info') return 'info';
+  if (path === marketplaceAuthPath) return 'marketplace-exchange';
+  if (path === '/v1/me') return 'member';
+  return 'request';
+}
+
+const maxDetail = 300;
+/**
+ * The `error` text of a KB server's JSON reply, if it is safe to show: at most 300 printable characters, without long
+ * runs of letters and digits (a token, ticket or key) and without anything URL-encoded or base64-like.
+ */
+export function safeDetail(body: string) {
+  let text: unknown;
+  try { text = (JSON.parse(body) as { error?: unknown } | null)?.error; } catch { return undefined; }
+  if (typeof text !== 'string') return undefined;
+  text = text.replace(/\s+/g, ' ').trim();
+  if (typeof text !== 'string' || !text || text.length > maxDetail || /[^\x20-\x7e]/.test(text) ||
+      /[A-Za-z0-9+/_=-]{32,}/.test(text) || /%[0-9a-f]{2}/i.test(text)) return undefined;
+  return text;
+}
+
+/** Reads at most 4 KiB of an error reply, for at most two seconds; nothing else of the reply is kept. */
+async function errorDetail(response: IncomingMessage) {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const stop = setTimeout(() => response.destroy(), 2_000);
+  stop.unref();
+  try {
+    for await (const data of response as AsyncIterable<Buffer>) {
+      total += data.length;
+      if (total > 4096) return undefined;
+      chunks.push(data);
+    }
+    return safeDetail(Buffer.concat(chunks).toString('utf8'));
+  } catch { return undefined; }
+  finally { clearTimeout(stop); response.destroy(); }
+}
+
+/** Connection failures with their own message; every one of them means "the server is not reachable now". */
+export const unreachableIssues = ['service-refused', 'service-timeout', 'service-dns', 'service-offline'];
+const timeoutCodes = ['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ENETDOWN', 'EADDRNOTAVAIL'];
+const dnsCodes = ['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NONAME', 'EAI_NODATA'];
+
+/** Which of the connection failures a socket error is: nothing listening, no answer, a name that does not resolve, or other. */
+export function unreachableIssue(error: unknown) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code ?? '';
+  if (code === 'ECONNREFUSED') return 'service-refused';
+  if (timeoutCodes.includes(code) || isTimeout(error)) return 'service-timeout';
+  if (dnsCodes.includes(code)) return 'service-dns';
+  return 'service-offline';
+}
+
+const tlsFailure = (code: string) => code.startsWith('ERR_TLS_') || code.startsWith('ERR_SSL_') ||
+  /CERT|SELF_SIGNED|UNABLE_TO_(?:VERIFY|GET_ISSUER)|HOSTNAME|ALTNAME/.test(code);
+
+/**
+ * Maps a failed socket to a source issue. The caller's own cancellation is passed on; a deadline that ran out (an
+ * `AbortSignal.timeout`) is a timeout of this address.
+ */
+function socketFailure(error: unknown, signal: AbortSignal, origin: string, step: ServiceStep, pinned = false): never {
+  if (signal.aborted) {
+    const reason: unknown = signal.reason;
+    if (isTimeout(reason)) throw new ServiceFailure('service-timeout', origin, step);
+    throw reason;
+  }
+  if (error instanceof SourceError) throw error;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code ?? '';
+  // A leaf other than the pinned one answered. Only an explicit re-trust of the new certificate can move on.
+  if (code === 'ERR_TLS_PIN_CHANGED') throw new ServiceFailure('service-pin-changed', origin, step);
+  if (tlsFailure(code)) throw new ServiceFailure(pinned ? 'service-pin-changed' : 'service-certificate', origin, step);
+  throw new ServiceFailure(unreachableIssue(error), origin, step);
+}
+
 export class ServiceBusy extends SourceError {
   readonly retryAt: number;
   constructor(retryAt: number) { super('service-busy'); this.retryAt = retryAt; }
@@ -60,7 +179,7 @@ export function retryTime(header: string | undefined, now = Date.now()) {
 async function inspectCertificate(origin: string, signal: AbortSignal) {
   const url = new URL(origin);
   const host = hostname(url);
-  signal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+  signal = AbortSignal.any([signal, AbortSignal.timeout(connectTimeouts().probe)]);
   signal.throwIfAborted();
   return new Promise<X509Certificate>((resolve, reject) => {
     const socket = connect({ host, port: Number(url.port || 443), ...(isIP(host) ? {} : { servername: host }),
@@ -74,9 +193,9 @@ async function inspectCertificate(origin: string, signal: AbortSignal) {
         const peer = socket.getPeerCertificate();
         const cert = new X509Certificate(peer.raw);
         if (cert.ca || cert.issuer !== cert.subject || !cert.verify(cert.publicKey) || checkServerIdentity(host, peer) ||
-            !(cert.validFromDate.getTime() <= Date.now() && Date.now() <= cert.validToDate.getTime())) throw new SourceError('service-certificate');
+            !(cert.validFromDate.getTime() <= Date.now() && Date.now() <= cert.validToDate.getTime())) throw new Error('certificate');
         resolve(cert);
-      } catch { reject(new SourceError('service-certificate')); }
+      } catch { reject(new ServiceFailure('service-certificate', origin, 'connect')); }
       finally { socket.destroy(); }
     });
   });
@@ -90,13 +209,13 @@ export async function discover(origin: string, known: string | undefined, finger
   useSystemTrust = false): Promise<{ info: ServiceInfo; cert: string | undefined; pin?: LeafPin }> {
   // A confirmed fingerprint may arrive in any case or without colons.
   if (typeof fingerprint === 'string') fingerprint = normalizeFingerprint(fingerprint) ?? fingerprint;
-  const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(connectTimeouts().discover)]);
   const info = (certificate?: string, peer?: (cert: X509Certificate) => void) =>
     new OpenLabClient(origin, '', certificate).info(infoSignal, peer);
   const systemInfo = async () => {
     let peer: X509Certificate | undefined;
     const result = await info(undefined, cert => { peer = cert; });
-    if (!peer) throw new SourceError('service-certificate');
+    if (!peer) throw new ServiceFailure('service-certificate', origin, 'info');
     return { result, peer };
   };
   if (useSystemTrust) {
@@ -117,10 +236,7 @@ export async function discover(origin: string, known: string | undefined, finger
       if (trusted) throw new CertificateOffer(trusted.peer.fingerprint256, trusted.peer.issuer);
     }
   }
-  const offered = await inspectCertificate(origin, signal).catch(error => { signal.throwIfAborted();
-    if (error instanceof SourceError) throw error;
-    throw new SourceError('service-offline');
-  });
+  const offered = await inspectCertificate(origin, signal).catch(error => socketFailure(error, signal, origin, 'connect'));
   if (fingerprint !== offered.fingerprint256) throw new CertificateOffer(offered.fingerprint256);
   const cert = offered.toString();
   return { info: await info(cert), cert };
@@ -128,10 +244,7 @@ export async function discover(origin: string, known: string | undefined, finger
 
 /** The leaf a server currently presents, without trusting it. No credentials are sent. */
 export async function currentFingerprint(origin: string, signal: AbortSignal) {
-  const cert = await inspectCertificate(origin, signal).catch(error => { signal.throwIfAborted();
-    if (error instanceof SourceError) throw error;
-    throw new SourceError('service-offline');
-  });
+  const cert = await inspectCertificate(origin, signal).catch(error => socketFailure(error, signal, origin, 'connect'));
   return cert.fingerprint256;
 }
 
@@ -155,16 +268,6 @@ function httpIssue(code: number) {
   if (code === 501) return 'live-unavailable';
   if (code >= 500) return 'service-offline';
   return 'service-protocol';
-}
-
-function requestFailure(error: NodeJS.ErrnoException, signal: AbortSignal, pinned = false): never {
-  signal.throwIfAborted();
-  // A leaf other than the pinned one answered. Only an explicit re-trust of the new certificate can move on.
-  if (error.code === 'ERR_TLS_PIN_CHANGED') throw new SourceError('service-pin-changed');
-  if (error.code?.startsWith('ERR_TLS_') || /CERT|SELF_SIGNED|UNABLE_TO_(?:VERIFY|GET_ISSUER)/.test(error.code ?? '')) {
-    throw new SourceError(pinned ? 'service-pin-changed' : 'service-certificate');
-  }
-  throw new SourceError('service-offline');
 }
 
 function exchangeIssue(code: number) {
@@ -196,7 +299,8 @@ export class OpenLabClient {
 
   private async open(path: string, signal: AbortSignal, options: { body?: object; key?: string; cursor?: string; stream?: boolean;
     authorization?: string; issue?: (code: number) => string } = {}) {
-    signal.throwIfAborted();
+    // A time limit that already ran out (for example after an earlier attempt) is a timeout of this address too.
+    if (signal.aborted) socketFailure(signal.reason, signal, this.origin, pathStep(path));
     if (this.#retryAt > Date.now()) throw new ServiceBusy(this.#retryAt);
     const url = new URL(this.origin + path);
     const bytes = options.body && Buffer.from(JSON.stringify(options.body));
@@ -219,15 +323,16 @@ export class OpenLabClient {
       if (options.stream) req.setTimeout(65_000, () => req.destroy());
       req.once('error', reject);
       req.end(bytes);
-    }).catch(error => requestFailure(error, signal, Boolean(cert)));
+    }).catch(error => socketFailure(error, signal, this.origin, pathStep(url.pathname), Boolean(cert || pin)));
     const status = response.statusCode ?? 502;
     if (status < 200 || status >= 300) {
-      response.destroy();
       if (status === 429) {
+        response.destroy();
         this.#retryAt = Math.max(this.#retryAt, retryTime(response.headers['retry-after']));
         throw new ServiceBusy(this.#retryAt);
       }
-      throw new SourceError((options.issue ?? httpIssue)(status));
+      const detail = options.stream ? (response.destroy(), undefined) : await errorDetail(response);
+      throw new ServiceFailure((options.issue ?? httpIssue)(status), this.origin, pathStep(url.pathname), { detail, status });
     }
     return response;
   }
@@ -242,15 +347,20 @@ export class OpenLabClient {
     try {
       for await (const data of response) {
         total += data.length;
-        if (total > maxMetadata) throw new SourceError('service-protocol');
+        if (total > maxMetadata) throw this.protocol(path);
         chunks.push(data);
       }
     } catch (error) {
       if (error instanceof SourceError) throw error;
-      requestFailure(error as NodeJS.ErrnoException, signal, Boolean(this.#cert));
+      socketFailure(error, signal, this.origin, pathStep(path), Boolean(this.#cert || this.#pin));
     }
     try { return record(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-    catch { throw new SourceError('service-protocol'); }
+    catch { throw this.protocol(path); }
+  }
+
+  /** An answer that is not the expected JSON (for example a proxy's HTML page), naming the address and the step. */
+  private protocol(path: string) {
+    return new ServiceFailure('service-protocol', this.origin, pathStep(path));
   }
 
   async info(signal: AbortSignal, peer?: (cert: X509Certificate) => void): Promise<ServiceInfo> {
@@ -258,7 +368,7 @@ export class OpenLabClient {
     const { git, branches, events, serviceEvents, maxPushBytes } = record(features);
     if (typeof serviceId !== 'string' || !uuid.test(serviceId) || typeof version !== 'string' || !/^0\.1\.\d+$/.test(version) ||
         typeof giteaVersion !== 'string' || git !== true || branches !== true || typeof events !== 'boolean' ||
-        typeof maxPushBytes !== 'number' || !Number.isSafeInteger(maxPushBytes) || maxPushBytes <= 0) throw new SourceError('service-protocol');
+        typeof maxPushBytes !== 'number' || !Number.isSafeInteger(maxPushBytes) || maxPushBytes <= 0) throw this.protocol('/v1/info');
     return { serviceId, version, giteaVersion, events, serviceEvents: serviceEvents === true, maxPushBytes };
   }
 
@@ -270,13 +380,13 @@ export class OpenLabClient {
   async exchangeMarketplace(ticket: string, audience: string, signal: AbortSignal) {
     const grant = marketplaceGrant(await this.json(marketplaceAuthPath, signal, { ticket, audience }, undefined, undefined,
       { issue: exchangeIssue }));
-    if (!grant) throw new SourceError('service-protocol');
+    if (!grant) throw this.protocol(marketplaceAuthPath);
     return grant;
   }
 
   async member(signal: AbortSignal) {
     const { username } = await this.json('/v1/me', signal);
-    if (typeof username !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(username)) throw new SourceError('service-protocol');
+    if (typeof username !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(username)) throw this.protocol('/v1/me');
     return username;
   }
 
@@ -311,7 +421,7 @@ export class OpenLabClient {
       if (slot > now) await new Promise<void>(resolve => setTimeout(resolve, slot - now).unref());
       const deadline = AbortSignal.timeout(metadataTimeout);
       try { return await read(deadline); }
-      catch (error) { throw deadline.aborted ? new SourceError('service-offline') : error; }
+      catch (error) { throw deadline.aborted ? new ServiceFailure('service-timeout', this.origin) : error; }
     })() };
     cache.set(id, entry);
     void entry.value.then(() => { entry.until = Date.now() + ttl; }, () => {
@@ -402,7 +512,7 @@ export class OpenLabClient {
       }
     } catch (error) {
       if (error instanceof SourceError) throw error;
-      requestFailure(error as NodeJS.ErrnoException, signal);
+      socketFailure(error, signal, this.origin, 'request');
     } finally { response.destroy(); }
   }
 }

@@ -6156,3 +6156,62 @@ cause was a stale or expired Codex ChatGPT sign-in.
   (`partial = finalReply ?? externalReplies`) and the chat shows it with the error under it. The weather answer the owner
   saw was that turn's own streamed text. Turning such a turn into a completed one was prototyped and dropped at the
   owner's request, because the answer is not lost.
+
+## 2026-12-11 · Knowledge Server connection behind ⚙ and clear connection errors (owner request, target 1.0.60)
+
+Owner request for the Knowledge-Base Application's 建立知識庫 page, branch `t3/kb-server-connection-settings-2` (it
+continues an interrupted branch whose uncommitted work was applied as a patch). It builds on the top-row and stage-page
+entries of 2026-12-09/10 above. Two requests: move the server connection out of stage 1, and say why a connection fails.
+The field case behind the second request (confirmed by the owner's session): an unroutable address made `discover()` hit
+its 15 s `AbortSignal.timeout`, the request threw a `DOMException` named `TimeoutError`, `sourceFailure()` only knew
+`AbortError`, so the page showed 「無法完成知識庫來源操作。」 and nothing was logged.
+
+- **⚙ at the top right, above the top row.** The page had no ⚙ yet, so `bi-builder.js` adds `.bi-page-tools` as the first
+  row of the command bar: a state (`#bi-builder-server-state`, a dot plus 「已連線 192.0.2.10」 / 「未連線」, 「檢查連線中…」
+  while the saved connection is read) and the ⚙ button (`#bi-builder-server-settings`, `aria-label` 「知識庫伺服器設定」,
+  `aria-expanded`). ⚙ opens the existing side panel used by the stage settings (`openStageSettings('server')`), with a
+  「知識庫伺服器」 section: address, hint, 「以我的市集帳號連線」, trust / re-trust / Marketplace sign-in buttons, Stop, the
+  status and the connected identity. The state is read once when the page opens, whatever the source type
+  (`action: 'connection'`, local only, no network). The address shows the port only when it is not 3180. Rejected: a
+  modal dialog (the side panel is the existing settings style, keeps the page visible and returns focus to ⚙).
+- **Stage 1 keeps creating.** For 「OEP 知識庫服務」 the 「知識庫來源」 fieldset keeps the Git mode, repository and branch
+  choice and the name; while not connected it shows only 「尚未連線知識庫伺服器 — 按右上角 ⚙ 設定」 with a button that
+  opens ⚙. Repository and branch messages stay in stage 1; connection messages are in the ⚙ panel. After the Marketplace
+  sign-in OEP reopens ⚙ and continues there. The Knowledge page's 「匯入快照或訂閱」 form is a different page and keeps its
+  own fields (`sourcePicker` separates them only when given `openSettings`). Saved address, Marketplace sign-in,
+  per-viewer storage, APIs and the type filter of the 知識庫 list are unchanged.
+- **Distinct error codes, with address, port and step.** `ServiceFailure` (a `SourceError`) carries `address`, `port`,
+  `step` (`connect` certificate probe, `info`, `marketplace-ticket`, `marketplace-exchange`, `member` = `/v1/me`,
+  `request`), the HTTP `status` and `detail`, the server's own `{ error }` text, kept only when it is at most 300
+  printable ASCII characters with no 32-character letter/digit run and nothing URL-encoded. Codes: `service-refused`
+  (ECONNREFUSED; the message says the server listens only on the one LAN address chosen at install, `OEP_KB_LAN_HOST`),
+  `service-timeout` (an expired time limit, ETIMEDOUT, EHOSTUNREACH, ENETUNREACH and the like), `service-dns`,
+  `service-certificate`, `service-pin-changed`, `service-auth` (401/403), the existing `service-marketplace-*` codes now
+  tagged with their step, `service-offline` for other socket and 5xx failures, and `service-failed` for an unexpected
+  local error (its class name only). Every step from discover to `/v1/me` maps to one of them; a time limit is never
+  `operation-failed` again (`sourceFailure` also maps a bare `TimeoutError`). The person's own Stop stays
+  `git-cancelled`. The live worker treats all unreachable codes like `service-offline` (retry). The page builds the
+  message from the code: an address-naming variant (`…-at`) or the code's message plus a line with the address, port
+  and step; a Marketplace-ticket failure says the KB server itself was reachable; the server's reply is a last line.
+  Step names are resolved when drawn, so a language switch translates the whole message.
+- **Log.** Each failed knowledge-source request (the `/api/knowledge/sources` route and the builder's `bi.source` /
+  `bi.create`) writes one line: `Knowledge source request failed: code=… step=… address=host:port status=…`, or for an
+  unexpected error its class and system code. No token, ticket, path or message text. The live worker does not log each
+  retry.
+- **Injectable time limit for tests.** `OEP_KB_CONNECT_TIMEOUT_MS` (100 ms to 2 min) sets the discovery limit (default
+  15 s) and a third of it for the certificate probe (default 5 s). Unset in production.
+- **Versions.** OEP core only (adapter and web); the Knowledge-Base Application package does not change, so no bump
+  (stays 1.1.1). Target OEP 1.0.60.
+- **No new gates.** No approval, permission or classification gate and no time or turn limit was added.
+- **Tests.** `tests/contract/kb-connection-errors.test.ts`: a closed loopback port (`service-refused`), a listener that
+  never answers with a 300 ms injected limit (`service-timeout`, the field case), Stop vs. timeout, a `.invalid` name
+  (`service-dns`), a certificate for 192.0.2.10 served on loopback (`service-certificate`), a changed pinned leaf
+  (`service-pin-changed`), the Marketplace ticket step (not configured, signed out, unreachable), token-exchange
+  refusals 401/403/421/501 and 503 with the server's text, a token-like text dropped, `/v1/me` 401/403, an unexpected
+  file-system error (`service-failed`), the log lines, and `safeDetail`. `tests/contract/kb-marketplace.test.ts` now
+  ignores the new location fields when it compares codes. `tests/e2e/kb-sources.test.ts`: a new Chromium test in zh-TW
+  (1440 px) and en (390 px) for ⚙ placement above the top row at the right, 「未連線」, the stage 1 line and its button,
+  the panel contents, refused and timeout messages with address and step, a language switch of the message, no
+  horizontal scroll, and a seeded connection showing 「已連線 192.0.2.10」 with the create form; the two earlier tests
+  now find the address field behind ⚙. With `OEP_KB_SERVER_SCREENSHOTS` set it saves the screenshots in
+  `docs/validation/kb-server-settings/` (before shots taken from `main` with the same synthetic addresses).

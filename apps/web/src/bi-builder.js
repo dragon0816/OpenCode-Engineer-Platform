@@ -299,8 +299,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // knowledge-base list and drives the 「來源」 fields, which have no type select of their own.
   const topKind = multiSource ? sourceKindSelect() : undefined;
   if (topKind) topKind.id = 'bi-builder-source-kind';
+  // The Knowledge Server connection is a page-level setting behind ⚙ at the top right (built with the command bar
+  // below). Until then a request to open it waits, and state changes are only kept.
+  const server = { ui: undefined, state: undefined, open: false };
   const location = multiSource ? sourcePicker('kb-build-source', (kind, locale) => api.call('bi.sourcepick', { kind, locale }), {
     changed: controls, kind: topKind, kindChanged: filterByKind,
+    openSettings: opener => openServerSettings(opener),
+    stateChanged: state => { server.state = state; drawServerState(); },
   }) : undefined;
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
@@ -1286,6 +1291,33 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     topRow.append(field(message('biBuilder.knowledgeBase'), schema), stageButtons[0], sharing);
     domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject, syncProject);
   }
+  // Knowledge-Base Application: ⚙ and the connection state sit at the top right, above the top row.
+  const pageTools = location && element('div', undefined, 'page-tools');
+  if (pageTools) {
+    pageTools.className = 'bi-page-tools';
+    const gear = button('⚙', 'server-settings', event => openServerSettings(event.currentTarget));
+    setAttribute(gear, 'aria-label', message('kbSources.server-settings'));
+    setAttribute(gear, 'title', message('kbSources.server-settings'));
+    gear.setAttribute('aria-expanded', 'false');
+    const indicator = element('span', undefined, 'server-state');
+    indicator.className = 'bi-server-state';
+    indicator.setAttribute('role', 'status');
+    const dot = element('span');
+    dot.className = 'bi-server-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const caption = element('span');
+    indicator.append(dot, caption);
+    pageTools.append(indicator, gear);
+    const group = element('div', undefined, 'server-configuration');
+    group.className = 'bi-settings';
+    group.append(location.serverSettings);
+    settingsGroups.push(group);
+    settingsRack.append(group);
+    settingsByStage.set('server', { group, label: message('kbSources.server-settings'), triggers: [gear] });
+    server.ui = { gear, indicator, caption };
+    drawServerState();
+    if (server.open) openServerSettings();
+  }
   const buildBar = element('div');
   buildBar.className = 'bi-build-bar';
   buildBar.append(stageNav, auto);
@@ -1299,7 +1331,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     actionRow.append(topRow, domainRow);
     actionRows = [actionRow];
   }
-  commandBar.append(...(choiceRow ? [choiceRow] : []), ...actionRows, viewTabs, buildBar, statusRow);
+  commandBar.append(...(pageTools ? [pageTools] : []), ...(choiceRow ? [choiceRow] : []), ...actionRows, viewTabs, buildBar, statusRow);
   const historySection = element('details', undefined, 'history-section');
   historySection.className = 'bi-history';
   historySection.append(element('summary', message('biBuilder.history')), history);
@@ -1328,10 +1360,33 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const ledger = new Map();
   selectView('build');
   selectStep(0);
+  // The connection state next to ⚙ is read at once, whatever the source type.
+  location?.loadServer();
   signal.addEventListener('abort', () => {
     clearInterval(progressTimer);
     clearTimeout(reviewTimer);
   }, { once: true });
+
+  /** Opens the Knowledge Server settings in the side panel; focus returns to ⚙ (or the given opener) on close. */
+  function openServerSettings(opener) {
+    if (!server.ui) {
+      server.open = true;
+      return;
+    }
+    server.open = false;
+    openStageSettings('server', opener ?? server.ui.gear);
+  }
+
+  /** The dot and text next to ⚙: 「已連線 192.0.2.10」, 「未連線」 or, while the saved connection is read, 「檢查連線中…」. */
+  function drawServerState() {
+    if (!server.ui) return;
+    const { indicator, caption } = server.ui;
+    const state = server.state ?? { checking: true };
+    const text = state.connected ? message('kbSources.server-connected', { address: state.address }) :
+      state.checking ? message('kbSources.server-checking') : message('kbSources.server-disconnected');
+    indicator.dataset.state = state.connected ? 'connected' : state.checking ? 'checking' : 'disconnected';
+    setText(caption, text);
+  }
 
   function publication() { return reviewProgress?.publication || current?.publication; }
   // The current review's edition is used only on this OEP and not published yet.

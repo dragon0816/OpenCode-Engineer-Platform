@@ -261,7 +261,15 @@ function client(t: TestContext, root: string) {
 
 const signal = () => AbortSignal.timeout(20_000);
 const issue = (expected: string, ...secrets: string[]) => (error: unknown) => {
-  assert.deepEqual(sourceFailure(error), { issue: expected });
+  // A Knowledge Server failure also names the address, port and step OEP tried (and the server's safe reply).
+  const { address, port, step, status, detail, ...rest } = sourceFailure(error) as Record<string, unknown>;
+  assert.deepEqual(rest, { issue: expected });
+  if (address !== undefined) {
+    assert.equal(address, '127.0.0.1');
+    assert.equal(typeof port, 'number');
+    assert.equal(typeof step, 'string');
+  }
+  for (const value of [status, detail]) assert(value === undefined || typeof value === 'number' || typeof value === 'string');
   for (const secret of secrets) assert(!String((error as Error).message).includes(secret));
   return true;
 };

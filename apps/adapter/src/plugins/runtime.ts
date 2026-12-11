@@ -22,7 +22,7 @@ import type { ReferencePicker } from '../runs/reference-picker.ts';
 import { windowsCredentials, type CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
-import { kbSourcesPlugin, sourceFailure, type KnowledgeSources } from '../knowledge-sources/service.ts';
+import { kbSourcesPlugin, reportSourceFailure, type KnowledgeSources } from '../knowledge-sources/service.ts';
 import { AttachmentError } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import { ImageRefused } from '../knowledge-attachments/images.ts';
 import { AttachmentSecretFound } from '../knowledge-attachments/scan.ts';
@@ -484,7 +484,7 @@ export class PluginRuntime {
       case 'bi.source': {
         requirePlugin(sources, 'runtime-forbidden');
         try { return await sources.author(text(params.vault, 192), text(params.action, 30), params, requestSignal); }
-        catch (error) { return sourceFailure(error); }
+        catch (error) { return reportSourceFailure(error); }
       }
       case 'bi.catalog': {
         const aliases = [...this.knowledge!.benchmarks.keys()];
@@ -623,7 +623,7 @@ export class PluginRuntime {
               return extraction.createWorkspace(title ?? snapshot?.vault.title ?? sourceTitle, params.schema, params.allowModel as boolean, params.domains, id, snapshot);
             }, requestSignal, title);
             return { ...created, choices: extraction.choices(true) };
-          } catch (error) { return sourceFailure(error); }
+          } catch (error) { return reportSourceFailure(error); }
         }
         const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
