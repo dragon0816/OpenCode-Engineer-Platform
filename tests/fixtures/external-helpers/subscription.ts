@@ -28,17 +28,17 @@ export function syntheticHelperEnvironment(profile: string, script: string, extr
   return environment;
 }
 
-export function subscriptionHelper(_root: string, profile: string, loginTimeoutMs = 15_000) {
+export function subscriptionHelper(_root: string, profile: string, loginTimeoutMs = 15_000, { geminiKeys = false } = {}) {
   mkdirSync(profile);
   const environment = syntheticHelperEnvironment(profile, fakeCli, (provider) => [profile, provider]);
-  // The installed OEP keeps a Gemini API key in Windows Credential Manager; the tests keep it in memory instead.
+  // The installed OEP keeps a Gemini API key in Windows Credential Manager; with geminiKeys the tests keep it in memory.
   const stored = new Map<string, string>();
   const geminiCredentials: CredentialEnvironment = {
     readCredentials: (names) => Object.fromEntries(names.map((name) => [name, stored.get(name)])),
     writeCredential: (name, value) => { if (value === null) stored.delete(name); else stored.set(name, value); },
   };
   return {
-    launcher: directExternalHelpers({ environment, search: false, loginTimeoutMs, geminiCredentials }),
+    launcher: directExternalHelpers({ environment, search: false, loginTimeoutMs, ...(geminiKeys && { geminiCredentials }) }),
     environment,
     mode: (provider: Provider, value: string) => {
       writeFileSync(join(profile, provider + '.mode'), value);

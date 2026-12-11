@@ -293,7 +293,7 @@ try {
         'Reference setup diagram\n\n## Acceptance criteria\n\nConfirm both readings fall between 12 and 13 dB.' };
   };
   let subscriptionLogin = false;
-  const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'));
+  const subscription = real ? undefined : subscriptionHelper(root, join(dirname(root), 'synthetic-subscription-profile'), undefined, { geminiKeys: true });
   const helper = real ? undefined : memoryHelper(root, undefined, () => subscriptionLogin ? subscription?.launcher : undefined);
   const web = await startAdapter(root, runtime, () => {
     stopRequests++;
