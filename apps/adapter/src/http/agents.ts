@@ -23,7 +23,7 @@ import { HttpError } from './errors.ts';
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
-const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
+const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'workflowsShown', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
 type Input = Record<string, unknown>;
 
 function parseSettings(input: Input, redact: Runtime['redact'], requireName: boolean): AgentSettings {
@@ -61,13 +61,15 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
     if (typeof input[field] !== 'boolean') throw invalid();
     result[field] = input[field];
   }
-  for (const field of ['knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'plugins'] as const) {
+  for (const field of ['knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'workflowsShown', 'plugins'] as const) {
     const list = input[field];
     if (list === undefined) continue;
     if (!Array.isArray(list) || list.length > 1000 || new Set(list).size !== list.length ||
         !list.every((id): id is string => typeof id === 'string' && Boolean(id) && id.length <= 128)) throw invalid();
     result[field] = list;
   }
+  // The Workflows the form listed only qualify the Workflows chosen from them.
+  if (result.workflowsShown && !result.workflows) throw invalid();
   return result;
 }
 

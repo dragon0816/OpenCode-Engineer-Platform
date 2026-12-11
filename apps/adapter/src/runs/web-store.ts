@@ -69,6 +69,12 @@ export type AgentSettings = {
   helperModel?: ModelSelection;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
+  /**
+   * The Workflows the form listed when the owner chose `workflows`. A Gateway assistant has every installed Workflow by
+   * default, so only a listed one left unchecked is saved as off; one installed after the form opened stays on. Without it
+   * every installed Workflow counts as listed.
+   */
+  workflowsShown?: string[];
   /** Plugins (外掛) enabled on the agent as a whole (agent_capabilities kind 'plugin', PROPOSAL_APPLICATIONS_AND_PLUGINS C.2). */
   plugins?: string[];
   /**
@@ -744,15 +750,20 @@ export class WebStore extends Ledger {
       ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.orchestrationEnabled));
     for (const [kind, grants] of [['skill', settings.skills], ['workflow', settings.workflows], ['plugin', settings.plugins]] as const) {
       if (!grants) continue;
-      this.db.prepare('DELETE FROM agent_capabilities WHERE agent_id=? AND kind=?').run(id, kind);
-      const insert = this.db.prepare('INSERT INTO agent_capabilities VALUES (?,?,?,1)');
+      const shown = kind === 'workflow' ? settings.workflowsShown : undefined;
+      if (shown) {
+        // An "off" saved earlier for a Workflow this form did not list is kept.
+        this.db.prepare(`DELETE FROM agent_capabilities WHERE agent_id=? AND kind='workflow'
+          AND (enabled=1 OR capability_id IN (SELECT value FROM json_each(?)))`).run(id, JSON.stringify(shown));
+      } else this.db.prepare('DELETE FROM agent_capabilities WHERE agent_id=? AND kind=?').run(id, kind);
+      const insert = this.db.prepare('INSERT OR REPLACE INTO agent_capabilities VALUES (?,?,?,1)');
       for (const capability of grants) insert.run(id, kind, capability);
-      // A Gateway assistant has every installed Workflow by default, so one the owner left unchecked is saved as off.
+      // A Gateway assistant has every installed Workflow by default, so one the owner unchecked is saved as off.
       const source = settings.modelSource ?? this.agentModelSource(id);
       if (kind === 'workflow' && source === 'gateway' && !id.startsWith('external-')) {
         const off = this.db.prepare("INSERT OR IGNORE INTO agent_capabilities VALUES (?,'workflow',?,0)");
         for (const { workflow } of this.db.prepare('SELECT workflow_id AS workflow FROM workflow_approvals').all()) {
-          if (!grants.includes(String(workflow))) off.run(id, String(workflow));
+          if (!grants.includes(String(workflow)) && (!shown || shown.includes(String(workflow)))) off.run(id, String(workflow));
         }
       }
     }

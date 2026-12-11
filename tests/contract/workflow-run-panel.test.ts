@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { CompanyWorkflowService } from '../../apps/adapter/src/runs/company-workflow-service.ts';
@@ -88,4 +88,62 @@ test('saving a Gateway assistant keeps a Workflow the owner unchecked turned off
     assert.deepEqual(store.agentBindings('helper').workflows, []);
     assert.deepEqual(store.workflowStore().grants('main'), [identity]);
   } finally { await workflows.close(); close(); }
+});
+
+test('a new Gateway assistant starts with every installed Workflow and only an unticked listed one is saved as off', async () => {
+  const { root, store, close } = fixture();
+  const workflows = new WorkflowService(store, root, root, { redact: (text: string) => text, knowledge: undefined } as never);
+  const install = async (id: string) => {
+    store.capabilityLibrary().importWorkflow(Buffer.from(JSON.stringify({ ...weeklyShape, metadata: { identity: id, title: id } })));
+    const workflow = workflows.get(id);
+    store.workflowStore().saveSettings(id, { profile: 'sample' });
+    const job = workflows.startOwner(workflow, 'preview', { github_repo: 'sample/repository' }, undefined,
+      { assistant: 'main', defaultModel: 'synthetic-model' });
+    store.workflowStore().approve(workflow, (await job.done).id);
+  };
+  const second = 'synthetic/second-shape@1.0.0';
+  try {
+    await install(identity);
+    await install(second);
+    // The form listed only the first Workflow (the second was installed after it opened) and the owner kept it checked.
+    store.createAgent(store.agentCreation('fresh', { name: 'Fresh', modelSource: 'gateway', workflows: [identity],
+      workflowsShown: [identity] }, () => {}));
+    assert.deepEqual(store.workflowStore().grants('fresh'), [identity, second].sort());
+    // The owner unticked the listed first Workflow: only that one is off.
+    store.createAgent(store.agentCreation('picky', { name: 'Picky', modelSource: 'gateway', workflows: [],
+      workflowsShown: [identity] }, () => {}));
+    assert.deepEqual(store.workflowStore().grants('picky'), [second]);
+    // A later save that lists only the second Workflow keeps the first one off.
+    const { revision } = store.agents().find(({ id }) => id === 'picky')!;
+    store.updateAgent('picky', revision, { workflows: [second], workflowsShown: [second] }, 'available');
+    assert.deepEqual(store.workflowStore().grants('picky'), [second]);
+  } finally { await workflows.close(); close(); }
+});
+
+test('the assistant forms show a Gateway assistant every installed Workflow and an external one none', async () => {
+  const { defaultWorkflowGrants, followWorkflowDefault, workflowSaveFields } =
+    await import(new URL('../../apps/web/src/workflow-grants.js', import.meta.url).href);
+  const listed = [{ id: 'b', name: 'B' }, { id: 'a', name: 'A' }];
+  assert.deepEqual(defaultWorkflowGrants('gateway', listed), ['a', 'b']);
+  assert.deepEqual(defaultWorkflowGrants('claude_code', listed), []);
+  // The wizard's first visit applies the default; switching the source follows it while the owner has not changed it.
+  let state = followWorkflowDefault([], undefined, 'gateway', listed);
+  assert.deepEqual(state, { workflows: ['a', 'b'], applied: 'gateway' });
+  state = followWorkflowDefault(state.workflows, state.applied, 'codex_cli', listed);
+  assert.deepEqual(state, { workflows: [], applied: 'codex_cli' });
+  state = followWorkflowDefault(state.workflows, state.applied, 'gateway', listed);
+  assert.deepEqual(state.workflows, ['a', 'b']);
+  // Once the owner unticks one, a source switch keeps the choice.
+  assert.deepEqual(followWorkflowDefault(['a'], 'gateway', 'codex_cli', listed), { workflows: ['a'], applied: 'gateway' });
+  // A save sends the shown list with the choice, and also when only the model source changed.
+  assert.deepEqual(workflowSaveFields({ name: 'x' }, ['a'], listed), {});
+  assert.deepEqual(workflowSaveFields({ modelSource: 'gateway' }, ['a'], listed), { workflows: ['a'], workflowsShown: ['b', 'a'] });
+  assert.deepEqual(workflowSaveFields({ workflows: [] }, [], listed), { workflows: [], workflowsShown: ['b', 'a'] });
+  // newAgentValues no longer decides the Workflows: the wizard applies the default when it reaches the step.
+  const agents = readFileSync(new URL('../../apps/web/src/agents.js', import.meta.url), 'utf8');
+  assert.match(agents, /followWorkflowDefault\(draft\.workflows, workflowDefault, draft\.modelSource, snapshot\.workflows\)/);
+  assert.match(agents, /workflowSaveFields\(settings, draft\.workflows, snapshot\.workflows\)/);
+  const dialog = readFileSync(new URL('../../apps/web/src/project-dialog.js', import.meta.url), 'utf8');
+  assert.match(dialog, /entry\?\.workflows \?\? followDefault\(\)/);
+  assert.match(dialog, /workflowsShown: snapshot\.workflows\.map/);
 });

@@ -2,6 +2,7 @@ import { bindFilePicker, joinText, message, optionText, resolveText, setAttribut
 import { errorText, request } from './api.js';
 import { classificationControl, gatewayModelOption, groupModelOptions, modelChoice, openExternalLogin } from './external-helpers.js';
 import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup.js';
+import { followWorkflowDefault, workflowSaveFields } from './workflow-grants.js';
 
 /** Knowledge choices name a Git edition's remote and mark an edition used only on this OEP (DECISIONS 2026-12-01). */
 export function vaultChoiceName({ title, gitRemote, localEdition }) {
@@ -92,6 +93,8 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   let tab = 0;
   let step = 0;
   let wizard = false;
+  // The model source whose default Workflows a new assistant's choice holds (workflow-grants.js).
+  let workflowDefault;
   let busy = false;
   let generation = 0;
   let channel;
@@ -469,6 +472,8 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     checkbox(web, 'webSearch', 'assistant-web-search', message('web.search'));
     parent.append(web);
     selections(parent, 'skills', snapshot.skills, message('agents.skills'), message('agents.no-skills'));
+    if (wizard) ({ workflows: draft.workflows, applied: workflowDefault } =
+      followWorkflowDefault(draft.workflows, workflowDefault, draft.modelSource, snapshot.workflows));
     selections(parent, 'workflows', snapshot.workflows, message('agents.workflows'), message('agents.no-workflows'));
     selections(parent, 'mcpGrants', snapshot.tools.map((tool) => {
       const eligibleProject = entry?.builtin === 'main' ? tool.projects.length : tool.projects.includes('default');
@@ -778,6 +783,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       }
       const settings = Object.fromEntries(detailFields.filter((key) => draft[key] !== undefined &&
         (wizard || JSON.stringify(draft[key]) !== JSON.stringify(original[key]))).map((key) => [key, draft[key]]));
+      Object.assign(settings, workflowSaveFields(settings, draft.workflows, snapshot.workflows));
       const connection = tokenSetup ? { setupId: tokenSetup.setupId, ownerConfirmed: tokenSetup.ownerConfirmed === true } :
         channel && { accountId: channel.accountId, bindingRevision: channel.bindingRevision };
       const update = wizard ? { ...settings, revision: snapshot.revision, ...(connection && { channel: connection }) } :
@@ -859,6 +865,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       connections = channels.accounts.filter(({ verified, state, handler }) => verified && state === 'disabled' && handler === 'chat')
         .map((item) => ({ ...item, key: item.accountId }));
       draft = newAgentValues();
+      workflowDefault = undefined;
       if (copy) {
         const source = detail.agent;
         Object.assign(draft, { name: t('agents.copy-name', { name: resolveText(agentName(source)) }),
