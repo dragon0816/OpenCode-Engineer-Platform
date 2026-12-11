@@ -172,3 +172,38 @@ test('help text never makes a required runtime input, static setting or checkpoi
     ({ name: 'confirm_' + index, label: 'Confirm ' + index, kind: 'text', required: true, min_length: 1, help })) });
   assert.ok(form.fields.every(field => field.required));
 });
+
+test('remembered run values never keep a secret-looking field or value', async () => {
+  const data = new Map<string, string>();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => data.set(key, String(value)) } });
+  try {
+    const { rememberWorkflowValues, rememberedWorkflowValues } =
+      await import(new URL('../../apps/web/src/workflow-form.js', import.meta.url).href);
+    const field = (name: string, label = name, kind = 'text') => ({ name, label, kind });
+    // Synthetic credential shapes, assembled here so the source holds no token-shaped literal.
+    const run = 'a1B2'.repeat(9);
+    const shapes = [['ghp', run].join('_'), ['github', 'pat', run].join('_'), ['glpat', run].join('-'), ['xoxb', run].join('-'),
+      ['xoxp', run].join('-'), ['sk', run].join('-'), ['AKIA', 'SYNTHETIC'.padEnd(16, 'X')].join(''),
+      ['https://sample-user', ['sample-pass', 'git.example.invalid/repo.git'].join('@')].join(':'),
+      ['https:/', [run, 'github.com/sample/repository.git'].join('@')].join('/')];
+    const fields = [field('github_repo', 'GitHub repository'), field('pat', 'Access'), field('repo_pat', 'Repository'),
+      field('access_key'), field('secret_key'), field('login', '密碼'), field('vendor', '金鑰'), field('vendor2', '密鑰'),
+      field('vendor3', '權杖'), field('vendor4', '憑證'), field('vendor5', '認證'), field('vendor6', '驗證碼'),
+      field('hidden', 'Hidden', 'password'), field('pattern', 'Pattern'), field('owners', 'Owners', 'text_list'),
+      ...shapes.map((_, index) => field('value_' + index, 'Value ' + index))];
+    const values: Record<string, unknown> = Object.fromEntries(fields.map(({ name }) => [name, 'sample']));
+    shapes.forEach((shape, index) => { values['value_' + index] = shape; });
+    values.owners = ['sample-owner', shapes[0]];
+    values.github_repo = 'https://github.com/sample/repository';
+    const kept = rememberWorkflowValues('synthetic/secret-shape@1.0.0', fields, values).map(({ name }: { name: string }) => name);
+    assert.deepEqual(kept, ['github_repo', 'pattern']);
+    assert.deepEqual(rememberedWorkflowValues('synthetic/secret-shape@2.0.0'),
+      { github_repo: 'https://github.com/sample/repository', pattern: 'sample' });
+    assert.ok(!shapes.some(shape => [...data.values()].some(stored => stored.includes(shape))));
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
