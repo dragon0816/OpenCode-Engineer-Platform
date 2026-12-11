@@ -5802,3 +5802,17 @@ has a fake-page or contract test that fails on head `d406d88`.
   a short pane text with the en/zh-TW "no messages yet" words in `teams-page.ts`) is an empty chat; other content without
   rows stays `teams-layout-unrecognized`.
 - `teamsSignedInProbe` lowercases the test host like the page program.
+
+## 2026-12-11 · Teams addresses like Outlook (owner decision, branch `t3/teams-readonly-tools-fixes2`)
+
+- **Addresses exactly as the Outlook read tools show them (supersedes "Masking before cutting" and the masking open
+  question).** The Outlook read tools mask nothing: a sender is `Name <address>` and addresses in a mail body are shown as
+  written. Teams results now follow the same rules with the same helper: `personLabel` (exported from `outlook-mail.ts`,
+  the formatter the Outlook tools use) shows a message's or search result's author as `Name <address>`, and addresses in
+  message text, previews and search text are shown as written; `maskAddresses` and the result-wide masking are removed.
+  A person filter matches the author's name or address, like Outlook's sender filter. Teams usually shows only the
+  display name; the page program takes the author's address only from the author element's own `title`, `aria-label`,
+  `data-upn` or `data-email` when one holds an address (`authorAddressAttributes` in `teams-page.ts`; not verified on
+  the live page), otherwise only the name is shown. Mask-before-cut no longer applies because nothing is masked; a cut
+  ends where it falls, as in an Outlook body. Rejected: keeping Teams stricter than Outlook (the owner wants the same view
+  in both); reading addresses from profile cards (would need clicks on people, more selectors and opened menus).

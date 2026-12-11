@@ -11,8 +11,10 @@ export const fakeTeamsNow = Date.parse('2026-12-11T02:00:00Z');
 const hours = (value: number) => new Date(fakeTeamsNow - value * 3_600_000).toISOString();
 
 export type FakeMessage = { author: string; at: string; text: string; sameAuthor?: boolean };
-/** A synthetic address placed so that a cut at 1500 characters falls right after its '@' (masking must come first). */
+/** A synthetic address placed so that a cut at 1500 characters falls right after its '@'. */
 export const longAddressText = 'Synthetic padding text. '.repeat(62).slice(0, 1482) + ' bob.longaddress@example.org';
+/** Synthetic addresses the fake page shows as the author's hover title (Teams shows only the name otherwise). */
+export const fakeAuthorAddresses: Record<string, string> = { 'Alice Synthetic': 'alice.synthetic@example.com', 'Bob Example': 'bob.example@example.org' };
 export type FakeChat = { key: string; title: string; meeting?: boolean; unread?: boolean; messages: FakeMessage[] };
 
 export const fakeChats: FakeChat[] = [
@@ -84,7 +86,7 @@ function appPage(state: FakeTeamsState) {
   const all = [...fakeChats, ...state.extraChats];
   const data = JSON.stringify({ chats: state.onlyKeys ? all.filter(chat => state.onlyKeys!.includes(chat.key)) : all, layout: state.layout,
     searchDelay: state.searchDelayMs, scrollDelay: state.scrollDelayMs, inert: state.inertKeys, beacons: state.beacons,
-    searchRender: state.searchRender, listDelay: state.chatListDelayMs }).replace(/</g, '\\u003c');
+    searchRender: state.searchRender, listDelay: state.chatListDelayMs, addresses: fakeAuthorAddresses }).replace(/</g, '\\u003c');
   const decoy = state.layout === 'decoy';
   return page(`<style>
   body { margin: 0; font: 14px sans-serif; } #app { display: grid; grid-template-columns: 60px 260px 1fr; height: 100vh; }
@@ -103,7 +105,8 @@ ${decoy ? '<header><button aria-label="Chat settings" id="decoy">Chat settings (
   </main>
 </div>
 <script>
-const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, listDelay } = ${data};
+const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, listDelay, addresses } = ${data};
+const authorHtml = name => '<span data-tid="message-author-name"' + (addresses[name] ? ' title="' + esc(addresses[name]) + '"' : '') + '>' + esc(name) + '</span>';
 const side = document.getElementById('side');
 const content = document.getElementById('content');
 const esc = text => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -141,7 +144,7 @@ function showList() {
 function messageHtml(message) {
   if (layout === 'unknown-rows') return '<div class="row-v3">' + esc(message.author) + ': ' + esc(message.text) + '</div>';
   return '<div role="listitem" data-tid="chat-pane-item"><div class="msg" data-tid="chat-pane-message">' +
-    (message.sameAuthor ? '' : '<span data-tid="message-author-name">' + esc(message.author) + '</span> ') + time(message.at) +
+    (message.sameAuthor ? '' : authorHtml(message.author) + ' ') + time(message.at) +
     '<div data-tid="message-body-content" id="content-' + Math.random().toString(16).slice(2) + '">' + esc(message.text) + '</div></div></div>';
 }
 function openChat(key) {
@@ -190,7 +193,7 @@ document.getElementById('ms-searchux-input').addEventListener('keydown', event =
 });
 let lastAnswer = '';
 const noResults = '<div data-tid="search-no-results">We didn\\'t find any results for this search.</div>';
-const resultInner = (chat, message) => '<span data-tid="message-author-name">' + esc(message.author) + '</span> ' + time(message.at) +
+const resultInner = (chat, message) => authorHtml(message.author) + ' ' + time(message.at) +
   ' <span data-tid="search-result-chat-name">' + esc(chat.title) + '</span><div data-tid="message-body-content">' + esc(message.text) + '</div>';
 // The same nodes stay: rows are updated in place, and a second "no results" leaves the first one's node untouched.
 function reuse(found) {

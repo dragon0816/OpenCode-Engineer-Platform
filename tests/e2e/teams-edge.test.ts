@@ -1,6 +1,6 @@
 // The Teams tools on the synthetic fake Teams page through OEP's real Edge automation (DECISIONS 2026-12-11): a dedicated
 // Teams profile, the sign-in hand-off (headless here; the owner gets a visible window), the chat list, reading a chat with
-// scrolling back, search, meetings with Outlook times, masked addresses, and the not-signed-in, layout-unrecognized, slow
+// scrolling back, search, meetings with Outlook times, addresses shown like Outlook, and the not-signed-in, layout-unrecognized, slow
 // and blocked errors. No real Microsoft account or Teams page is used.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -56,7 +56,7 @@ async function setup(t: TestContext, initial: Partial<FakeTeamsState> = {},
 
 const localDay = (at: string) => new Date(Date.parse(at) + 8 * 3_600_000).toISOString().slice(0, 10);
 
-test('Teams on the fake page: sign in once, list chats, read, search, meetings, masked addresses, kept across restarts', { timeout: 240_000 }, async t => {
+test('Teams on the fake page: sign in once, list chats, read, search, meetings, addresses like Outlook, kept across restarts', { timeout: 240_000 }, async t => {
   const meetings: MeetingSource = async range => {
     assert.match(range.from, /^2026-12-11 00:00$/);
     return [{ subject: 'Weekly sync', start: '2026-12-11 14:00', end: '2026-12-11 14:30', organizer: 'Carol Sample', location: 'Microsoft Teams Meeting' },
@@ -85,14 +85,16 @@ test('Teams on the fake page: sign in once, list chats, read, search, meetings, 
   const meetingChats = await teams().invoke('chats', { kind: 'meeting' }, turn, signal()) as Json;
   assert.deepEqual(meetingChats.chats.map((chat: Json) => chat.name), ['Weekly sync']);
 
-  // "What did Alice tell me yesterday": her chat, yesterday only, the second message keeps her name, addresses masked.
+  // "What did Alice tell me yesterday": her chat, yesterday only, the second message keeps her name and address; addresses
+  // are shown as the Outlook read tools show them (deliberate, owner decision 2026-12-11): the author's address from the
+  // page next to the name, addresses in text as written.
   const yesterday = await teams().invoke('read', { chat: 'Alice', range: 'yesterday' }, turn, signal()) as Json;
   assert.equal(yesterday.chat, 'Alice Synthetic');
-  assert.deepEqual(yesterday.messages.map((message: Json) => message.from), ['Alice Synthetic', 'Alice Synthetic', 'Alice Synthetic']);
+  assert.deepEqual(yesterday.messages.map((message: Json) => message.from), ['Alice Synthetic <alice.synthetic@example.com>', 'Alice Synthetic <alice.synthetic@example.com>', 'Alice Synthetic <alice.synthetic@example.com>']);
   assert.match(yesterday.messages[0].text, /Project Falcon test plan/);
-  assert.match(yesterday.messages[0].text, /a\*\*\*@\*\*\*\.com/);
-  assert.doesNotMatch(JSON.stringify(yesterday), /alice\.synthetic@example\.com|mallory@example\.net/);
-  assert.match(yesterday.messages[2].text, /m\*\*\*@\*\*\*\.net/);
+  assert.match(yesterday.messages[0].text, /alice\.synthetic@example\.com/);
+  assert.match(yesterday.messages[2].text, /mallory@example\.net/);
+  assert.doesNotMatch(JSON.stringify(yesterday), /\*\*\*/);
   assert.equal(yesterday.messages[0].time, '2026-12-10 08:00');
 
   // The default last 7 days needs older messages: the driver scrolls the list back until they are loaded.
@@ -116,12 +118,12 @@ test('Teams on the fake page: sign in once, list chats, read, search, meetings, 
   // Search by keyword, newest first, inside the range; by person; and a search without results.
   const found = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
   assert.deepEqual(found.results.map((result: Json) => result.text), ['Project Falcon budget review is tomorrow.',
-    'Please review the Project Falcon test plan by Friday. My address is a***@***.com.', 'Project Falcon kickoff slides are in the shared folder.']);
+    'Please review the Project Falcon test plan by Friday. My address is alice.synthetic@example.com.', 'Project Falcon kickoff slides are in the shared folder.']);
   assert.equal(found.results[0].chat, 'Project Falcon team');
   const byBob = await teams().invoke('search', { query: 'falcon', person: 'Bob', range: 'yesterday' }, turn, signal()) as Json;
   assert.equal(byBob.count, 0);
   const byBobWeek = await teams().invoke('search', { query: 'falcon', person: 'Bob' }, turn, signal()) as Json;
-  assert.deepEqual(byBobWeek.results.map((result: Json) => result.from), ['Bob Example', 'Bob Example']);
+  assert.deepEqual(byBobWeek.results.map((result: Json) => result.from), ['Bob Example <bob.example@example.org>', 'Bob Example <bob.example@example.org>']);
   const none = await teams().invoke('search', { query: 'no such synthetic words' }, turn, signal()) as Json;
   assert.equal(none.count, 0);
   assert.equal(none.isError, undefined);
@@ -192,7 +194,7 @@ async function canary(t: TestContext) {
 const rfChat: FakeChat = { key: '19:synthetic-rf', title: 'RF scan bot', messages: [
   { author: 'RF scan bot', at: new Date(fakeTeamsNow - 4 * 3_600_000).toISOString(), text: 'No results from the RF scan yet.' }] };
 
-test('Teams review fixes: no loopback from chat content, masking before cuts, fresh search results, a dead kept tab', { timeout: 240_000 }, async t => {
+test('Teams review fixes: no loopback from chat content, cuts, fresh search results, a dead kept tab', { timeout: 240_000 }, async t => {
   const local = await canary(t);
   const beacons = [`http://127.0.0.1:${local.port}/beacon-address`, `http://localhost:${local.port}/beacon-name`];
   // Searches take 2.5 s to answer, and a chat preview in the sidebar says "No results".
@@ -202,9 +204,8 @@ test('Teams review fixes: no loopback from chat content, masking before cuts, fr
   // The start page on loopback is trusted by its exact origin; images in a chat that point at this computer are refused.
   const bob = await teams().invoke('read', { chat: 'Bob Example' }, turn, signal()) as Json;
   assert.equal(bob.isError, undefined, JSON.stringify(bob));
-  // The address sits right at the 1500-character cut: masked first, so no part of it leaks.
-  assert.doesNotMatch(JSON.stringify(bob), /longaddress/);
-  assert.match(bob.messages.at(-1).text, / b\*\*\*@\*\*\*\.org$/);
+  // The address sits right at the 1500-character cut: shown as written up to the cut, like an Outlook body (no masking).
+  assert.match(bob.messages.at(-1).text, / bob\.longaddress@[a-z]*…$/);
   const alice = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
   assert.equal(alice.count, 3);
   await new Promise(resolve => setTimeout(resolve, 1_000));

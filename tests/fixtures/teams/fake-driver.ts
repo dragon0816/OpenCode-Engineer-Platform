@@ -1,7 +1,7 @@
 // A Teams driver over the synthetic fake Teams data, without a browser (contract and Settings tests). Everything is invented.
-import type { ChatItem } from '../../../apps/adapter/src/runs/teams-page.ts';
+import type { ChatItem, PageResult } from '../../../apps/adapter/src/runs/teams-page.ts';
 import { TeamsError, type TeamsDriver, type TeamsErrorCode, type TeamsSignIn } from '../../../apps/adapter/src/runs/teams-web.ts';
-import { fakeChats } from './fake-teams.ts';
+import { fakeAuthorAddresses, fakeChats } from './fake-teams.ts';
 
 export class FakeTeamsDriver implements TeamsDriver {
   calls: string[] = [];
@@ -30,15 +30,16 @@ export class FakeTeamsDriver implements TeamsDriver {
     this.deadlines.push(deadline);
     this.check('read');
     const found = fakeChats.find(entry => entry.key === chat.key)!;
-    return { title: found.title, messages: found.messages.map(message => ({ author: message.sameAuthor ? '' : message.author, at: message.at,
-      shown: '', text: message.text, bodied: true })) };
+    return { title: found.title, messages: found.messages.map(message => ({ author: message.sameAuthor ? '' : message.author,
+      address: message.sameAuthor ? '' : fakeAuthorAddresses[message.author] ?? '', at: message.at, shown: '', text: message.text, bodied: true })) };
   }
 
-  async search(query: string, _signal?: AbortSignal, deadline?: number) {
+  async search(query: string, _signal?: AbortSignal, deadline?: number): Promise<PageResult[]> {
     this.deadlines.push(deadline);
     this.check('search');
     return fakeChats.flatMap(chat => chat.messages.filter(message => message.text.toLowerCase().includes(query.toLowerCase()))
-      .map(message => ({ author: message.author, at: message.at, shown: '', text: message.text, bodied: true, chat: chat.title })));
+      .map(message => ({ author: message.author, address: fakeAuthorAddresses[message.author] ?? '', at: message.at, shown: '', text: message.text,
+        bodied: true, chat: chat.title })));
   }
 
   status() { return this.signedIn; }

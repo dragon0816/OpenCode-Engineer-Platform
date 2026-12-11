@@ -80,7 +80,13 @@ const noMessageWords = ['No messages yet', 'no messages yet', 'Start a new conve
 const searchQuietMs = 400;
 const searchSameQuietMs = 4_000;
 
-const constants = { signInHosts, blockedWords, emptyWords, noMessageWords, searchQuietMs, searchSameQuietMs };
+/**
+ * Attributes of the author element that may carry the author's address (a hover title or label); used only when one holds
+ * an e-mail address. Teams usually shows only the display name, and then no address is shown (not verified on the live page).
+ */
+const authorAddressAttributes = ['title', 'aria-label', 'data-upn', 'data-email'];
+
+const constants = { signInHosts, blockedWords, emptyWords, noMessageWords, searchQuietMs, searchSameQuietMs, authorAddressAttributes };
 
 /**
  * The in-page program. One function for every operation so that the visibility and candidate rules are the same
@@ -101,6 +107,14 @@ const program = String.raw`(S, K, op, args) => {
   const line = element => element ? String(element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim() : '';
   const block = element => element ? String(element.innerText || element.textContent || '').replace(/\r\n/g, '\n')
     .replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim() : '';
+  // The author's address, only when the author element itself carries one (K.authorAddressAttributes).
+  const addressOf = element => {
+    for (const name of element ? K.authorAddressAttributes : []) {
+      const found = String(element.getAttribute(name) || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/);
+      if (found) return found[0];
+    }
+    return '';
+  };
   const stamp = root => {
     const time = root && (root.matches && root.matches('time[datetime]') ? root : first(S.time, root));
     return time ? { at: time.getAttribute('datetime') || '', shown: line(time) } : { at: '', shown: '' };
@@ -168,7 +182,8 @@ const program = String.raw`(S, K, op, args) => {
     const messages = all(S.message, pane).map(message => {
       const time = stamp(message);
       const body = first(S.body, message);
-      return { author: line(first(S.author, message)), at: time.at, shown: time.shown, text: block(body).slice(0, 8000), bodied: Boolean(body) };
+      const author = first(S.author, message);
+      return { author: line(author), address: addressOf(author), at: time.at, shown: time.shown, text: block(body).slice(0, 8000), bodied: Boolean(body) };
     });
     const text = line(pane);
     // A new chat with no messages yet shows a placeholder: a known state (empty), unlike unknown content without rows.
@@ -248,7 +263,8 @@ const program = String.raw`(S, K, op, args) => {
     const results = rows.map(result => {
       const time = stamp(result);
       const body = first(S.body, result);
-      return { author: line(first(S.author, result)), at: time.at, shown: time.shown, chat: line(first(S.resultChat, result)),
+      const author = first(S.author, result);
+      return { author: line(author), address: addressOf(author), at: time.at, shown: time.shown, chat: line(first(S.resultChat, result)),
         text: block(body).slice(0, 2000), bodied: Boolean(body) };
     });
     return { results };
@@ -282,5 +298,6 @@ export function teamsSignedInProbe(extraHosts: readonly string[] = []) {
 
 export type ProbeResult = { host: string; ready: string; shell: boolean; blocked: boolean; signIn: boolean; loading: boolean };
 export type ChatItem = { key: string; title: string; titled: boolean; preview: string; at: string; shown: string; meeting: boolean; unread: boolean };
-export type PageMessage = { author: string; at: string; shown: string; text: string; bodied: boolean };
+/** `address`: the author's e-mail address when the page shows one with the author (empty otherwise). */
+export type PageMessage = { author: string; address?: string; at: string; shown: string; text: string; bodied: boolean };
 export type PageResult = PageMessage & { chat: string };

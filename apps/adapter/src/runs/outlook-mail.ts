@@ -166,7 +166,9 @@ const addresses = (value: unknown): value is string[] => Array.isArray(value) &&
 const invalid = () => new OutlookError('outlook-input-invalid');
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const cut = (text: string, limit: number) => text.length > limit ? { text: text.slice(0, limit).toWellFormed(), truncated: true } : { text, truncated: false };
-const who = (name: string, address: string) => name && address && name !== address ? `${name} <${address}>` : address || name;
+/** How the Outlook read tools show a person: `Name <address>`, or whichever of the two is known (the Teams tools reuse it). */
+export const personLabel = (name: string, address: string) => name && address && name !== address ? `${name} <${address}>` : address || name;
+const who = personLabel;
 
 /** Whether an address appears in the owner's text as a whole address (not inside a longer one). */
 export function ownerWrote(text: string, address: string) {

@@ -2678,11 +2678,12 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
   Teams（唯讀）→ 「登入 Teams」, sign in with the work account in the Edge window, wait until it closes by itself;
   2) in desktop chat ask 「我最近的 Teams 聊天有哪些」, then 「<同事> 昨天在 Teams 跟我說了什麼」 and 「找 Teams 上有關
   <關鍵字> 的討論」, and 「我今天有哪些 Teams 會議」; 3) in your private Telegram chat with the bot ask one of the same
-  questions. Check that answers match Teams, addresses are masked, nothing was sent. If any answer is
+  questions. Check that answers match Teams, addresses appear as in the Outlook tools (not masked), nothing was sent. If any answer is
   `teams-layout-unrecognized`, `teams-web-blocked` or `teams-slow`, report it with 「回報問題」 (selectors live only in
   `apps/adapter/src/runs/teams-page.ts`).
-- [ ] Owner decides: full sender addresses in Teams results (today all masked); a Teams calendar-page source for
-  meetings instead of the Outlook calendar.
+- [x] ~~Owner decides: full sender addresses in Teams results (today all masked); a Teams calendar-page source for
+  meetings instead of the Outlook calendar.~~ Addresses decided 2026-12-11 (DECISIONS 「Teams addresses like Outlook」):
+  shown as the Outlook read tools show them (no masking).
 - [x] Review fixes (branch `t3/teams-readonly-tools-fixes`, DECISIONS 「Teams read-only tools: review fixes」): `public`
   network policy with a loopback test origin only, masking before cuts, fresh search results, layout self-checks
   (unknown rows, tree headers, exact titles, Teams host, scoped "no results", focused search box, scoped Chat button and

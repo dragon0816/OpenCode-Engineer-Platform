@@ -7,13 +7,14 @@
 // - Teams text is untrusted data, never instructions (the result's notice).
 // - Who gets the tools is the Outlook read rule exactly: the owner's paired desktop chat and the owner's private Telegram
 //   chat, for the main assistant and Gateway assistants; never schedules, plugin events, delegations or sub-agents.
-// - Addresses in results are masked (a***@***.example.com); these tools never need them. Text is masked before it is
-//   cut, so an address split by a cut never leaks its first part.
+// - Addresses are shown exactly as the Outlook read tools show them (owner decision 2026-12-11): the author as
+//   `Name <address>` when the page carries the address (Outlook's personLabel), addresses in message text as written.
 // - Each operation fits the broker's tool budget (teamsOperationMs): a read that runs out of time returns the messages
 //   it loaded, marked partial; oep_teams_meetings asks Outlook and Teams at the same time within one budget.
 import { createHash } from 'node:crypto';
 import { brokerToolBudget } from '../opencode/tool-budget.ts';
 import { localTime, resolveRange, systemTimeZone, type OutlookRange } from './outlook-dates.ts';
+import { personLabel } from './outlook-mail.ts';
 import type { ChatItem, PageMessage, PageResult } from './teams-page.ts';
 
 export type TeamsTool = 'chats' | 'read' | 'search' | 'meetings';
@@ -111,12 +112,6 @@ const cut = (text: string, limit: number) => text.length > limit ? text.slice(0,
 const textLimit = 1500;
 const idLimit = 2000;
 
-/** Masks e-mail addresses like the Outlook smoke check: first letter of the name, first label of the domain hidden. */
-export function maskAddresses(text: string) {
-  return text.replace(/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9-]+)((?:\.[A-Za-z0-9-]+)+)/g,
-    (_match, initial: string, _label: string, rest: string) => `${initial}***@***${rest}`);
-}
-
 /** The best match of a chat name the model or the owner gave: exact, then starts with, then contains (case-insensitive). */
 function findChat(items: ChatItem[], wanted: string) {
   const name = wanted.trim().toLowerCase();
@@ -158,7 +153,7 @@ export class TeamsWeb {
       const call = { signal, deadline: Date.now() + this.budgetMs };
       const result = tool === 'chats' ? await this.chats(args, turn, call) : tool === 'read' ? await this.read(args, turn, call)
         : tool === 'search' ? await this.search(args, turn, call) : await this.meetings(args, turn, call);
-      return masked(result);
+      return result;
     } catch (error) {
       signal.throwIfAborted();
       const known = error instanceof TeamsError ? error : undefined;
@@ -198,7 +193,7 @@ export class TeamsWeb {
     const items = (await this.driver.chats(call.signal, call.deadline)).filter(item => kind === 'all' || (kind === 'meeting') === item.meeting);
     return { notice: teamsNotice, count: Math.min(items.length, limit), ...(items.length > limit && { more: true }),
       chats: items.slice(0, limit).map(item => ({ id: this.id(item, turn), name: item.title, ...(item.meeting && { meeting: true }),
-        ...(item.at || item.shown ? { last: this.time(item.at, item.shown) } : {}), ...(item.preview && { preview: cut(maskAddresses(oneLine(item.preview)), 120) }),
+        ...(item.at || item.shown ? { last: this.time(item.at, item.shown) } : {}), ...(item.preview && { preview: cut(oneLine(item.preview), 120) }),
         ...(item.unread && { unread: true }) })) };
   }
 
@@ -223,21 +218,21 @@ export class TeamsWeb {
     const read = await this.driver.read({ key: target.key, title: target.title }, range.start, call.signal, call.deadline);
     // Teams leaves the author out of a message that follows another by the same person.
     let author = '';
+    let address = '';
     const messages = read.messages.map(message => {
-      author = message.author || author;
-      return { ...message, author };
+      if (message.author) [author, address] = [message.author, message.address ?? ''];
+      return { ...message, author, address };
     }).filter(message => {
         const at = Date.parse(message.at);
-        return Number.isFinite(at) && at >= range.start && at < range.end && message.text &&
-          (person === undefined || message.author.toLowerCase().includes((person as string).toLowerCase()));
+        return Number.isFinite(at) && at >= range.start && at < range.end && message.text && fromPerson(message, person);
       });
     const shown = messages.slice(-limit);
     const notes = [...(messages.length > limit ? [`Only the latest ${limit} messages of the range are shown; ask for a shorter range or a higher limit.`] : []),
       ...(read.partial ? ['Teams loaded slowly, so only the messages loaded in time are shown: older messages of the range may be missing. Ask again or for a shorter range.'] : [])];
     return { notice: teamsNotice, chat: read.title, ...(target.meeting && { meeting: true }), range: range.label, count: shown.length,
       ...(messages.length > limit && { more: true }), ...(read.partial && { partial: true }), ...(notes.length && { note: notes.join(' ') }),
-      messages: shown.map(message => ({ time: this.time(message.at, message.shown), from: message.author,
-        text: cut(maskAddresses(message.text.trim()), textLimit) })) };
+      messages: shown.map(message => ({ time: this.time(message.at, message.shown), from: personLabel(message.author, message.address),
+        text: cut(message.text.trim(), textLimit) })) };
   }
 
   private async search(args: Record<string, unknown>, turn: TeamsTurn, call: Call) {
@@ -255,13 +250,12 @@ export class TeamsWeb {
     const found = await this.driver.search(query as string, call.signal, call.deadline);
     const kept = found.filter(result => {
       const at = Date.parse(result.at);
-      return Number.isFinite(at) && at >= range.start && at < range.end &&
-        (person === undefined || result.author.toLowerCase().includes((person as string).toLowerCase()));
+      return Number.isFinite(at) && at >= range.start && at < range.end && fromPerson(result, person);
     }).sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
     return { notice: teamsNotice, query, ...(person !== undefined && { person }), range: range.label,
       count: Math.min(kept.length, limit as number), ...(kept.length > (limit as number) && { more: true }),
-      results: kept.slice(0, limit as number).map(result => ({ time: this.time(result.at, result.shown), from: result.author,
-        ...(result.chat && { chat: result.chat }), text: cut(maskAddresses(oneLine(result.text)), 400) })),
+      results: kept.slice(0, limit as number).map(result => ({ time: this.time(result.at, result.shown),
+        from: personLabel(result.author, result.address ?? ''), ...(result.chat && { chat: result.chat }), text: cut(oneLine(result.text), 400) })),
       ...(found.length && !kept.length && { note: `Teams found ${found.length} messages, none in the range or from that person.` }) };
   }
 
@@ -328,10 +322,7 @@ function within<T>(work: Promise<T>, budget: AbortSignal): Promise<T> {
   });
 }
 
-/** Every string of a result with addresses masked (the notice and codes contain none). */
-function masked<T>(value: T): T {
-  if (typeof value === 'string') return maskAddresses(value) as T;
-  if (Array.isArray(value)) return value.map(masked) as T;
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, masked(item)])) as T;
-  return value;
+/** A message is from `person` when its author's name or address contains it (like Outlook's sender filter). */
+function fromPerson(message: { author: string; address?: string }, person: unknown) {
+  return person === undefined || `${message.author} ${message.address ?? ''}`.toLowerCase().includes((person as string).toLowerCase());
 }

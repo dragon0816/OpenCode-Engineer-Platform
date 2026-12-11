@@ -1,7 +1,7 @@
 // End-to-end chat turns with the Teams tools on the synthetic fake Teams page (DECISIONS 2026-12-11), through OEP's real
 // Edge driver, the broker and the synthetic model:
 // - a plain desktop turn carries no Teams tools; 「Alice 昨天在 Teams 跟我說了什麼」 brings them with one guidance line, the
-//   model reads Alice's chat and answers from it (addresses masked, text marked as untrusted data);
+//   model reads Alice's chat and answers from it (addresses shown like Outlook, text marked as untrusted data);
 // - a Teams search turn; the prompt size of a Teams turn compared with a plain turn (printed for the report);
 // - the Settings switch off: a Teams turn gets no Teams tools;
 // - the owner's Telegram private chat gets the Teams tools (channel origin, the main assistant as caller), while updates
@@ -161,9 +161,10 @@ test('Teams chat turns on the fake page: desktop and the owner\'s Telegram chat,
       assert.deepEqual(offered.get('DESK-ALICE'), teamsNames, 'a Teams question brings the four Teams tools');
       const first = firstRequest.get('DESK-ALICE')!;
       assert.match(text(first.messages.findLast(message => message.role === 'user')?.content), /use the read-only oep_teams_\* tools/);
-      assert.match(alice, /Alice 昨天說了 3 則：Please review the Project Falcon test plan by Friday\. My address is a\*\*\*@\*\*\*\.com\./);
+      // Addresses as the Outlook read tools show them (deliberate, owner decision 2026-12-11).
+      assert.match(alice, /Alice 昨天說了 3 則：Please review the Project Falcon test plan by Friday\. My address is alice\.synthetic@example\.com\./);
       assert.match(alice, /NOTICE true/);
-      assert.doesNotMatch(alice, /alice\.synthetic@example\.com|mallory@example\.net/);
+      assert.doesNotMatch(alice, /\*\*\*/);
       assert.deepEqual(calls.at(-1), { tool: 'read', turn: { origin: 'web', conversation: session, caller: 'main' } });
 
       const search = await turn('DESK-SEARCH find Teams discussions about Project Falcon');
