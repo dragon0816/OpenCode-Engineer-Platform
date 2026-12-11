@@ -113,7 +113,9 @@ const stop = find('stop');
 const messages = find('messages');
 const commandBlocks = bindCommandBlocks(messages);
 // One line above the composer while this conversation still has work running (owner request 2026-12-11).
-const runningBar = bindRunningBar({ bar: find('running-bar'), messages, stopTurn, showError, refresh });
+// A refused cancel stays on screen: the refresh that follows Stop would otherwise clear it (as for a refused delete).
+const runningBar = bindRunningBar({ bar: find('running-bar'), messages, stopTurn, showError, refresh,
+  showStopError: (context, error) => { if (current === context) { context.requestError = true; showError(error); } } });
 const progress = find('progress');
 const progressWriter = find('progress-writer');
 const activityList = find('activity');
@@ -260,7 +262,7 @@ function setControls() {
   sendMode.hidden = runningHint.hidden = sendWhileRunning.hidden;
   sendMode.disabled = sendWhileRunning.disabled;
   // The keyboard hint above lives inside the running bar, which shows whenever the conversation still has work running.
-  runningBar.update(current, { main: cancellable, hidden: Boolean(arriving) || stopped });
+  runningBar.update(current, { main: cancellable, hidden: Boolean(arriving) || stopped, cancelling: Boolean(current?.cancelling) });
 }
 
 function canStartMainSession() {

@@ -1,7 +1,11 @@
 // The running bar above the composer (owner request 2026-12-11), in Chromium and in both languages: with two plugin
 // sub-agents running it shows the count and their names, Details scrolls to and marks their cards, Stop asks first and then
 // stops both, the bar hides once they finish, and with only the conversation's own turn running it says 「主智能體執行中…」
-// and Stop ends that turn. Set OEP_CAPTURE_RUNNING_BAR=1 to save the screenshots to docs/validation/running-bar.
+// and Stop ends that turn. Also: a cancel accepted while the item still runs keeps Stop disabled, a partly refused Stop
+// shows the error and keeps the refused item listed, queued and path-permission waits are labelled (a permission wait is
+// never stopped here and Details leads to its question), the short list stands in when no card is on the page, a double
+// click on the main turn's Stop stops it once without an error, and the bar and its Stop follow the conversation shown.
+// Set OEP_CAPTURE_RUNNING_BAR=1 to save the screenshots to docs/validation/running-bar.
 //
 // The conversation, its turns and the held main turn are real (OEP with OpenCode and a synthetic model). The sub-agent
 // rows are synthetic: the page's own state responses get two extra rows in the shape of `store.subagents.cards`, and the
@@ -28,19 +32,27 @@ const fixtureScript = `(() => {
   const Native = window.EventSource;
   window.__sources = [];
   window.EventSource = class extends Native { constructor(...args) { super(...args); window.__sources.push(this); } };
-  window.__fixture = { delegations: [], cancelled: [] };
+  // fail: ids whose cancel is refused; keepRunning: a cancel is accepted but the row still runs (the ledger's
+  // "cancellation-requested"); hold: a promise every cancel waits for; session: only that conversation gets the rows;
+  // states: how many state responses got the rows.
+  window.__fixture = { delegations: [], cancelled: [], fail: [], keepRunning: false, hold: null, session: null, states: 0 };
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const url = String(input);
     const cancel = /\\/api\\/delegations\\/([^/]+)\\/cancel$/.exec(url);
     if (cancel && window.__fixture.delegations.some(item => item.delegationId === cancel[1])) {
+      await window.__fixture.hold?.promise;
+      if (window.__fixture.fail.includes(cancel[1])) return Response.json({ error: 'SYNTHETIC_CANCEL_REFUSED' }, { status: 500 });
       window.__fixture.cancelled.push(cancel[1]);
+      if (window.__fixture.keepRunning) return Response.json({ delegationId: cancel[1], status: 'running' });
       window.__fixture.delegations = window.__fixture.delegations.map(item => item.delegationId === cancel[1]
         ? { ...item, status: 'cancelled', reasonCode: 'subagent-cancelled' } : item);
       return Response.json({ delegationId: cancel[1], status: 'cancelled' });
     }
     const response = await realFetch(input, init);
     if (!/\\/sessions\\/[^/]+\\/state$/.test(url) || !response.ok || !window.__fixture.delegations.length) return response;
+    if (window.__fixture.session && !url.includes('/sessions/' + window.__fixture.session + '/')) return response;
+    window.__fixture.states++;
     const state = await response.json();
     const parentRunId = state.runs[0]?.id;
     state.delegations = [...state.delegations, ...window.__fixture.delegations.map(item => ({ parentRunId, ...item }))];
@@ -196,11 +208,39 @@ test('Chromium shows the running bar above the composer in both languages', { ti
           const asked = await page.evaluate<string>('window.__asked[0]');
           assert.equal(asked, en ? 'Stop all 2 subagents?\nsynthetic-review:checker, synthetic-review:summarizer'
             : '確定停止全部 2 個子智能體？\nsynthetic-review:checker、synthetic-review:summarizer');
-          await page.evaluate('window.__answer = true');
+          // The cancel is accepted but both still run for a moment, as the ledger records "cancellation-requested": the
+          // refreshed state still lists them, and Stop stays disabled instead of offering to stop them again.
+          await page.evaluate('window.__answer = true; window.__fixture.keepRunning = true');
           await mouse('#running-bar .running-bar-stop');
-          await page.ready(`window.__fixture.cancelled.length === 2 && ${bar}.hidden`, 15_000);
+          await page.ready('window.__fixture.cancelled.length === 2', 15_000);
           assert.deepEqual((await page.evaluate<string[]>('window.__fixture.cancelled')).sort(), [checker.delegationId, summarizer.delegationId].sort());
+          const states = await page.evaluate<number>('window.__fixture.states');
+          await page.evaluate('window.__replay()');
+          await page.ready(`window.__fixture.states > ${states}`, 15_000);
+          await new Promise(resolve => setTimeout(resolve, 500));
+          const cancellingStop = { disabled: true, text: en ? 'Cancelling…' : '正在取消…' };
+          const stopView = `(() => { const button = ${bar}.querySelector('.running-bar-stop');
+            return { disabled: button.disabled, text: button.textContent }; })()`;
+          assert.equal(await page.evaluate(`${bar}.hidden`), false);
+          assert.deepEqual(await page.evaluate(stopView), cancellingStop, 'Stop stays disabled while the cancelled items are still listed');
+          await page.evaluate("window.__fixture.keepRunning = false; window.__fixture.delegations = window.__fixture.delegations.map(item => ({ ...item, status: 'cancelled', reasonCode: 'subagent-cancelled' })); window.__replay()");
+          await page.ready(`${bar}.hidden`, 15_000);
           await page.ready("document.querySelectorAll('#messages .delegation-card[data-status=\"cancelled\"]').length === 2");
+
+          // 3b. One of two cancels is refused: the error shows, the refused item stays listed and Stop is offered again.
+          const [kept, gone] = [subagent('kept'), subagent('gone')];
+          await page.evaluate(`window.__fixture.delegations = ${JSON.stringify([kept, gone])}; window.__fixture.fail = [${JSON.stringify(kept.delegationId)}];
+            window.__fixture.cancelled = []; window.__replay()`);
+          await page.ready(`!${bar}.hidden && ${bar}.querySelector('.running-bar-count').textContent.includes('2')`, 15_000);
+          await mouse('#running-bar .running-bar-stop');
+          await page.ready(`!document.querySelector('#error').hidden && ${bar}.querySelector('.running-bar-count').textContent === ${JSON.stringify(en ? 'Running: 1 subagent' : '正在執行：1 個子智能體')}`, 15_000);
+          assert.deepEqual(await page.evaluate('window.__fixture.cancelled'), [gone.delegationId]);
+          assert.ok((await page.evaluate<string>("document.querySelector('#error').textContent")).trim());
+          assert.equal(await page.evaluate<string>(`${bar}.querySelector('.running-bar-names').textContent`), 'synthetic-review:kept');
+          await page.ready(`(() => { const button = ${bar}.querySelector('.running-bar-stop');
+            return !button.disabled && !button.hidden && button.textContent === ${JSON.stringify(en ? 'Stop' : '停止')}; })()`, 15_000);
+          await page.evaluate("window.__fixture.fail = []; window.__fixture.delegations = window.__fixture.delegations.map(item => ({ ...item, status: 'succeeded' })); window.__replay(); document.querySelector('#error').hidden = true");
+          await page.ready(`${bar}.hidden`, 15_000);
 
           // 4. A running sub-agent and a delegation awaiting confirmation; the bar hides once both finish.
           const helper = { ...subagent('helper'), subagent: undefined, specialistName: en ? 'Synthetic checker' : '合成核對',
@@ -232,6 +272,60 @@ test('Chromium shows the running bar above the composer in both languages', { ti
           await page.evaluate("window.__fixture.delegations = window.__fixture.delegations.map(item => ({ ...item, status: 'succeeded' })); window.__replay()");
           await page.ready(`${bar}.hidden`, 15_000);
 
+          // 4b. A queued sub-agent and a helper waiting for a path permission (`needs_input` with an unanswered
+          // `pathRequest`): both listed with their state; Stop names only the queued one, notes the permission wait and
+          // leaves it to its card.
+          const queuedOne = { ...subagent('queued'), status: 'queued' };
+          const asking = { ...subagent('asking'), subagent: undefined, specialistName: en ? 'Synthetic helper' : '合成幫手',
+            targetAgentId: randomUUID(), status: 'needs_input', reasonCode: 'external-path-request',
+            pathRequest: { path: 'C:\\synthetic\\outside\\notes.txt' } };
+          await page.evaluate(`window.__fixture.cancelled = []; window.__fixture.delegations = ${JSON.stringify([queuedOne, asking])}; window.__replay()`);
+          await page.ready(`!${bar}.hidden && ${bar}.querySelector('.running-bar-names').textContent.includes(${JSON.stringify(asking.specialistName)})`, 15_000);
+          const waits = await page.evaluate<{ count: string; names: string; stop: string | null; stopHidden: boolean }>(`(() => ({
+            count: ${bar}.querySelector('.running-bar-count').textContent,
+            names: ${bar}.querySelector('.running-bar-names').textContent,
+            stop: ${bar}.querySelector('.running-bar-stop').getAttribute('aria-label'),
+            stopHidden: ${bar}.querySelector('.running-bar-stop').hidden }))()`);
+          assert.deepEqual(waits, { count: en ? 'Running: 2 subagents' : '正在執行：2 個子智能體',
+            names: en ? 'synthetic-review:queued (queued), Synthetic helper (awaiting permission)' : 'synthetic-review:queued（排隊中）、合成幫手（等待許可）',
+            stop: en ? 'Stop 1 running subagent' : '停止 1 個執行中的子智能體', stopHidden: false });
+          await page.evaluate('window.__asked = []');
+          await mouse('#running-bar .running-bar-stop');
+          await page.ready('window.__fixture.cancelled.length === 1', 15_000);
+          assert.deepEqual(await page.evaluate('window.__fixture.cancelled'), [queuedOne.delegationId]);
+          assert.equal(await page.evaluate<string>('window.__asked[0]'), en
+            ? 'Stop 1 subagent?\nsynthetic-review:queued\nAnswer the 1 item awaiting permission on its card.'
+            : '確定停止 1 個子智能體？\nsynthetic-review:queued\n1 個等待許可的項目請在卡片上回答');
+          // Only the permission wait remains: Stop goes away, Details stays and leads to the card's question.
+          await page.ready(`${bar}.querySelector('.running-bar-count').textContent === ${JSON.stringify(en ? 'Running: 1 subagent' : '正在執行：1 個子智能體')}
+            && ${bar}.querySelector('.running-bar-stop').hidden`, 15_000);
+          assert.equal(await page.evaluate<string>(`${bar}.querySelector('.running-bar-names').textContent`),
+            en ? 'Synthetic helper (awaiting permission)' : '合成幫手（等待許可）');
+          assert.equal(await page.evaluate(`${bar}.querySelector('.running-bar-details').hidden`), false);
+          await page.evaluate("document.querySelector('#messages').scrollTop = document.querySelector('#messages').scrollHeight");
+          const question = (id: string) => `(() => {
+            const box = document.querySelector('[data-delegation-path-request="${id}"]')?.getBoundingClientRect();
+            const list = document.querySelector('#messages').getBoundingClientRect();
+            return Boolean(box) && box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+          })()`;
+          assert.equal(await page.evaluate(question(asking.delegationId)), false, 'the permission question starts out of view');
+          await mouse('#running-bar .running-bar-details');
+          await page.ready(`${question(asking.delegationId)} && document.querySelector('[data-delegation="${asking.delegationId}"]').hasAttribute('data-running-highlight')`, 10_000);
+          await screenshot(`after-${locale}-permission`);
+          // No card on the page (the transcript not loaded yet): Details opens the short list under the bar instead.
+          await page.evaluate("document.querySelectorAll('#messages .delegation-card').forEach(card => card.remove())");
+          await mouse('#running-bar .running-bar-details');
+          await page.ready(`!document.querySelector('#running-bar-list').hidden`, 10_000);
+          const fallback = await page.evaluate<{ expanded: string | null; rows: string[] }>(`(() => ({
+            expanded: ${bar}.querySelector('.running-bar-details').getAttribute('aria-expanded'),
+            rows: [...document.querySelectorAll('#running-bar-list li')].map(row => [...row.children].map(part => part.textContent).join(' | ')) }))()`);
+          assert.deepEqual(fallback, { expanded: 'true', rows: [en ? 'Synthetic helper | Awaiting permission' : '合成幫手 | 等待許可'] });
+          await mouse('#running-bar .running-bar-details');
+          await page.ready(`document.querySelector('#running-bar-list').hidden && ${bar}.querySelector('.running-bar-details').getAttribute('aria-expanded') === 'false'`, 10_000);
+          await page.evaluate(`window.__fixture.delegations = window.__fixture.delegations.map(item => item.delegationId === ${JSON.stringify(asking.delegationId)}
+            ? { ...item, status: 'succeeded', reasonCode: undefined, pathRequest: { ...item.pathRequest, decision: 'allowed' } } : item); window.__replay()`);
+          await page.ready(`${bar}.hidden`, 15_000);
+
           // Reduced motion: the spinner stands still.
           await page.evaluate("window.__fixture.delegations = []");
           const spin = "getComputedStyle(document.querySelector('.running-bar-spinner')).animationName";
@@ -256,8 +350,21 @@ test('Chromium shows the running bar above the composer in both languages', { ti
           await screenshot(`before-${locale}-main`);
           await before(false);
           await screenshot(`after-${locale}-main`, true);
-          await mouse('#running-bar .running-bar-stop');
+          // A double click stops the turn once: the second click finds Stop disabled, with no 「沒有可停止的處理」 error.
+          // The next refresh clears the notice again, so every moment it shows is recorded.
+          assert.equal(await page.evaluate("document.querySelector('#error').hidden"), true);
+          await page.evaluate(`(() => {
+            const notice = document.querySelector('#error');
+            window.__errors = [];
+            window.__errorWatch = new MutationObserver(() => { if (!notice.hidden) window.__errors.push(notice.textContent); });
+            window.__errorWatch.observe(notice, { attributes: true, childList: true, characterData: true, subtree: true });
+            const button = ${bar}.querySelector('.running-bar-stop');
+            button.click();
+            button.click();
+          })()`);
           await page.ready(`${bar}.hidden && document.querySelector('#cancel-turn').hidden`, 30_000);
+          await new Promise(resolve => setTimeout(resolve, 300));
+          assert.deepEqual(await page.evaluate('window.__errorWatch.disconnect(), window.__errors'), [], 'no error from the second click');
           const state = await page.evaluate<{ runs: { state: string }[] }>(
             "fetch(`/api/sessions/${document.querySelector('[aria-current=true][data-session]').dataset.session}/state`).then(response => response.json())");
           assert.equal(state.runs.at(-1)?.state, 'cancelled');
@@ -265,6 +372,40 @@ test('Chromium shows the running bar above the composer in both languages', { ti
           release = Promise.withResolvers<void>();
           reachedModel = Promise.withResolvers<void>();
           await idle();
+
+          // 6. Switching conversations: the bar follows the conversation shown, and a Stop still in flight in one
+          // conversation does not disable the other's.
+          const currentSession = "document.querySelector('[aria-current=true][data-session]')?.dataset.session";
+          const first = await page.evaluate<string>(currentSession);
+          const count = await page.evaluate<number>("document.querySelectorAll('#sessions [data-session]').length");
+          await mouse('#new-session');
+          await page.ready(`document.querySelectorAll('#sessions [data-session]').length > ${count} && !document.querySelector('#prompt').disabled`, 30_000);
+          const second = await page.evaluate<string>(currentSession);
+          assert.notEqual(second, first);
+          const open = async (session: string) => {
+            await mouse(`#sessions [data-session="${session}"]`);
+            await page.ready(`${currentSession} === ${JSON.stringify(session)} && !document.querySelector('#prompt').disabled`, 30_000);
+          };
+          const own = subagent('own');
+          await page.evaluate(`window.__fixture.session = ${JSON.stringify(first)}; window.__fixture.delegations = ${JSON.stringify([own])}`);
+          await open(first);
+          await page.ready(`!${bar}.hidden && ${bar}.querySelector('.running-bar-names').textContent === 'synthetic-review:own'`, 15_000);
+          await open(second);
+          await page.ready(`${bar}.hidden`, 15_000);
+          await open(first);
+          await page.ready(`!${bar}.hidden`, 15_000);
+          // The same rows in both conversations; the Stop in the first waits on its cancel while the owner switches.
+          await page.evaluate('window.__fixture.session = null; window.__fixture.hold = Promise.withResolvers(); window.__fixture.cancelled = []');
+          await mouse('#running-bar .running-bar-stop');
+          await page.ready(`${bar}.querySelector('.running-bar-stop').disabled`, 15_000);
+          await open(second);
+          await page.ready(`!${bar}.hidden && ${bar}.querySelector('.running-bar-names').textContent === 'synthetic-review:own'`, 15_000);
+          assert.deepEqual(await page.evaluate(stopView), { disabled: false, text: en ? 'Stop' : '停止' },
+            "the other conversation's Stop is not the first one's");
+          await page.evaluate('window.__fixture.hold.resolve(); window.__fixture.hold = null');
+          await page.ready('window.__fixture.cancelled.length === 1', 15_000);
+          await page.evaluate("window.__fixture.delegations = []; window.__replay()");
+          await page.ready(`${bar}.hidden`, 15_000);
         }
       } finally {
         await page.close();

@@ -2388,6 +2388,8 @@ export default {
   'runningBar.state-permission': "Awaiting permission",
   'runningBar.confirm-stop-one': "Stop {count} subagent?\n{names}",
   'runningBar.confirm-stop-other': "Stop all {count} subagents?\n{names}",
+  'runningBar.confirm-permission-one': "Answer the {count} item awaiting permission on its card.",
+  'runningBar.confirm-permission-other': "Answer the {count} items awaiting permission on their cards.",
   'delegations.event.subagent-started': "Sub-agent started",
   'subagents.reason.agent-plugin-agent-unknown': "This agent has no such plugin agent enabled.",
   'subagents.reason.agent-plugin-agent-changed': "The plugin was turned off, removed or updated, so the sub-agent stopped.",

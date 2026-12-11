@@ -2388,6 +2388,8 @@ export default {
   'runningBar.state-permission': "等待許可",
   'runningBar.confirm-stop-one': "確定停止 {count} 個子智能體？\n{names}",
   'runningBar.confirm-stop-other': "確定停止全部 {count} 個子智能體？\n{names}",
+  'runningBar.confirm-permission-one': "{count} 個等待許可的項目請在卡片上回答",
+  'runningBar.confirm-permission-other': "{count} 個等待許可的項目請在卡片上回答",
   'delegations.event.subagent-started': "子智能體開始執行",
   'subagents.reason.agent-plugin-agent-unknown': "這個智能體沒有啟用此外掛智能體。",
   'subagents.reason.agent-plugin-agent-changed': "外掛已停用、移除或更新，子智能體已停止。",
