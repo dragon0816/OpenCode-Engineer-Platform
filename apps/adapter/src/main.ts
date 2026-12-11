@@ -1303,7 +1303,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return send(response, 200, { runs: store.delegations.projectLineage(assistant, binding.revision, value => runtime.redact(value)) });
       }
       if (method === 'GET' && resource === 'host') {
-        const { id, kind, computerName, label } = host;
+        const { id, kind, label } = host;
+        // The name recorded when the project was opened (migration 050); the host's own name before a row exists.
+        const computerName = binding.computerName ?? host.computerName;
         return send(response, 200, { id, kind, computerName, label, canOpenFolder: Boolean(host.openFolder) });
       }
       if (method !== 'POST' || resource !== 'host/open' && resource !== 'git') throw new HttpError(405, 'method-not-allowed');

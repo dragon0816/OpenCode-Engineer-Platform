@@ -13,7 +13,7 @@ import { DelegationError, type Classification } from './delegation-ledger.ts';
 import { previewFile, withProjectPreview, type ProjectPreview } from './project-preview.ts';
 import { checkDirectory, inspectWorkerDirectory, inspectWorkspaceDirectory, openWorkspaceFile, scopedPath,
   WorkspaceFileChanged, WorkspaceProbeError } from './workspace.ts';
-import { localHostId, projectHost } from './project-host.ts';
+import { localHostId, localProjectHost, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
 import { projectNavigationFile } from './project-file-worker.ts';
@@ -593,6 +593,23 @@ export class ProjectFolders {
       host_id=excluded.host_id, repo_url=excluded.repo_url, repo_origin=excluded.repo_origin, credential_ref=excluded.credential_ref,
       updated_at=excluded.updated_at`).run(agent, hostId, repository?.url ?? null, repository?.origin ?? null,
       repository?.credentialRef ?? null, Date.now());
+    this.saveComputer(agent, projectHost(hostId)?.computerName ?? null);
+  }
+
+  /** The computer the project was opened on (migration 050), or null when none is recorded. */
+  computerName(agent: string) {
+    const row = this.db.prepare('SELECT computer_name FROM assistant_project_computers WHERE agent_id=?').get(agent);
+    return row ? String(row.computer_name) : null;
+  }
+
+  private saveComputer(agent: string, name: string | null) {
+    const value = name?.trim();
+    if (!value || value.length > 255) {
+      this.db.prepare('DELETE FROM assistant_project_computers WHERE agent_id=?').run(agent);
+      return;
+    }
+    this.db.prepare(`INSERT INTO assistant_project_computers VALUES (?,?)
+      ON CONFLICT(agent_id) DO UPDATE SET computer_name=excluded.computer_name`).run(agent, value);
   }
 
   /** A clone keeps its recorded URL and credential while the folder stays the same; otherwise read the checkout's remote. */
@@ -681,7 +698,12 @@ export class ProjectFolders {
     if (!binding) return null;
     const { path, classification, mode, access, revision, default_branch: defaultBranch } = binding;
     const location = this.location(agent);
-    return { path, classification, mode, access, revision, defaultBranch, hostId: location?.host_id ?? localHostId,
+    const hostId = location?.host_id ?? localHostId;
+    const host = projectHost(hostId);
+    // Reachability is probed when a project is saved, not on every listing (projectHostChoices). The local host is
+    // always reachable, so today only a host ID this OEP no longer knows reads as unavailable.
+    return { path, classification, mode, access, revision, defaultBranch, hostId,
+      computerName: this.computerName(agent) ?? (host?.computerName || null), hostAvailable: Boolean(host),
       repository: location?.repo_origin ? { url: location.repo_url, origin: location.repo_origin } : null };
   }
 
@@ -956,6 +978,8 @@ export class ProjectFolders {
       WHERE agent_id='main' AND binding_identity=? AND binding_revision=?`).run(target, revision, binding.identity, binding.revision);
     // Main bindings predate project locations and run on this computer.
     this.db.prepare("DELETE FROM assistant_project_locations WHERE agent_id='main'").run();
+    this.saveComputer(target, this.computerName('main') ?? localProjectHost.computerName);
+    this.db.prepare("DELETE FROM assistant_project_computers WHERE agent_id='main'").run();
     this.db.prepare('INSERT INTO assistant_project_handovers VALUES (NULL,?,?,?,?,?,?)')
       .run('main', target, binding.identity, binding.revision, revision, now);
     this.audit('project-folder-handover:main:' + target);
@@ -1172,6 +1196,7 @@ export class ProjectFolders {
   private detach(agent: string, binding: Binding) {
     this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id=?').run(agent);
     this.db.prepare('DELETE FROM assistant_project_locations WHERE agent_id=?').run(agent);
+    this.db.prepare('DELETE FROM assistant_project_computers WHERE agent_id=?').run(agent);
     this.audit('project-folder-detached:' + agent);
     if (!this.referenced(binding.path_key, binding.identity)) this.releaseLater();
   }
