@@ -221,9 +221,16 @@ const program = String.raw`(S, K, op, args) => {
     const items = [...list.querySelectorAll('[role="treeitem"]')].filter(visible);
     const header = item => item.hasAttribute('aria-expanded') || item.hasAttribute('data-conversation-folder');
     const collapsed = items.some(item => item.getAttribute('aria-expanded') === 'false');
-    const others = items.some(item => !header(item) && !item.querySelector('[role="treeitem"]') && item.hasAttribute('data-item-type') &&
+    const leaf = item => !header(item) && !item.querySelector('[role="treeitem"]');
+    const others = items.some(item => leaf(item) && item.hasAttribute('data-item-type') &&
       !K.knownItemTypes.includes(item.getAttribute('data-item-type')));
-    return { content: others, ...(collapsed && { collapsed: true }) };
+    // Untyped leaf rows in a typed tree: inside a folder, or carrying a chat title or a time, they may be chats in a shape
+    // OEP does not know, so the list is not answered as empty. An untyped top-level entry without either (the live tree's
+    // helper row above the folders) is not a chat.
+    const untyped = items.some(item => leaf(item) && !item.hasAttribute('data-item-type') &&
+      (Boolean(item.parentElement && item.parentElement.closest('[role="treeitem"]')) || Boolean(first(S.chatTitle, item)) ||
+        Boolean(item.querySelector('time'))));
+    return { content: others || untyped, ...(collapsed && { collapsed: true }) };
   };
   if (op === 'chats') {
     const list = chatList();

@@ -449,14 +449,35 @@ test('the page program reads the live chat tree: chat rows only, one row per cha
     folder('Chats', [row('Recent|synthetic-r', 'OneOnOne', '19:synthetic-a', 'Alice Synthetic', '8:00 AM'),
       row('Recent|synthetic-r', 'Meeting', '19:synthetic-m', 'Weekly sync', 'Yesterday')]),
     folder('Teams', [node({ tag: 'div', role: 'treeitem', 'data-item-type': 'channel' }, 'General', [node({ tag: 'time' }, 'Mon')])])]);
-  const shell = node({ tag: 'div', 'data-tid': 'app-bar-wrapper' });
-  const midNav = node({ tag: 'div', 'data-tid': 'app-layout-area--mid-nav' }, '', [tree]);
-  const body = node({ tag: 'body' }, '', [shell, midNav]);
-  const document = { ...element(body), readyState: 'complete', title: 'Synthetic', body: { innerText: '' } };
-  // Results come from another realm: compared as JSON.
-  const result = JSON.parse(JSON.stringify(runInNewContext(teamsPageScript('chats', {}), { document, location: { hostname: 'teams.cloud.microsoft' },
-    getComputedStyle: () => ({ visibility: 'visible' }), RegExp, Set }))) as Json;
+  const listed = (list: Node) => {
+    const shell = node({ tag: 'div', 'data-tid': 'app-bar-wrapper' });
+    const midNav = node({ tag: 'div', 'data-tid': 'app-layout-area--mid-nav' }, '', [list]);
+    const body = node({ tag: 'body' }, '', [shell, midNav]);
+    const document = { ...element(body), readyState: 'complete', title: 'Synthetic', body: { innerText: '' } };
+    // Results come from another realm: compared as JSON.
+    return JSON.parse(JSON.stringify(runInNewContext(teamsPageScript('chats', {}), { document, location: { hostname: 'teams.cloud.microsoft' },
+      getComputedStyle: () => ({ visibility: 'visible' }), RegExp, Set }))) as Json;
+  };
+  const result = listed(tree);
   assert.deepEqual(result.items.map((item: Json) => [item.title, item.shown, item.at, item.meeting, item.titled]),
     [['Alice Synthetic', '8:00 AM', '', false, true], ['Weekly sync', 'Yesterday', '', true, true]], JSON.stringify(result));
   assert.equal(result.items[0].key, 'Fav|synthetic-f/OneGQL_OneOnOneChatConversation|19:synthetic-a');
+
+  // No chat rows (DECISIONS "Teams trigger, shown times and message rows"). A typed tree of folders, a quick view, a team
+  // with a channel and the untyped helper entry above the folders is a genuinely empty chat list.
+  const helper = () => node({ tag: 'div', role: 'treeitem', 'data-fui-tree-item-value': 'Helper|synthetic' }, 'Synthetic helper');
+  const typed = (kids: Node[]) => node({ tag: 'div', role: 'tree', 'data-tid': 'simple-collab-dnd-rail' }, '', [helper(),
+    folder('Quick views', [node({ tag: 'div', role: 'treeitem', 'data-item-type': 'slice' }, 'Unread')]),
+    folder('Chats', kids),
+    folder('Teams', [node({ tag: 'div', role: 'treeitem', 'data-item-type': 'channel' }, 'General', [node({ tag: 'time' }, 'Mon')])])]);
+  assert.deepEqual(listed(typed([])), { items: [], content: false });
+  // Untyped leaf rows inside a folder, with or without a title, may be chats in a shape OEP does not know: never "no chats".
+  const untypedRow = node({ tag: 'div', role: 'treeitem' }, '', [node({ tag: 'span', role: 'text', id: 'title-chat-list-item_u1' }, 'Synthetic chat'),
+    node({ tag: 'time' }, '8:00 AM')]);
+  assert.deepEqual(listed(typed([untypedRow])), { items: [], content: true });
+  assert.deepEqual(listed(typed([node({ tag: 'div', role: 'treeitem' }, 'Synthetic row')])), { items: [], content: true });
+  // An untyped top-level row that carries a chat title or a time is not the helper entry either.
+  const titledTop = node({ tag: 'div', role: 'tree', 'data-tid': 'simple-collab-dnd-rail' }, '', [helper(), folder('Chats', []),
+    node({ tag: 'div', role: 'treeitem' }, '', [node({ tag: 'span', role: 'text', id: 'title-chat-list-item_u2' }, 'Synthetic chat')])]);
+  assert.deepEqual(listed(titledTop), { items: [], content: true });
 });
