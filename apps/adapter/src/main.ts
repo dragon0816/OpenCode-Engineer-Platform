@@ -116,6 +116,7 @@ import { PythonSandbox } from './runs/python-sandbox.ts';
 import { OfficeCapabilities } from './runs/office-capabilities.ts';
 import { OutlookMail, type OutlookDriver } from './runs/outlook-mail.ts';
 import { ComOutlookDriver, outlookAttachmentText } from './runs/outlook-com.ts';
+import { TeamsWeb, type TeamsDriver } from './runs/teams-web.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { grantKnowledgeUse, publishReviewEdition, reviewBuilder, reviewExport, withLocalEdition } from './http/knowledge-local.ts';
 import { LocalKnowledgeEditions } from './knowledge-local.ts';
@@ -349,6 +350,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
     /** Tests only: an Outlook driver with a synthetic mailbox, the clock and time zone of the Outlook tools. */
     outlook?: { driver: OutlookDriver; now?: () => number; timeZone?: string };
+    /** Tests only: a Teams driver (the Edge driver on the fake Teams page, or a fake), the clock and time zone of the Teams tools. */
+    teams?: { driver: TeamsDriver; now?: () => number; timeZone?: string };
     startupTiming?: (phase: string, started: number) => void;
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
     catalogRefreshMs?: number;
@@ -556,6 +559,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     extract: outlookAttachmentText(runtime.knowledge, () => runtime.alias) });
   chat.useOutlook(outlookMail);
   telegram.useOutlook(outlookMail);
+  // The owner's Teams through Teams on the web, read-only (DECISIONS 2026-12-11). Same callers as the Outlook read tools,
+  // one instance for desktop chat and Telegram. Meeting times come from the Outlook calendar under Outlook's own switch.
+  const teamsDriver = pluginOptions?.teams?.driver ?? runtime.teamsDriver;
+  const teamsWeb = teamsDriver && new TeamsWeb(teamsDriver, { now: pluginOptions?.teams?.now, timeZone: pluginOptions?.teams?.timeZone,
+    modes: () => store.teamsSettings(),
+    meetings: async (range, turn, signal) => {
+      const answer = await outlookMail.invoke('calendar', { from: range.from, to: range.to, limit: 100 },
+        { origin: turn.origin, ownerText: () => '', conversation: turn.conversation, caller: turn.caller }, signal);
+      if (answer.isError || !Array.isArray(answer.events)) return undefined;
+      return (answer.events as Record<string, unknown>[]).map(event => ({ subject: String(event.subject ?? ''), start: String(event.start ?? ''),
+        end: String(event.end ?? ''), ...(typeof event.organizer === 'string' && { organizer: event.organizer }),
+        ...(typeof event.location === 'string' && { location: event.location }) }));
+    } });
+  if (teamsWeb) {
+    chat.useTeams(teamsWeb);
+    telegram.useTeams(teamsWeb);
+  }
   // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that
   // passes through OEP joins the runtime redaction markers at once.
   const markSecret = (value: string) => runtime.addRedactionMarker?.(value);
@@ -1418,6 +1438,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const input = await body(request, 1024);
       if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
       return send(response, 200, { outlook: store.saveOutlookSetting(input) });
+    }
+    // The Teams switch (on by default, like Outlook read) and the one-time sign-in window (DECISIONS 2026-12-11). No grant or
+    // approval step: the sign-in only opens OEP's Teams Edge window for the owner to sign in themselves.
+    if (path === '/api/settings/teams') {
+      const view = () => ({ teams: store.teamsSettings(), signIn: teamsWeb?.status() ?? { available: false, signInOpen: false, state: 'unknown' } });
+      if (method === 'GET') return send(response, 200, view());
+      if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      const input = await body(request, 1024);
+      if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+      if (input.action === 'sign-in' && Object.keys(input).length === 1) {
+        if (!teamsWeb || !teamsWeb.status().available) throw new HttpError(409, 'teams-browser-unavailable');
+        try { await teamsWeb.signIn(AbortSignal.timeout(20_000)); }
+        catch { throw new HttpError(409, 'teams-browser-unavailable'); }
+        return send(response, 200, view());
+      }
+      store.saveTeamsSetting(input);
+      return send(response, 200, view());
     }
     // Office and folder access needs no permission since 2026-11-30; 1.0.21 permissions can only be listed and removed.
     if (path === '/api/settings/host-grants') {

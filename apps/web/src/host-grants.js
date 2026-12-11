@@ -65,11 +65,56 @@ export function bindHostGrants() {
     });
   }
 
+  // Teams (owner decision 2026-12-11): one read switch, on by default like Outlook read, and the one-time sign-in window.
+  const teamsStatus = find('teams-status');
+  const teamsState = find('teams-sign-in-state');
+  const teamsSignIn = find('teams-sign-in');
+  const teamsSwitches = [...document.querySelectorAll('[data-teams-mode]')];
+  const showTeams = view => {
+    for (const input of teamsSwitches) input.checked = view?.teams?.[input.dataset.teamsMode] !== false;
+    const signIn = view?.signIn;
+    const state = !signIn?.available ? 'unavailable' : signIn.signInOpen ? 'open' : signIn.state ?? 'unknown';
+    const stateText = { 'signed-in': () => message('teams.state.signed-in'), 'signed-out': () => message('teams.state.signed-out'),
+      open: () => message('teams.state.open'), unavailable: () => message('teams.state.unavailable') }[state] ?? (() => message('teams.state.unknown'));
+    if (teamsState) setText(teamsState, stateText());
+    if (teamsSignIn) teamsSignIn.disabled = !signIn?.available || Boolean(signIn.signInOpen);
+  };
+  for (const input of teamsSwitches) {
+    input.addEventListener('change', async event => {
+      if (!event.isTrusted) return;
+      for (const item of teamsSwitches) item.disabled = true;
+      try {
+        showTeams(await request('/api/settings/teams', { data: { mode: input.dataset.teamsMode, enabled: input.checked } }));
+        setText(teamsStatus, message('teams.saved'));
+      } catch (error) {
+        input.checked = !input.checked;
+        setText(teamsStatus, errorText(error));
+      } finally {
+        for (const item of teamsSwitches) item.disabled = false;
+      }
+    });
+  }
+  teamsSignIn?.addEventListener('click', async event => {
+    if (!event.isTrusted) return;
+    teamsSignIn.disabled = true;
+    try {
+      showTeams(await request('/api/settings/teams', { data: { action: 'sign-in' } }));
+      setText(teamsStatus, '');
+    } catch (error) {
+      teamsSignIn.disabled = false;
+      setText(teamsStatus, errorText(error));
+    }
+  });
+
   async function load() {
     try {
-      const [{ grants: current }, { outlook }] = await Promise.all([request(path), request('/api/settings/outlook')]);
+      const [{ grants: current }, { outlook }, teams] = await Promise.all([request(path), request('/api/settings/outlook'),
+        request('/api/settings/teams')]);
       grants = current;
       showOutlook(outlook);
+      showTeams(teams);
+      const teamsModes = document.querySelector('#teams-modes');
+      if (teamsModes) teamsModes.dataset.loaded = 'true';
       // Tests wait for this marker before reading the switches (they start unchecked until the saved modes arrive).
       const modes = document.querySelector('#outlook-modes');
       if (modes) modes.dataset.loaded = 'true';

@@ -2665,3 +2665,51 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   unavailable text; help page `projects` (en, zh-TW). Browser test `tests/e2e/project-computer-browser.test.ts`
   (zh-TW/en, 1440/960/390 px, light/dark); screenshots in `docs/validation/project-computer`.
 - [ ] Owner check: after upgrading, the cards on each of the owner's PCs show that PC's name.
+
+## 2026-12-11 · Microsoft Teams read-only tools (owner decision, branch `t3/teams-readonly-tools`)
+
+Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, read-only」.
+
+- [x] Dedicated Teams Edge profile (`teams-edge\profile`) on the existing `WebEdge`; WebEdge options `handoffDoneProbe`,
+  `byteLimit`, `workers`; maintenance script covers the new profile.
+- [x] Page module `teams-page.ts` (all selectors, self-check, `teams-layout-unrecognized`), driver `teams-edge.ts`,
+  service `teams-web.ts` with masking, scoped chat ids, untrusted-data notice and zh-TW/en errors.
+- [x] Tools `oep_teams_chats`, `oep_teams_read`, `oep_teams_search`, `oep_teams_meetings`; permissions, broker,
+  sub-agent exclusion and `executionScope` mirror Outlook read; Telegram owner chat wired (`useTeams`).
+- [x] Settings 「讀取 Teams」 switch (default on) and "Sign in to Teams" button, `/api/settings/teams`, i18n en/zh-TW.
+- [x] Routing group `teams`; prompt budget: plain turn unchanged, Teams turn +547 tool tokens (+620 total).
+- [x] Help topic `docs/help/usage/teams.md`.
+- [x] Tests on a synthetic fake Teams page (`tests/fixtures/teams/`): `tests/contract/teams-web.test.ts`,
+  `tests/e2e/teams-edge.test.ts`, `tests/e2e/teams-chat.test.ts`, `tests/e2e/teams-settings-browser.test.ts`
+  (`npm run test:e2e:teams`).
+- [x] Gates (2026-12-11, `ELECTRON_RUN_AS_NODE` unset, fresh `OEP_DATA_DIR` under `%TEMP%`): typecheck, lint, scan (0 hits in
+  2170 files); `test:e2e:teams` 11/11, `test:e2e:outlook` 44/44, `test:e2e:web-edge` 12/12, `test:e2e:help` 1/1;
+  `npm test` 1346/1354 with 2 skipped and 6 failures, all in `external-antigravity` and `helper-model-picker` (known
+  sign-in-console timing flake: 17/17 when the two files run alone, on this branch and on the base commit). Prompt budget
+  fails on `system` 3459 > 2972 exactly as on the base commit `2bc9a9d` (plain turns carry no Teams text).
+- [ ] **Owner live check on TP401555 (build with this branch, nothing is sent):** 1) Settings → 本機工作台 → Microsoft
+  Teams（唯讀）→ 「登入 Teams」, sign in with the work account in the Edge window, wait until it closes by itself;
+  2) in desktop chat ask 「我最近的 Teams 聊天有哪些」, then 「<同事> 昨天在 Teams 跟我說了什麼」 and 「找 Teams 上有關
+  <關鍵字> 的討論」, and 「我今天有哪些 Teams 會議」; 3) in your private Telegram chat with the bot ask one of the same
+  questions. Check that answers match Teams, addresses appear as in the Outlook tools (not masked), nothing was sent. If any answer is
+  `teams-layout-unrecognized`, `teams-web-blocked` or `teams-slow`, report it with 「回報問題」 (selectors live only in
+  `apps/adapter/src/runs/teams-page.ts`).
+- [x] ~~Owner decides: full sender addresses in Teams results (today all masked); a Teams calendar-page source for
+  meetings instead of the Outlook calendar.~~ Addresses decided 2026-12-11 (DECISIONS 「Teams addresses like Outlook」):
+  shown as the Outlook read tools show them (no masking). Meeting times confirmed by the owner 2026-12-11: they stay on the Outlook
+  calendar, no Teams calendar-page source.
+- [x] Review fixes (branch `t3/teams-readonly-tools-fixes`, DECISIONS 「Teams read-only tools: review fixes」): `public`
+  network policy with a loopback test origin only, masking before cuts, fresh search results, layout self-checks
+  (unknown rows, tree headers, exact titles, Teams host, scoped "no results", focused search box, scoped Chat button and
+  row clicks), 63 s operation deadline with partial reads, parallel meetings budget, dead kept tab replaced, owner-turn
+  check in `TeamsWeb.invoke()`. Regression tests in `tests/e2e/teams-edge.test.ts` and `tests/contract/teams-web.test.ts`.
+- [x] Second review round (branch `t3/teams-readonly-tools-fixes2`, DECISIONS 「Teams read-only tools: review fixes」 →
+  "Second review round"): one deadline per tool call (read by name, person search), search freshness by a change counter
+  and answer fingerprint instead of DOM marks (node reuse, re-render while pending, "no results" twice), header rule for
+  small chat lists, `EdgeTab.send` abort signal for every Teams command, empty new chat placeholder, lowercased probe
+  hosts. Regression tests in `tests/e2e/teams-edge.test.ts` (cold read, round 2, re-render, frozen page) and
+  `tests/contract/teams-web.test.ts` (shared deadline).
+- [x] Third review round (branch `t3/teams-readonly-tools-fixes3`, DECISIONS 「Teams read-only tools: third review round」):
+  no answer while the search is busy (slow search with the earlier rows kept), search record and observer removed after
+  every search (`disarm`), results settle across batches, a read cut at the deadline is `partial`. Regression tests in
+  `tests/e2e/teams-edge.test.ts` (round 3) and `tests/contract/teams-web.test.ts` (two batches, partial read).

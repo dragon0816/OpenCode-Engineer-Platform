@@ -5702,3 +5702,175 @@ An independent review found these gaps; each fix has a regression test that fail
 - **Known limit.** A renamed PC keeps showing its old name on existing projects until the project is saved again.
   Comparing the recorded name with the live one to flag a moved data folder was not added; it would mark every project
   unavailable after a simple rename.
+
+## 2026-12-11 · Microsoft Teams on the web, read-only (owner decision, branch `t3/teams-readonly-tools`)
+
+- **Owner decisions.** Assistants read and search the owner's Teams messages ("what did Alice tell me on Teams
+  yesterday", "find Teams discussions about Project X", summarise a chat) and list meetings and read meeting chats.
+  READ-ONLY: no sending, replying, reacting or marking read beyond what opening a view does. Access only through Teams
+  on the web in Edge with the owner's own signed-in session: no Graph API, no IT app registration; the owner signs in
+  once interactively; OEP never asks for a password in chat and never extracts, stores, logs or forwards tokens or
+  cookies; it drives the page (DOM roles, labels, data attributes) only.
+- **Profile (chosen: a dedicated Teams-only Edge profile).** `EdgeTeamsDriver` (`apps/adapter/src/runs/teams-edge.ts`)
+  reuses the launcher's `WebEdge` (same Edge binary lookup, loopback policy proxy, sign-in hand-off window, kept tab,
+  idle shutdown, `Browser.close` to flush cookies) with its own user-data folder `<data root>\teams-edge\profile`, a
+  sibling of `web-edge\profile`. Sign-in persists the way Edge persists it in that folder (Microsoft's own cookies,
+  never read by OEP). Rejected: (a) the agents' browsing profile `web-edge` — the agents browse public sites with it
+  and a page there could reach the Teams session; the Teams sign-in must not ride along with general browsing;
+  (b) the owner's normal Edge profile — profile lock conflicts while Edge is open, and it would expose every personal
+  sign-in to automation; (c) the browser-operate company profile — same exposure and lock problem.
+  `OEP-Maintenance.ps1` treats `teams-edge\profile` like `web-edge\profile` when it stops Edge processes.
+- **Sign-in flow.** Only from Settings → Local workbench → Teams → "Sign in to Teams" (a real, trusted click; the
+  endpoint checks the pairing token). It opens the WebEdge hand-off window on the Teams start page; the window closes
+  when a probe sees the Teams app shell on a Teams host (`handoffDoneProbe`, so multi-step Microsoft sign-in with phone
+  approval is not cut short). Tool calls never open a window: a signed-out page answers `teams-not-signed-in` with the
+  steps. Seamless SSO is not used (`--auth-server-allowlist` stays empty), so the owner signs in interactively.
+- **WebEdge options added** (defaults unchanged for existing callers): `handoffDoneProbe` (custom done check),
+  `byteLimit` (Teams pulls more than the 32 MB per-lease proxy budget; Teams uses 256 MB), `workers` (keep service and
+  shared workers that Teams needs instead of closing non-page targets). The Teams lease uses the `open` network policy
+  for its own tab only; between calls the proxy refuses traffic as before.
+- **Page knowledge in one module.** `apps/adapter/src/runs/teams-page.ts` holds every address, selector (ordered
+  candidates: `data-tid`, roles, aria labels, en and zh-TW words; no CSS class names) and the in-page program (probe,
+  chats, open-chat, messages, scroll-up, search, results). Every operation reports the missing landmark. Self-check:
+  the driver throws `teams-layout-unrecognized` when the app shell, chat list or message pane is missing, when the
+  opened pane title is not the requested chat, or when fewer than half of the message rows have a parsable time and a
+  body — it returns nothing rather than wrong data. Timeouts: 30 s for the shell, 12 s per step, search 18 s, all within
+  the broker's tool limit; a page still showing its loading screen at the deadline is `teams-slow`; Microsoft's
+  conditional-access / "not allowed on the web" pages are `teams-web-blocked`.
+  **Not verified against the live Teams page** (the repo is public and real Teams must not be opened here); the
+  selectors follow Teams v2's known `data-tid` attributes and are tested on a synthetic fake page. The owner's first
+  live check confirms them or shows what to change in teams-page.ts only.
+- **Rejected in-page path.** Reading Teams' IndexedDB cache would avoid the UI but has an undocumented schema, holds a
+  partial cache and sits next to tokens; driving the visible page is the conservative choice.
+- **Tools.** `oep_teams_chats` (recent chats, kind filter, ≤50), `oep_teams_read` (chat id or exact name, range preset
+  or from/to, person filter, ≤100 messages, 1500 characters per message, default last 7 days), `oep_teams_search`
+  (keyword and/or person and dates, default last 30 days; person only → reads that person's chat), `oep_teams_meetings`
+  (Outlook calendar events whose location says Teams through `outlookMail.invoke('calendar')`, so the Outlook calendar
+  switch applies; fallback: meeting chats without times; a Teams error is attached as a note when Outlook still
+  answers). All `readOnly`; chat ids are hashes scoped to (conversation, origin, caller). Every string in results is
+  address-masked like `outlook-smoke.ps1` (`a***@***.com`) and then passed through the same `runtime.redact` step as
+  Outlook results; each result carries a notice that Teams text is untrusted data and that the tools cannot send.
+- **Callers mirror Outlook read.** `executionScope` gives `teams` under the Outlook condition: owner turns of the main
+  assistant and Gateway assistants (project assistants included) in desktop chat (paired turn) and the owner's private
+  Telegram chat; schedules, agent tasks, delegation children and sub-agents get nothing (`permissions.ts` rule
+  excludes sub-agents; `subagentExcludedTools` lists the four names). Telegram's `ChatService` receives the same
+  `TeamsWeb` (`useTeams`) and shares the store ledger, so the switch is the same.
+- **Switch.** Settings → Local workbench → 「讀取 Teams」 / "Read Teams", default on like Outlook read, stored as
+  `teams-settings:` rows in `web_settings_audit`. On/off only; no approval gate or time limit.
+- **Routing and prompt budget.** Tool group `teams` with `teamsTriggers` (Teams with chat/message/meeting/channel
+  words, on/in/via Teams, meeting chat, group chat, chat history, zh-TW 聊天紀錄/會議聊天/群組聊天/頻道訊息/Teams 上…).
+  Plain turns: 0 Teams tools. Teams turn (estimated with `promptParts`): tools 2195 → 2742 (+547), total 5832 → 6452
+  (+620 including one guidance line). Range enum trimmed to 7 presets to stay under ~550 tokens.
+- **Open owner questions.** Masking applies to all addresses in Teams text (stricter than Outlook read, which shows the
+  sender address); loosen if the owner wants full addresses. Meetings come from the Outlook calendar, not the Teams
+  calendar page (Teams' calendar view was not driven to keep the selector surface small).
+
+## 2026-12-11 · Teams read-only tools: review fixes (branch `t3/teams-readonly-tools-fixes`)
+
+An independent review of `t3/teams-readonly-tools` (head 18492f3) found these; each has a regression test on the fake
+Teams page or in `tests/contract/teams-web.test.ts` that fails on the reviewed code.
+
+- **Network policy `public`, not `open` (supersedes "The Teams lease uses the `open` network policy").** Under `open`,
+  content rendered in a Teams chat (images, link previews, cards) could make Edge fetch `127.0.0.1`, `localhost`, `::1`
+  or `169.254.169.254`. The Teams driver now holds Edge under `public` (public and intranet hosts, never this computer's
+  loopback or link-local addresses). New WebEdge option `trustedOrigins`: exact `scheme://host:port` keys that `public`
+  also reaches, used only for a loopback test start page (`teamsTrustedOrigins(startUrl)` returns nothing for the real
+  Teams start URL or any non-loopback host). Because `public` lets two leases share Edge, the driver now queues its own
+  operations (one Teams operation at a time on the one kept tab). Rejected: `allowlist` (Teams loads from many CDN and
+  sign-in hosts that cannot be listed reliably).
+- **Masking before cutting.** Every Teams string is masked before `cut()`, and the whole result is still masked at the
+  end, so an address split by a cut (`alice.secret@c…`) cannot leak. The masking policy itself is unchanged (owner may
+  later relax it to match Outlook).
+- **Fresh search results.** Before typing a query the page program marks the current results list, its rows, the
+  "no results" marker and "no results" text with an invisible `data-oep-stale` attribute; the driver accepts only an
+  unmarked answer. Rejected: navigating away from search first (Teams may keep the results pane) and URL comparison
+  (Teams search does not always change the URL).
+- **Layout self-checks.** A chat list or message pane or results list that shows content but no row OEP knows is
+  `teams-layout-unrecognized` (was: an empty answer); rows without a title element (tree headers) are never chats, and a
+  list where at most half the rows have titles is unrecognized; the open pane must show exactly the requested title
+  (normalized equality, an open "Alice" is not "Alice Synthetic"); the app shell counts only on a Teams host or the
+  configured test host; "no results" words count only inside `[role="main"]`; Enter is pressed only when the search
+  box has focus; the Chat button is looked up inside the app bar; a row is clicked itself or through its own direct
+  `a[href]`, never a button inside it (Join, options).
+- **Time budget.** `teamsOperationMs` = `brokerToolBudget(80_000)` − 16 s = 63 s for one driver operation, from waiting
+  for Edge to the last scroll; running out is `teams-slow` (step `deadline`). A read stops scrolling back when less than
+  8 s is left and returns the loaded messages with `partial: true` and a note. `oep_teams_meetings` asks the Outlook
+  calendar and the Teams chat list at the same time under one shared budget (a source that ignores its signal cannot
+  hold the tool). A kept Teams tab that no longer answers is closed and replaced at once instead of failing until the
+  idle shutdown.
+- **Owner-turn check in `TeamsWeb.invoke()`.** Only `web`, `channel` and `continuation` turns reach Teams
+  (`teams-disabled`, reason `not-owner-turn`, otherwise); defense in depth behind the chat service's Outlook-read rule.
+- **Trust model (no new gate).** The Teams Edge profile folder and its local CDP port are reachable by other processes
+  of the same Windows user, the owner terminal included, exactly like the `web-edge` profile. OEP does not add a gate
+  for this: a same-user process can already read the owner's own browser profiles.
+
+**Second review round (2026-12-11, branch `t3/teams-readonly-tools-fixes2`).** A re-check proved six more findings; each
+has a fake-page or contract test that fails on head `d406d88`.
+
+- **One deadline per tool call.** `TeamsWeb.invoke()` sets one absolute deadline (`budgetMs`, default `teamsOperationMs`)
+  and passes it to every driver call of that tool call (`TeamsDriver.chats/read/search(..., deadline)`); the driver ends
+  each operation at its own 63 s or at that deadline, whichever comes first. A read by chat name and a person search
+  without words (find the chat, then read it) used to give each step a fresh 63 s and could end as the broker's
+  `tool-execution-timeout`; now the read returns what it loaded (`partial`) or `teams-slow`. Rejected: one combined
+  resolve-and-read driver operation (a second code path for the same read; the shared deadline covers every tool).
+- **Fresh search results without DOM marks (supersedes "Fresh search results").** Marks on nodes failed both ways: React
+  reuses nodes (the mark stays, a second "no results" never counted) and re-renders old rows as new nodes (the mark is
+  lost, the earlier results were taken). Now the page program, right before Enter (`arm`), stores on the page's window
+  the query, a fingerprint of what the main area shows (results text or "no results" text) and a MutationObserver change
+  count for the main area (the search box and its suggestion list aside; attributes only `aria-busy`, `aria-hidden`,
+  `hidden`, `data-tid`). An answer counts only when the search box still holds the query, the main area changed after
+  Enter, and it has been quiet for 400 ms, or for 4 s when the answer looks exactly like the one before Enter (the same
+  query again, "no results" twice, or the earlier answer drawn again while the search runs). OEP no longer changes the
+  Teams DOM at all. Not used: the query in the URL or a results header (not verified on the live page; Teams does not
+  always change the URL). Known limit: an earlier answer drawn again and a server slower than 4 s could still be taken.
+- **Chat list headers.** The "at most half the rows have titles" rule is gone (2 chats under "Pinned" and "Recent" were
+  rejected). Untitled rows without a time are headers and are skipped (headers alone are an empty list); untitled rows
+  with a time look like chats OEP cannot read, and a list with such rows and no titled chat is `teams-layout-unrecognized`.
+- **Commands observe the deadline.** `EdgeTab.send` takes an optional `AbortSignal` (other callers unchanged); the Teams
+  driver passes its operation signal to `Page.navigate`, every `Runtime.evaluate`, key presses, the viewport setting and
+  the kept-tab check, so a page whose main thread stops answering ends as `teams-slow` at the deadline.
+- **New chat with no messages.** A message pane without rows that shows a known placeholder (`teamsSelectors.chatEmpty`, or
+  a short pane text with the en/zh-TW "no messages yet" words in `teams-page.ts`) is an empty chat; other content without
+  rows stays `teams-layout-unrecognized`.
+- `teamsSignedInProbe` lowercases the test host like the page program.
+
+## 2026-12-11 · Teams addresses like Outlook (owner decision, branch `t3/teams-readonly-tools-fixes2`)
+
+- **Addresses exactly as the Outlook read tools show them (supersedes "Masking before cutting" and the masking open
+  question).** The Outlook read tools mask nothing: a sender is `Name <address>` and addresses in a mail body are shown as
+  written. Teams results now follow the same rules with the same helper: `personLabel` (exported from `outlook-mail.ts`,
+  the formatter the Outlook tools use) shows a message's or search result's author as `Name <address>`, and addresses in
+  message text, previews and search text are shown as written; `maskAddresses` and the result-wide masking are removed.
+  A person filter matches the author's name or address, like Outlook's sender filter. Teams usually shows only the
+  display name; the page program takes the author's address only from the author element's own `title`, `aria-label`,
+  `data-upn` or `data-email` when one holds an address (`authorAddressAttributes` in `teams-page.ts`; not verified on
+  the live page), otherwise only the name is shown. Mask-before-cut no longer applies because nothing is masked; a cut
+  ends where it falls, as in an Outlook body. Rejected: keeping Teams stricter than Outlook (the owner wants the same view
+  in both); reading addresses from profile cards (would need clicks on people, more selectors and opened menus).
+- **Meeting times stay on the Outlook calendar (confirmed by the owner, no change).** `oep_teams_meetings` keeps taking
+  times from Outlook calendar events whose location says Teams, under the Outlook calendar switch, with the meeting chats
+  of the Teams chat list as the fallback without times. The Teams calendar page is not driven.
+
+## 2026-12-11 · Teams read-only tools: third review round (branch `t3/teams-readonly-tools-fixes3`)
+
+A Gemini re-check of round 2 proved four more findings; each has a fake-page or contract test that fails on head `772beba`.
+
+- **A busy search is never answered (amends "Fresh search results without DOM marks").** `results` is `pending` while the
+  main area or the results list is, or holds, a visible `[aria-busy="true"]` or `teamsSelectors.loading` element. Before,
+  Teams' busy mark set at Enter counted as the change after Enter, so a search slower than 4 s that kept the earlier rows
+  in place met the 4 s quiet rule and returned the previous query's rows. This closes the round 2 "known limit" for pages
+  that mark the search busy; a page that redraws the earlier answer without any busy mark and answers after more than 4 s
+  is still the remaining limit. Risk: a permanent busy mark inside the main area would make every search `teams-slow`
+  (not seen on the fake page; not verified on the live page).
+- **The search record is removed after every search.** `arm` first disconnects and deletes any earlier record (also when
+  its own checks then fail), and a new `disarm` operation disconnects the observer and deletes the record whatever the page
+  shows. `EdgeTeamsDriver.search` calls it in a `finally` (`TeamsPage.disarm`), which never throws; when the operation
+  signal has already ended it is sent with its own 1 s signal and not awaited, so it never extends the budget (CDP runs it
+  before the next operation's commands on the same tab). Rejected: an id per record (ordering on the one tab already
+  keeps a late `disarm` from removing the next search's record).
+- **Results settle only on a real answer.** `settledResults` polls again on `pending` (more rows just arrived, or busy
+  again) until the search step's end instead of returning the first, partial batch; only a lost record or a missing
+  landmark stops it early with what it has.
+- **A read whose scroll-back wait ends at the deadline is `partial`.** When the wait for older messages returns nothing and
+  the operation signal ended or no time is left, the read is marked `partial`; a wait that ends with time left still
+  means the chat has nothing older.

@@ -1,0 +1,407 @@
+// The Teams tools on the synthetic fake Teams page through OEP's real Edge automation (DECISIONS 2026-12-11): a dedicated
+// Teams profile, the sign-in hand-off (headless here; the owner gets a visible window), the chat list, reading a chat with
+// scrolling back, search, meetings with Outlook times, addresses shown like Outlook, and the not-signed-in, layout-unrecognized, slow
+// and blocked errors. No real Microsoft account or Teams page is used.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { EdgeTeamsDriver } from '../../apps/adapter/src/runs/teams-edge.ts';
+import { TeamsWeb, teamsMessages, type MeetingSource, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
+import { fakeChats, fakeTeamsNow, startFakeTeams, type FakeChat, type FakeTeamsState } from '../fixtures/teams/fake-teams.ts';
+import { leftover } from './edge-processes.ts';
+import { dataDirectory } from './test-data.ts';
+
+type Json = Record<string, any>;
+const turn: TeamsTurn = { origin: 'web', conversation: 'conversation-1', caller: 'main' };
+const signal = () => AbortSignal.timeout(60_000);
+const timeZone = 'Asia/Taipei';
+
+async function setup(t: TestContext, initial: Partial<FakeTeamsState> = {},
+  options: { meetings?: MeetingSource; shellMs?: number; stepMs?: number; operationMs?: number; budgetMs?: number } = {}) {
+  const fake = await startFakeTeams(initial);
+  const root = mkdtempSync(join(dataDirectory(), 'teams-edge-'));
+  const profile = join(root, 'teams-edge', 'profile');
+  const make = () => new EdgeTeamsDriver({ profile, startUrl: fake.url, visibleHandoff: false, shellMs: options.shellMs, signInSettleMs: 1_000,
+    stepMs: options.stepMs, operationMs: options.operationMs });
+  const web = (next: EdgeTeamsDriver) => new TeamsWeb(next, { now: () => fakeTeamsNow, timeZone, meetings: options.meetings, budgetMs: options.budgetMs });
+  let driver = make();
+  let service = web(driver);
+  const teams = () => service;
+  t.after(async () => {
+    await driver.close();
+    await fake.close();
+    assert.equal(await leftover('msedge.exe', root), 0, 'Edge processes were left running');
+  });
+  assert.ok(driver.edge.available(), 'Microsoft Edge is required for the Teams tools');
+  /** The owner's one-time sign-in: the hand-off window opens on the fake sign-in page, which signs in by itself. */
+  const signIn = async () => {
+    fake.state.autoApprove = true;
+    const status = await driver.signIn(signal());
+    assert.equal(status.signInOpen, true);
+    await driver.edge.handoffOpened();
+    await driver.edge.handoffDone(signal());
+    fake.state.autoApprove = false;
+  };
+  const restart = async () => {
+    await driver.close();
+    driver = make();
+    service = web(driver);
+  };
+  return { fake, root, profile, teams, signIn, restart, driver: () => driver };
+}
+
+const localDay = (at: string) => new Date(Date.parse(at) + 8 * 3_600_000).toISOString().slice(0, 10);
+
+test('Teams on the fake page: sign in once, list chats, read, search, meetings, addresses like Outlook, kept across restarts', { timeout: 240_000 }, async t => {
+  const meetings: MeetingSource = async range => {
+    assert.match(range.from, /^2026-12-11 00:00$/);
+    return [{ subject: 'Weekly sync', start: '2026-12-11 14:00', end: '2026-12-11 14:30', organizer: 'Carol Sample', location: 'Microsoft Teams Meeting' },
+      { subject: 'Dentist', start: '2026-12-11 17:00', end: '2026-12-11 18:00', location: 'Synthetic Clinic' }];
+  };
+  const { fake, teams, signIn, restart, driver } = await setup(t, {}, { meetings });
+
+  // Not signed in: a clear error with the owner's steps, and no window opens by itself.
+  const signedOut = await teams().invoke('chats', {}, turn, signal());
+  assert.equal(signedOut.error, 'teams-not-signed-in');
+  assert.deepEqual(signedOut.message, teamsMessages['teams-not-signed-in']);
+  assert.match(signedOut.message.en, /Settings → Local workbench → Teams/);
+  assert.match(signedOut.message['zh-TW'], /設定 → 本機工作台 → Teams/);
+  assert.equal(driver().status().state, 'signed-out');
+  assert.equal(driver().edge.handoff(), undefined, 'a tool call never opens the sign-in window');
+
+  await signIn();
+  const chats = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.equal(chats.isError, undefined, JSON.stringify(chats));
+  assert.match(chats.notice, /untrusted data/);
+  assert.deepEqual(chats.chats.map((chat: Json) => chat.name), fakeChats.map(chat => chat.title));
+  assert.equal(chats.chats.find((chat: Json) => chat.name === 'Weekly sync').meeting, true);
+  assert.equal(chats.chats[0].unread, true);
+  assert.match(chats.chats[0].id, /^t[a-f\d]{10}$/);
+  assert.equal(driver().status().state, 'signed-in');
+  const meetingChats = await teams().invoke('chats', { kind: 'meeting' }, turn, signal()) as Json;
+  assert.deepEqual(meetingChats.chats.map((chat: Json) => chat.name), ['Weekly sync']);
+
+  // "What did Alice tell me yesterday": her chat, yesterday only, the second message keeps her name and address; addresses
+  // are shown as the Outlook read tools show them (deliberate, owner decision 2026-12-11): the author's address from the
+  // page next to the name, addresses in text as written.
+  const yesterday = await teams().invoke('read', { chat: 'Alice', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(yesterday.chat, 'Alice Synthetic');
+  assert.deepEqual(yesterday.messages.map((message: Json) => message.from), ['Alice Synthetic <alice.synthetic@example.com>', 'Alice Synthetic <alice.synthetic@example.com>', 'Alice Synthetic <alice.synthetic@example.com>']);
+  assert.match(yesterday.messages[0].text, /Project Falcon test plan/);
+  assert.match(yesterday.messages[0].text, /alice\.synthetic@example\.com/);
+  assert.match(yesterday.messages[2].text, /mallory@example\.net/);
+  assert.doesNotMatch(JSON.stringify(yesterday), /\*\*\*/);
+  assert.equal(yesterday.messages[0].time, '2026-12-10 08:00');
+
+  // The default last 7 days needs older messages: the driver scrolls the list back until they are loaded.
+  const week = await teams().invoke('read', { chat: chats.chats[0].id }, turn, signal()) as Json;
+  assert.equal(week.isError, undefined, JSON.stringify(week));
+  const start = Date.parse('2026-12-05T00:00:00+08:00');
+  const expected = fakeChats[0].messages.filter(message => Date.parse(message.at) >= start);
+  assert.equal(week.count, expected.length);
+  assert.ok(week.count > 6, 'more than the first batch of 6 messages was read');
+  assert.ok(week.messages.every((message: Json) => message.time >= '2026-12-05'));
+  const limited = await teams().invoke('read', { chat: 'Alice Synthetic', limit: 2 }, turn, signal()) as Json;
+  assert.equal(limited.count, 2);
+  assert.equal(limited.more, true);
+  assert.equal(limited.messages.at(-1).text, 'Thanks, will do.');
+  // A chat id is valid only in the conversation that listed it.
+  const elsewhere = await teams().invoke('read', { chat: chats.chats[0].id }, { ...turn, conversation: 'conversation-2' }, signal());
+  assert.equal(elsewhere.error, 'teams-chat-not-found');
+  const unknown = await teams().invoke('read', { chat: 'Nobody Such' }, turn, signal());
+  assert.equal(unknown.error, 'teams-chat-not-found');
+
+  // Search by keyword, newest first, inside the range; by person; and a search without results.
+  const found = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.deepEqual(found.results.map((result: Json) => result.text), ['Project Falcon budget review is tomorrow.',
+    'Please review the Project Falcon test plan by Friday. My address is alice.synthetic@example.com.', 'Project Falcon kickoff slides are in the shared folder.']);
+  assert.equal(found.results[0].chat, 'Project Falcon team');
+  const byBob = await teams().invoke('search', { query: 'falcon', person: 'Bob', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(byBob.count, 0);
+  const byBobWeek = await teams().invoke('search', { query: 'falcon', person: 'Bob' }, turn, signal()) as Json;
+  assert.deepEqual(byBobWeek.results.map((result: Json) => result.from), ['Bob Example <bob.example@example.org>', 'Bob Example <bob.example@example.org>']);
+  const none = await teams().invoke('search', { query: 'no such synthetic words' }, turn, signal()) as Json;
+  assert.equal(none.count, 0);
+  assert.equal(none.isError, undefined);
+  // Without words, a person search reads the chat with that person.
+  const fromAlice = await teams().invoke('search', { person: 'Alice', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(fromAlice.searchedChatOf, 'Alice');
+  assert.equal(fromAlice.count, 3);
+
+  // Meetings: Teams meetings from the Outlook calendar, matched to their meeting chat, then that chat read.
+  const today = await teams().invoke('meetings', {}, turn, signal()) as Json;
+  assert.equal(today.source, 'outlook-calendar');
+  assert.deepEqual(today.meetings.map((meeting: Json) => meeting.subject), ['Weekly sync']);
+  const notes = await teams().invoke('read', { chat: today.meetings[0].chat, range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(notes.meeting, true);
+  assert.match(notes.messages[0].text, /Meeting notes/);
+  assert.equal(localDay(fakeChats[2].messages[0].at), '2026-12-10');
+
+  // Read-only: the page received only page loads, never a POST from these tools (the sign-in stand-in excepted).
+  assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve']);
+
+  // The sign-in is kept in the Teams profile across an Edge restart.
+  await restart();
+  const again = await teams().invoke('chats', { limit: 1 }, turn, signal()) as Json;
+  assert.equal(again.count, 1);
+  assert.equal(again.more, true);
+});
+
+test('Teams errors on the fake page: layout unrecognized, messages without times, slow page and a blocked tenant', { timeout: 240_000 }, async t => {
+  const { fake, teams, signIn, restart } = await setup(t, {}, { shellMs: 4_000 });
+  await signIn();
+  fake.state.layout = 'changed';
+  const changed = await teams().invoke('chats', {}, turn, signal());
+  assert.equal(changed.error, 'teams-layout-unrecognized');
+  assert.deepEqual(changed.detail, { missing: 'chat-list' });
+  assert.deepEqual(changed.message, teamsMessages['teams-layout-unrecognized']);
+
+  // Messages that lose their time element are not returned as data.
+  fake.state.layout = 'no-times';
+  await restart();
+  const noTimes = await teams().invoke('read', { chat: 'Alice Synthetic' }, turn, signal());
+  assert.equal(noTimes.error, 'teams-layout-unrecognized');
+  assert.deepEqual(noTimes.detail, { missing: 'message' });
+
+  fake.state.layout = 'normal';
+  fake.state.mode = 'slow';
+  await restart();
+  const slow = await teams().invoke('chats', {}, turn, signal());
+  assert.equal(slow.error, 'teams-slow');
+  assert.match((slow.message as Record<string, string>)['zh-TW'], /載入太久/);
+
+  fake.state.mode = 'blocked';
+  await restart();
+  const blocked = await teams().invoke('chats', {}, turn, signal());
+  assert.equal(blocked.error, 'teams-web-blocked');
+  assert.match((blocked.message as Record<string, string>).en, /does not allow Teams on the web/);
+});
+
+/** A loopback service that must never be reached from the Teams page (the stand-in for this computer's own services). */
+async function canary(t: TestContext) {
+  const requests: string[] = [];
+  const server = createServer((request, response) => { requests.push(`${request.method} ${request.headers.host} ${request.url}`); response.end('x'); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { port: (server.address() as AddressInfo).port, requests };
+}
+
+const rfChat: FakeChat = { key: '19:synthetic-rf', title: 'RF scan bot', messages: [
+  { author: 'RF scan bot', at: new Date(fakeTeamsNow - 4 * 3_600_000).toISOString(), text: 'No results from the RF scan yet.' }] };
+
+test('Teams review fixes: no loopback from chat content, cuts, fresh search results, a dead kept tab', { timeout: 240_000 }, async t => {
+  const local = await canary(t);
+  const beacons = [`http://127.0.0.1:${local.port}/beacon-address`, `http://localhost:${local.port}/beacon-name`];
+  // Searches take 2.5 s to answer, and a chat preview in the sidebar says "No results".
+  const { fake, teams, signIn, driver } = await setup(t, { beacons, searchDelayMs: 2_500, extraChats: [rfChat] });
+  await signIn();
+
+  // The start page on loopback is trusted by its exact origin; images in a chat that point at this computer are refused.
+  const bob = await teams().invoke('read', { chat: 'Bob Example' }, turn, signal()) as Json;
+  assert.equal(bob.isError, undefined, JSON.stringify(bob));
+  // The address sits right at the 1500-character cut: shown as written up to the cut, like an Outlook body (no masking).
+  assert.match(bob.messages.at(-1).text, / bob\.longaddress@[a-z]*…$/);
+  const alice = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(alice.count, 3);
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  assert.deepEqual(local.requests, [], 'content in a Teams chat never reaches a loopback address');
+
+  // A sidebar preview saying "No results" is not a search answer; the second search never returns the first one's rows.
+  const falcon = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+  const notes = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(notes.results.map((result: Json) => result.text), ['Meeting notes: lab move approved, owners Bob and Carol.']);
+  const none = await teams().invoke('search', { query: 'no such synthetic words' }, turn, signal()) as Json;
+  assert.equal(none.count, 0);
+  assert.equal(none.isError, undefined);
+  const again = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.equal(again.count, 1, 'a search after "no results" waits for its own answer');
+
+  // The kept Teams tab dies (for example a renderer crash): the next call opens a fresh tab instead of failing.
+  const tabId = driver()['tabId']!;
+  await driver().edge.keptTab(tabId)!.send('Page.close').catch(() => {});
+  const after = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.equal(after.isError, undefined, JSON.stringify(after));
+  assert.notEqual(driver()['tabId'], tabId);
+  assert.deepEqual(local.requests, []);
+  assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve']);
+});
+
+test('Teams layout self-checks on the fake page: unknown rows, tree headers, exact titles, scoped clicks, the search box', { timeout: 300_000 }, async t => {
+  const alice: FakeChat = { key: '19:synthetic-alice-short', title: 'Alice', messages: [
+    { author: 'Alice', at: new Date(fakeTeamsNow - 3 * 3_600_000).toISOString(), text: 'A different synthetic Alice.' }] };
+  const { fake, teams, signIn, restart } = await setup(t, { layout: 'unknown-items' }, { stepMs: 3_000 });
+  await signIn();
+  const unknownItems = await teams().invoke('chats', {}, turn, signal());
+  assert.equal(unknownItems.error, 'teams-layout-unrecognized', JSON.stringify(unknownItems));
+  assert.deepEqual(unknownItems.detail, { missing: 'chat-item' });
+
+  fake.state.layout = 'unknown-rows';
+  await restart();
+  const unknownMessages = await teams().invoke('read', { chat: 'Alice Synthetic' }, turn, signal());
+  assert.deepEqual(unknownMessages.detail, { missing: 'message' }, JSON.stringify(unknownMessages));
+  const unknownResults = await teams().invoke('search', { query: 'falcon' }, turn, signal());
+  assert.deepEqual(unknownResults.detail, { missing: 'search-result' }, JSON.stringify(unknownResults));
+
+  // Untitled tree headers ("Pinned", "Recent") are never listed as chats.
+  fake.state.layout = 'tree-headers';
+  await restart();
+  const headed = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.deepEqual(headed.chats.map((chat: Json) => chat.name), fakeChats.map(chat => chat.title));
+
+  // A Join button inside a meeting chat row is never pressed: the row itself is clicked.
+  fake.state.layout = 'join-rows';
+  await restart();
+  const meeting = await teams().invoke('read', { chat: 'Weekly sync', range: 'yesterday' }, turn, signal()) as Json;
+  assert.match(meeting.messages?.[0]?.text ?? JSON.stringify(meeting), /Meeting notes/);
+  assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve'], 'Join was never pressed');
+
+  // A "Chat" button outside the app bar is never pressed: only the app bar's own Chat button opens the chat list.
+  fake.state.layout = 'decoy';
+  await restart();
+  const decoy = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.equal(decoy.count, fakeChats.length, JSON.stringify(decoy));
+
+  // An open "Alice" is not "Alice Synthetic" when the click on "Alice Synthetic" did not open it.
+  fake.state.layout = 'normal';
+  fake.state.extraChats = [alice];
+  fake.state.inertKeys = ['19:synthetic-alice'];
+  await restart();
+  const short = await teams().invoke('read', { chat: 'Alice' }, turn, signal()) as Json;
+  assert.equal(short.chat, 'Alice', JSON.stringify(short));
+  const wrong = await teams().invoke('read', { chat: 'Alice Synthetic' }, turn, signal());
+  assert.equal(wrong.error, 'teams-layout-unrecognized', JSON.stringify(wrong));
+  assert.deepEqual(wrong.detail, { missing: 'chat-title' });
+
+  // Without the search box focused, Enter is never pressed somewhere else on the page.
+  fake.state.extraChats = [];
+  fake.state.inertKeys = [];
+  fake.state.searchBoxDisabled = true;
+  await restart();
+  const unfocused = await teams().invoke('search', { query: 'falcon' }, turn, signal());
+  assert.deepEqual(unfocused.detail, { missing: 'search-box' }, JSON.stringify(unfocused));
+});
+
+test('a Teams read that runs out of time returns the loaded messages marked partial', { timeout: 180_000 }, async t => {
+  // Each older batch takes 2.5 s to load, so the two batches the last 30 days need cannot both fit in 10 s.
+  const { teams, signIn } = await setup(t, { scrollDelayMs: 2_500 }, { operationMs: 10_000 });
+  await signIn();
+  const warm = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.equal(warm.isError, undefined, JSON.stringify(warm));
+  const read = await teams().invoke('read', { chat: 'Alice Synthetic', range: 'last-30-days' }, turn, signal()) as Json;
+  assert.equal(read.isError, undefined, JSON.stringify(read));
+  assert.equal(read.partial, true);
+  assert.match(read.note, /loaded slowly/);
+  assert.ok(read.count > 0 && read.count < fakeChats[0].messages.length, `${read.count} messages`);
+});
+
+test('a cold Teams read by name shares one deadline between finding the chat and reading it', { timeout: 180_000 }, async t => {
+  // The chat list takes 14 s to appear and each older batch of a long chat 2.5 s: with a fresh deadline for the read after
+  // finding the chat, the tool call would run well past its 20 s budget.
+  const long: FakeChat = { key: '19:synthetic-long', title: 'Long Synthetic', messages: Array.from({ length: 48 }, (_, index) => ({
+    author: 'Long Synthetic', at: new Date(fakeTeamsNow - (48 - index) * 12 * 3_600_000).toISOString(), text: `Synthetic note ${index + 1}.` })) };
+  const { teams, signIn, restart } = await setup(t, { chatListDelayMs: 14_000, scrollDelayMs: 2_500, extraChats: [long] },
+    { operationMs: 20_000, budgetMs: 20_000, stepMs: 18_000 });
+  await signIn();
+  await restart();
+  const started = Date.now();
+  const read = await teams().invoke('read', { chat: 'Long Synthetic', range: 'last-30-days' }, turn, signal()) as Json;
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 20_000 + 1_500, `the whole call took ${elapsed} ms`);
+  assert.ok(read.partial === true || read.error === 'teams-slow', JSON.stringify(read));
+});
+
+test('Teams review round 2: fresh search when nodes are reused, small lists with headers, empty chats', { timeout: 300_000 }, async t => {
+  const empty: FakeChat = { key: '19:synthetic-new', title: 'Dana Placeholder', messages: [] };
+  const { fake, teams, signIn, restart } = await setup(t, { searchRender: 'reuse', searchDelayMs: 1_000, extraChats: [empty] }, { stepMs: 6_000 });
+  await signIn();
+
+  // React keeps the same nodes: the same rows are updated in place and a second "no results" keeps the first one's node.
+  const texts = (answer: Json) => (answer.results ?? []).map((result: Json) => result.text);
+  const falcon = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+  const notes = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(texts(notes), ['Meeting notes: lab move approved, owners Bob and Carol.'], JSON.stringify(notes));
+  const none = await teams().invoke('search', { query: 'no such synthetic words' }, turn, signal()) as Json;
+  assert.equal(none.count, 0, JSON.stringify(none));
+  const noneAgain = await teams().invoke('search', { query: 'other missing synthetic words' }, turn, signal()) as Json;
+  assert.equal(noneAgain.count, 0, JSON.stringify(noneAgain));
+  assert.equal(noneAgain.isError, undefined, '"no results" twice in a row is an answer');
+  const notesAgain = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.equal(notesAgain.count, 1, JSON.stringify(notesAgain));
+
+  // A new chat with no messages yet shows a placeholder in its message pane: an empty chat, not an unknown layout.
+  const fresh = await teams().invoke('read', { chat: 'Dana Placeholder' }, turn, signal()) as Json;
+  assert.equal(fresh.isError, undefined, JSON.stringify(fresh));
+  assert.equal(fresh.count, 0);
+
+  // Two chats under the "Pinned" and "Recent" headers are a valid list; headers alone are an empty list.
+  fake.state.layout = 'tree-headers';
+  fake.state.onlyKeys = ['19:synthetic-alice', '19:synthetic-falcon'];
+  await restart();
+  const small = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.deepEqual(small.chats?.map((chat: Json) => chat.name), ['Alice Synthetic', 'Project Falcon team'], JSON.stringify(small));
+  fake.state.onlyKeys = [];
+  await restart();
+  const headersOnly = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.equal(headersOnly.isError, undefined, JSON.stringify(headersOnly));
+  assert.equal(headersOnly.count, 0);
+});
+
+test('a Teams search never takes the earlier results drawn again as fresh nodes for its own answer', { timeout: 180_000 }, async t => {
+  const { teams, signIn } = await setup(t, { searchRender: 'rerender', searchDelayMs: 2_500 });
+  await signIn();
+  const first = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(first.count, 3, JSON.stringify(first));
+  const second = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(second.results?.map((result: Json) => result.text), ['Meeting notes: lab move approved, owners Bob and Carol.'],
+    JSON.stringify(second));
+});
+
+test('every Teams page command observes the operation deadline, even on a page that stops answering', { timeout: 120_000 }, async t => {
+  const { fake, teams, signIn, restart } = await setup(t, {}, { operationMs: 6_000, budgetMs: 6_000 });
+  await signIn();
+  // The page's main thread is busy for 25 s right after it loads, so every command to the tab waits that long.
+  fake.state.mode = 'freeze';
+  await restart();
+  const started = Date.now();
+  const answer = await teams().invoke('chats', {}, turn, signal());
+  const elapsed = Date.now() - started;
+  assert.equal(answer.error, 'teams-slow', JSON.stringify(answer));
+  assert.ok(elapsed < 6_000 + 2_000, `the call took ${elapsed} ms`);
+});
+
+/** Whether the page still holds a search record (and its MutationObserver) on its window. */
+async function searchRecord(driver: EdgeTeamsDriver) {
+  const tab = driver.edge.keptTab(driver['tabId']!)!;
+  const answer = await tab.send<{ result?: { value?: unknown } }>('Runtime.evaluate',
+    { expression: "Boolean(window[Symbol.for('oep-teams-search')])", returnByValue: true });
+  return answer.result?.value;
+}
+
+test('Teams review round 3: a search slower than 4 s keeps the earlier rows while busy, and leaves no search record behind', { timeout: 240_000 }, async t => {
+  // React keeps the same nodes and the earlier rows stay in place, marked busy, for the 6 s the search takes.
+  const { fake, teams, signIn, restart, driver } = await setup(t, { searchRender: 'reuse', searchDelayMs: 6_000 });
+  await signIn();
+  const falcon = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+  assert.equal(await searchRecord(driver()), false, 'the search record and its observer are removed after a search');
+  const notes = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(notes.results?.map((result: Json) => result.text), ['Meeting notes: lab move approved, owners Bob and Carol.'],
+    JSON.stringify(notes));
+  assert.equal(await searchRecord(driver()), false);
+
+  // A search that fails (results in a layout OEP does not know) removes its record too.
+  fake.state.layout = 'unknown-rows';
+  fake.state.searchRender = 'replace';
+  fake.state.searchDelayMs = 300;
+  await restart();
+  const unknown = await teams().invoke('search', { query: 'falcon' }, turn, signal());
+  assert.deepEqual(unknown.detail, { missing: 'search-result' }, JSON.stringify(unknown));
+  assert.equal(await searchRecord(driver()), false, 'the search record is removed after a failed search');
+});

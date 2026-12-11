@@ -19,9 +19,11 @@ import { builderTools, pythonToolDefinition } from '../runs/builder/build-tools.
 import { secretToolDefinition } from '../runs/secret-entry.ts';
 import { officeTools } from './office-tools.ts';
 import { outlookTools } from './outlook-tools.ts';
+import { teamsTools } from './teams-tools.ts';
 import { terminalToolDefinition } from './terminal-tools.ts';
 import { helpTools } from '../help/tools.ts';
 import { runPluginAgentDefinition } from './subagent-tools.ts';
+import { brokerToolBudget } from './tool-budget.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -56,17 +58,12 @@ export function rejectedToolResult(tool: string, rejected: RejectedCall, inputSc
     message: `OEP did not run ${tool}. ${reason}${shape} Correct the call and try again.` };
 }
 
-/**
- * How long the broker waits for a tool's result, from the moment it receives the call, before it answers
- * tool-execution-timeout itself: OpenCode's MCP request deadline (`timeout`, at least 80 s) less up to one second.
- * Work a tool does after this is lost, so long-running tools (sub-agents) finish inside it.
- */
-export const brokerToolBudget = (timeout: number) => timeout - Math.min(1_000, Math.floor(timeout / 10));
+export { brokerToolBudget } from './tool-budget.ts';
 
 export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBroker) {
   // Custom MCP tools can change while OEP runs (the owner adds or edits a server); OEP's own tools stay fixed.
   let remote = initial;
-  const capabilityTools = [...builderTools, pythonToolDefinition, ...officeTools, ...outlookTools, terminalToolDefinition];
+  const capabilityTools = [...builderTools, pythonToolDefinition, ...officeTools, ...outlookTools, ...teamsTools, terminalToolDefinition];
   tickets.register(readFileTool, fileReadArgs);
   tickets.register(writeFileTool, fileWriteArgs);
   tickets.register(projectDocumentsTool, args => {

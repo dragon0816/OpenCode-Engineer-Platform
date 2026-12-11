@@ -185,7 +185,9 @@ function Find-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
     # paths never match.
     $starter = if ($InstallRoot) { '(?i)(?:^|[\s"])' + [regex]::Escape($InstallRoot) +
         '\\[^\\"]+\\scripts\\windows\\(?:Start-OEP\.ps1|runtime-job\.ps1|runtime-job\.py|Start-Bundled-OEP\.vbs|Start-OEP\.vbs)(?=\\?"|\s|$)' }
-    $edgeProfile = if ($DataRoot) { '(?i)--user-data-dir="?' + [regex]::Escape((Join-Path $DataRoot 'web-edge\profile')) + '\\?(?:"|\s|$)' }
+    # The web reading Edge and the Teams Edge (teams-edge\profile, DECISIONS 2026-12-11).
+    $edgeProfile = if ($DataRoot) { '(?i)--user-data-dir="?(?:' + [regex]::Escape((Join-Path $DataRoot 'web-edge\profile')) + '|' +
+        [regex]::Escape((Join-Path $DataRoot 'teams-edge\profile')) + ')\\?(?:"|\s|$)' }
     # Since 1.0.46 the runtime supervisor is runtime-job.py on the bundled Python; earlier versions ran runtime-job.ps1.
     @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'python.exe' OR Name = 'wscript.exe' OR Name = 'msedge.exe'" |
         Where-Object {

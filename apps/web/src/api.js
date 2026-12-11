@@ -59,7 +59,7 @@ export async function request(path, { data, file, bytes, sha256, audio, signal, 
   if (proposal) headers['X-OEP-Chat-Proposal'] = proposal;
   if (csrf && (body !== undefined || /^\/api\/(?:agents|python-envs)(?:\/|$)/.test(path) ||
       ['/api/settings/channels', '/api/settings/delegation-budgets', '/api/settings/model/gateway',
-        '/api/settings/model/gateway/search', '/api/settings/model/search', '/api/web/browser-handoff', '/api/settings/host-grants', '/api/settings/outlook'].includes(path))) headers['X-OEP-CSRF'] = csrf;
+        '/api/settings/model/gateway/search', '/api/settings/model/search', '/api/web/browser-handoff', '/api/settings/host-grants', '/api/settings/outlook', '/api/settings/teams'].includes(path))) headers['X-OEP-CSRF'] = csrf;
   let response;
   let result;
   try {

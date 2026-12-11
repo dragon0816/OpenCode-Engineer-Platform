@@ -1,0 +1,321 @@
+// Everything OEP knows about the Microsoft Teams web page (owner decision 2026-12-11, docs/DECISIONS.md "Teams on the
+// web"). Teams changes its page often, so the selectors, the page addresses and the in-page reading program live in this
+// one module; the driver (teams-edge.ts) only waits, clicks through these programs and checks what they return.
+//
+// Rules for this module:
+// - Prefer accessibility roles, labels, `time[datetime]` and Teams' own data attributes (`data-tid`, Fluent's
+//   `data-fui-tree-item-value`) over CSS classes. Every landmark has an ordered list of candidates; the first that
+//   matches a visible element wins.
+// - Read only. The programs click the app bar's Chat button, a chat in the chat list (the row itself, never a button
+//   inside it such as Join) and the search box, type a search query and scroll the message list. They never touch the
+//   compose box, reactions or menus. They change nothing in the page's DOM; for a search they keep a small record (the query,
+//   a fingerprint of the results showing before Enter and a MutationObserver's change count) on the page's window, so that a
+//   new search is never answered with the old results, and remove it (observer disconnected) when the search ends.
+// - The app counts only on a Teams host (or the configured test host), so another site that copies Teams' markup is
+//   never read as Teams.
+// - When a landmark is missing the program says which one (`missing`), and the driver reports teams-layout-unrecognized
+//   instead of guessing. No token, cookie or storage value is ever read.
+//
+// Not verified against the live Teams page from this repository (no real account is used in development). The fake page
+// in tests/fixtures/teams mirrors exactly these structures; when the live page differs, fix the candidates here.
+
+/** Where the driver opens Teams. The account may redirect to another Teams host (teams.cloud.microsoft). */
+export const teamsStartUrl = 'https://teams.microsoft.com/v2/';
+/** Hosts that serve the Teams web app itself. */
+export const teamsHosts = ['teams.microsoft.com', 'teams.cloud.microsoft', 'teams.live.com'];
+/** Microsoft sign-in hosts: being here means the profile is not signed in (or the sign-in expired). */
+export const signInHosts = ['login.microsoftonline.com', 'login.microsoft.com', 'login.live.com', 'login.windows.net',
+  'account.live.com', 'device.login.microsoftonline.com'];
+
+export const teamsSelectors = {
+  // The Teams app shell: the left app bar exists on every signed-in page.
+  appShell: ['[data-tid="app-bar-wrapper"]', '[data-tid="app-layout-area--nav"]', 'nav[aria-label="App bar"]',
+    '[role="navigation"][aria-label="App bar"]', '[role="navigation"][aria-label="應用程式列"]'],
+  // Teams' loading screen while the app starts.
+  loading: ['[data-tid="app-loading-screen"]', '#loadingScreen', '[role="progressbar"][aria-label*="Loading" i]',
+    '[role="progressbar"][aria-label*="載入"]'],
+  // The Chat app in the app bar (86fcd49b-… is the Chat app's fixed id in Teams).
+  chatApp: ['[data-tid="app-bar-86fcd49b-61a2-4701-b771-54728cd291fb"]', 'button[aria-label^="Chat" i]', 'button[aria-label^="聊天"]'],
+  chatList: ['[data-tid="chat-list"]', '[role="tree"][aria-label*="Chat" i]', '[role="tree"][aria-label*="聊天"]'],
+  chatItem: ['[data-tid="chat-list-item"]', '[role="treeitem"]'],
+  chatTitle: ['[data-tid="chat-list-item-title"]', '[id^="title-chat-list-item"]'],
+  chatPreview: ['[data-tid="chat-list-item-preview"]', '[id^="last-message-chat-list-item"]'],
+  chatTime: ['time[datetime]', '[data-tid="chat-list-item-time"]'],
+  meetingMarker: ['[data-tid="chat-list-item-meeting-icon"]', '[data-tid="meeting-chat-icon"]'],
+  unreadMarker: ['[data-tid="chat-list-item-unread"]', '[data-tid="unread-badge"]'],
+  // The open conversation: its header title and the message list.
+  paneTitle: ['[data-tid="chat-header-title"]', '[data-tid="chat-title"]', '[role="main"] h2'],
+  messagePane: ['[data-tid="message-pane-list-viewport"]', '[role="main"] [role="list"][aria-label*="message" i]',
+    '[role="main"] [role="list"][aria-label*="訊息"]'],
+  message: ['[data-tid="chat-pane-message"]', '[data-tid="chat-pane-item"]', '[role="listitem"]'],
+  author: ['[data-tid="message-author-name"]', '[data-tid="message-author"]'],
+  time: ['time[datetime]'],
+  body: ['[data-tid="message-body-content"]', '[id^="content-"]', '[data-tid="message-body"]'],
+  // Search: the box in the title bar, the results list and its "no results" state.
+  searchBox: ['#ms-searchux-input', '[data-tid="AUTOSUGGEST_INPUT"]', 'input[type="search"]',
+    'input[role="combobox"][aria-label*="Search" i]', 'input[aria-label*="搜尋"]'],
+  searchResults: ['[data-tid="search-results-list"]', '[role="main"] [role="list"][aria-label*="result" i]',
+    '[role="main"] [role="list"][aria-label*="結果"]'],
+  searchResult: ['[data-tid="search-result-message"]', '[role="listitem"]'],
+  resultChat: ['[data-tid="search-result-chat-name"]', '[data-tid="search-result-thread-name"]'],
+  searchEmpty: ['[data-tid="search-no-results"]'],
+  // A chat with no messages yet: its message pane shows a placeholder instead of rows.
+  chatEmpty: ['[data-tid="message-pane-empty-state"]', '[data-tid="chat-empty-state"]', '[data-tid="new-chat-empty-state"]'],
+};
+
+/** Words of a page that refuses web Teams for this account or tenant (conditional access, policy, unsupported browser). */
+const blockedWords = [
+  "doesn't allow you to use Teams on the web", 'does not allow you to use Teams on the web', "organization doesn't allow",
+  'AADSTS53003', 'AADSTS50105', 'AADSTS530032', 'blocked by conditional access', "You can't get there from here",
+  'access has been blocked', '您的組織不允許', '貴組織不允許', '無法從這裡存取', '存取已遭封鎖'];
+const emptyWords = ["didn't find any", 'did not find any', 'No results', '找不到任何', '沒有結果', '沒有找到'];
+/** Words of a message pane of a chat with no messages yet (en and zh-TW). Only a short pane text counts. */
+const noMessageWords = ['No messages yet', 'no messages yet', 'Start a new conversation', 'start the conversation', 'Say hello',
+  '尚無訊息', '還沒有訊息', '開始新的對話', '開始對話', '打個招呼'];
+/**
+ * A search is answered once the main area changed after Enter and then stayed quiet this long. When the results look the
+ * same as before Enter (the same query again, or "no results" twice), they must stay quiet longer: an earlier answer that is
+ * drawn again while the search is still running looks exactly like that.
+ */
+const searchQuietMs = 400;
+const searchSameQuietMs = 4_000;
+
+/**
+ * Attributes of the author element that may carry the author's address (a hover title or label); used only when one holds
+ * an e-mail address. Teams usually shows only the display name, and then no address is shown (not verified on the live page).
+ */
+const authorAddressAttributes = ['title', 'aria-label', 'data-upn', 'data-email'];
+
+const constants = { signInHosts, blockedWords, emptyWords, noMessageWords, searchQuietMs, searchSameQuietMs, authorAddressAttributes };
+
+/**
+ * The in-page program. One function for every operation so that the visibility and candidate rules are the same
+ * everywhere. It returns plain JSON and never reads cookies, storage or tokens.
+ */
+const program = String.raw`(S, K, op, args) => {
+  const visible = element => Boolean(element) && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
+  const all = (list, root = document) => {
+    for (const selector of list) {
+      try {
+        const found = [...root.querySelectorAll(selector)].filter(visible);
+        if (found.length) return found;
+      } catch { /* An unsupported selector only skips this candidate. */ }
+    }
+    return [];
+  };
+  const first = (list, root = document) => all(list, root)[0] || null;
+  const line = element => element ? String(element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim() : '';
+  const block = element => element ? String(element.innerText || element.textContent || '').replace(/\r\n/g, '\n')
+    .replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim() : '';
+  // The author's address, only when the author element itself carries one (K.authorAddressAttributes).
+  const addressOf = element => {
+    for (const name of element ? K.authorAddressAttributes : []) {
+      const found = String(element.getAttribute(name) || '').match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/);
+      if (found) return found[0];
+    }
+    return '';
+  };
+  const stamp = root => {
+    const time = root && (root.matches && root.matches('time[datetime]') ? root : first(S.time, root));
+    return time ? { at: time.getAttribute('datetime') || '', shown: line(time) } : { at: '', shown: '' };
+  };
+  const host = location.hostname.toLowerCase();
+  // The app shell counts only on a Teams host (or the configured test host).
+  const shells = K.appHosts.includes(host) ? all(S.appShell) : [];
+  const shell = shells.length > 0;
+  const pageText = (document.title + '\n' + (document.body ? String(document.body.innerText || '').slice(0, 4000) : ''));
+  if (op === 'probe') {
+    const blocked = K.blockedWords.some(word => pageText.includes(word));
+    const signInField = Boolean(first(['input[name="loginfmt"]', 'input[type="email"]', 'input[type="password"]']));
+    const signIn = !shell && (K.signInHosts.includes(host) || signInField);
+    const loading = !shell && (document.readyState !== 'complete' || Boolean(first(S.loading)));
+    return { host, ready: document.readyState, shell, blocked: !shell && blocked, signIn, loading };
+  }
+  // A search's record on the page's window: its query, the answer showing before Enter and a MutationObserver's change count.
+  const RECORD = Symbol.for('oep-teams-search');
+  // Stops the search's observer and forgets its record (after every search, and before the next one starts), whatever the page shows.
+  const disarm = () => {
+    const record = window[RECORD];
+    if (record && record.observer) record.observer.disconnect();
+    delete window[RECORD];
+  };
+  if (op === 'disarm') {
+    disarm();
+    return { disarmed: true };
+  }
+  if (!shell) return { missing: 'app-shell' };
+  // A row is clicked itself, or through its own link; never through a button inside it (Join, options).
+  const clickable = element => element.matches('a[href]') ? element : element.querySelector(':scope > a[href]') || element;
+  const main = () => first(['[role="main"]']);
+  // The innermost elements of the main area that say a search found nothing (Teams' own words, en and zh-TW).
+  const emptyNodes = () => {
+    const area = main();
+    if (!area || !K.emptyWords.some(word => line(area).includes(word))) return [];
+    const says = element => K.emptyWords.some(word => line(element).includes(word));
+    return [...area.querySelectorAll('*')].filter(element => visible(element) && says(element) && ![...element.children].some(says));
+  };
+  const chatList = () => first(S.chatList);
+  const chatItems = () => {
+    const list = chatList();
+    if (!list) return undefined;
+    return all(S.chatItem, list).map(item => {
+      const title = line(first(S.chatTitle, item)) || line(item).split(' ').slice(0, 6).join(' ');
+      const time = stamp(first(S.chatTime, item) || item);
+      return { key: item.getAttribute('data-fui-tree-item-value') || item.getAttribute('data-item-id') || item.id || '',
+        title, titled: Boolean(first(S.chatTitle, item)), preview: line(first(S.chatPreview, item)).slice(0, 300),
+        at: time.at, shown: time.shown || line(first(['[data-tid="chat-list-item-time"]'], item)),
+        meeting: Boolean(first(S.meetingMarker, item)), unread: Boolean(first(S.unreadMarker, item)) };
+    });
+  };
+  if (op === 'chats') {
+    const items = chatItems();
+    // content: the list shows something even when no row matched (a layout OEP does not know).
+    if (items) return { items, content: line(chatList()).length > 0 };
+    // Only the Chat button of the app bar itself, never a "Chat" button elsewhere on the page.
+    const app = shells.map(element => first(S.chatApp, element)).find(Boolean);
+    if (!app) return { missing: 'chat-app' };
+    clickable(app).click();
+    return { navigated: true };
+  }
+  if (op === 'open-chat') {
+    const list = first(S.chatList);
+    if (!list) return { missing: 'chat-list' };
+    const items = all(S.chatItem, list);
+    const item = items.find(entry => args.key && (entry.getAttribute('data-fui-tree-item-value') || entry.getAttribute('data-item-id') ||
+      entry.id) === args.key) || items.find(entry => line(first(S.chatTitle, entry)) === args.title);
+    if (!item) return { found: false };
+    clickable(item).click();
+    return { found: true };
+  }
+  if (op === 'messages') {
+    const pane = first(S.messagePane);
+    if (!pane) return { missing: 'message-pane' };
+    const titleElement = first(S.paneTitle);
+    const messages = all(S.message, pane).map(message => {
+      const time = stamp(message);
+      const body = first(S.body, message);
+      const author = first(S.author, message);
+      return { author: line(author), address: addressOf(author), at: time.at, shown: time.shown, text: block(body).slice(0, 8000), bodied: Boolean(body) };
+    });
+    const text = line(pane);
+    // A new chat with no messages yet shows a placeholder: a known state (empty), unlike unknown content without rows.
+    const empty = !messages.length && (Boolean(first(S.chatEmpty, pane)) || text.length <= 200 && K.noMessageWords.some(word => text.includes(word)));
+    return { title: titleElement ? line(titleElement) : undefined, messages, content: text.length > 0, ...(empty && { empty: true }), top: pane.scrollTop };
+  }
+  if (op === 'scroll-up') {
+    const pane = first(S.messagePane);
+    if (!pane) return { missing: 'message-pane' };
+    const before = pane.scrollTop;
+    pane.scrollTop = 0;
+    pane.dispatchEvent(new Event('scroll'));
+    return { moved: before > 0 };
+  }
+  // What the main area shows as a search answer now: the results list, a "no results" state, or nothing yet.
+  const answer = () => {
+    const region = first(S.searchResults);
+    if (region) return { region, sign: 'list:' + line(region) };
+    const marker = first(S.searchEmpty);
+    const empty = marker ? [marker] : emptyNodes();
+    return empty.length ? { empty: true, sign: 'empty:' + empty.map(line).join('|') } : { sign: '' };
+  };
+  const sameQuery = (box, query) => Boolean(box) && String(box.value).replace(/\s+/g, ' ').trim() === String(query).replace(/\s+/g, ' ').trim();
+  const BUSY = '[aria-busy="true"]';
+  // The main area or the results list is (or holds) a visible busy mark or a loading indicator: the search still runs, and
+  // what shows meanwhile may still be the earlier answer.
+  const busy = roots => roots.some(root => root && ([BUSY, ...S.loading].some(selector => {
+    try { return root.matches(selector) && visible(root); } catch { return false; }
+  }) || all([BUSY, ...S.loading], root).length > 0));
+  if (op === 'search') {
+    const box = first(S.searchBox);
+    if (!box) return { missing: 'search-box' };
+    box.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(box, String(args.query));
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    return { focused: document.activeElement === box };
+  }
+  if (op === 'arm') {
+    // Right before Enter: remember the query and what the main area shows now, and count every change in the main area from
+    // here on (the search box's own suggestion list aside). Only a change after this moment can be this search's answer.
+    // An earlier search's observer is stopped first, even when this one fails its checks below.
+    disarm();
+    const box = first(S.searchBox);
+    if (!box || document.activeElement !== box || !sameQuery(box, args.query)) return { missing: 'search-box' };
+    const record = { query: String(args.query), sign: answer().sign, changes: 0, last: Date.now(), observer: null };
+    const ignored = node => {
+      const element = node && (node.nodeType === 1 ? node : node.parentElement);
+      return !element || element === box || Boolean(element.closest('[role="listbox"]'));
+    };
+    record.observer = new MutationObserver(list => {
+      const area = main();
+      const counted = list.filter(change => !ignored(change.target) && (!area || area.contains(change.target) || change.target.contains(area)));
+      if (!counted.length) return;
+      record.changes += counted.length;
+      record.last = Date.now();
+    });
+    // Attributes only where they say that an answer is loading or changed, never style or class churn (animations).
+    record.observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
+      attributeFilter: ['aria-busy', 'aria-hidden', 'hidden', 'data-tid'] });
+    window[RECORD] = record;
+    return { armed: true };
+  }
+  if (op === 'results') {
+    const record = window[RECORD];
+    // The page reloaded (or another search started): this search can no longer be told apart from an earlier one.
+    if (!record || record.query !== String(args.query)) return { pending: true, lost: true };
+    // The search box must still hold this query (Teams keeps it there while its results show).
+    if (!sameQuery(first(S.searchBox), args.query)) return { pending: true };
+    const now = answer();
+    if (busy([main(), now.region])) return { pending: true };
+    if (!now.region && !now.empty) return { pending: true };
+    // Fresh: the main area changed after Enter and has been quiet since; an answer that looks like the one before Enter must
+    // stay quiet longer (an earlier answer drawn again while this search runs looks exactly like it).
+    const quiet = Date.now() - record.last;
+    if (!record.changes || quiet < (now.sign === record.sign ? K.searchSameQuietMs : K.searchQuietMs)) return { pending: true };
+    if (!now.region) return { results: [], empty: true };
+    const region = now.region;
+    const rows = all(S.searchResult, region);
+    // A results list with content but no row OEP knows is a layout OEP does not know (the driver reports it at its deadline).
+    if (!rows.length) return { pending: true, unmatched: line(region).length > 0 };
+    const results = rows.map(result => {
+      const time = stamp(result);
+      const body = first(S.body, result);
+      const author = first(S.author, result);
+      return { author: line(author), address: addressOf(author), at: time.at, shown: time.shown, chat: line(first(S.resultChat, result)),
+        text: block(body).slice(0, 2000), bodied: Boolean(body) };
+    });
+    return { results };
+  }
+  return { missing: 'operation' };
+}`;
+
+export type TeamsOperation = 'probe' | 'chats' | 'open-chat' | 'messages' | 'scroll-up' | 'search' | 'arm' | 'results' | 'disarm';
+
+/** The expression that runs one operation in the Teams tab (Runtime.evaluate with returnByValue). */
+export function teamsPageScript(op: TeamsOperation, args: Record<string, unknown> = {}, extraHosts: readonly string[] = []) {
+  const known = { ...constants, appHosts: [...teamsHosts, ...extraHosts.map(host => host.toLowerCase())] };
+  return `(${program})(${JSON.stringify(teamsSelectors)}, ${JSON.stringify(known)}, ${JSON.stringify(op)}, ${JSON.stringify(args)})`;
+}
+
+/**
+ * The hand-off probe of the Teams sign-in window (WebEdge `handoffDoneProbe`): the sign-in is done once a Teams host
+ * shows the app shell. Microsoft's sign-in has several pages (account, password, MFA) and only some show a password field,
+ * so the generic probe would close the window too early.
+ */
+export function teamsSignedInProbe(extraHosts: readonly string[] = []) {
+  const hosts = JSON.stringify([...teamsHosts, ...extraHosts.map(host => host.toLowerCase())]);
+  const shell = JSON.stringify(teamsSelectors.appShell);
+  return String.raw`(() => {
+    const visible = element => Boolean(element) && element.getClientRects().length > 0;
+    const shell = ${shell}.some(selector => { try { return [...document.querySelectorAll(selector)].some(visible); } catch { return false; } });
+    const signedIn = ${hosts}.includes(location.hostname.toLowerCase()) && shell;
+    return { kind: signedIn ? '' : 'sign-in', ready: document.readyState, url: location.href };
+  })()`;
+}
+
+export type ProbeResult = { host: string; ready: string; shell: boolean; blocked: boolean; signIn: boolean; loading: boolean };
+export type ChatItem = { key: string; title: string; titled: boolean; preview: string; at: string; shown: string; meeting: boolean; unread: boolean };
+/** `address`: the author's e-mail address when the page shows one with the author (empty otherwise). */
+export type PageMessage = { author: string; address?: string; at: string; shown: string; text: string; bodied: boolean };
+export type PageResult = PageMessage & { chat: string };
