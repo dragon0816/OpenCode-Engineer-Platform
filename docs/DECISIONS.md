@@ -5671,3 +5671,34 @@ An independent review found these gaps; each fix has a regression test that fail
   no full bodies beyond `oep_outlook_read`), plus the existing "answer in a few short lines" hint.
 - **Rejected.** A second `OutlookMail` for Telegram: it would work, but two drivers could run two Outlook scripts at
   once and keep two sent logs; the shared instance already separates scopes.
+
+## 2026-12-11 · Computer name on each project card (owner request, branch `t3/show-project-computer-names`)
+
+- **Request.** Each card in the sidebar Projects list shows the computer the project was opened on so the owner can tell which device a project belongs to.
+- **What the investigation found.** The list comes from `GET /api/agents`: each entry's `projectFolder` is
+  `AssistantProjectFolders.view()`. Only the `local` project host is implemented (`project-host.ts`); the `remote` kind
+  is a type with no implementation. `assistant_project_locations` (031) stores only `host_id`, and the computer name was
+  computed at runtime with `os.hostname()` in the project panel's `/project-host` endpoint. Bindings live only in this
+  PC's `web.sqlite`: there is no project export or import, archived projects are the same rows with an archived
+  assistant, an upgrade migrates the data folder in place, and the web UI listens on loopback only (the LAN option is
+  for the model gateway, not the UI). So today every card shows this computer's name. The stored name becomes useful
+  when remote hosts arrive or a data folder reaches a renamed or different PC.
+- **Storage: Web migration 050** adds `assistant_project_computers (agent_id, computer_name)`. Binding a project records
+  the host's `computerName`; a Main→assistant handover carries Main's recorded name (or this PC's) to the recipient;
+  removing a binding deletes the row. When the table is created, one row per existing binding is seeded with this
+  computer's name, because every binding before 050 was made here. The step runs only when the table does not exist
+  yet, so rerunning it changes nothing. Upgrade reconciliation verifies the seeded rows exactly against the old
+  bindings (`verifySeedRows`, as with migration 025's workbook rows), and a rollback to 49 finds every old row as it
+  was. An empty or over-long OS name is not stored; the view then falls back to the host's live name.
+  - Rejected: a `computer_name` column on `assistant_project_locations` (every fixture that rewinds the schema would
+    need `DROP COLUMN`, as the 031 entry notes); computing the name only at runtime (the owner asked to record it).
+- **API.** `view()` adds `computerName` (recorded, else the host's live name) and `hostAvailable`. Reachability is still
+  probed when a project is saved, not on every listing; the local host is always reachable, so today only a host ID
+  this OEP no longer knows reads as unavailable. The panel's `/project-host` returns the recorded name.
+- **UI.** A third line on each active and archived card, below the assistant name: a small monitor icon and the name,
+  truncated with an ellipsis, with the tooltip 「執行電腦：<name>」 / "Run on: <name>". An unavailable host adds the existing
+  `server.project-host-unavailable` text in the danger colour; it wraps below the name so the name stays readable at
+  the 300 px narrow sidebar. The ⋯ button layout of the title row and the card's ⋯ menu are unchanged.
+- **Known limit.** A renamed PC keeps showing its old name on existing projects until the project is saved again.
+  Comparing the recorded name with the live one to flag a moved data folder was not added; it would mark every project
+  unavailable after a simple rename.
