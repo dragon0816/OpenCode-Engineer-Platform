@@ -100,6 +100,13 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
       send(response, 200, { plugins: list(), agents: plugins?.agents() ?? [] });
       return;
     }
+    // An export held by 匯出 for this browser session, streamed to the browser's download once (see holdExport).
+    if (path.startsWith('/api/agent-plugins/-/exports/') && get) {
+      const ticket = path.slice('/api/agent-plugins/-/exports/'.length);
+      if (!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/.test(ticket)) throw new HttpError(404, 'agent-plugin-not-found');
+      await sendExport(response, registry.takeExport(ticket, owner));
+      return;
+    }
     // The `/plugin:command` entries of an agent's enabled plugins, for the composer (C.3). "-" is never a plugin name.
     if (path.startsWith('/api/agent-plugins/-/commands/') && get) {
       const agent = path.slice('/api/agent-plugins/-/commands/'.length);
@@ -181,10 +188,22 @@ export async function serveAgentPlugins(registry: AgentPluginRegistry, path: str
       send(response, 200, { settings: plugins.bindings.settings(name), ...await restart() });
       return;
     }
-    only(input, action === 'uninstall' ? ['keepData'] : []);
-    // 匯出: the plugin's own files as a ZIP for 從 ZIP 安裝 on another OEP (no settings, secrets or OEP records).
+    only(input, action === 'uninstall' ? ['keepData'] : action === 'export' ? ['link'] : []);
+    // 匯出: the plugin's own files as a ZIP for 從 ZIP 安裝 on another OEP (no settings, secrets or OEP records). With
+    // `link`, the ZIP is held for one GET by this session instead (the page's download link), else it is the response.
     if (action === 'export') {
-      await sendExport(response, await registry.exportZip(name, signal));
+      if (input.link !== undefined && typeof input.link !== 'boolean') throw requestInvalid();
+      const exported = await registry.exportZip(name, signal);
+      if (input.link !== true) {
+        await sendExport(response, exported);
+        return;
+      }
+      if (signal.aborted) {
+        rmSync(exported.file, { force: true });
+        return;
+      }
+      const ticket = registry.holdExport(exported, owner);
+      send(response, 200, { download: `/api/agent-plugins/-/exports/${ticket}`, filename: exported.filename, bytes: exported.bytes });
       return;
     }
     if (action === 'update' || action === 'reload-folder') send(response, 200, await registry.previewUpdate(name, owner, signal));

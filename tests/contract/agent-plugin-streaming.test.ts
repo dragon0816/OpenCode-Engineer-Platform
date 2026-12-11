@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateRawSync } from 'node:zlib';
@@ -383,6 +384,47 @@ test('匯出 of a stored copy with a missing, replaced or oversized file marks t
       store.close();
     }
   }
+});
+
+test('匯出 with a link holds the ZIP for one download by the same session, and removes it when nobody fetches it', async (t) => {
+  const root = scratch(t);
+  const source = join(root, 'source');
+  writePlugin(source);
+  const { store, registry } = storeWithBindings(root);
+  const staging = join(root, 'agent-plugins', '.staging');
+  const route = (path: string, method: string, owner: string, input: Record<string, unknown> = {}) => {
+    const chunks: Buffer[] = [];
+    let status = 0;
+    const response = new Writable({ write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); } }) as Writable & Record<string, unknown>;
+    Object.assign(response, { writeHead(code: number) { status = code; return response; }, setHeader() {}, getHeader() {}, headersSent: false });
+    const request = { method, headersDistinct: {} } as unknown as Parameters<typeof serveAgentPlugins>[2];
+    return serveAgentPlugins(registry, path, request, response as unknown as Parameters<typeof serveAgentPlugins>[3], owner, async () => input,
+      async () => [], new AbortController().signal).then(() => ({ status, body: Buffer.concat(chunks) }),
+      (error: unknown) => ({ status: error instanceof HttpError ? error.status : 500, body: Buffer.from(String(error)) }));
+  };
+  try {
+    registry.install(registry.previewFolder(source, 'owner').token, 'owner');
+    const held = await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: true });
+    assert.equal(held.status, 200, held.body.toString());
+    const { download, filename, bytes } = JSON.parse(held.body.toString()) as { download: string; filename: string; bytes: number };
+    assert.match(download, /^\/api\/agent-plugins\/-\/exports\/[a-f\d-]{36}$/);
+    assert.equal(filename, 'synthetic-data-1.2.0.zip');
+    assert.equal((await route(download, 'GET', 'another-session')).status, 404, 'only the session that asked');
+    const fetched = await route(download, 'GET', 'owner');
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.body.length, bytes);
+    assert.ok(Object.keys(unzipSync(fetched.body)).includes('synthetic-data/data/table.bin'));
+    assert.equal((await route(download, 'GET', 'owner')).status, 404, 'once');
+    assert.deepEqual(readdirSync(staging), []);
+    assert.equal((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: 'yes' })).status, 400);
+
+    registry.exportHoldMs = 50;
+    const unfetched = JSON.parse((await route('/api/agent-plugins/synthetic-data/export', 'POST', 'owner', { link: true })).body.toString()) as { download: string };
+    assert.equal(readdirSync(staging).length, 1);
+    await delay(300);
+    assert.deepEqual(readdirSync(staging), []);
+    assert.equal((await route(unfetched.download, 'GET', 'owner')).status, 404);
+  } finally { store.close(); }
 });
 
 test('a plugin without a manifest keeps its name through 匯出 and 從 ZIP 安裝', async (t) => {

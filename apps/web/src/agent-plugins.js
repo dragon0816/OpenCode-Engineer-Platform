@@ -373,22 +373,28 @@ export function bindAgentPlugins(view) {
     }
   }
 
-  /** 匯出: the plugin's own files as a ZIP (no settings or secrets), saved with the browser's or the desktop app's download. */
+  /**
+   * 匯出: the plugin's own files as a ZIP (no settings or secrets), saved with the browser's or the desktop app's download.
+   * OEP writes the ZIP and answers with a one-time link for this session; the download streams it to disk, so a 512 MiB
+   * plugin is never held in the page.
+   */
   async function exportPlugin(plugin) {
     if (busy) return;
     busy = true;
     progressLine(status, message('agentPlugins.exporting'));
     try {
-      const { name, blob } = await request(`${api}/${encodeURIComponent(plugin.name)}/export`, { data: {}, download: true });
+      const { download, filename } = await request(`${api}/${encodeURIComponent(plugin.name)}/export`, { data: { link: true } });
       const link = element('a');
-      link.href = URL.createObjectURL(blob);
-      link.download = name;
+      link.href = download;
+      link.download = filename;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      status.dataset.exported = name;
-      setText(status, message('agentPlugins.exported', { file: name }));
-    } catch (error) { setText(status, errorText(error)); }
-    finally {
+      status.dataset.exported = filename;
+      setText(status, message('agentPlugins.exported', { file: filename }));
+    } catch (error) {
+      setText(status, errorText(error));
+      // The stored copy changed: OEP marked the plugin, so its card stops showing 「Ready」.
+      if (error.detail?.code === 'agent-plugin-integrity-failed') void refresh();
+    } finally {
       busy = false;
       doneLine(status);
     }
