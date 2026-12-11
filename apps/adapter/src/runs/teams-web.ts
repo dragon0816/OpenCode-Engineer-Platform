@@ -22,15 +22,19 @@ export type TeamsModes = { read: boolean };
 export const teamsModeDefaults: TeamsModes = { read: true };
 export type TeamsSignIn = { available: boolean; signInOpen: boolean; state: 'signed-in' | 'signed-out' | 'unknown' };
 
-/** The page operations OEP uses. Every call is read-only. */
+/**
+ * The page operations OEP uses. Every call is read-only. `deadline` (epoch ms) is the whole tool call's deadline: a tool
+ * that finds a chat by name and then reads it passes the same one to both calls, so together they never outlast the budget.
+ */
 export interface TeamsDriver {
-  chats(signal: AbortSignal): Promise<ChatItem[]>;
+  chats(signal: AbortSignal, deadline?: number): Promise<ChatItem[]>;
   /**
    * Opens a chat and reads its messages, scrolling back until a message older than `since` (epoch ms) is loaded.
    * `partial`: the operation ran out of time before that, and older messages of the range may be missing.
    */
-  read(chat: { key: string; title: string }, since: number, signal: AbortSignal): Promise<{ title: string; messages: PageMessage[]; partial?: boolean }>;
-  search(query: string, signal: AbortSignal): Promise<PageResult[]>;
+  read(chat: { key: string; title: string }, since: number, signal: AbortSignal, deadline?: number):
+    Promise<{ title: string; messages: PageMessage[]; partial?: boolean }>;
+  search(query: string, signal: AbortSignal, deadline?: number): Promise<PageResult[]>;
   status(): TeamsSignIn;
   signIn(signal: AbortSignal): Promise<TeamsSignIn>;
   close(): Promise<void>;
@@ -131,7 +135,7 @@ export class TeamsWeb {
   private readonly ids = new Map<string, { key: string; title: string; meeting: boolean; scope: string }>();
 
   constructor(driver: TeamsDriver, options: { now?: () => number; timeZone?: string; modes?: () => TeamsModes; meetings?: MeetingSource;
-    /** The shared budget of oep_teams_meetings (Outlook calendar and Teams chats together); default teamsOperationMs. */
+    /** The budget of one tool call, shared by all its Teams operations (and by Outlook in meetings); default teamsOperationMs. */
     budgetMs?: number; } = {}) {
     this.driver = driver;
     this.now = options.now ?? Date.now;
@@ -150,8 +154,10 @@ export class TeamsWeb {
     try {
       if (!ownerOrigins.has(turn.origin)) throw new TeamsError('teams-disabled', { reason: 'not-owner-turn', origin: turn.origin });
       if (!this.modes().read) throw new TeamsError('teams-disabled');
-      const result = tool === 'chats' ? await this.chats(args, turn, signal) : tool === 'read' ? await this.read(args, turn, signal)
-        : tool === 'search' ? await this.search(args, turn, signal) : await this.meetings(args, turn, signal);
+      // One deadline for the whole call: finding a chat by name and reading it share it (never a fresh budget each).
+      const call = { signal, deadline: Date.now() + this.budgetMs };
+      const result = tool === 'chats' ? await this.chats(args, turn, call) : tool === 'read' ? await this.read(args, turn, call)
+        : tool === 'search' ? await this.search(args, turn, call) : await this.meetings(args, turn, call);
       return masked(result);
     } catch (error) {
       signal.throwIfAborted();
@@ -185,11 +191,11 @@ export class TeamsWeb {
     return Number.isFinite(parsed) ? localTime(parsed, this.timeZone) : oneLine(shown);
   }
 
-  private async chats(args: Record<string, unknown>, turn: TeamsTurn, signal: AbortSignal) {
+  private async chats(args: Record<string, unknown>, turn: TeamsTurn, call: Call) {
     if (!allowed(args, ['kind', 'limit'])) throw invalid();
     const { kind = 'all', limit = 20 } = args;
     if (!['all', 'chat', 'meeting'].includes(kind as string) || !integer(limit, 1, 50)) throw invalid();
-    const items = (await this.driver.chats(signal)).filter(item => kind === 'all' || (kind === 'meeting') === item.meeting);
+    const items = (await this.driver.chats(call.signal, call.deadline)).filter(item => kind === 'all' || (kind === 'meeting') === item.meeting);
     return { notice: teamsNotice, count: Math.min(items.length, limit), ...(items.length > limit && { more: true }),
       chats: items.slice(0, limit).map(item => ({ id: this.id(item, turn), name: item.title, ...(item.meeting && { meeting: true }),
         ...(item.at || item.shown ? { last: this.time(item.at, item.shown) } : {}), ...(item.preview && { preview: cut(maskAddresses(oneLine(item.preview)), 120) }),
@@ -197,24 +203,24 @@ export class TeamsWeb {
   }
 
   /** The chat a read or a person search names: an id from oep_teams_chats in this conversation, or a chat name. */
-  private async resolveChat(chat: string, turn: TeamsTurn, signal: AbortSignal) {
+  private async resolveChat(chat: string, turn: TeamsTurn, call: Call) {
     const known = /^t[a-f\d]{10}$/.test(chat) ? this.ids.get(chat) : undefined;
     if (/^t[a-f\d]{10}$/.test(chat)) {
       if (!known || known.scope !== this.scope(turn)) throw new TeamsError('teams-chat-not-found');
       return known;
     }
-    const found = findChat(await this.driver.chats(signal), chat);
+    const found = findChat(await this.driver.chats(call.signal, call.deadline), chat);
     if (!found) throw new TeamsError('teams-chat-not-found');
     return found;
   }
 
-  private async read(args: Record<string, unknown>, turn: TeamsTurn, signal: AbortSignal) {
+  private async read(args: Record<string, unknown>, turn: TeamsTurn, call: Call) {
     if (!allowed(args, ['chat', 'range', 'from', 'to', 'limit', 'person'])) throw invalid();
     const { chat, limit = 30, person } = args;
     if (!shortText(chat, 200) || !integer(limit, 1, 100) || person !== undefined && !shortText(person, 120)) throw invalid();
     const range = this.range(args, 'last-7-days');
-    const target = await this.resolveChat(chat, turn, signal);
-    const read = await this.driver.read({ key: target.key, title: target.title }, range.start, signal);
+    const target = await this.resolveChat(chat, turn, call);
+    const read = await this.driver.read({ key: target.key, title: target.title }, range.start, call.signal, call.deadline);
     // Teams leaves the author out of a message that follows another by the same person.
     let author = '';
     const messages = read.messages.map(message => {
@@ -234,7 +240,7 @@ export class TeamsWeb {
         text: cut(maskAddresses(message.text.trim()), textLimit) })) };
   }
 
-  private async search(args: Record<string, unknown>, turn: TeamsTurn, signal: AbortSignal) {
+  private async search(args: Record<string, unknown>, turn: TeamsTurn, call: Call) {
     if (!allowed(args, ['query', 'person', 'range', 'from', 'to', 'limit'])) throw invalid();
     const { query, person, limit = 20 } = args;
     if (query !== undefined && !shortText(query, 200) || person !== undefined && !shortText(person, 120) ||
@@ -242,11 +248,11 @@ export class TeamsWeb {
     // Without words to search, "messages from Alice" is her chat with the owner.
     if (query === undefined) {
       const chatArgs = Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'person' && key !== 'limit'));
-      const answer = await this.read({ ...chatArgs, chat: person, person, limit: Math.min(limit as number, 100) }, turn, signal);
+      const answer = await this.read({ ...chatArgs, chat: person, person, limit: Math.min(limit as number, 100) }, turn, call);
       return { ...answer, searchedChatOf: person };
     }
     const range = this.range(args, 'last-30-days');
-    const found = await this.driver.search(query as string, signal);
+    const found = await this.driver.search(query as string, call.signal, call.deadline);
     const kept = found.filter(result => {
       const at = Date.parse(result.at);
       return Number.isFinite(at) && at >= range.start && at < range.end &&
@@ -263,13 +269,13 @@ export class TeamsWeb {
    * Meetings in a range: times from the owner's Outlook calendar when Outlook is usable (Teams meetings only, by location),
    * each matched to its Teams meeting chat; otherwise the meeting chats of the Teams chat list (no times).
    */
-  private async meetings(args: Record<string, unknown>, turn: TeamsTurn, signal: AbortSignal) {
+  private async meetings(args: Record<string, unknown>, turn: TeamsTurn, { signal, deadline }: Call) {
     if (!allowed(args, ['range', 'from', 'to', 'limit'])) throw invalid();
     const { limit = 20 } = args;
     if (!integer(limit, 1, 50)) throw invalid();
     const range = this.range(args, 'today');
     // Outlook and Teams are asked at the same time, both within one budget, so the tool answers inside the broker's limit.
-    const budget = AbortSignal.any([signal, AbortSignal.timeout(this.budgetMs)]);
+    const budget = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, deadline - Date.now()))]);
     const slow = (error: unknown) => {
       signal.throwIfAborted();
       throw budget.aborted ? new TeamsError('teams-slow', { step: 'meetings' }) : error;
@@ -277,7 +283,7 @@ export class TeamsWeb {
     const [events, listed] = await Promise.all([
       this.meetingSource ? within(this.meetingSource({ from: range.label.from, to: range.label.to }, turn, budget), budget)
         .catch(() => undefined) : undefined,
-      within(this.driver.chats(budget), budget).catch(slow).then(items => ({ items }), (error: unknown) => ({ error }))]);
+      within(this.driver.chats(budget, deadline), budget).catch(slow).then(items => ({ items }), (error: unknown) => ({ error }))]);
     signal.throwIfAborted();
     // With Outlook times the meetings are still listed when Teams itself cannot be read (for example not signed in).
     let chats: ChatItem[] = [];
@@ -308,6 +314,9 @@ export class TeamsWeb {
         'by last activity, not by meeting time. For the schedule use oep_outlook_calendar when it is available.' };
   }
 }
+
+/** One tool call: the caller's signal and the call's deadline (epoch ms), shared by every Teams operation of the call. */
+type Call = { signal: AbortSignal; deadline: number };
 
 /** The promise, or a teams-slow error as soon as the budget runs out (a source that ignores the signal cannot hold the tool). */
 function within<T>(work: Promise<T>, budget: AbortSignal): Promise<T> {

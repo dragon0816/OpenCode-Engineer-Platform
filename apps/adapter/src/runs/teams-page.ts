@@ -8,8 +8,9 @@
 //   matches a visible element wins.
 // - Read only. The programs click the app bar's Chat button, a chat in the chat list (the row itself, never a button
 //   inside it such as Join) and the search box, type a search query and scroll the message list. They never touch the
-//   compose box, reactions or menus. The only change they make to the page is an invisible `data-oep-stale` mark on the
-//   previous search results, so that a new search is never answered with the old results.
+//   compose box, reactions or menus. They change nothing in the page's DOM; for a search they keep a small record (the query,
+//   a fingerprint of the results showing before Enter and a MutationObserver's change count) on the page's window, so that a
+//   new search is never answered with the old results.
 // - The app counts only on a Teams host (or the configured test host), so another site that copies Teams' markup is
 //   never read as Teams.
 // - When a landmark is missing the program says which one (`missing`), and the driver reports teams-layout-unrecognized
@@ -58,6 +59,8 @@ export const teamsSelectors = {
   searchResult: ['[data-tid="search-result-message"]', '[role="listitem"]'],
   resultChat: ['[data-tid="search-result-chat-name"]', '[data-tid="search-result-thread-name"]'],
   searchEmpty: ['[data-tid="search-no-results"]'],
+  // A chat with no messages yet: its message pane shows a placeholder instead of rows.
+  chatEmpty: ['[data-tid="message-pane-empty-state"]', '[data-tid="chat-empty-state"]', '[data-tid="new-chat-empty-state"]'],
 };
 
 /** Words of a page that refuses web Teams for this account or tenant (conditional access, policy, unsupported browser). */
@@ -66,8 +69,18 @@ const blockedWords = [
   'AADSTS53003', 'AADSTS50105', 'AADSTS530032', 'blocked by conditional access', "You can't get there from here",
   'access has been blocked', '您的組織不允許', '貴組織不允許', '無法從這裡存取', '存取已遭封鎖'];
 const emptyWords = ["didn't find any", 'did not find any', 'No results', '找不到任何', '沒有結果', '沒有找到'];
+/** Words of a message pane of a chat with no messages yet (en and zh-TW). Only a short pane text counts. */
+const noMessageWords = ['No messages yet', 'no messages yet', 'Start a new conversation', 'start the conversation', 'Say hello',
+  '尚無訊息', '還沒有訊息', '開始新的對話', '開始對話', '打個招呼'];
+/**
+ * A search is answered once the main area changed after Enter and then stayed quiet this long. When the results look the
+ * same as before Enter (the same query again, or "no results" twice), they must stay quiet longer: an earlier answer that is
+ * drawn again while the search is still running looks exactly like that.
+ */
+const searchQuietMs = 400;
+const searchSameQuietMs = 4_000;
 
-const constants = { signInHosts, blockedWords, emptyWords };
+const constants = { signInHosts, blockedWords, emptyWords, noMessageWords, searchQuietMs, searchSameQuietMs };
 
 /**
  * The in-page program. One function for every operation so that the visibility and candidate rules are the same
@@ -108,8 +121,6 @@ const program = String.raw`(S, K, op, args) => {
   // A row is clicked itself, or through its own link; never through a button inside it (Join, options).
   const clickable = element => element.matches('a[href]') ? element : element.querySelector(':scope > a[href]') || element;
   const main = () => first(['[role="main"]']);
-  const STALE = 'data-oep-stale';
-  const stale = element => element.hasAttribute(STALE);
   // The innermost elements of the main area that say a search found nothing (Teams' own words, en and zh-TW).
   const emptyNodes = () => {
     const area = main();
@@ -159,7 +170,10 @@ const program = String.raw`(S, K, op, args) => {
       const body = first(S.body, message);
       return { author: line(first(S.author, message)), at: time.at, shown: time.shown, text: block(body).slice(0, 8000), bodied: Boolean(body) };
     });
-    return { title: titleElement ? line(titleElement) : undefined, messages, content: line(pane).length > 0, top: pane.scrollTop };
+    const text = line(pane);
+    // A new chat with no messages yet shows a placeholder: a known state (empty), unlike unknown content without rows.
+    const empty = !messages.length && (Boolean(first(S.chatEmpty, pane)) || text.length <= 200 && K.noMessageWords.some(word => text.includes(word)));
+    return { title: titleElement ? line(titleElement) : undefined, messages, content: text.length > 0, ...(empty && { empty: true }), top: pane.scrollTop };
   }
   if (op === 'scroll-up') {
     const pane = first(S.messagePane);
@@ -169,14 +183,19 @@ const program = String.raw`(S, K, op, args) => {
     pane.dispatchEvent(new Event('scroll'));
     return { moved: before > 0 };
   }
+  // What the main area shows as a search answer now: the results list, a "no results" state, or nothing yet.
+  const answer = () => {
+    const region = first(S.searchResults);
+    if (region) return { region, sign: 'list:' + line(region) };
+    const marker = first(S.searchEmpty);
+    const empty = marker ? [marker] : emptyNodes();
+    return empty.length ? { empty: true, sign: 'empty:' + empty.map(line).join('|') } : { sign: '' };
+  };
+  const RECORD = Symbol.for('oep-teams-search');
+  const sameQuery = (box, query) => Boolean(box) && String(box.value).replace(/\s+/g, ' ').trim() === String(query).replace(/\s+/g, ' ').trim();
   if (op === 'search') {
     const box = first(S.searchBox);
     if (!box) return { missing: 'search-box' };
-    // The results showing now belong to an earlier search: marked, they are never taken for this search's results.
-    const region = first(S.searchResults);
-    for (const element of [region, ...(region ? all(S.searchResult, region) : []), ...all(S.searchEmpty), ...emptyNodes()]) {
-      if (element) element.setAttribute(STALE, '');
-    }
     box.focus();
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(box, String(args.query));
@@ -184,17 +203,46 @@ const program = String.raw`(S, K, op, args) => {
     box.dispatchEvent(new Event('change', { bubbles: true }));
     return { focused: document.activeElement === box };
   }
+  if (op === 'arm') {
+    // Right before Enter: remember the query and what the main area shows now, and count every change in the main area from
+    // here on (the search box's own suggestion list aside). Only a change after this moment can be this search's answer.
+    const box = first(S.searchBox);
+    if (!box || document.activeElement !== box || !sameQuery(box, args.query)) return { missing: 'search-box' };
+    const earlier = window[RECORD];
+    if (earlier) earlier.observer.disconnect();
+    const record = { query: String(args.query), sign: answer().sign, changes: 0, last: Date.now(), observer: null };
+    const ignored = node => {
+      const element = node && (node.nodeType === 1 ? node : node.parentElement);
+      return !element || element === box || Boolean(element.closest('[role="listbox"]'));
+    };
+    record.observer = new MutationObserver(list => {
+      const area = main();
+      const counted = list.filter(change => !ignored(change.target) && (!area || area.contains(change.target) || change.target.contains(area)));
+      if (!counted.length) return;
+      record.changes += counted.length;
+      record.last = Date.now();
+    });
+    // Attributes only where they say that an answer is loading or changed, never style or class churn (animations).
+    record.observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true,
+      attributeFilter: ['aria-busy', 'aria-hidden', 'hidden', 'data-tid'] });
+    window[RECORD] = record;
+    return { armed: true };
+  }
   if (op === 'results') {
-    const region = first(S.searchResults);
-    if (!region) {
-      // Only a "no results" state of this search counts, and only in the main area (not a chat preview in the sidebar).
-      const marker = first(S.searchEmpty);
-      const empty = marker ? !stale(marker) : emptyNodes().some(element => !stale(element));
-      return empty ? { results: [], empty: true } : { pending: true };
-    }
+    const record = window[RECORD];
+    // The page reloaded (or another search started): this search can no longer be told apart from an earlier one.
+    if (!record || record.query !== String(args.query)) return { pending: true, lost: true };
+    // The search box must still hold this query (Teams keeps it there while its results show).
+    if (!sameQuery(first(S.searchBox), args.query)) return { pending: true };
+    const now = answer();
+    if (!now.region && !now.empty) return { pending: true };
+    // Fresh: the main area changed after Enter and has been quiet since; an answer that looks like the one before Enter must
+    // stay quiet longer (an earlier answer drawn again while this search runs looks exactly like it).
+    const quiet = Date.now() - record.last;
+    if (!record.changes || quiet < (now.sign === record.sign ? K.searchSameQuietMs : K.searchQuietMs)) return { pending: true };
+    if (!now.region) return { results: [], empty: true };
+    const region = now.region;
     const rows = all(S.searchResult, region);
-    // Rows of the earlier search are still showing: this search has not answered yet.
-    if (rows.some(stale) || !rows.length && stale(region)) return { pending: true };
     // A results list with content but no row OEP knows is a layout OEP does not know (the driver reports it at its deadline).
     if (!rows.length) return { pending: true, unmatched: line(region).length > 0 };
     const results = rows.map(result => {
@@ -208,7 +256,7 @@ const program = String.raw`(S, K, op, args) => {
   return { missing: 'operation' };
 }`;
 
-export type TeamsOperation = 'probe' | 'chats' | 'open-chat' | 'messages' | 'scroll-up' | 'search' | 'results';
+export type TeamsOperation = 'probe' | 'chats' | 'open-chat' | 'messages' | 'scroll-up' | 'search' | 'arm' | 'results';
 
 /** The expression that runs one operation in the Teams tab (Runtime.evaluate with returnByValue). */
 export function teamsPageScript(op: TeamsOperation, args: Record<string, unknown> = {}, extraHosts: readonly string[] = []) {
@@ -222,7 +270,7 @@ export function teamsPageScript(op: TeamsOperation, args: Record<string, unknown
  * so the generic probe would close the window too early.
  */
 export function teamsSignedInProbe(extraHosts: readonly string[] = []) {
-  const hosts = JSON.stringify([...teamsHosts, ...extraHosts]);
+  const hosts = JSON.stringify([...teamsHosts, ...extraHosts.map(host => host.toLowerCase())]);
   const shell = JSON.stringify(teamsSelectors.appShell);
   return String.raw`(() => {
     const visible = element => Boolean(element) && element.getClientRects().length > 0;

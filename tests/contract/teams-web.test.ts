@@ -249,6 +249,19 @@ test('oep_teams_meetings asks Outlook and Teams at the same time within one budg
   assert.ok(performance.now() - started < 2_500, 'every case answered within its budget');
 });
 
+test('a read or a person search by chat name shares one deadline between finding the chat and reading it', async () => {
+  for (const [tool, args] of [['read', { chat: 'Alice Synthetic' }], ['search', { person: 'Bob Example' }]] as const) {
+    const { driver, teams } = service(undefined, { budgetMs: 5_000 });
+    const before = Date.now();
+    const answer = await teams.invoke(tool, args, web, signal());
+    assert.equal(answer.isError, undefined, JSON.stringify(answer));
+    assert.deepEqual(driver.calls, ['chats', 'read']);
+    const [chats, read] = driver.deadlines;
+    assert.ok(typeof chats === 'number' && chats >= before + 5_000 && chats <= Date.now() + 5_000, `${tool}: ${chats}`);
+    assert.equal(read, chats, `${tool}: finding the chat and reading it share one deadline`);
+  }
+});
+
 test('the page program counts the app shell only on a Teams host or the configured test host', () => {
   const page = (host: string) => {
     const shell = { getClientRects: () => [{}], matches: () => false };

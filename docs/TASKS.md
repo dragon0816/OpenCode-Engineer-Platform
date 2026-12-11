@@ -2688,3 +2688,9 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
   (unknown rows, tree headers, exact titles, Teams host, scoped "no results", focused search box, scoped Chat button and
   row clicks), 63 s operation deadline with partial reads, parallel meetings budget, dead kept tab replaced, owner-turn
   check in `TeamsWeb.invoke()`. Regression tests in `tests/e2e/teams-edge.test.ts` and `tests/contract/teams-web.test.ts`.
+- [x] Second review round (branch `t3/teams-readonly-tools-fixes2`, DECISIONS 「Teams read-only tools: review fixes」 →
+  "Second review round"): one deadline per tool call (read by name, person search), search freshness by a change counter
+  and answer fingerprint instead of DOM marks (node reuse, re-render while pending, "no results" twice), header rule for
+  small chat lists, `EdgeTab.send` abort signal for every Teams command, empty new chat placeholder, lowercased probe
+  hosts. Regression tests in `tests/e2e/teams-edge.test.ts` (cold read, round 2, re-render, frozen page) and
+  `tests/contract/teams-web.test.ts` (shared deadline).

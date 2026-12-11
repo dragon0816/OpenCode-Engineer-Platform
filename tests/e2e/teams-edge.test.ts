@@ -21,13 +21,13 @@ const signal = () => AbortSignal.timeout(60_000);
 const timeZone = 'Asia/Taipei';
 
 async function setup(t: TestContext, initial: Partial<FakeTeamsState> = {},
-  options: { meetings?: MeetingSource; shellMs?: number; stepMs?: number; operationMs?: number } = {}) {
+  options: { meetings?: MeetingSource; shellMs?: number; stepMs?: number; operationMs?: number; budgetMs?: number } = {}) {
   const fake = await startFakeTeams(initial);
   const root = mkdtempSync(join(dataDirectory(), 'teams-edge-'));
   const profile = join(root, 'teams-edge', 'profile');
   const make = () => new EdgeTeamsDriver({ profile, startUrl: fake.url, visibleHandoff: false, shellMs: options.shellMs, signInSettleMs: 1_000,
     stepMs: options.stepMs, operationMs: options.operationMs });
-  const web = (next: EdgeTeamsDriver) => new TeamsWeb(next, { now: () => fakeTeamsNow, timeZone, meetings: options.meetings });
+  const web = (next: EdgeTeamsDriver) => new TeamsWeb(next, { now: () => fakeTeamsNow, timeZone, meetings: options.meetings, budgetMs: options.budgetMs });
   let driver = make();
   let service = web(driver);
   const teams = () => service;
@@ -297,4 +297,80 @@ test('a Teams read that runs out of time returns the loaded messages marked part
   assert.equal(read.partial, true);
   assert.match(read.note, /loaded slowly/);
   assert.ok(read.count > 0 && read.count < fakeChats[0].messages.length, `${read.count} messages`);
+});
+
+test('a cold Teams read by name shares one deadline between finding the chat and reading it', { timeout: 180_000 }, async t => {
+  // The chat list takes 14 s to appear and each older batch of a long chat 2.5 s: with a fresh deadline for the read after
+  // finding the chat, the tool call would run well past its 20 s budget.
+  const long: FakeChat = { key: '19:synthetic-long', title: 'Long Synthetic', messages: Array.from({ length: 48 }, (_, index) => ({
+    author: 'Long Synthetic', at: new Date(fakeTeamsNow - (48 - index) * 12 * 3_600_000).toISOString(), text: `Synthetic note ${index + 1}.` })) };
+  const { teams, signIn, restart } = await setup(t, { chatListDelayMs: 14_000, scrollDelayMs: 2_500, extraChats: [long] },
+    { operationMs: 20_000, budgetMs: 20_000, stepMs: 18_000 });
+  await signIn();
+  await restart();
+  const started = Date.now();
+  const read = await teams().invoke('read', { chat: 'Long Synthetic', range: 'last-30-days' }, turn, signal()) as Json;
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 20_000 + 1_500, `the whole call took ${elapsed} ms`);
+  assert.ok(read.partial === true || read.error === 'teams-slow', JSON.stringify(read));
+});
+
+test('Teams review round 2: fresh search when nodes are reused, small lists with headers, empty chats', { timeout: 300_000 }, async t => {
+  const empty: FakeChat = { key: '19:synthetic-new', title: 'Dana Placeholder', messages: [] };
+  const { fake, teams, signIn, restart } = await setup(t, { searchRender: 'reuse', searchDelayMs: 1_000, extraChats: [empty] }, { stepMs: 6_000 });
+  await signIn();
+
+  // React keeps the same nodes: the same rows are updated in place and a second "no results" keeps the first one's node.
+  const texts = (answer: Json) => (answer.results ?? []).map((result: Json) => result.text);
+  const falcon = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+  const notes = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(texts(notes), ['Meeting notes: lab move approved, owners Bob and Carol.'], JSON.stringify(notes));
+  const none = await teams().invoke('search', { query: 'no such synthetic words' }, turn, signal()) as Json;
+  assert.equal(none.count, 0, JSON.stringify(none));
+  const noneAgain = await teams().invoke('search', { query: 'other missing synthetic words' }, turn, signal()) as Json;
+  assert.equal(noneAgain.count, 0, JSON.stringify(noneAgain));
+  assert.equal(noneAgain.isError, undefined, '"no results" twice in a row is an answer');
+  const notesAgain = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.equal(notesAgain.count, 1, JSON.stringify(notesAgain));
+
+  // A new chat with no messages yet shows a placeholder in its message pane: an empty chat, not an unknown layout.
+  const fresh = await teams().invoke('read', { chat: 'Dana Placeholder' }, turn, signal()) as Json;
+  assert.equal(fresh.isError, undefined, JSON.stringify(fresh));
+  assert.equal(fresh.count, 0);
+
+  // Two chats under the "Pinned" and "Recent" headers are a valid list; headers alone are an empty list.
+  fake.state.layout = 'tree-headers';
+  fake.state.onlyKeys = ['19:synthetic-alice', '19:synthetic-falcon'];
+  await restart();
+  const small = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.deepEqual(small.chats?.map((chat: Json) => chat.name), ['Alice Synthetic', 'Project Falcon team'], JSON.stringify(small));
+  fake.state.onlyKeys = [];
+  await restart();
+  const headersOnly = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.equal(headersOnly.isError, undefined, JSON.stringify(headersOnly));
+  assert.equal(headersOnly.count, 0);
+});
+
+test('a Teams search never takes the earlier results drawn again as fresh nodes for its own answer', { timeout: 180_000 }, async t => {
+  const { teams, signIn } = await setup(t, { searchRender: 'rerender', searchDelayMs: 2_500 });
+  await signIn();
+  const first = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(first.count, 3, JSON.stringify(first));
+  const second = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(second.results?.map((result: Json) => result.text), ['Meeting notes: lab move approved, owners Bob and Carol.'],
+    JSON.stringify(second));
+});
+
+test('every Teams page command observes the operation deadline, even on a page that stops answering', { timeout: 120_000 }, async t => {
+  const { fake, teams, signIn, restart } = await setup(t, {}, { operationMs: 6_000, budgetMs: 6_000 });
+  await signIn();
+  // The page's main thread is busy for 25 s right after it loads, so every command to the tab waits that long.
+  fake.state.mode = 'freeze';
+  await restart();
+  const started = Date.now();
+  const answer = await teams().invoke('chats', {}, turn, signal());
+  const elapsed = Date.now() - started;
+  assert.equal(answer.error, 'teams-slow', JSON.stringify(answer));
+  assert.ok(elapsed < 6_000 + 2_000, `the call took ${elapsed} ms`);
 });

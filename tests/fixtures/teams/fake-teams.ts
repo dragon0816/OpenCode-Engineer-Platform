@@ -48,8 +48,9 @@ export type FakeTeamsState = {
    * chat rows are not tree items and a meeting chat's row carries a Join button.
    */
   layout: 'normal' | 'changed' | 'no-times' | 'unknown-items' | 'unknown-rows' | 'tree-headers' | 'decoy' | 'join-rows';
-  /** normal; slow: the app never finishes loading; blocked: the tenant refuses web Teams. */
-  mode: 'normal' | 'slow' | 'blocked';
+  /** normal; slow: the app never finishes loading; blocked: the tenant refuses web Teams; freeze: the page's main thread is busy
+   * for 25 s right after it loads (it answers no command meanwhile). */
+  mode: 'normal' | 'slow' | 'blocked' | 'freeze';
   /** The sign-in page signs in by itself (the stand-in for the owner signing in). */
   autoApprove: boolean;
   /** How long a search takes to show its results (default 300 ms). */
@@ -62,6 +63,16 @@ export type FakeTeamsState = {
   extraChats: FakeChat[];
   /** Chats whose row does nothing when clicked. */
   inertKeys: string[];
+  /**
+   * How search answers: replace (new nodes for every answer); reuse (Teams/React keeps the same nodes: a busy mark while the
+   * search runs, then the same rows and the same "no results" node are updated in place); rerender (the earlier results are
+   * drawn again as fresh nodes as soon as Enter is pressed, before this search answers).
+   */
+  searchRender: 'replace' | 'reuse' | 'rerender';
+  /** Only these chats are listed (all when unset; none when empty). */
+  onlyKeys?: string[];
+  /** How long the chat list takes to appear after the Chat button is pressed (default 0). */
+  chatListDelayMs: number;
   /** Addresses an opened chat shows as images (synthetic stand-ins for images, link previews and cards in a chat). */
   beacons: string[];
 };
@@ -70,8 +81,10 @@ const page = (body: string, title = 'Microsoft Teams') =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body>${body}</body></html>`;
 
 function appPage(state: FakeTeamsState) {
-  const data = JSON.stringify({ chats: [...fakeChats, ...state.extraChats], layout: state.layout, searchDelay: state.searchDelayMs, scrollDelay: state.scrollDelayMs,
-    inert: state.inertKeys, beacons: state.beacons }).replace(/</g, '\\u003c');
+  const all = [...fakeChats, ...state.extraChats];
+  const data = JSON.stringify({ chats: state.onlyKeys ? all.filter(chat => state.onlyKeys!.includes(chat.key)) : all, layout: state.layout,
+    searchDelay: state.searchDelayMs, scrollDelay: state.scrollDelayMs, inert: state.inertKeys, beacons: state.beacons,
+    searchRender: state.searchRender, listDelay: state.chatListDelayMs }).replace(/</g, '\\u003c');
   const decoy = state.layout === 'decoy';
   return page(`<style>
   body { margin: 0; font: 14px sans-serif; } #app { display: grid; grid-template-columns: 60px 260px 1fr; height: 100vh; }
@@ -90,7 +103,7 @@ ${decoy ? '<header><button aria-label="Chat settings" id="decoy">Chat settings (
   </main>
 </div>
 <script>
-const { chats, layout, searchDelay, scrollDelay, inert, beacons } = ${data};
+const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, listDelay } = ${data};
 const side = document.getElementById('side');
 const content = document.getElementById('content');
 const esc = text => text.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -105,17 +118,19 @@ function showList() {
     return;
   }
   const header = label => '<div role="treeitem" aria-label="' + label + '"><span>' + label + '</span></div>';
-  side.innerHTML = '<div data-tid="chat-list" role="tree" aria-label="Chat list">' + (layout === 'tree-headers' ? header('Pinned') : '') + chats.map((chat, index) => {
-    const last = chat.messages[chat.messages.length - 1];
-    return (layout === 'tree-headers' && index === 2 ? header('Recent') : '') +
-      '<div class="chat-row" ' + (layout === 'join-rows' ? '' : 'role="treeitem" ') + (layout === 'tree-headers' ? '' : 'data-tid="chat-list-item" ') +
+  const rows = chats.map(chat => {
+    const last = chat.messages[chat.messages.length - 1] || { at: '', text: '' };
+    return '<div class="chat-row" ' + (layout === 'join-rows' ? '' : 'role="treeitem" ') + (layout === 'tree-headers' ? '' : 'data-tid="chat-list-item" ') +
       'data-fui-tree-item-value="' + esc(chat.key) + '">' +
       (chat.meeting ? '<span data-tid="chat-list-item-meeting-icon">M</span>' : '') +
       (layout === 'join-rows' && chat.meeting ? '<button class="join">Join</button>' : '') +
       '<span data-tid="chat-list-item-title">' + esc(chat.title) + '</span> ' + time(last.at) +
       ' <span data-tid="chat-list-item-preview">' + esc(last.text) + '</span>' +
       (chat.unread ? '<span data-tid="chat-list-item-unread">●</span>' : '') + '</div>';
-  }).join('') + '</div>';
+  });
+  // Untitled tree headers: "Pinned" first, "Recent" before the third chat (or after the chats of a shorter list).
+  if (layout === 'tree-headers') rows.splice(Math.min(2, Math.max(1, rows.length - 1)), 0, header('Recent')), rows.unshift(header('Pinned'));
+  side.innerHTML = '<div data-tid="chat-list" role="tree" aria-label="Chat list">' + rows.join('') + '</div>';
   for (const item of side.querySelectorAll('.chat-row')) item.addEventListener('click', event => {
     if (event.target.closest('.join')) return;
     if (!inert.includes(item.dataset.fuiTreeItemValue)) openChat(item.dataset.fuiTreeItemValue);
@@ -133,7 +148,8 @@ function openChat(key) {
   const chat = chats.find(entry => entry.key === key);
   let shown = Math.min(6, chat.messages.length);
   content.innerHTML = '<h2 data-tid="chat-header-title">' + esc(chat.title) + '</h2><div id="viewport" data-tid="message-pane-list-viewport">' +
-    '<div role="list" aria-label="Chat messages" id="messages"></div></div>' +
+    '<div role="list" aria-label="Chat messages" id="messages"></div>' +
+    (chat.messages.length ? '' : '<p class="placeholder">No messages yet. Say hello to start the conversation.</p>') + '</div>' +
     beacons.map(url => '<img alt="" width="1" height="1" src="' + esc(url) + '">').join('');
   const viewport = document.getElementById('viewport');
   const render = () => {
@@ -155,20 +171,52 @@ function openChat(key) {
     }, scrollDelay);
   });
 }
-document.getElementById('chat-app').addEventListener('click', showList);
+document.getElementById('chat-app').addEventListener('click', () => listDelay ? setTimeout(showList, listDelay) : showList());
 document.getElementById('ms-searchux-input').addEventListener('keydown', event => {
   if (event.key !== 'Enter') return;
   const query = event.target.value.toLowerCase();
+  // The earlier answer drawn again as fresh nodes before this search answers (a React re-render).
+  // Drawn from the page's own copy of that answer, like React does, never from the DOM (which can carry OEP's marks).
+  if (searchRender === 'rerender' && lastAnswer) { content.innerHTML = ''; content.innerHTML = lastAnswer; }
+  if (searchRender === 'reuse') content.setAttribute('aria-busy', 'true');
   setTimeout(() => {
     side.innerHTML = '<p>Search (synthetic)</p>';
     const found = chats.flatMap(chat => chat.messages.filter(message => message.text.toLowerCase().includes(query)).map(message => ({ chat, message })));
-    content.innerHTML = found.length ? '<div data-tid="search-results-list" role="list" aria-label="Search results">' + found.map(({ chat, message }) =>
+    if (searchRender === 'reuse') return reuse(found);
+    content.innerHTML = lastAnswer = found.length ? '<div data-tid="search-results-list" role="list" aria-label="Search results">' + found.map(({ chat, message }) =>
       layout === 'unknown-rows' ? '<div class="row-v3">' + esc(message.text) + '</div>' :
-      '<div role="listitem" data-tid="search-result-message"><span data-tid="message-author-name">' + esc(message.author) + '</span> ' + time(message.at) +
-      ' <span data-tid="search-result-chat-name">' + esc(chat.title) + '</span><div data-tid="message-body-content">' + esc(message.text) + '</div></div>').join('') + '</div>'
-      : '<div data-tid="search-no-results">We didn\\'t find any results for this search.</div>';
+      '<div role="listitem" data-tid="search-result-message">' + resultInner(chat, message) + '</div>').join('') + '</div>' : noResults;
   }, searchDelay);
 });
+let lastAnswer = '';
+const noResults = '<div data-tid="search-no-results">We didn\\'t find any results for this search.</div>';
+const resultInner = (chat, message) => '<span data-tid="message-author-name">' + esc(message.author) + '</span> ' + time(message.at) +
+  ' <span data-tid="search-result-chat-name">' + esc(chat.title) + '</span><div data-tid="message-body-content">' + esc(message.text) + '</div>';
+// The same nodes stay: rows are updated in place, and a second "no results" leaves the first one's node untouched.
+function reuse(found) {
+  content.removeAttribute('aria-busy');
+  if (!found.length) {
+    if (!content.querySelector('[data-tid="search-no-results"]')) content.innerHTML = noResults;
+    return;
+  }
+  let list = content.querySelector('[data-tid="search-results-list"]');
+  if (!list) {
+    content.innerHTML = '<div data-tid="search-results-list" role="list" aria-label="Search results"></div>';
+    list = content.firstElementChild;
+  }
+  const rows = [...list.children];
+  found.forEach(({ chat, message }, index) => {
+    let row = rows[index];
+    if (!row) {
+      row = document.createElement('div');
+      row.setAttribute('role', 'listitem');
+      row.setAttribute('data-tid', 'search-result-message');
+      list.append(row);
+    }
+    row.innerHTML = resultInner(chat, message);
+  });
+  for (const row of rows.slice(found.length)) row.remove();
+}
 </script>`);
 }
 
@@ -179,11 +227,12 @@ ${autoApprove ? `<script>setTimeout(async () => { await fetch('/login/approve', 
 
 const blockedPage = page(`<h1>You can't get there from here</h1><p>Your organization doesn't allow you to use Teams on the web from this device.</p>`,
   'Sign in to your account');
+const frozenPage = page(`<p>Synthetic page that stops answering</p><script>setTimeout(() => { const end = Date.now() + 25_000; while (Date.now() < end); }, 0);</script>`);
 const slowPage = page(`<div id="loadingScreen">Loading Microsoft Teams…</div><img src="/never" alt="">`);
 
 export async function startFakeTeams(initial: Partial<FakeTeamsState> = {}) {
   const state: FakeTeamsState = { layout: 'normal', mode: 'normal', autoApprove: false, searchDelayMs: 300, scrollDelayMs: 150, searchBoxDisabled: false,
-    extraChats: [], inertKeys: [], beacons: [], ...initial };
+    searchRender: 'replace', chatListDelayMs: 0, extraChats: [], inertKeys: [], beacons: [], ...initial };
   const requests: string[] = [];
   const hanging = new Set<ServerResponse>();
   const route = (request: IncomingMessage, response: ServerResponse) => {
@@ -197,6 +246,7 @@ export async function startFakeTeams(initial: Partial<FakeTeamsState> = {}) {
     }
     if (path === '/login') return html(state.mode === 'blocked' ? blockedPage : loginPage(state.autoApprove));
     if (path === '/v2/' || path === '/v2') {
+      if (state.mode === 'freeze') return html(frozenPage);
       if (state.mode === 'blocked') return html(blockedPage);
       if (!signedIn) return response.writeHead(302, { location: '/login' }).end();
       return html(state.mode === 'slow' ? slowPage : appPage(state));

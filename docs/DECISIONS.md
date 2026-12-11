@@ -5772,3 +5772,33 @@ Teams page or in `tests/contract/teams-web.test.ts` that fails on the reviewed c
 - **Trust model (no new gate).** The Teams Edge profile folder and its local CDP port are reachable by other processes
   of the same Windows user, the owner terminal included, exactly like the `web-edge` profile. OEP does not add a gate
   for this: a same-user process can already read the owner's own browser profiles.
+
+**Second review round (2026-12-11, branch `t3/teams-readonly-tools-fixes2`).** A re-check proved six more findings; each
+has a fake-page or contract test that fails on head `d406d88`.
+
+- **One deadline per tool call.** `TeamsWeb.invoke()` sets one absolute deadline (`budgetMs`, default `teamsOperationMs`)
+  and passes it to every driver call of that tool call (`TeamsDriver.chats/read/search(..., deadline)`); the driver ends
+  each operation at its own 63 s or at that deadline, whichever comes first. A read by chat name and a person search
+  without words (find the chat, then read it) used to give each step a fresh 63 s and could end as the broker's
+  `tool-execution-timeout`; now the read returns what it loaded (`partial`) or `teams-slow`. Rejected: one combined
+  resolve-and-read driver operation (a second code path for the same read; the shared deadline covers every tool).
+- **Fresh search results without DOM marks (supersedes "Fresh search results").** Marks on nodes failed both ways: React
+  reuses nodes (the mark stays, a second "no results" never counted) and re-renders old rows as new nodes (the mark is
+  lost, the earlier results were taken). Now the page program, right before Enter (`arm`), stores on the page's window
+  the query, a fingerprint of what the main area shows (results text or "no results" text) and a MutationObserver change
+  count for the main area (the search box and its suggestion list aside; attributes only `aria-busy`, `aria-hidden`,
+  `hidden`, `data-tid`). An answer counts only when the search box still holds the query, the main area changed after
+  Enter, and it has been quiet for 400 ms, or for 4 s when the answer looks exactly like the one before Enter (the same
+  query again, "no results" twice, or the earlier answer drawn again while the search runs). OEP no longer changes the
+  Teams DOM at all. Not used: the query in the URL or a results header (not verified on the live page; Teams does not
+  always change the URL). Known limit: an earlier answer drawn again and a server slower than 4 s could still be taken.
+- **Chat list headers.** The "at most half the rows have titles" rule is gone (2 chats under "Pinned" and "Recent" were
+  rejected). Untitled rows without a time are headers and are skipped (headers alone are an empty list); untitled rows
+  with a time look like chats OEP cannot read, and a list with such rows and no titled chat is `teams-layout-unrecognized`.
+- **Commands observe the deadline.** `EdgeTab.send` takes an optional `AbortSignal` (other callers unchanged); the Teams
+  driver passes its operation signal to `Page.navigate`, every `Runtime.evaluate`, key presses, the viewport setting and
+  the kept-tab check, so a page whose main thread stops answering ends as `teams-slow` at the deadline.
+- **New chat with no messages.** A message pane without rows that shows a known placeholder (`teamsSelectors.chatEmpty`, or
+  a short pane text with the en/zh-TW "no messages yet" words in `teams-page.ts`) is an empty chat; other content without
+  rows stays `teams-layout-unrecognized`.
+- `teamsSignedInProbe` lowercases the test host like the page program.

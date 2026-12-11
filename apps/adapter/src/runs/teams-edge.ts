@@ -93,12 +93,12 @@ export class EdgeTeamsDriver implements TeamsDriver {
     return this.status();
   }
 
-  async chats(signal: AbortSignal): Promise<ChatItem[]> {
-    return this.session(signal, page => this.chatList(page));
+  async chats(signal: AbortSignal, deadline?: number): Promise<ChatItem[]> {
+    return this.session(signal, deadline, page => this.chatList(page));
   }
 
-  async read(chat: { key: string; title: string }, since: number, signal: AbortSignal) {
-    return this.session(signal, async page => {
+  async read(chat: { key: string; title: string }, since: number, signal: AbortSignal, deadline?: number) {
+    return this.session(signal, deadline, async page => {
       await this.chatList(page);
       const opened = await page.run<{ found?: boolean; missing?: string }>('open-chat', chat);
       if (opened.missing) throw unrecognized(opened.missing);
@@ -124,31 +124,35 @@ export class EdgeTeamsDriver implements TeamsDriver {
         if (!grown) break;
         view = await this.settled(page, grown);
       }
-      checkRows(view.messages, 'message', view.content);
+      // A pane with a known "no messages yet" placeholder is an empty chat; other content without rows is unrecognized.
+      checkRows(view.messages, 'message', view.content && !view.empty);
       return { title: view.title ?? chat.title, messages: view.messages, ...(partial && { partial: true }) };
     });
   }
 
-  async search(query: string, signal: AbortSignal): Promise<PageResult[]> {
-    return this.session(signal, async page => {
+  async search(query: string, signal: AbortSignal, deadline?: number): Promise<PageResult[]> {
+    return this.session(signal, deadline, async page => {
       const typed = await page.run<{ focused?: boolean; missing?: string }>('search', { query });
       if (typed.missing) throw unrecognized(typed.missing);
       // Enter goes to the focused element: without the search box focused it would go somewhere else on the page.
       if (!typed.focused) throw unrecognized('search-box');
+      // Right before Enter the program starts counting changes in the main area and remembers what it showed: only an
+      // answer that came after Enter (and is not the earlier one drawn again) counts.
+      const armed = await page.run<{ armed?: boolean; missing?: string }>('arm', { query });
+      if (!armed.armed) throw unrecognized(armed.missing ?? 'search-box');
       await page.key('Enter');
-      // The program marked the earlier results before typing, so only this search's results or "no results" count.
       let last: ResultsView | undefined;
       const found = await page.until<ResultsView>('results', value => {
         last = value;
         return Boolean(value.missing) || Array.isArray(value.results);
-      }, this.stepMs + 6_000);
+      }, this.stepMs + 6_000, { query });
       if (!found) {
         if (last?.unmatched) throw unrecognized('search-result');
         const probe = await page.run<ProbeResult>('probe');
         throw probe.loading ? new TeamsError('teams-slow', { step: 'search-results' }) : unrecognized('search-results');
       }
       if (found.missing) throw unrecognized(found.missing);
-      const results = (await this.settledResults(page, found.results!)) ?? [];
+      const results = (await this.settledResults(page, found.results!, query)) ?? [];
       checkRows(results, 'search-result');
       return results;
     });
@@ -169,10 +173,12 @@ export class EdgeTeamsDriver implements TeamsDriver {
     }
     if (listed.missing) throw unrecognized(listed.missing);
     const items = listed.items!;
-    // Rows without a title element (tree headers such as "Pinned") are never chats. When most rows have no title, the list
-    // is not the chat list OEP knows (self-check, no guessing).
+    // Rows without a title element are never chats: untitled rows without a time are tree headers ("Pinned", "Recent") and
+    // are skipped, so a list of headers alone is an empty list. Untitled rows that carry a time look like chats OEP cannot
+    // read: when the list has such rows and not one titled chat, it is not the chat list OEP knows (self-check, no guessing).
     const titled = items.filter(item => item.titled && item.title);
-    if (titled.length * 2 <= items.length) throw unrecognized('chat-item');
+    const unknown = items.filter(item => !(item.titled && item.title) && (item.at || item.shown));
+    if (!titled.length && unknown.length) throw unrecognized('chat-item');
     return titled;
   }
 
@@ -189,11 +195,11 @@ export class EdgeTeamsDriver implements TeamsDriver {
     return current;
   }
 
-  private async settledResults(page: TeamsPage, results: PageResult[]) {
+  private async settledResults(page: TeamsPage, results: PageResult[], query: string) {
     let current = results;
     for (let step = 0; step < 6; step++) {
       await pause(300, undefined, { signal: page.signal });
-      const next = await page.run<{ results?: PageResult[] }>('results');
+      const next = await page.run<{ results?: PageResult[] }>('results', { query });
       if (!Array.isArray(next.results)) return current;
       if (next.results.length === current.length) return next.results;
       current = next.results;
@@ -201,14 +207,17 @@ export class EdgeTeamsDriver implements TeamsDriver {
     return current;
   }
 
-  /** One Teams operation: holds the Teams Edge, reuses the kept Teams tab, and makes sure Teams shows its app first. */
-  private session<T>(signal: AbortSignal, work: (page: TeamsPage) => Promise<T>): Promise<T> {
-    const deadline = Date.now() + this.operationMs;
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.operationMs)]);
+  /**
+   * One Teams operation: holds the Teams Edge, reuses the kept Teams tab, and makes sure Teams shows its app first. It ends
+   * at the operation deadline or at the tool call's own `until` (shared by every operation of the call), whichever is first.
+   */
+  private session<T>(signal: AbortSignal, until: number | undefined, work: (page: TeamsPage) => Promise<T>): Promise<T> {
+    const deadline = Math.min(Date.now() + this.operationMs, until ?? Infinity);
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, deadline - Date.now()))]);
     return this.hold(signal, bounded, async lease => {
       let tab = this.tabId ? this.edge.keptTab(this.tabId) : undefined;
       // A kept tab that crashed or was closed no longer answers: it is closed and replaced at once, not used until idle.
-      if (tab && !await alive(tab)) {
+      if (tab && !await alive(tab, bounded)) {
         await this.edge.closeKept(tab.targetId);
         this.tabId = undefined;
         tab = undefined;
@@ -217,7 +226,7 @@ export class EdgeTeamsDriver implements TeamsDriver {
         tab = await lease.tab(true);
         this.tabId = tab.targetId;
         await tab.send('Emulation.setDeviceMetricsOverride', { width: edgeViewport.width, height: edgeViewport.height,
-          deviceScaleFactor: 1, mobile: false, screenWidth: edgeViewport.screenWidth, screenHeight: edgeViewport.screenHeight });
+          deviceScaleFactor: 1, mobile: false, screenWidth: edgeViewport.screenWidth, screenHeight: edgeViewport.screenHeight }, bounded);
       }
       const page = new TeamsPage(tab, bounded, deadline, this.extraHosts);
       await this.open(page);
@@ -295,13 +304,13 @@ class TeamsPage {
 
   async navigate(url: string) {
     this.signal.throwIfAborted();
-    await this.tab.send('Page.navigate', { url });
+    await this.tab.send('Page.navigate', { url }, this.signal);
   }
 
   async run<T>(op: TeamsOperation, args: Record<string, unknown> = {}): Promise<T> {
     this.signal.throwIfAborted();
     const answer = await this.tab.send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>('Runtime.evaluate',
-      { expression: teamsPageScript(op, args, this.hosts), returnByValue: true, timeout: 5_000 });
+      { expression: teamsPageScript(op, args, this.hosts), returnByValue: true, timeout: 5_000 }, this.signal);
     if (answer.exceptionDetails || !answer.result || typeof answer.result.value !== 'object' || answer.result.value === null) {
       // A page that throws inside the program (for example while it navigates) answers like a missing landmark.
       return { missing: 'page-script' } as T;
@@ -310,10 +319,10 @@ class TeamsPage {
   }
 
   /** Runs `op` until `done` accepts its result, or returns undefined after `ms`. */
-  async until<T>(op: TeamsOperation, done: (value: T) => boolean, ms: number): Promise<T | undefined> {
+  async until<T>(op: TeamsOperation, done: (value: T) => boolean, ms: number, args: Record<string, unknown> = {}): Promise<T | undefined> {
     const deadline = Date.now() + Math.min(ms, this.left());
     for (;;) {
-      const value = await this.run<T>(op).catch(() => undefined);
+      const value = await this.run<T>(op, args).catch(() => undefined);
       if (value !== undefined && done(value)) return value;
       if (Date.now() >= deadline) return;
       await pause(poll, undefined, { signal: this.signal });
@@ -322,12 +331,12 @@ class TeamsPage {
 
   async key(key: 'Enter') {
     const event = { key, code: key, windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
-    await this.tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...event, text: '\r' });
-    await this.tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    await this.tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...event, text: '\r' }, this.signal);
+    await this.tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, this.signal);
   }
 }
 
-type MessageView = { title?: string; messages: PageMessage[]; content?: boolean; missing?: string };
+type MessageView = { title?: string; messages: PageMessage[]; content?: boolean; empty?: boolean; missing?: string };
 type ResultsView = { results?: PageResult[]; empty?: boolean; pending?: boolean; unmatched?: boolean; missing?: string };
 
 const unrecognized = (missing: string) => new TeamsError('teams-layout-unrecognized', { missing });
@@ -336,10 +345,10 @@ const normalTitle = (title: string) => title.normalize('NFC').replace(/\s+/g, ' 
 const sameTitle = (shown: string, wanted: string) => normalTitle(shown).length > 0 && normalTitle(shown) === normalTitle(wanted);
 
 /** A kept tab still answers (it can be gone after a renderer crash or when something closed it). */
-async function alive(tab: EdgeTab) {
+async function alive(tab: EdgeTab, signal: AbortSignal) {
   const stop = new AbortController();
   const timer = pause(3_000, false, { signal: stop.signal }).catch(() => false);
-  const answer = tab.send('Runtime.evaluate', { expression: '1', returnByValue: true }).then(() => true, () => false);
+  const answer = tab.send('Runtime.evaluate', { expression: '1', returnByValue: true }, signal).then(() => true, () => false);
   try { return await Promise.race([answer, timer]); }
   finally { stop.abort(); }
 }

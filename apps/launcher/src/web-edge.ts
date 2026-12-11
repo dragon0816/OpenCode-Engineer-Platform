@@ -327,7 +327,11 @@ type Instance = { browser: Browser; socket: WebSocket; child: ChildProcess; prox
 /** One tab of the persistent browser, attached with its own CDP session. */
 export type EdgeTab = {
   targetId: string; sessionId: string;
-  send<T>(method: string, params?: object): Promise<T>;
+  /**
+   * A CDP command to this tab. With `signal` the call also ends (rejects with the signal's reason) when that signal aborts,
+   * for example at an operation deadline; the browser's own fault signal applies either way.
+   */
+  send<T>(method: string, params?: object, signal?: AbortSignal): Promise<T>;
   listen<T>(method: string, handle: (params: T) => void): void;
   close(): Promise<void>;
 };
@@ -653,7 +657,8 @@ export class WebEdge {
     let closed = false;
     return {
       targetId, sessionId,
-      send: (method, params = {}) => browser.command(method, params, sessionId),
+      send: (method, params = {}, signal) => signal ? abortable(browser.command(method, params, sessionId), signal)
+        : browser.command(method, params, sessionId),
       listen: (method, handle) => { browser.listen(sessionId, method, handle); },
       close: async () => {
         if (closed) return;
@@ -818,4 +823,17 @@ export function safeHandoffUrl(value: string) {
 /** The allowlist key of a URL: `scheme://host:port` with the default port written out. */
 export function edgeOriginKey(url: URL) {
   return `${url.protocol}//${url.hostname.toLowerCase()}:${url.port || (url.protocol === 'https:' ? 443 : 80)}`;
+}
+
+/** The promise, or the signal's reason as soon as the signal aborts (the command itself still settles in the background). */
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
 }
