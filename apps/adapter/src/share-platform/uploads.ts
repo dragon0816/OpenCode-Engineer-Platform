@@ -265,7 +265,8 @@ export class ShareUploads {
 
   pause(id: unknown) {
     const entry = this.find(id);
-    if (entry.state === 'uploading') {
+    // A network pause the person pauses too stays paused until they press 繼續.
+    if (entry.state === 'uploading' || entry.state === 'paused' && entry.pause !== 'person') {
       this.running.get(entry.id)?.abort();
       this.update(entry.id, { state: 'paused', pause: 'person', problem: undefined });
     }
@@ -314,15 +315,24 @@ export class ShareUploads {
   private async autoResume() {
     let binding: string;
     try { binding = this.account(); } catch { return; }
-    const waiting = this.journal().uploads.filter(entry => entry.binding === binding && entry.state === 'paused' &&
-      (entry.pause === 'network' || entry.pause === 'storage'));
+    const uploads = this.journal().uploads.filter(entry => entry.binding === binding);
+    // Work another OEP process left on its way (for example while this one started) is picked up here.
+    if (!this.worker && uploads.some(entry => entry.state === 'uploading' || entry.state === 'verifying' || entry.state === 'submitting')) {
+      this.kick();
+    }
+    const waiting = uploads.filter(entry => entry.state === 'paused' && (entry.pause === 'network' || entry.pause === 'storage'));
     if (!waiting.length || this.running.size) return;
     try {
       const reply = await this.connection.memberExchange({ method: 'POST', path: portalRoutes.features, timeout: 15_000,
         headers: { 'Content-Type': 'application/json' }, body: Buffer.from('{}') });
-      if (reply.status >= 500) return;
+      if (reply.status >= 500 || this.closed) return;
     } catch { return; }
-    for (const entry of waiting) this.update(entry.id, { state: 'uploading', pause: undefined, problem: undefined });
+    // The person may have paused or cancelled meanwhile: only network and storage pauses continue.
+    for (const entry of this.journal().uploads) {
+      if (waiting.some(item => item.id === entry.id) && entry.state === 'paused' && (entry.pause === 'network' || entry.pause === 'storage')) {
+        this.update(entry.id, { state: 'uploading', pause: undefined, problem: undefined });
+      }
+    }
     this.kick();
   }
 
@@ -623,9 +633,13 @@ export class ShareUploads {
 }
 
 /** The parts of the inspection report (§7.2) OEP shows the submitter: summary, checks, warnings and executables. */
+/**
+ * What the person sees of the Marketplace's check. `uploads/status` carries the §7.2 `summary` as `inspection` (§4.4);
+ * a full `oep.inspection/v1` report is read through its `summary` and `checks`.
+ */
 function inspectionView(report: Record<string, unknown>) {
   const view: Record<string, unknown> = {};
-  const summary = report.summary;
+  const summary = report.format === 'oep.inspection/v1' ? report.summary : report;
   if (summary && typeof summary === 'object' && !Array.isArray(summary)) {
     view.summary = Object.fromEntries(Object.entries(summary).filter(([, value]) =>
       typeof value === 'number' && Number.isSafeInteger(value) || typeof value === 'string' && value.length <= 32));

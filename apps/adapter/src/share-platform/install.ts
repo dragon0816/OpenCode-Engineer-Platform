@@ -170,8 +170,9 @@ export class ShareInstallations {
   private receipts(binding = this.catalog.binding()): Installed[] {
     if (!binding) return [];
     return [
-      ...this.store.capabilityLibrary().shareReceipts(binding.key).map(({ identity, kind, source_sha, local_id }) =>
-        ({ asset: identityFromKey(identity), kind, sha256: source_sha, localId: local_id })),
+      // The family names the Marketplace kind: a Skill package installs as a library Skill (kind `skill`).
+      ...this.store.capabilityLibrary().shareReceipts(binding.key).map(({ identity, family, source_sha, local_id }) =>
+        ({ asset: identityFromKey(identity), kind: family.slice(0, family.indexOf('/')), sha256: source_sha, localId: local_id })),
       ...this.knowledge?.receipts(binding.key) ?? [],
       ...this.items?.receipts(binding.key) ?? [],
     ];
