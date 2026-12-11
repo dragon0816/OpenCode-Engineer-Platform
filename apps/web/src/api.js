@@ -139,7 +139,13 @@ export async function connect() {
   if (location.hash) history.replaceState(null, '', '/');
   if (ticket) {
     try { await request('/api/pair', { data: { ticket } }); }
-    catch (error) { if (!(error instanceof RequestError) || error.status !== 403) throw error; }
+    catch (error) {
+      if (!(error instanceof RequestError) || error.status !== 403) {
+        // Pairing failed before bootstrap: release waiting requests at once instead of after the bound.
+        pairing.resolve();
+        throw error;
+      }
+    }
   }
   return loadBootstrap();
 }
