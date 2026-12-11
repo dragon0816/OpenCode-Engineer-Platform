@@ -112,7 +112,7 @@ export type TerminalFolderResult = { stdout: string; stderr: string; exitCode: n
 
 export async function runTerminalFolder(folder: string, command: TerminalCommand, signal: AbortSignal,
   redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env, writerJob?: WriterJob,
-  extra: Readonly<Record<string, string>> = {}): Promise<TerminalFolderResult> {
+  extra: Readonly<Record<string, string>> = {}, onOutput?: (stream: 'stdout' | 'stderr', text: string) => void): Promise<TerminalFolderResult> {
   if (!command.folder) throw new HttpError(400, 'terminal-command-unavailable');
   if (refusedTerminalCommand(command.program, command.args)) throw new HttpError(403, 'terminal-command-refused');
   // `extra` carries the plugin variables of a command inside an enabled plugin's copy (CLAUDE_PLUGIN_ROOT and friends).
@@ -146,13 +146,22 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   let stdout = '';
   let stderr = '';
   let truncated = false;
-  const capture = (append: (text: string) => void) => (chunk: string) => append(chunk);
+  // A terminal card in chat shows the output while the command runs (owner request 2026-12-11). Each piece is redacted
+  // like the final result; the final result is redacted again as a whole.
+  const capture = (append: (text: string) => void, stream: 'stdout' | 'stderr') => (chunk: string) => {
+    append(chunk);
+    if (onOutput) {
+      try { onOutput(stream, redactOutput(chunk)); } catch { /* A reader that fails never stops the command. */ }
+    }
+  };
+  const redactOutput = (text: string) => redact(text).replace(new RegExp(blockedExternalText.source, 'gi'),
+    match => (/^[\s"'=]/.test(match) ? match[0] : '') + '[redacted]').toWellFormed();
   child.stdout!.setEncoding('utf8').on('data', capture(text => {
     if (stdout.length < captureLimit) stdout += text.slice(0, captureLimit - stdout.length); else truncated = true;
-  }));
+  }, 'stdout'));
   child.stderr!.setEncoding('utf8').on('data', capture(text => {
     if (stderr.length < captureLimit) stderr += text.slice(0, captureLimit - stderr.length); else truncated = true;
-  }));
+  }, 'stderr'));
   // Why OEP asked for the command to end, if it did. Its own time limit comes first: ending a command in a writer Job
   // aborts the Job's signal too, and that used to turn every timeout into "stopped" (field report on 1.0.42).
   let stopRequest: 'terminal-timeout' | 'terminal-stopped' | undefined;

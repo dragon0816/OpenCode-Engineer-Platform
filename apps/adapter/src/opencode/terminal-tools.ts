@@ -48,6 +48,15 @@ export function refusedTerminalCommand(program: string, args: readonly string[])
     /\|\s*(?:sh|bash|zsh|cmd|powershell|pwsh|python|py|node)(?:\.exe)?\b/i.test(text);
 }
 
+/**
+ * The same refusals for a script that the owner runs from a terminal card in chat (owner request 2026-12-11): the script
+ * as the text given to `powershell -Command`, and each of its commands one level down, the way `cmd /c` lines are checked.
+ * PowerShell also separates commands with `;`, so the script is split there as well. No other rule is added.
+ */
+export function refusedPowerShellScript(script: string) {
+  return refusedTerminalCommand('powershell', ['-Command', script]) || refusedShellText(script.replace(/;/g, '\n'));
+}
+
 const cmdShell = /^cmd(?:\.exe)?$/i;
 /** PowerShell's -EncodedCommand in every abbreviation it accepts (-e, -ec, -en, -enc, ...). */
 const encodedCommand = /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;

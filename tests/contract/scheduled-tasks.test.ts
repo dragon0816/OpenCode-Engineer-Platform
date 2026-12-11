@@ -95,6 +95,8 @@ test('runAgentTask accepts a verified plugin origin and executes the scoped inst
         owner: { agentId: string; workspaceID: string }, _stop: AbortSignal, policy: AgentTaskPolicy) {
         assert.deepEqual(owner, { agentId: 'main', workspaceID: workspace });
         assert.deepEqual(policy.capabilities, { skills: [], mcp: [], knowledge: [] });
+        // ChatService.create stores the conversation; the runner then marks it unattended.
+        if (!store.sessions(false, session.id).length) store.createSession({ ...session, knowledgeDisabled: 0 }, undefined, owner);
         return session;
       },
       async runAgentInstruction(selected: typeof session, text: string, policy: AgentTaskPolicy, lease: AgentTaskExecution) {
@@ -118,6 +120,56 @@ test('runAgentTask accepts a verified plugin origin and executes the scoped inst
     assert.equal(attached && started, true);
     await assert.rejects(runner.runAgentTask({ ...request, capabilities: { ...request.capabilities, knowledge: ['ungranted'] } }),
       { detail: { code: 'scheduled-task-access-changed', text: '智能體、能力或工作流程已無法使用。請檢查這個排程的設定。' } });
+  } finally { store.close(); rmSync(dir, { recursive: true }); }
+});
+
+// Review 2026-12-11: a scheduled instruction run and an instruction plugin event run unattended, and the plugin event
+// carries untrusted event data. Both conversations are marked when they are created, so their terminal cards offer no
+// 「執行」 and the server refuses a card run there; neither shows a Workflow task input.
+test('scheduled instruction and instruction plugin-event conversations are marked unattended when they are created', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oep-task-unattended-'));
+  const store = new WebStore(join(dir, 'web.sqlite'));
+  try {
+    const workspace = store.defaultWorkspace('main')!;
+    const created: string[] = [];
+    const markedBeforeShown: boolean[] = [];
+    const chat = {
+      async create(_agent: string, _project: string, _alias: unknown, _channel: unknown, owner: { agentId: string; workspaceID: string }) {
+        const session = { id: randomUUID(), upstreamID: 'synthetic-upstream-' + created.length, agent: 'inspector', alias: 'synthetic',
+          project: 'default', createdAt: 1, knowledgeDisabled: 0 } as const;
+        store.createSession(session, undefined, owner);
+        assert.equal(store.unattendedConversation(session.id), false);
+        created.push(session.id);
+        return session;
+      },
+      async runAgentInstruction(_session: unknown, _text: string, _policy: unknown, lease: AgentTaskExecution) {
+        lease.start();
+        return { state: 'succeeded' };
+      },
+    } as unknown as ChatService;
+    const workflows = { libraryEntries: () => [] } as unknown as WorkflowService;
+    const runner = new AgentTaskRunner(store, { redact: value => value, remoteMcp: undefined }, chat, workflows,
+      session => { markedBeforeShown.push(store.unattendedConversation(session.id)); });
+    const lease = () => ({ id: randomUUID(), signal: new AbortController().signal, start: () => {} });
+    await runner.runScheduledInstruction('main', 'Summarize the synthetic schedule.', lease());
+    const event = await runner.runAgentTask({ assistantId: 'main', capabilities: { skills: [], mcp: [], knowledge: [] },
+      instruction: 'Summarize the synthetic event.', input: { subject: 'Synthetic untrusted event' },
+      origin: { kind: 'plugin', id: 'fixture-event' }, approvedEffects: [] }, lease());
+    assert.equal(created.length, 2);
+    assert.equal(event.sessionId, created[1]);
+    assert.deepEqual(markedBeforeShown, [true, true]);
+    for (const id of created) {
+      assert.equal(store.unattendedConversation(id), true, id);
+      assert.equal(store.agentTaskConversation(id), undefined, id);
+    }
+    // A Workflow task keeps its input for the conversation view on top of the same marker.
+    store.beginAgentTaskConversation(created[1], 'plugin:fixture-event', 'synthetic-workflow', { synthetic: true });
+    assert.deepEqual(store.agentTaskConversation(created[1]), { workflow: 'synthetic-workflow', input: { synthetic: true }, run: null });
+    // The owner's own conversation stays attended.
+    const own = randomUUID();
+    store.createSession({ id: own, upstreamID: 'synthetic-own', agent: 'inspector', alias: 'synthetic', project: 'default', createdAt: 1,
+      knowledgeDisabled: 0 }, undefined, { agentId: 'main', workspaceID: workspace });
+    assert.equal(store.unattendedConversation(own), false);
   } finally { store.close(); rmSync(dir, { recursive: true }); }
 });
 

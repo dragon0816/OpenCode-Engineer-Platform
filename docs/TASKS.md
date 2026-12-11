@@ -2963,3 +2963,25 @@ Decisions: DECISIONS 2026-12-11 「Built-in 業務訪談 (Sales interview) assis
   5. Ask the main agent for "a Workflow that guides a salesperson through recording a customer interview": it should
      suggest the 業務訪談 assistant instead of building a Workflow.
   Record the OEP version, pass/fail per step and any error code.
+
+## 2026-12-11 · Chat message cards (owner request, release 1.0.60, branch `t3/chat-message-cards`)
+
+Decisions: DECISIONS 2026-12-11 "Chat message cards".
+
+- [x] 1. Only Workflow runs and previews keep a tool card; other tool calls are one-line rows that expand on click.
+- [x] 2. Terminal cards: 「執行」 runs PowerShell (and one-line cmd) through the agent terminal folder path, output and exit
+  code in the card, Stop, existing refusals reported; bash blocks labelled instead; not in read-only, agent task,
+  scheduled, delegated or Telegram views.
+- [x] 3. Code cards for md, html, yaml, python, js, ts, json: highlight.js, line numbers, copy, download, collapse > 30 lines.
+- [x] 4. Image and PDF thumbnails for attachments and helper-produced files; image dialog, PDF opens the existing preview.
+- [x] 5. The owner's messages as a user card.
+- [x] Tests: `tests/contract/card-commands.test.ts`; `tests/e2e/chat-cards-browser.test.ts` (zh-TW, en, 1440 and 390 px) in
+  `test:e2e:browser`; screenshots in `docs/validation/chat-cards`. Help topic `chat-cards`, `agent-commands` updated.
+- [ ] Owner: confirm the bash choice (note, no 「執行」) and that 「在終端機執行」 stays beside 「執行」 in project conversations.
+- [ ] Field check on a real install: a project conversation's 「執行」 while an assistant turn holds the writer lock waits
+  for the lock like the assistant's own commands (not covered by the e2e test, which uses Main's work folder).
+- [x] Review fixes (Gemini, 2026-12-11; DECISIONS 2026-12-11 "Chat message cards: review fixes"): unattended marker for
+  every agent-task and scheduled conversation (no 「執行」, route 409); external content note on runnable blocks; folder
+  identity and grant re-check for project card runs; global pruning and limits; `lang:file` fences; polling error and
+  missing exit code text; card runs end before the work folder is removed; object URLs revoked on eviction.
+- [ ] Owner: should helper and subagent child conversations (`origin: 'delegation'`) also hide 「執行」? Not changed.

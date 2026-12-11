@@ -41,6 +41,9 @@ import { bindChatWorkflows } from './chat-workflow.js';
 import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
 import { bindComposerSplitter } from './composer-splitter.js';
 import { bindCommandBlocks } from './command-block.js';
+import { renderCodeCard } from './code-card.js';
+import { externalTurns, fromExternalContent } from './external-turns.js';
+import { mediaItem, mediaKind, mediaStrip } from './chat-media.js';
 import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
 import { submitWithResend } from './turn-submit.js';
 import { bindModelPicker, effortLabel } from './model-picker.js';
@@ -415,16 +418,32 @@ function contextSummary(manifest) {
   return [...lines, actions];
 }
 
+/** A Workflow run or preview keeps its card; every other tool call is a one-line row (owner request 2026-12-11). */
+function workflowToolCall(tool) {
+  return Boolean(tool.workflow) || /(?:^|_)oep_workflow_(?:run|preview)$/.test(tool.name ?? '');
+}
+
+/** The tool's short name for its row: OEP's own tools without their prefix, MCP tools by their own name. */
+function toolLabel(name = '') {
+  return name.replace(/^(?:oep|aep)_/, '').replace(/^[\w-]+?_(?:oep|aep)_/, '').replaceAll('_', ' ') || name;
+}
+
 function toolCard(tool, previous) {
+  const workflow = workflowToolCall(tool);
   const card = previous ?? node('details', '', 'tool-card');
   if (!previous) {
     card.dataset.tool = tool.id;
     card.append(node('summary'), node('div', '', 'tool-details'));
   }
+  card.classList.toggle('workflow-card', workflow);
+  card.classList.toggle('tool-row', !workflow);
   const duration = Math.max(0, (tool.finishedAt ?? Date.now()) - tool.startedAt);
   const status = { running: message('chat.running'), done: message('chat.done'), failed: message('chat.failed'), cancelled: message('chat.stopped') }[tool.status];
   card.dataset.status = tool.status;
-  const summary = message('chat.advanced-tool-status-status-seconds-s', { status, seconds: (duration / 1000).toFixed(1) });
+  const seconds = (duration / 1000).toFixed(1);
+  const summary = workflow
+    ? message('chat.workflow-card-summary', { name: tool.workflow?.id ?? toolLabel(tool.name), status, seconds })
+    : message('chat.tool-row-summary', { name: toolLabel(tool.name), status, seconds });
   // A knowledge answer from an edition only this OEP has says so next to the citation (「本機・未發布」).
   setText(card.firstElementChild, tool.knowledgeEdition ? joinText([summary, message('knowledge.edition-label')]) : summary);
   const fields = card.lastElementChild;
@@ -706,6 +725,28 @@ function render(context) {
     const entries = new Map();
     const assistant = sessionAgent(id);
     const terminal = projectTerminal.commands(assistant, () => current === context && !stopped);
+    // A terminal card's 「執行」 is offered in the owner's own conversations only: not read-only, not an agent task's or
+    // scheduled run's conversation (owner request 2026-12-11). Delegated views render without code cards.
+    const runner = { path: context.path, enabled: !readOnly && !state.agentTask };
+    // Replies whose turn read external content show a warning on their terminal cards (review 2026-12-11).
+    const external = externalTurns({ runs: state.runs, transcript, attachments: state.attachments });
+    // The images and PDFs the owner attached show under the first message sent after each upload.
+    const attachmentsByMessage = new Map();
+    {
+      const pending = [...(state.attachments ?? [])].filter(file => file.kind !== 'reference' && mediaKind(file))
+        .sort((left, right) => left.createdAt - right.createdAt);
+      // A long conversation shows only its latest messages; files from before them are not placed on a later message.
+      if (transcript[0]?.role === 'assistant') while (pending.length && pending[0].createdAt < (transcript[0].createdAt ?? 0)) pending.shift();
+      for (const item of transcript) {
+        if (item.role !== 'user' || !item.createdAt || item.unsent) continue;
+        const sent = [];
+        while (pending.length && pending[0].createdAt <= item.createdAt) sent.push(pending.shift());
+        if (sent.length) attachmentsByMessage.set(item.id, sent);
+      }
+    }
+    const openMediaPDF = (file, url, direct) => (opener) => {
+      if (current === context) void openPreview(file, url, context, opener, direct ? { direct: true } : undefined);
+    };
     const routed = visibleRouted(state.routed, transcript).sort((left, right) => left.createdAt - right.createdAt);
     const redirectedSteers = new Set((state.routed ?? []).filter(steerFollowUp).map(item => item.runId));
     let routedIndex = 0;
@@ -747,7 +788,7 @@ function render(context) {
         placeEntered(item.runId, item.createdAt ?? 0, fragment);
         placeConclusions(item.runId, item.createdAt ?? 0, fragment);
       }
-      const entry = node('article', '', `message ${item.role}`);
+      const entry = node('article', '', `message ${item.role}${item.role === 'user' ? ' user-card' : ''}`);
       entry.dataset.id = item.id;
       entries.set(item.id, entry);
       entry.tabIndex = -1;
@@ -760,8 +801,11 @@ function render(context) {
       const content = node('div');
       if (item.role === 'assistant') {
         let blockIndex = 0;
-        appendMarkdown(content, item.text, sessionButton, undefined,
-          (section, fence) => commandBlocks.render(section, fence, terminal, `command-${item.id}-${blockIndex++}`));
+        const replyRunner = { ...runner, external: fromExternalContent(item, external) };
+        appendMarkdown(content, item.text, sessionButton, undefined, (section, fence) => {
+          const key = `command-${item.id}-${blockIndex++}`;
+          return commandBlocks.render(section, fence, terminal, key, replyRunner) || renderCodeCard(section, fence, key);
+        });
         bindReaderLinks(content, openFeaturePreview);
       }
       else if (continuations.has(item.runId) || item.role === 'user' && item.text?.startsWith(continuationPrefix)) {
@@ -771,6 +815,14 @@ function render(context) {
         content.append(node('p', message('chat.continuation'), 'message-continuation'));
       } else content.append(node('p', item.text));
       entry.append(content);
+      const attached = attachmentsByMessage.get(item.id);
+      if (attached) {
+        const strip = mediaStrip(attached.map(file => {
+          const url = `${context.path}/attachments/${file.id}`;
+          return mediaItem(file, mediaKind(file) === 'image' ? `${url}/preview` : url, { openPDF: openMediaPDF(file, url) });
+        }), message('chat.media-attached'));
+        if (strip) entry.append(strip);
+      }
       if (item.role === 'user' && redirectedSteers.has(item.runId)) entry.append(steerFollowUpLabel());
       if (item.unsent) {
         // OpenCode never received this message. The owner can take it back into the composer; nothing is resent.
@@ -842,6 +894,15 @@ function render(context) {
     for (const run of state.runs) {
       const anchor = lastOfRun.get(run.id) ?? anchors.get(run.id);
       if (!anchor) continue;
+      // Images and PDFs a helper produced show under its reply, from the same address as the panel's download.
+      const produced = (run.externalFiles ?? []).filter(file => !file.deleted && mediaKind(file)).map(file => {
+        const url = `${context.path}/external-files/${run.id}/${file.index}`;
+        const name = file.name.split('/').at(-1);
+        return mediaItem({ name, mime: mediaKind(file) === 'pdf' ? 'application/pdf' : '' }, url,
+          { typed: true, openPDF: openMediaPDF({ name, mime: 'application/pdf' }, url, true) });
+      });
+      const producedStrip = mediaStrip(produced, message('chat.media-produced'));
+      if (producedStrip) (lastOfRun.get(run.id) ?? anchor).append(producedStrip);
       // A helper's reply stays when a later step of its turn failed; the error is shown right under it.
       const reply = lastOfRun.get(run.id);
       if (reply && run.external && run.state === 'failed' && (run.errorDetail || run.error)) {

@@ -25,6 +25,10 @@
   --surface: light-dark(#fff, #182a34);
   --assistant: light-dark(#f2f7fa, #203744);
   --user: light-dark(#e9f3eb, #213a30);
+  --user-border: light-dark(#9fc7aa, #4d7d63);
+  --terminal-surface: light-dark(#14232b, #0a141a);
+  --terminal-text: #e0edf3;
+  --terminal-error: #ffb4ad;
   --drop: light-dark(#f5fafc, #1b323e);
   --selected: light-dark(#e9f2f6, #294957);
   --code-surface: light-dark(#e8f0f4, #101f28);
@@ -802,6 +806,10 @@ summary { cursor: pointer; }
 .shell-command-wrap[aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
 .shell-command-status { display: block; padding-inline: var(--space-2); color: var(--muted); }
 .shell-command-status:empty { display: none; }
+/* A block from a reply that read external content: OEP's warning tone, shown above the command (review 2026-12-11). */
+.shell-command-notice { margin: 0 var(--space-2) var(--space-2); padding: var(--space-2) var(--space-3);
+  border-inline-start: 4px solid var(--highlight-text); border-radius: var(--radius-control); background: var(--highlight-surface);
+  color: var(--highlight-text); }
 .message .shell-command pre { margin: 0; }
 .wrap-commands .shell-command pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 :is(.message > div, .preview-body) :not(pre) > code { background: var(--code-surface); border-radius: 3px; padding-inline: .2em; }
@@ -948,18 +956,18 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 .project-code { display: flex; font-size: var(--text-sm); background: var(--code-surface); }
 .preview-body .project-code pre { flex: none; font: 0.9em/1.5 ui-monospace, Consolas, monospace; tab-size: 4; margin: 0; padding: var(--space-2); white-space: pre; max-height: none; overflow: visible; }
 .project-line-numbers { position: sticky; inset-inline-start: 0; text-align: end; color: var(--muted); background: var(--code-surface); }
-.project-source .hljs-keyword, .project-source .hljs-selector-tag, .project-source .hljs-doctag {
+:is(.project-source, .code-card-source) :is(.hljs-keyword, .hljs-selector-tag, .hljs-doctag) {
   color: light-dark(#77228b, #e7afe9);
 }
-.project-source :is(.hljs-string, .hljs-regexp, .hljs-symbol) { color: light-dark(#9b360e, #f0b999); }
-.project-source :is(.hljs-comment, .hljs-quote) { color: light-dark(#476637, #a6c18e); }
-.project-source :is(.hljs-title, .hljs-section, .hljs-function) { color: light-dark(#735000, #f7db9d); }
-.project-source :is(.hljs-number, .hljs-literal) { color: light-dark(#176543, #b6d9a8); }
-.project-source :is(.hljs-type, .hljs-built_in, .hljs-meta, .hljs-attr, .hljs-tag, .hljs-name, .hljs-attribute) {
+:is(.project-source, .code-card-source) :is(.hljs-string, .hljs-regexp, .hljs-symbol) { color: light-dark(#9b360e, #f0b999); }
+:is(.project-source, .code-card-source) :is(.hljs-comment, .hljs-quote) { color: light-dark(#476637, #a6c18e); }
+:is(.project-source, .code-card-source) :is(.hljs-title, .hljs-section, .hljs-function) { color: light-dark(#735000, #f7db9d); }
+:is(.project-source, .code-card-source) :is(.hljs-number, .hljs-literal) { color: light-dark(#176543, #b6d9a8); }
+:is(.project-source, .code-card-source) :is(.hljs-type, .hljs-built_in, .hljs-meta, .hljs-attr, .hljs-tag, .hljs-name, .hljs-attribute) {
   color: light-dark(#005780, #9edbfb);
 }
-.project-source .hljs-emphasis { font-style: italic; }
-.project-source .hljs-strong { font-weight: 700; }
+:is(.project-source, .code-card-source) .hljs-emphasis { font-style: italic; }
+:is(.project-source, .code-card-source) .hljs-strong { font-weight: 700; }
 .project-preview-controls { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-end: var(--space-2); }
 .project-file-status { margin: 0 0 var(--space-2); color: var(--muted); }
 .project-pdf { inline-size: 100%; border: 0; }
@@ -2226,3 +2234,90 @@ li[data-important] .attention-flag:last-child { background: var(--danger); color
 /* The review warning before 送出 uses OEP's warning tone (as the unsaved-model notice), not small grey help text. */
 #issue-report .issue-report-warning { margin: 0; padding: var(--space-2) var(--space-3); border-inline-start: 4px solid var(--highlight-text);
   border-radius: var(--radius-control); color: var(--highlight-text); background: var(--highlight-surface); font-weight: 600; }
+
+/* Chat message cards (owner request 2026-12-11). */
+.message.user-card {
+  border: 1px solid var(--user-border); border-end-end-radius: var(--space-1);
+  box-shadow: 0 1px 2px var(--shadow);
+}
+.message.user-card > strong { color: var(--muted); font-size: var(--text-sm); }
+.tool-card.tool-row { margin-block: var(--space-0-5); border-color: transparent; background: transparent; }
+.tool-card.tool-row > summary {
+  padding: var(--space-0-5) var(--space-1); color: var(--muted); font-size: var(--text-xs); cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: var(--space-1);
+}
+.tool-card.tool-row > summary:is(:hover, :focus-visible) { color: var(--text); background: var(--selected); }
+.tool-card.tool-row[data-status="failed"] > summary { color: var(--error-text); }
+.tool-card.tool-row[open] { border-color: var(--line); background: var(--surface); }
+.tool-card.tool-row[open] > summary { white-space: normal; }
+.tool-card.workflow-card { border-color: var(--primary); border-inline-start-width: 4px; }
+.tool-card.workflow-card > summary { font-weight: 600; }
+
+.code-card { margin-block: var(--space-2); border: 1px solid var(--line); border-radius: 8px; background: var(--code-surface); overflow: hidden; }
+.code-card-header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1);
+  padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--line); background: var(--surface); font-size: var(--text-sm);
+}
+.code-card-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.code-card-language { font-weight: 600; }
+.code-card-file { font-family: ui-monospace, Consolas, monospace; color: var(--muted); overflow-wrap: anywhere; }
+.code-card-actions { display: flex; gap: var(--space-1); }
+:is(.code-card-actions, .shell-command-actions) button { min-block-size: 32px; padding: var(--space-1) var(--space-2); font-size: var(--text-sm); }
+.code-card-body { display: flex; overflow-x: auto; font: .85rem/1.5 ui-monospace, Consolas, "Cascadia Mono", monospace; tab-size: 4; }
+.code-card-body:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.code-card-body.collapsed { max-block-size: calc(30 * 1.5em + 2 * var(--space-2)); overflow-y: hidden; }
+.message .code-card-body pre {
+  flex: none; margin: 0; padding: var(--space-2); font: inherit; white-space: pre; overflow: visible; background: transparent; border-radius: 0;
+}
+.message .code-card-body .code-card-lines {
+  position: sticky; inset-inline-start: 0; z-index: 1; min-inline-size: 3ch; text-align: end; color: var(--muted);
+  background: var(--code-surface); border-inline-end: 1px solid var(--line); user-select: none;
+}
+.code-card-expand {
+  display: block; inline-size: 100%; min-block-size: 36px; border: 0; border-top: 1px solid var(--line); border-radius: 0;
+  background: var(--surface); color: var(--link); font-size: var(--text-sm);
+}
+.wrap-commands .code-card pre { white-space: pre; overflow-wrap: normal; }
+
+.shell-command { border: 1px solid var(--line); overflow: hidden; }
+.shell-command-actions { background: var(--surface); border-bottom: 1px solid var(--line); }
+.shell-command-language { margin-inline-end: auto; font-size: var(--text-sm); font-weight: 600; }
+.message .shell-command > pre { padding: var(--space-2); color: var(--terminal-text); background: var(--terminal-surface); border-radius: 0; }
+.message .shell-command > pre code { font: .85rem/1.5 ui-monospace, Consolas, "Cascadia Mono", monospace; }
+.shell-command-execute { color: var(--primary-text); background: var(--primary); border-color: var(--primary); }
+.shell-command-execute:disabled { color: var(--disabled-text); background: var(--disabled-surface); border-color: var(--line); }
+.shell-command-output { border-top: 1px solid var(--line); }
+.message .shell-command-output pre {
+  margin: 0; max-block-size: 320px; overflow: auto; padding: var(--space-2); color: var(--terminal-text); background: var(--terminal-surface);
+  border-radius: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.5 ui-monospace, Consolas, "Cascadia Mono", monospace;
+}
+.shell-command-stderr { color: var(--terminal-error); }
+.message .shell-command-result { margin: 0; padding: var(--space-1) var(--space-2); font-size: var(--text-sm); white-space: normal; }
+.shell-command-result:is([data-status="failed"], [data-status="refused"]) { color: var(--error-text); background: var(--error-surface); }
+.shell-command-result[data-status="done"] { color: var(--addition-text); background: var(--addition-surface); }
+.message .shell-command-truncated { margin: 0; padding: 0 var(--space-2) var(--space-1); color: var(--muted); font-size: var(--text-xs); }
+
+.chat-media { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block-start: var(--space-2); }
+.chat-media-item {
+  display: flex; flex-direction: column; gap: var(--space-1); inline-size: 184px; max-inline-size: 100%; padding: var(--space-1);
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); text-align: start; cursor: zoom-in;
+}
+.chat-media-item[data-media="pdf"] { cursor: pointer; }
+.chat-media-frame { position: relative; display: grid; place-items: center; block-size: 132px; overflow: hidden; border-radius: var(--space-1); background: var(--code-surface); }
+.chat-media-frame img { max-inline-size: 100%; max-block-size: 100%; object-fit: contain; }
+.chat-media-frame canvas { align-self: start; max-inline-size: 100%; block-size: auto !important; background: #fff; }
+.chat-media-badge {
+  position: absolute; inset-block-start: var(--space-1); inset-inline-end: var(--space-1); padding: 0 var(--space-1);
+  color: var(--danger-text); background: var(--danger); border-radius: 3px; font-size: var(--text-xs); font-weight: 700;
+}
+.chat-media-name { overflow: hidden; font-size: var(--text-xs); white-space: nowrap; text-overflow: ellipsis; }
+.chat-media-item[data-loaded="error"] .chat-media-frame::after { content: "—"; color: var(--muted); }
+.chat-media-dialog {
+  max-inline-size: min(96vw, 1200px); max-block-size: 92vh; padding: var(--space-3); color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+.chat-media-dialog::backdrop { background: var(--backdrop); }
+.chat-media-dialog figure { margin: 0; }
+.chat-media-dialog img { display: block; max-inline-size: 100%; max-block-size: calc(92vh - 6rem); margin-inline: auto; }
+.chat-media-dialog figcaption { margin-block-start: var(--space-2); color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.chat-media-close { float: inline-end; min-inline-size: 36px; min-block-size: 36px; }

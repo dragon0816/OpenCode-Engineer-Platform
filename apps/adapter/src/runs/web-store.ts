@@ -407,8 +407,22 @@ export class WebStore extends Ledger {
     return new ScheduledTaskStore(this.db, operation => this.transaction(operation));
   }
 
+  /**
+   * Marks a conversation an unattended run opened (a scheduled run, a plugin event or any other agent task). It is set
+   * when the conversation is created, before it is shown, and terminal cards there offer no 「執行」 (review 2026-12-11).
+   * An instruction run keeps an empty Workflow ID; a Workflow task fills it in with `beginAgentTaskConversation`.
+   */
+  markUnattendedConversation(session: string, origin: string) {
+    this.db.prepare(`INSERT INTO agent_task_conversations VALUES (?,?,'','{}',NULL) ON CONFLICT(session_id) DO NOTHING`).run(session, origin);
+  }
+
+  unattendedConversation(session: string) {
+    return this.runStore === 'web' && !!this.db.prepare('SELECT 1 FROM agent_task_conversations WHERE session_id=?').get(session);
+  }
+
   beginAgentTaskConversation(session: string, origin: string, workflow: string, input: Record<string, unknown>) {
-    this.db.prepare('INSERT INTO agent_task_conversations VALUES (?,?,?,?,NULL)').run(session, origin, workflow, JSON.stringify(input));
+    this.db.prepare(`INSERT INTO agent_task_conversations VALUES (?,?,?,?,NULL) ON CONFLICT(session_id) DO UPDATE SET
+      task_origin=excluded.task_origin, workflow_id=excluded.workflow_id, input=excluded.input`).run(session, origin, workflow, JSON.stringify(input));
   }
 
   linkAgentTaskWorkflow(session: string, run: string) {
@@ -417,7 +431,7 @@ export class WebStore extends Ledger {
 
   agentTaskConversation(session: string) {
     if (this.runStore !== 'web') return;
-    const row = this.db.prepare('SELECT workflow_id AS workflow,input,run_id AS run FROM agent_task_conversations WHERE session_id=?')
+    const row = this.db.prepare(`SELECT workflow_id AS workflow,input,run_id AS run FROM agent_task_conversations WHERE session_id=? AND workflow_id<>''`)
       .get(session) as { workflow: string; input: string; run: string | null } | undefined;
     return row && { ...row, input: JSON.parse(row.input) as Record<string, unknown> };
   }

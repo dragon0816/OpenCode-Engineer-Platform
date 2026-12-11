@@ -94,8 +94,9 @@ import { BuildError } from '../runs/builder/build-store.ts';
 import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
-import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
+import { parseTerminalCommand, terminalTool, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
+import { runProjectCardCommand } from '../runs/card-commands.ts';
 import { prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { conversationPathGrants, coveringGrant, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathGate, outsidePathTarget,
@@ -758,6 +759,22 @@ export class ChatService {
   /** Main's terminal work folder for this conversation (owner decision 2026-12-10), made on first use. */
   terminalWorkFolder(session: WebSession) { return prepareTerminalWorkFolder(this.workspace(session)); }
   /**
+   * Runs a block the owner clicked 「執行」 on in a chat terminal card (owner request 2026-12-11). It runs where the
+   * assistant's own folder commands run: a project assistant's project folder under its writer lock, or Main's work
+   * folder for this conversation. The click is the consent; `runTerminalFolder` keeps its refusals and time limit.
+   */
+  async runCardCommand(session: WebSession, agentID: string, command: TerminalCommand, signal: AbortSignal,
+    onOutput: (stream: 'stdout' | 'stderr', text: string) => void) {
+    const projects = this.ledger.assistantProjects;
+    const binding = projects?.get(agentID);
+    if (!binding && agentID === 'main') {
+      return runTerminalFolder(this.terminalWorkFolder(session), command, signal, this.runtime.redact, process.env, undefined, {}, onOutput);
+    }
+    if (!binding || !projects) throw new HttpError(409, 'terminal-project-unavailable');
+    return runProjectCardCommand(projects, agentID, session.id, signal,
+      (folder, job, active) => runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job, {}, onOutput));
+  }
+  /**
    * Removes Main's terminal work folder of a deleted conversation. Only Main has one, in its conversation workspace; a
    * deleted conversation has no owner any more, so the path comes from the project root, as for Main's workspace.
    */
@@ -1306,7 +1323,9 @@ export class ChatService {
       // A conversation OEP opened for a routed message links back to the conversation and message it came from.
       ...(this.store.runStore === 'web' && this.forkedFrom(session.id)),
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id), projectChanges,
-      projectMemoryUpdates, browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
+      projectMemoryUpdates, browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since,
+      // An agent task's or scheduled run's conversation: terminal cards offer no 「執行」 there (owner request 2026-12-11).
+      ...(this.store.unattendedConversation(session.id) && { agentTask: true as const }) };
   }
 
   modelSwitchPending(id: string) { return this.switching.has(id); }

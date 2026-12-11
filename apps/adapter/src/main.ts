@@ -160,6 +160,8 @@ import { assetKey } from './share-platform/catalog.ts';
 import { objectRecord } from './opencode/tool-transport.ts';
 import { setUsablePathRoots } from './runs/local-path-redaction.ts';
 import { appSdkLocation } from './app-sdk.ts';
+import { CardCommands, cardCommandArgs } from './runs/card-commands.ts';
+import { refusedPowerShellScript, refusedTerminalCommand, type TerminalCommand } from './opencode/terminal-tools.ts';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -203,6 +205,9 @@ const assets = new Map([
   ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
   ['/composer-splitter.js', ['src/composer-splitter.js', 'text/javascript; charset=utf-8']],
   ['/command-block.js', ['src/command-block.js', 'text/javascript; charset=utf-8']],
+  ['/code-card.js', ['src/code-card.js', 'text/javascript; charset=utf-8']],
+  ['/chat-media.js', ['src/chat-media.js', 'text/javascript; charset=utf-8']],
+  ['/external-turns.js', ['src/external-turns.js', 'text/javascript; charset=utf-8']],
   ['/routed-messages.js', ['src/routed-messages.js', 'text/javascript; charset=utf-8']],
   ['/turn-submit.js', ['src/turn-submit.js', 'text/javascript; charset=utf-8']],
   ['/shell-command.js', ['src/shell-command.js', 'text/javascript; charset=utf-8']],
@@ -366,6 +371,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   cleanHelperHelpDirectories(root);
   cleanGeminiRunPolicies(root);
   const officePreviews = new OfficePreviews(root, pluginOptions?.officePreview);
+  const cardCommands = new CardCommands();
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
     const projectRoot = project.id === 'default' ? root : join(root, project.id);
@@ -3504,6 +3510,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, chat.answerDelegationPath(session, item, decision === 'allow') ?? {});
       return;
     }
+    // A terminal card's run (owner request 2026-12-11): its output so far, or the owner's Stop.
+    if (resource === 'commands' && item && uuid.test(item) && extra === undefined) {
+      if (method === 'GET') send(response, 200, cardCommands.view(id, item));
+      else {
+        const input = await body(request, 256);
+        if (input.action !== 'stop' || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
+        send(response, 200, cardCommands.stop(id, item));
+      }
+      return;
+    }
     if (item !== undefined || extra !== undefined) throw new HttpError(404, 'route-not-found');
     if (method === 'POST' && resource === 'knowledge-ask' && runtime.knowledge) {
       const input = parseAsk(await body(request));
@@ -3535,7 +3551,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         }
         if (chat.modelSwitchPending(id)) throw new HttpError(409, 'model-changing');
         store.decideSessionRemoval(id, 'accept');
-        // Main's terminal work folder goes with the conversation; startup removes it if this fails (DECISIONS 2026-12-10).
+        // Card runs end first, so none still writes in the folder; then Main's terminal work folder goes with the
+        // conversation, and startup removes it if this fails (DECISIONS 2026-12-10).
+        cardCommands.discard(id);
         chat.discardTerminalWorkFolder(session);
         chat.forgetConversation(id);
         sessions.delete(id);
@@ -3685,6 +3703,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (typeof input.id !== 'string' || !uuid.test(input.id)) throw new HttpError(400, 'invalid-turn-id');
       if (typeof input.token !== 'string' || !uuid.test(input.token)) throw new HttpError(400, 'invalid-json');
       send(response, 200, await chat.unsentDraft(session, input.id, input.token));
+    }
+    // A terminal card's 「執行」 (owner request 2026-12-11): the click is the consent, and the agent terminal's folder
+    // path runs the block with its existing refusals. The card asks for the output while it runs.
+    else if (method === 'POST' && resource === 'commands' && item === undefined) {
+      const input = await body(request, 16 * 1024);
+      const { shell, script } = input;
+      if (Object.keys(input).length !== 2 || shell !== 'powershell' && shell !== 'cmd' || typeof script !== 'string' ||
+          !script.trim() || !script.isWellFormed() || script.includes('\0') || Buffer.byteLength(script) > 8192 ||
+          shell === 'cmd' && /[\r\n]/.test(script)) throw new HttpError(400, 'invalid-json');
+      // Unattended conversations (any agent task, plugin event or scheduled run) have no terminal card runs.
+      if (store.unattendedConversation(id)) throw new HttpError(409, 'terminal-command-unavailable');
+      if (shell === 'powershell' ? refusedPowerShellScript(script) : refusedTerminalCommand('cmd', ['/d', '/c', script])) {
+        send(response, 200, cardCommands.refuse(id));
+        return;
+      }
+      const command: TerminalCommand = { program: shell, args: cardCommandArgs(shell, script), files: [], highRisk: true, folder: true };
+      send(response, 202, cardCommands.start(id, (signal, onOutput) => chat.runCardCommand(session, agentID, command, signal, onOutput)));
     }
     else throw new HttpError(404, 'route-not-found');
   }

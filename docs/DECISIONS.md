@@ -6366,3 +6366,89 @@ agent list, reachable from Telegram) with a Skill. Target release 1.0.60.
 - Adding End customer to the photo Workflow's fields: it changes the approved Workflow definition and its vision prompt.
 - Enabling the Skill on Main: Main has many Skills and would have to pick the right one; a dedicated assistant keeps
   the Skill set minimal.
+
+## 2026-12-11 · Chat message cards (owner request, release 1.0.60, branch `t3/chat-message-cards`)
+
+**Decision.** The conversation view shows five kinds of card. Nothing in the stored message format changes; every card
+is drawn from what the chat state already returns.
+
+1. **Tool calls.** Only a Workflow run or preview (`oep_workflow_run`, `oep_workflow_preview`, or a tool with a
+   `workflow` offer) keeps the bordered card. Every other tool call is a one-line `<details>` row (tool name without its
+   `oep_` prefix, status, seconds) that opens on click to the same input and output as before. Before this, every tool
+   call drew a card with 「進階 · 工具…」.
+2. **Terminal cards with 「執行」.** A PowerShell (`powershell`, `pwsh`, `ps1`, `shell`, `console`) block, or a one-line
+   `cmd`/`bat` block, gets 「執行」, which runs it through the agent terminal's folder path (`runTerminalFolder`): the
+   project folder under its writer lock in a project conversation, Main's per-conversation work folder otherwise (DECISIONS
+   2026-12-10). The click is the consent; there is no confirmation, permission or approval step. The existing refusals
+   apply unchanged and are reported in the card: `refusedPowerShellScript` is `refusedTerminalCommand` on the script plus
+   the existing one-level-down check (`refusedShellText`), split also at `;`. The 75-second limit, the reduced
+   environment and redaction are unchanged. Output streams into the card through an in-memory registry
+   (`runs/card-commands.ts`, routes `POST …/commands`, `GET …/commands/<run>`, `POST …/commands/<run>` `{action:'stop'}`);
+   the page polls every 400 ms. Runs are not stored and a restart forgets them.
+   - Not offered: read-only (archived) conversations, an agent task's or scheduled run's conversation (`agentTask` in the
+     chat state; the route also refuses), delegated views (they draw no code cards) and Telegram (no web page).
+   - **bash/sh blocks** show a terminal card without 「執行」 and the note "這是 bash 指令。「執行」只支援 PowerShell，請複製到
+     Git Bash 執行。" Chosen as the simplest honest behaviour: OEP cannot tell reliably in the page whether a bash block is
+     also valid PowerShell, and guessing would run something the reply did not mean.
+   - The existing 「在終端機執行」 (paste into the project's interactive terminal) stays beside it in project
+     conversations; its tests and users rely on it.
+3. **Code cards** for md, html/htm/xml, yaml/yml, python/py, javascript/js/mjs/jsx, typescript/ts/tsx and json: header
+   with language and file name (```` ```python app.py ````, `title="…"`, `lang:file`), Copy and Download, line numbers in a
+   sticky column, no wrapping (horizontal scroll), collapsed above 30 lines with 「展開全部（共 N 行）」. Highlighting uses
+   the vendored highlight.js 11.11.1 bundle of the project explorer (`/project-highlight.js`) and its colours, lazily when a
+   block comes into view, once per text (cached, at most 400 blocks). Its HTML is parsed in an inert `<template>` and only
+   text and `span.hljs-*` are copied; HTML in a block is never rendered.
+4. **Image and PDF previews** from routes the page already uses: an attachment's `…/attachments/<id>/preview` (image) and
+   `…/attachments/<id>` (PDF bytes), and a helper's `…/external-files/<run>/<n>`. No new file route. An image opens larger
+   in a `<dialog>`; a PDF shows its first page drawn with pdfjs (`renderPDFThumbnail`) and opens the existing preview.
+   Turns do not record their attachment IDs, so an attachment is shown under the first owner message sent after its
+   upload time (files older than the first shown message of a truncated transcript are left out).
+5. **User card.** The owner's messages keep their actions and get a bordered bubble (`.user-card`).
+
+**Rejected alternatives.**
+
+- A confirmation dialog before 「執行」: the owner said the click is the consent.
+- Streaming through the chat's server-sent events: polling one small JSON view keeps the change inside the new routes.
+- Running bash blocks through Git Bash from the card, or guessing that a bash block is valid PowerShell (see 2).
+- A sandboxed HTML preview in code cards: not required, and showing source only cannot run anything.
+- Storing attachment IDs on turns to place previews exactly: it changes the stored format, which the owner ruled out.
+
+## 2026-12-11 · Chat message cards: review fixes (Gemini review of `t3/chat-message-cards`)
+
+**Decisions.**
+
+1. **One unattended marker, set at creation.** Every conversation `AgentTaskRunner` opens (a scheduled instruction run,
+   an instruction or Workflow plugin event, any agent task) gets a row in `agent_task_conversations` right after
+   `ChatService.create` stores it and before the page can see it (`markUnattendedConversation`). An instruction run
+   stores an empty `workflow_id`; a Workflow task fills it in (`beginAgentTaskConversation` now upserts).
+   `unattendedConversation(id)` drives both the page (`agentTask: true` hides 「執行」) and the route (409
+   `terminal-command-unavailable`). `agentTaskConversation` now returns only Workflow rows, so instruction conversations
+   do not show a Workflow input. Before this, scheduled and instruction plugin-event conversations had no row, showed
+   「執行」 and the route ran the command, although plugin events carry untrusted event data.
+   - Rejected: a new table or a new `origin` value on sessions (needs a migration and touches permissions); patching the
+     two paths separately (a third unattended path would be missed again).
+   - Not covered: helper and subagent child conversations (`origin: 'delegation'`). They are not agent tasks; whether
+     they should offer 「執行」 is an open question for the owner.
+2. **External content warning, no gate.** A terminal card with 「執行」 in a reply whose turn read external content shows
+   a warning-toned note (`.shell-command-notice`, role `note`): 「這段指令出自讀取外部內容的回覆，執行前請確認內容」 / "This
+   command comes from a reply that read external content. Check it before running." No dialog: the owner forbids new
+   approval steps. A turn counts (`apps/web/src/external-turns.js`) when it called any tool other than
+   `oep_list_specialists`, `oep_file_write` or `oep_workbook_write`, had files attached, or was answered by a helper
+   (`run.external`); a reply OEP cannot place in a turn counts too. Conservative by design: most tool-using replies
+   show it. Rejected: a per-tool allow-list of "external" tools (misses new tools and MCP tools).
+3. **Project card runs use the interactive terminal's folder check.** `runProjectCardCommand` calls
+   `terminalDirectory(agent, revision)` (revision, folder identity, grant) before queueing and again under the writer
+   lock, and runs in the path it returns. A swapped junction or a revoked grant fails closed.
+4. **Registry limits.** `CardCommands.prune` sweeps finished runs of every conversation (older than an hour), then the
+   conversation's oldest past 20, then the oldest anywhere past the global limits: 200 runs kept, 16 running, 8 MB
+   output held. A start past 16 running or 200 kept is refused with 429 `terminal-input-busy`.
+5. **Small fixes.** `codeLanguage` reads the language before `:` (```` ```yaml:config.yml ````). A card shows the request
+   error after 5 failed progress requests in a row (the count resets on success) and says "stopped/ended without an
+   exit code" instead of an empty "Exit code". On conversation removal, card runs end before Main's work folder is
+   removed. Image previews evicted from the cache revoke their object URLs, evicting previews no longer on the page first.
+
+**Tests.** `tests/contract/scheduled-tasks.test.ts` (unattended marker for both paths, fails on the old runner);
+`tests/contract/card-commands.test.ts` (junction swap and revoked grant while waiting for the lock fail closed, fails on
+the old path use; global pruning and limits); `tests/contract/chat-cards-web.test.ts` (external turns, `lang:file`,
+status text, polling error, object URL revocation); `tests/e2e/chat-cards-browser.test.ts` (the note in zh-TW and en,
+a `yaml:deploy.yml` card).
