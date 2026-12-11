@@ -5974,3 +5974,72 @@ finished still gets it in full, and the continuation text. Both fail on the old 
 change. It fails on the old code. `tests/e2e/delegation.test.ts`: the later turn carries the result only in its history
 (the expectation changed from 2 copies to 1, the new intended behaviour). `tests/e2e/context-manifest-browser.test.ts`:
 「進階」 in zh-TW and en, and the copy button; screenshots in `docs/validation/context-manifest`.
+
+## 2026-12-11 · Workflow run panel: default grant for Gateway assistants, Run and View, remembered values, optional week (owner decision, branch `t3/workflow-run-panel-fixes`, target 1.0.60)
+
+**Field report.** The owner tested the installed company Workflow `engineering/sde-weekly-report-v2@1.0.0` from 能力 →
+Workflow and reported five problems: (1) every Workflow should be usable by LLM Gateway agents without ticking
+「允許此智能體在對話中執行工作流程」; (2) it looked as if only the agent "ex4-rpn Coding" could use the Workflow; (3) the
+GitHub URL did not stay after 「儲存設定」; (4) 「報告週次」 is described as defaulting to the current week, but the run was
+refused while it was empty; (5) an installed card says 「執行」 but opens on the settings.
+
+**Root causes.**
+
+1. The chat grant was opt-in: `WorkflowStore.grants` returned only `agent_capabilities` rows with `enabled=1`, so a newly
+   installed Workflow was granted to nobody.
+2. OEP has no rule that names an assistant. The only per-assistant gate is that opt-in grant. A Workflow enabled only on
+   one assistant is listed to every other assistant's chat as "Installed Workflows not granted to this assistant", and
+   the model pointed the owner at the one assistant that had it. Owner runs from the panel never needed the grant. (The
+   owner's data was not inspected; this is the only code path that ties a Workflow to an assistant.)
+3. 「儲存設定」 saved only the static `workflow_settings` fields. Run parameters lived only in the open panel and were lost
+   when it closed; the status said only 「已儲存。」.
+4. The built-in definition marks `week` `required: true`, while the company step (`weeklyWindow`) computes the current
+   week when it is missing. `parseParameter` copied `required` without looking at `default` or the help text.
+5. The card's single primary button opened the review layout, which starts with summary and settings.
+
+**Decisions.**
+
+- **Default grant.** An assistant on the LLM Gateway (no `agent_model_sources` row, or `gateway`) may run every installed
+  Workflow in chat unless the owner turned it off for that assistant (an `enabled=0` row). Assistants on an external CLI
+  model source, and the `external-*` helper rows, keep the explicit grant. Installation (approval), previews,
+  side-effect approvals and 機密 rules are unchanged. The checkbox stays and starts checked, with a note that clearing
+  it turns the Workflow off. Saving an assistant from agent settings writes `enabled=0` for installed Workflows it left
+  unchecked, so the choice survives. A re-imported company definition now deletes its grant rows (it was `enabled=0`):
+  after its new install it follows the default again. `grants` skips Workflows hidden by an inactive Share Platform
+  installation or a discarded revision, and its limit rose from 50 to 200 (agent settings accept up to 200).
+- **No assistant name.** The chat guidance adds that installed Workflows are available to every Gateway assistant and
+  that the model must never say a Workflow requires another named assistant.
+- **Remembered run parameters.** Kept per Workflow family in the viewer's browser (`localStorage`,
+  `oep.workflowParameters.<family>`), saved on Run, Preview and 「儲存設定」, and used to prefill the next owner run (not
+  chat offers). Never stored: names or labels that look like secrets (password, token, credential, key, cookie,
+  session…), `file`/`folder`/`upload` values and `dry_run`, so a run always starts as 「只試跑」 unless the owner changes it.
+  「儲存設定」 now says 「已儲存：<fields>」. Settings stay server-side and per Workflow as before.
+- **Optional with a default.** A parameter is required only when it says so, has no `default` and its help does not
+  document an empty value ("defaults to", "if/when left empty", 留空, 預設為…). Empty values are left out, so the
+  Workflow's own default applies. For the company weekly reports OEP overrides `week` to optional and adds the help
+  「留空時使用本週 / Defaults to the current week when left empty.」 at read time, instead of changing the installed
+  definition (which would change its digest, revoke its install and break `companyWorkflowKind`).
+- **Run and View.** An installed card shows 「執行」 and 「檢視」 with aria labels naming the Workflow; a draft keeps
+  「檢閱草稿」. Run mode: run parameters, assistant, grant, a primary 「執行」, then settings under a closed 「設定」
+  disclosure (or inline above the form with a note when required settings are missing). View mode: description,
+  version and source, steps with their capability and effect, websites, settings with 「儲存設定」, revise and advanced,
+  and a 「執行」 button that switches to run mode. Chat offers and drafts keep the single review layout.
+
+**Rejected alternatives.**
+
+- Granting every Workflow to every assistant, including external CLI ones: the owner asked for Gateway agents, and CLI
+  helpers have their own permission model.
+- A migration that inserts `enabled=1` rows for every installed Workflow: new installs would still be opt-in, and an
+  owner's "off" could not be told apart from "never set".
+- Moving 「GitHub 儲存庫」 into Workflow settings: the field belongs to each run (another repository is a normal run), and
+  the company definition is fixed; remembering the last value gives the same convenience without changing it.
+- Storing run parameters on the server: they are a per-viewer convenience; the server keeps only the settings the
+  Workflow declares as static.
+- Rewriting the built-in weekly v2 definition with `required: false`: it changes the digest, so the owner would have to
+  install it again, and old installs would no longer be recognized as company Workflows.
+
+**Tests.** `tests/contract/workflow-run-panel.test.ts` (optional fields, the company week override with a run that leaves
+the week empty, a Gateway assistant keeping an unchecked Workflow off), `tests/contract/workflow-chat-availability.test.ts`
+(default grant for Main and the turn tool; no default for an external helper; the "not granted" path now turns the
+Workflow off explicitly — the expectation changed because the default changed), `tests/e2e/workflow-run-panel-browser.test.ts`
+(Chromium, zh-TW and en; screenshots in `docs/validation/workflow-run-panel`).

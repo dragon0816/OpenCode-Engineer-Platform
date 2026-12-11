@@ -10,6 +10,15 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 工作流程執行面板（2026-12-11，分支 `t3/workflow-run-panel-fixes`，預定 1.0.60）
+
+- [x] 使用 LLM Gateway 的智能體預設可在對話中執行所有已安裝的工作流程，勾選框預設勾選，取消即關閉；外部 CLI 模型來源的智能體仍需勾選。試跑、核准與機密規則不變。 [決策紀錄](DECISIONS.md#2026-12-11--workflow-run-panel-default-grant-for-gateway-assistants-run-and-view-remembered-values-optional-week-owner-decision-branch-t3workflow-run-panel-fixes-target-1060)
+- [x] 對話指引不再暗示工作流程只能由某個指定智能體使用（原因：授權原本需逐一開啟，只開在一個智能體上）。
+- [x] 執行參數依工作流程記在此瀏覽器，下次自動帶入（不記密碼類欄位、檔案／資料夾與「只試跑」）；「儲存設定」顯示「已儲存：欄位」。
+- [x] 有預設值或說明寫明留空處理的欄位不再必填；公司週報的「報告週次」留空時使用本週。
+- [x] 已安裝卡片改為「執行」與「檢視」兩個按鈕，執行面板先顯示參數、智能體與執行按鈕，設定收在「設定」；檢視顯示說明、步驟、版本與來源及設定。
+- [ ] 擁有者在 1.0.60 以實際的 SDE 週報 V2 重測：主智能體預設可用、GitHub URL 重新開啟後仍在、週次留空可試跑。
+
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
 - [x] 開啟「專案面板」的 ⋯ 按鈕從上方深色列移到對話標題列，緊鄰資料夾按鈕左側，外觀與大小相同；面板改在按鈕正下方開啟、右緣對齊，視窗太矮時退回右上角，不超出視窗。沒有資料夾按鈕時仍在標題列最右側，長標題換行不會擠掉按鈕。更新 `tests/e2e/project-panel-browser.test.ts`（390／1440 像素、中英文）與使用說明。
