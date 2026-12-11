@@ -1,6 +1,6 @@
 # OEP Stage 1 獨立架構審查
 
-日期 2026-11-21（Asia/Taipei） · 審查對象 OEP Implementation Plan v1.0 · [報告檔案](C:/Users/OpenLab/Documents/claude/OpenCode-Engineer-Platform/docs/reviews/CODEX_STAGE1_REVIEW.md)
+日期 2026-11-21（Asia/Taipei） · 審查對象 OEP Implementation Plan v1.0 · [報告檔案](<user-home>/Documents/claude/OpenCode-Engineer-Platform/docs/reviews/CODEX_STAGE1_REVIEW.md)
 
 **結論**　OpenCode 可作為 OEP 的 agent runtime。建議修訂 v1.0 後再批准實作。v2 應鎖定 OpenCode 2.3.2 的 API，將公司 LiteLLM、Windows 程序與附件列為 Phase 1 的驗證門檻，並把「檢索後才能回答」與「產物驗收後才能報成功」寫入可測試的系統契約。OpenCode 2.3.2 已有原生實驗性排程。OEP 仍適合自己管理 BI ingest 工作，因為審核、來源保留、恢復與通知需要獨立於 agent 訊息的狀態。
 

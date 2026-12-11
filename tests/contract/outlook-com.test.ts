@@ -136,7 +136,7 @@ for (const [culture, filterDate, pattern] of cultures) {
       assert.equal(result.bulkKeyword.data.partial, true);
       assert.ok(result.bulkKeyword.data.cursor?.before, 'a cursor after the last row read');
       assert.ok(result.bulkKeywordMs < 20_000, `bulk keyword search took ${result.bulkKeywordMs} ms`);
-      // Keyword modes (field report TP401555): the content index on an indexed store reads no message body; without the
+      // Keyword modes (company field report): the content index on an indexed store reads no message body; without the
       // index the store's LIKE does the same; a CJK keyword uses LIKE (the index matches words, not substrings). The keyword
       // also matches the sender's address and the To and Cc names. Drafts are found by their last change time.
       const siguardHits = siguardMessages.filter(message => message.hit).map(message => message.id).sort();
@@ -288,7 +288,7 @@ test('a search that the technical timeout stopped returns its progress with a co
 
 test('a timed-out operation is a security prompt only for the Object Model Guard prompt; other dialogs mean a busy Outlook', async () => {
   assert.equal(await timeoutCode(false, async () => 'security-prompt'), 'outlook-security-prompt');
-  // Field report (TP401555, 1.0.58): the Reminders window or Send/Receive progress is a dialog too, but not a prompt.
+  // Company field report ( 1.0.58): the Reminders window or Send/Receive progress is a dialog too, but not a prompt.
   assert.equal(await timeoutCode(false, async () => 'other-dialog'), 'outlook-timeout');
   assert.equal(await timeoutCode(false, async () => 'none'), 'outlook-timeout');
   assert.equal(await timeoutCode(false, async () => 'unknown'), 'outlook-timeout');

@@ -414,7 +414,7 @@ test('a new mail needs a send verb as well as typed addresses; the calendar is n
   }
 });
 
-// Field report (TP401555, OEP 1.0.58): 「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，
+// Company field report ( OEP 1.0.58): 「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，
 // 並且填好收件人 …」. A script outside OEP found 17 messages in 6 threads and made one draft with 6 attachments. The synthetic
 // mailbox (tests/fixtures/outlook/siguard-mailbox.json) has the same shape.
 const siguardRequest = '幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，並且填好收件人 ' +

@@ -1,5 +1,5 @@
 {
- "comment": "Synthetic Siguard-like mailbox (field report TP401555): 17 hits in 6 threads across Inbox, Sent Items, Drafts and Deleted Items, plus 2 messages without the keyword. Everything is invented; addresses use example domains.",
+ "comment": "Synthetic Siguard-like mailbox (company field report): 17 hits in 6 threads across Inbox, Sent Items, Drafts and Deleted Items, plus 2 messages without the keyword. Everything is invented; addresses use example domains.",
  "messages": [
   {
    "id": "siguard-01",

@@ -13,11 +13,11 @@
 
 ## 進行中
 
-- **第 5 階段 Codex 幫手外掛**：委派實作中，分支 `t3/phase-5-codex-plugins`，worktree `C:/Users/OpenLab/.t3/worktrees/OpenCode-Engineer-Platform/t3-fdc6b7ea-886af4ff6dba853b`。T3 Code 重啟可能中斷它：先看該分支的 commit 與 worktree 未提交改動，再決定接續或重派。範圍：Skill、MCP（沿用 `scripts/windows/plugin-mcp-launcher.mjs` 與信任檢查，不寫真實 `~/.codex`）、指令展開、外掛智能體用 `-c agents.*` 或 Skill 退路、hooks 不執行、設定頁顯示模式。完成後先由獨立代理審查，再合併。
+- **第 5 階段 Codex 幫手外掛**：委派實作中，分支 `t3/phase-5-codex-plugins`，worktree `<user-home>/.t3/worktrees/OpenCode-Engineer-Platform/t3-fdc6b7ea-886af4ff6dba853b`。T3 Code 重啟可能中斷它：先看該分支的 commit 與 worktree 未提交改動，再決定接續或重派。範圍：Skill、MCP（沿用 `scripts/windows/plugin-mcp-launcher.mjs` 與信任檢查，不寫真實 `~/.codex`）、指令展開、外掛智能體用 `-c agents.*` 或 Skill 退路、hooks 不執行、設定頁顯示模式。完成後先由獨立代理審查，再合併。
 
 ## 未完成與已知問題
 
-- **Cursor 外掛實機測試**：在 TP401555（Windows 帳號 Chi_L）做了一半，結果見 `docs/TASKS.md` 最後的 Cursor 項目。Cursor 2026.12.01 有 `--plugin-dir`；所有提示都卡在該帳號月用量上限。測試腳本在 TP401555 的 `%TEMP%\oep-cursor-probe`。openlab01 的 OpenLab 帳號沒有登入 Cursor。T3 Code 連結 TP401555 失敗（「not as a T3 Code environment this version understands」），推測要兩台 T3 Code 同版並重啟。
+- **Cursor 外掛實機測試**：在公司測試電腦做了一半，結果見 `docs/TASKS.md` 最後的 Cursor 項目。Cursor 2026.12.01 有 `--plugin-dir`；所有提示都卡在該帳號月用量上限。測試腳本在公司測試電腦的 `%TEMP%\oep-cursor-probe`。開發電腦上的帳號沒有登入 Cursor。T3 Code 連結公司測試電腦失敗（「not as a T3 Code environment this version understands」），推測要兩台 T3 Code 同版並重啟。
 - `test:e2e:delegation` 的 Telegram 委派測試在 main 原本就失敗（原因已記入 TASKS）。
 - 實機驗收 Run A／Run B 等下一版安裝檔重跑；其他待辦見 `docs/TASKS.md`。
 
@@ -25,7 +25,7 @@
 
 1. 檢查第 5 階段 Codex 分支狀態，接續或重派。
 2. 完成後獨立審查 → 修正 → 合併到本機 main → 重跑 lint/typecheck/scan/build/`test:e2e:agent-plugins`/`test:e2e:external-helpers`。
-3. 接著做 Cursor 幫手外掛（沿用第 4、5 階段），等 Cursor 帳號有用量後在 TP401555 重跑測試腳本。
+3. 接著做 Cursor 幫手外掛（沿用第 4、5 階段），等 Cursor 帳號有用量後在公司測試電腦重跑測試腳本。
 4. 之後：第 6 階段（市集來源、Codex 轉換）、第 1b/1c 階段、應用程式公告後半。
 
 ## 限制

@@ -1,6 +1,6 @@
 param([string]$Account = '', [int]$Rows = 10)
 
-# Read-only live check of OEP's Outlook driver on a PC with classic Outlook (for example TP401555). It uses the same
+# Read-only live check of OEP's Outlook driver on a PC with classic Outlook (for example the company test PC). It uses the same
 # functions as OEP (scripts/windows/outlook-mail.ps1): lists the stores, then yesterday's Inbox of the primary mailbox (or
 # -Account) in this PC's time zone, as a count and redacted rows. It never sends, saves, moves or marks anything, and
 # prints no body text, no full subjects and no full addresses. Run it in Windows PowerShell 5.1 (powershell.exe):

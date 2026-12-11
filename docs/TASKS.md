@@ -318,7 +318,7 @@
 - [x] OpenCode 連線檢查後重複使用（讀取）或預先檢查一條備用（送出），不再每個請求跑兩次 netstat；回合準備改為並行，權限未變時不再更新。假模型 0 秒時一般回合 OEP 額外時間 1.59 秒 → 0.32 秒。
 - [x] 建置器、Python、Office、安裝工具群組只在需要時提供；Skill 清單精簡。「OK」首次提示約 11.2k → 5.1k tokens。
 - [x] 工具使用指引（閒聊直接回答、可並行查詢、先查已授權知識庫）與同回合相同查詢沿用第一次結果；不設任何上限。
-- [ ] 在公司測試電腦（TP401555）安裝版以真實模型重量：一般回合與工具回合的「進階」計時、首字時間、提示 tokens，並確認建置器（A4）流程在工具群組按需提供下仍順利。
+- [ ] 在公司測試電腦安裝版以真實模型重量：一般回合與工具回合的「進階」計時、首字時間、提示 tokens，並確認建置器（A4）流程在工具群組按需提供下仍順利。
 - [ ] 擁有者決定：是否改變「整段回覆含憑證標記就整段遮蔽」的規則，以便逐字串流回覆（目前每次模型呼叫結束即顯示）。
 
 ### 知識庫儀表板外掛宿主（2026-12-02）
@@ -1224,12 +1224,12 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
 
 ## 1.0.24 overnight acceptance plan (owner request, 2026-12-01)
 
-- [ ] Full gates on 1.0.24 on OpenLab01 (parts 1 and 2), including the packaged desktop e2e with no skips.
+- [ ] Full gates on 1.0.24 on the development PC (parts 1 and 2), including the packaged desktop e2e with no skips.
 - [ ] Upgrade the colleague PC to 1.0.24, then run these GUI acceptance runs there, with real files kept on that PC only:
   - [ ] BI Knowledge on the owner's seminar folder: convert → ingest → apply cards → testing → push → install knowledge → ask a question.
-  - [ ] SDE weekly report Workflow runs. (2026-12-04 owner: verify the v2 report — read-only, XLSX + Markdown — on TP401555 right after 1.0.46 is installed there. Needs the T3 link reconnected and the repository list from the owner. The port already matches the latest AEP change, ea466a85 from 2026-10-26.)
+  - [ ] SDE weekly report Workflow runs. (2026-12-04 owner: verify the v2 report — read-only, XLSX + Markdown — on the company test PC right after 1.0.46 is installed there. Needs the T3 link reconnected and the repository list from the owner. The port already matches the latest AEP change, ea466a85 from 2026-10-26.)
   - [ ] Business-card analysis and organization chart run.
-  - [ ] SOP plus small supplements produce the Sales OI workbook. The owner copies the SOP and mapping files to `C:\Users\Chi_L\Downloads\OEP-test\`.
+  - [ ] SOP plus small supplements produce the Sales OI workbook. The owner copies the SOP and mapping files to the test PC's `Downloads\OEP-test\` folder.
   - [ ] Sales OI pivot Workflow runs.
 - [ ] MXO AI MCP: add the owner's MXO MCP executable (in the OEP-test folder on the colleague PC) as a custom MCP in 1.0.24, list its tools, grant it to an assistant, and run help-documentation queries in chat (no instrument writes).
 - [ ] Coding capability check on the colleague PC, in 1.0.24:
@@ -1867,7 +1867,7 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 
 - [x] Built from main `541cdc8`, which merges `t3/integrate-1047` (1.0.46 + help KB + orchestration phase 1 and fixes + BI convert MVP and review fixes + chat Workflow test run; Web schema 40). Gates: scan 0 hits; Python gateway OK; test:llm-gateway 84/85 (1 opt-in skip); desktop 73/73; contracts 928/929 (1 skip); BI quality 9/9; e2e company-workflows 8/8, builder-chat 1/1, bi-plugin 15/15; packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26, project-terminal 5/5. 128 binaries, all allowlisted.
 - [x] Public setup published to the share; company setup in the internal ops folder.
-- [ ] TP401555 acceptance: multi-provider orchestrator, self-help, SDE weekly v2 live run. Needs the T3 link reconnected and the repository list from the owner.
+- [ ] Company test PC acceptance: multi-provider orchestrator, self-help, SDE weekly v2 live run. Needs the T3 link reconnected and the repository list from the owner.
 - [ ] Project documents (project memory) go into 1.0.48, after the review fixes and a re-review.
 
 ## 2026-12-05 Resolve the project-memory implementation review
@@ -1911,7 +1911,7 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Built from main `242053e`: 1.0.48 plus help coverage. Every GUI anchor (76/76) now has a bilingual help topic, a test enforces the coverage, OEP UI questions route to OEP help before company knowledge, and the Settings → Integrations / Atlas topic is added. Gates: lint, typecheck, build, scan 0 hits; desktop 73/73; contracts 952/953 (1 skip); packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26. 128 binaries, all allowlisted.
 - [ ] Owner re-asks 「設定中的整合是幹嘛用的，為什麼跟atlas有關」 in the installed GUI.
 - [ ] Gemini Google sign-in failure: waiting for the machine, account type and error screenshot.
-- [ ] TP401555: reconnect at its current address, then the 1.0.49 acceptance (needs upgrade approval).
+- [ ] Company test PC: reconnect at its current address, then the 1.0.49 acceptance (needs upgrade approval).
 
 ## Knowledge Base sources review fixes (2026-12-05)
 
@@ -1949,12 +1949,12 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 
 ## 1.0.50 release (2026-12-05)
 
-- [x] Built from main `5764c00`: 1.0.49 + `oep.kb-sources` (multi-source knowledge plugin duplicated from BI Knowledge: local folder, OneDrive-synced SharePoint, Git with init/clone/commit/pull/push/branch; import-only consumption; frozen legacy Git subscriptions) + the `apps/kb-server` OpenLab01 knowledge server (shipped in the repo, NOT in the desktop release, NOT installed yet). Each went through two or three independent reviews plus fixes. Release fix: ship only third-party npm packages and exclude the knowledge server workspace.
+- [x] Built from main `5764c00`: 1.0.49 + `oep.kb-sources` (multi-source knowledge plugin duplicated from BI Knowledge: local folder, OneDrive-synced SharePoint, Git with init/clone/commit/pull/push/branch; import-only consumption; frozen legacy Git subscriptions) + the `apps/kb-server` knowledge server on the development PC (shipped in the repo, NOT in the desktop release, NOT installed yet). Each went through two or three independent reviews plus fixes. Release fix: ship only third-party npm packages and exclude the knowledge server workspace.
 - [x] Gates: lint, typecheck, build, scan 0 hits; desktop 73/73; contracts 972/973 (1 skip); kb-server with real Gitea 16/16; compliance 4/4; release determinism 1/1; e2e bi-plugin 15/15, kb-sources 1/1, project-documents 3/3, company-workflows 8/8; packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26, project-terminal 5/5 (run on the first, failed build attempt's tests — the helper and terminal suites do not depend on the zip). 128 binaries, all allowlisted.
-- [ ] Install the knowledge server on OpenLab01, LAN only. Owner approved on 2026-12-06; OpenLab01 is the development PC and needs no IT approval. The elevated one-shot installer is ready outside the repo (virtual account `NT SERVICE\OepKnowledge`, network set to Private, firewall TCP 3180 from 10/8, 172.16/12 and 192.168/16). Waiting for the owner to run it.
+- [ ] Install the knowledge server on the development PC, LAN only. Owner approved on 2026-12-06; that PC is the development PC and needs no IT approval. The elevated one-shot installer is ready outside the repo (virtual account `NT SERVICE\OepKnowledge`, network set to Private, firewall TCP 3180 from 10/8, 172.16/12 and 192.168/16). Waiting for the owner to run it.
 - [ ] Outside access through a named Cloudflare tunnel: deferred. Owner decided on 2026-12-06 to open the LAN only for now; it needs a domain on the owner's Cloudflare account and IT agreement first.
-- [x] Wire the plugin's OpenLab01 source to the server (live sync). Shipped in 1.0.51.
-- [ ] Two-PC live test with TP401555 (blocked: TP401555's T3 link needs HTTPS; its firewall must not be changed).
+- [x] Wire the plugin's development-PC source to the server (live sync). Shipped in 1.0.51.
+- [ ] Two-PC live test with the company test PC (blocked: the company test PC's T3 link needs HTTPS; its firewall must not be changed).
 
 ## 2026-12-05 Add live Knowledge Service subscriptions
 
@@ -1985,7 +1985,7 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 
 ## 1.0.51 release (2026-12-06)
 
-- [x] Built from main `16ef9af`: 1.0.50 + OpenLab01 live sync for `oep.kb-sources` (three review rounds; push-to-search 2.6–3.8 s on loopback) + Gemini CLI tool restrictions through its Policy Engine (two review rounds; Gemini 0.71+ rejected `--exclude-tools`). The TOML parser is a test-only dependency; production checks the policy file by its exact bytes.
+- [x] Built from main `16ef9af`: 1.0.50 + the development PC live sync for `oep.kb-sources` (three review rounds; push-to-search 2.6–3.8 s on loopback) + Gemini CLI tool restrictions through its Policy Engine (two review rounds; Gemini 0.71+ rejected `--exclude-tools`). The TOML parser is a test-only dependency; production checks the policy file by its exact bytes.
 - [x] Gates: lint, typecheck, build, scan 0 hits; desktop 73/73; contracts 981/982 (1 skip); llm-gateway 84/85 (1 skip); kb-server 16/16; kb-openlab-live 17/17; compliance 4/4; determinism 1/1; e2e bi-plugin 15/15, kb-sources 4/4, company-workflows 8/8, external-helpers 28/29; packaged upgrade 9/9 (after fixing a stale test), install 1/1. 128 binaries, all allowlisted.
 - [x] Fixed a stale packaged test: `upgrade-quarantined-helper` expected OEP's own helpers, removed in 1.0.46; it now checks the changed-binary guard on a shipped third-party executable.
 - [ ] Flaky, pre-existing: e2e external-helpers "under an owner cap of one, a helper turn runs in its place ahead of Gateway turns" fails about 2 in 5 runs on main before this release too (`c288567`). The `finishedAt <= gateway-2 start` assertion races at millisecond scale. Fix the ordering assertion or the seat hand-off.
@@ -2310,11 +2310,11 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   - Knowledge-Base 1.1.1: top row 知識庫來源類型 → 知識庫 → 知識庫領域, the 知識庫 list follows the type, the 來源 block shows that type's fields;
   - paste a screenshot into a project conversation; if it still fails, export a support bundle from Doctor (診斷) and send it back;
   - project orchestrators listed under 專案 (not under 智能體), the one-time notice, Main no longer delegates to them.
-- [x] 2026-12-09 TP401555 company upgrade 1.0.55 → 1.0.56 (owner-approved, done by a remote agent): installer and Knowledge-Base 1.1.1 hashes matched (the first copy of the `.oepapp` was an older 13:01 build and was replaced). Upgrade log 「已升級至 1.0.56。資料比對通過」, exit 0, no UAC prompt; the sidebar was identical before and after (457 entries); the main assistant answered through the company Gateway. Evidence stays on TP401555 in `Downloads\oep-1.0.56-acceptance\`.
+- [x] 2026-12-09 company test PC upgrade 1.0.55 → 1.0.56 (owner-approved, done by a remote agent): installer and Knowledge-Base 1.1.1 hashes matched (the first copy of the `.oepapp` was an older 13:01 build and was replaced). Upgrade log 「已升級至 1.0.56。資料比對通過」, exit 0, no UAC prompt; the sidebar was identical before and after (457 entries); the main assistant answered through the company Gateway. Evidence stays on the company test PC in `Downloads\oep-1.0.56-acceptance\`.
   - PASS: delete freeze (dialog with 設定 open; the refusal stays visible 8 s while a reply runs), terminal copy (Ctrl+C, right-click, 複製全部 checked with Get-Clipboard), project screenshot paste (uploaded, agent described the image), project orchestrators (all 12 under 專案, notice shown once).
-  - PARTIAL: Knowledge-Base top row and fieldset are right, but the 知識庫 list showed only the 文件筆記 template for every type. This matches the 2026-12-09 design (bound knowledge bases of that type plus templates and unbound ones) if TP401555 has no source-bound knowledge bases; not confirmed on the machine.
+  - PARTIAL: Knowledge-Base top row and fieldset are right, but the 知識庫 list showed only the 文件筆記 template for every type. This matches the 2026-12-09 design (bound knowledge bases of that type plus templates and unbound ones) if the company test PC has no source-bound knowledge bases; not confirmed on the machine.
   - BLOCKED: Application acceptance. The installed OEP has no plugin SDK (the help says it is a separate source checkout needing `npm ci` and Node 24), so the agent could not run `info`/`validate`/`pack`. Throwaway project `accept156` is archived for a rerun.
-- [ ] Follow-ups from the TP401555 run:
+- [ ] Follow-ups from the company test PC run:
   - done 2026-12-09 (branch `t3/bundled-app-sdk`): the owner chose to bundle the Application SDK; see "Bundled Application SDK" below;
   - done 2026-12-09 (same branch): paths inside the project stay usable in text an assistant receives;
   - done 2026-12-09 (same branch): a refused delete clears the earlier 「已刪除會話。」 note;
@@ -2416,12 +2416,12 @@ Design: [PROPOSAL_PROJECT_ORCHESTRATORS.md](design/PROPOSAL_PROJECT_ORCHESTRATOR
   - a project assistant delegates to Claude Code and Codex; the chat continues by itself (「子智能體已完成，繼續處理」) once both finish; a helper's 「要讀取…」 request is answered with Allow/Deny on the card;
   - delete a conversation while a reply is running: the refusal shows and no 「已刪除會話。」 note remains;
   - a sub-agent result that names a file inside the project still shows a usable path to the orchestrator; paths outside the project stay masked;
-  - **Application acceptance on TP401555 (blocked on 1.0.56) with the bundled `oep-app`**: in the archived throwaway project `accept156` (or a new one), an agent runs `oep-app info`, `oep-app new hello my-app`, `oep-app validate my-app` and `oep-app pack my-app` through `oep_terminal`, without any source checkout, `npm ci` or Node.js; also once by hand in the 終端機 tab; install the `.oepapp` from 能力 → 應用程式 → 從檔案安裝 and run 「執行問候範例」; check that packing into the OEP install folder is refused.
-- [x] 2026-12-10 TP401555 company upgrade 1.0.56 → 1.0.57 (owner-approved, remote agent): hash matched; setup log 「已升級至 1.0.57。資料比對通過」, exit 0, `UPGRADE OK`; sidebar identical before and after (139 sessions, 20 groups); main assistant answered. Evidence on TP401555 in `Downloads\oep-1.0.57-acceptance\`.
+  - **Application acceptance on the company test PC (blocked on 1.0.56) with the bundled `oep-app`**: in the archived throwaway project `accept156` (or a new one), an agent runs `oep-app info`, `oep-app new hello my-app`, `oep-app validate my-app` and `oep-app pack my-app` through `oep_terminal`, without any source checkout, `npm ci` or Node.js; also once by hand in the 終端機 tab; install the `.oepapp` from 能力 → 應用程式 → 從檔案安裝 and run 「執行問候範例」; check that packing into the OEP install folder is refused.
+- [x] 2026-12-10 company test PC upgrade 1.0.56 → 1.0.57 (owner-approved, remote agent): hash matched; setup log 「已升級至 1.0.57。資料比對通過」, exit 0, `UPGRADE OK`; sidebar identical before and after (139 sessions, 20 groups); main assistant answered. Evidence on the company test PC in `Downloads\oep-1.0.57-acceptance\`.
   - PASS Application acceptance with the bundled SDK: agent ran `oep-app info/new/validate/pack` through `oep_terminal` (all exit 0, "OEP Application SDK 1.0.57"), `oep-app info` in the 終端機 tab (PowerShell), install from file (dialog SHA-256 equal to Get-FileHash), greeting worked in zh-TW and en, pack into the install folder refused, absolute in-project paths unmasked and usable, uninstall.
   - PASS composer divider (height kept across 終端機 and reload, double-click reset); PASS delete toast cleared on a refused delete.
   - PARTIAL orchestrator auto-continue: 「子智能體已完成，繼續處理」 appeared by itself 4 times; Codex failed `external-cli-quota`, Cursor failed `external-cursor-project-windows` although listed 可用; the path-request card was not exercised.
-- [ ] Follow-ups from the 1.0.57 TP401555 run:
+- [ ] Follow-ups from the 1.0.57 company test PC run:
   - `oep_terminal` garbles non-ASCII output (上午 → mojibake; zh-TW manifest names) — likely the console code page; decode as UTF-8 / set `chcp 65001` or `[Console]::OutputEncoding`.
   - Claude Code helper results land in the project's staging area (編輯區); the orchestrator does not understand this and keeps sending it back to "write the file to the folder". Tell the orchestrator about staged changes (and how they get applied) in the result, or apply per the existing rules; its reply also shows the staging path as 〔路徑已遮蔽〕.
   - Cursor is reported 可用 but fails `external-cursor-project-windows` on Windows project work; align the availability check with what runs.
@@ -2488,7 +2488,7 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   switches in 設定 → 本機工作台; error codes in zh-TW and en; help topic `outlook-mail`. Tests: `npm run test:e2e:outlook`
   (fake driver, fake COM object model in zh-TW and en-US, chat test 「昨天誰寄信給我」).
   [Decision](DECISIONS.md#2026-12-10--outlook-mail-and-calendar-owner-request-branch-t3outlook-mail)
-- [ ] **Owner live check on TP401555:** close OEP, open classic Outlook, run
+- [ ] **Owner live check on the company test PC:** close OEP, open classic Outlook, run
   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\outlook-smoke.ps1` (read-only) from the
   source folder, then in a build with this branch ask 「昨天誰寄信給我」 and 「明天有什麼會議」, save one reply draft, and
   send one test mail to your own address.
@@ -2527,7 +2527,7 @@ Details in the DECISIONS addendum 「review follow-up」 under the entry above. 
   - `plugins/Knowledge-Base.oepapp` (1.1.1, unchanged: no change under `plugins/` since 1.0.57; same bytes) — 106,448 bytes, SHA-256 `0754a39cf0cef7500a5de2d92a21e131e982c136eb57712bc565d4c1e097de32`;
   - `plugins/BI-Knowledge.oepapp` (1.8.0, unchanged, same bytes) — 105,276 bytes, SHA-256 `825535c8d97293c16be584ae8e1bac11b267bce6438f7a3543c10596e538652c`.
 - [ ] Owner: publish the public setup, `Knowledge-Base.oepapp` and `BI-Knowledge.oepapp` with `SHA256SUMS` to the share, archive 1.0.57, and keep the company setup with the internal company material (not done in this run; after the packaged tests above pass).
-- [ ] Owner live checks on TP401555 after installing 1.0.58 (classic Outlook open):
+- [ ] Owner live checks on the company test PC after installing 1.0.58 (classic Outlook open):
   - Outlook in chat: 「昨天誰寄信給我」 lists yesterday's senders with SMTP addresses; 「明天有什麼會議」 lists tomorrow's meetings; 「整理一下今天的信」 sends nothing; save one reply draft and find it in Drafts; send a test mail to your own address only after the assistant asks and you confirm;
   - smoke script: close OEP, run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\windows\outlook-smoke.ps1`; note the 「All mailboxes, last 7 days, limit 50」 time per mailbox and the total (should be well under 45 s; was about 36 s) and that every row has a snippet;
   - project panel: the ⋯ button sits in the conversation title row just left of the folder button; the panel opens under it and stays inside the window;
@@ -2610,11 +2610,11 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   is sent. Not done here: this PC's Outlook was not used (real mail must not be touched).
 - [ ] Owner decides: wire the Outlook driver into the Telegram service (the Outlook tools are not offered on Telegram
   today, see DECISIONS "Open"); give project assistants a copy of the helper (today Main only).
-## 2026-12-10 · Outlook mail threads and new drafts (field report TP401555, branch `t3/outlook-thread-drafts`)
+## 2026-12-10 · Outlook mail threads and new drafts (company field report, branch `t3/outlook-thread-drafts`)
 
 - [x] Dialog probe: only the Object Model Guard prompt (English or Chinese wording, or its Allow/Deny layout) is
   `outlook-security-prompt`; Reminders, Send/Receive progress and other dialogs are `outlook-timeout`. Tests with
-  synthetic window texts. [Decision](DECISIONS.md#2026-12-10--outlook-mail-threads-new-drafts-and-resumable-keyword-search-field-report-tp401555-branch-t3outlook-thread-drafts)
+  synthetic window texts. [Decision](DECISIONS.md#2026-12-10--outlook-mail-threads-new-drafts-and-resumable-keyword-search-company-field-report-branch-t3outlook-thread-drafts)
 - [x] Keyword search through the content index (`ci_startswith`) or a store-side `LIKE`, Body scan only when the store
   refuses both; keyword also matches sender address and To/Cc names; searches stop within a 30 s slice or at the
   300-body cap and return rows with a one-time `continuation`; a search killed by the technical timeout returns its
@@ -2624,7 +2624,7 @@ PowerShell fallback」 (supersedes "Main = sandbox only" and "no terminal on Tel
   `oep_outlook_send` with `draft` sends a saved draft only on the owner's request. Routing for 信件串/附到草稿/草稿/mail
   thread. Tests: synthetic Siguard mailbox (17 hits → 6 threads → 1 draft with 6 attachments, never sent) at contract
   and adapter e2e level, resumable scan (3 calls of at most 300 bodies), dialog classification, routing.
-- [ ] **Owner live check on TP401555 (classic Outlook open, build with this branch):** in desktop chat repeat
+- [ ] **Owner live check on the company test PC (classic Outlook open, build with this branch):** in desktop chat repeat
   「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread 的最後一封信件attached到草稿，並且填好收件人 <name> <address>」
   and compare with the other agent's result: 17 messages, 6 threads, one draft in Drafts with To filled in and 6
   attachments (open each .msg), nothing sent. Note the time of the thread search, whether a `continuation` was needed,
@@ -2693,7 +2693,7 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Microsoft Teams on the web, r
   `npm test` 1346/1354 with 2 skipped and 6 failures, all in `external-antigravity` and `helper-model-picker` (known
   sign-in-console timing flake: 17/17 when the two files run alone, on this branch and on the base commit). Prompt budget
   fails on `system` 3459 > 2972 exactly as on the base commit `2bc9a9d` (plain turns carry no Teams text).
-- [ ] **Owner live check on TP401555 (build with this branch, nothing is sent):** 1) Settings → 本機工作台 → Microsoft
+- [ ] **Owner live check on the company test PC (build with this branch, nothing is sent):** 1) Settings → 本機工作台 → Microsoft
   Teams（唯讀）→ 「登入 Teams」, sign in with the work account in the Edge window, wait until it closes by itself;
   2) in desktop chat ask 「我最近的 Teams 聊天有哪些」, then 「<同事> 昨天在 Teams 跟我說了什麼」 and 「找 Teams 上有關
   <關鍵字> 的討論」, and 「我今天有哪些 Teams 會議」; 3) in your private Telegram chat with the bot ask one of the same
@@ -2778,7 +2778,7 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
   - `plugins/BI-Knowledge.oepapp` (1.8.0, unchanged, same bytes) — 105,276 bytes, SHA-256 `825535c8d97293c16be584ae8e1bac11b267bce6438f7a3543c10596e538652c`.
 - [ ] Owner: publish the public setup, `Knowledge-Base.oepapp` and `BI-Knowledge.oepapp` with `SHA256SUMS` to the share,
   archive 1.0.58, and keep the company setup with the internal company material (after the packaged tests above pass).
-- [ ] Owner live checks on TP401555 after installing 1.0.59 (classic Outlook open, real mail untouched except your own
+- [ ] Owner live checks on the company test PC after installing 1.0.59 (classic Outlook open, real mail untouched except your own
   test draft):
   - Outlook threads and drafts: 「幫我在outlook找有關於<keyword>的mail thread，並且把各mail thread 的最後一封信件attached到草稿，並且填好收件人 <your own address>」;
     the threads are listed, one draft appears in Drafts with To filled in and one .msg per thread (open each), nothing is
@@ -2797,7 +2797,7 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
     sent (turn range), how many were dropped by the limit, tool messages and the standing-context size, and
     「複製診斷資訊」 copies these numbers without message text.
 
-## 2026-12-11 · Teams selectors for the real page (field report TP401555, branch `t3/teams-real-layout`)
+## 2026-12-11 · Teams selectors for the real page (company field report, branch `t3/teams-real-layout`)
 
 Design and choices in [DECISIONS](DECISIONS.md) 「Teams selectors for the real page」. Blocks release 1.0.59.
 
@@ -2811,10 +2811,10 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Teams selectors for the real 
 - [x] Fake page defaults to a synthetic copy of the probed structure (en and zh-TW; `structure: 'legacy'` keeps the old
   one); new e2e test for both languages, legacy, collapsed folders and authors beside the message; contract tests for
   shown-time parsing and the live tree program.
-- [x] Help `teams` (en, zh-TW): the Teams desktop app may stay open. TP401555 live check added under 1.0.59.
+- [x] Help `teams` (en, zh-TW): the Teams desktop app may stay open. A company test PC live check added under 1.0.59.
 - [x] Verified: typecheck, lint, scan, Teams contract 17/17, `test:e2e:teams` 30/30 (first runs found a fixture
   form-submit bug and an empty-chat divider bug, both fixed before the final run).
-- [ ] Owner live test on TP401555 (structure details still unverified, see DECISIONS): `oep_teams_chats`, a read of a
+- [ ] Owner live test on the company test PC (structure details still unverified, see DECISIONS): `oep_teams_chats`, a read of a
   1:1, a group and a meeting chat, a search, with the Teams desktop app open; if a `teams-layout-unrecognized` names
   `message-*` or `search-*`, a second structure-only probe of the message pane and the search results page is needed.
 

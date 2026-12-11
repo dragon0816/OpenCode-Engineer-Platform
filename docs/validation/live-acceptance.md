@@ -34,7 +34,7 @@ Each run is done through the installed OEP GUI (the paired workbench), the way t
 
 ## Procedure
 
-1. Build the release, then run the automated gates on OpenLab01, including the packaged desktop e2e with no skips (see RELEASE_CHECKLIST).
+1. Build the release, then run the automated gates on the development PC, including the packaged desktop e2e with no skips (see RELEASE_CHECKLIST).
 2. Copy the setup file to the test PC and install it there as an upgrade.
 3. Run A1–A7. Fix failures at the root cause, rebuild, and rerun the affected runs.
 4. Write the results into `docs/HANDOFF.md`: per run, pass or fail, evidence, and open items.

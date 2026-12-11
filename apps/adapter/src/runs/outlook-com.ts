@@ -109,7 +109,7 @@ export function powershellRunner(timeoutMs: number, probe: DialogProbe = powersh
       signal.throwIfAborted();
       if (timedOut) {
         const code = await timeoutCode(existsSync(join(stage, 'starting-outlook')), probe);
-        // A search returns what it found with a continuation instead of failing (field report TP401555, 1.0.58).
+        // A search returns what it found with a continuation instead of failing (company field report, 1.0.58).
         const recovered = code === 'outlook-timeout' && plan.operation === 'search' ? recoverSearchProgress(stage, plan) : undefined;
         if (recovered) return recovered;
         throw new OutlookError(code);

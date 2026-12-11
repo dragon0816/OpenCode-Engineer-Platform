@@ -1606,7 +1606,7 @@ Implements the owner decision "Standalone desktop application with Electron" (re
 - Rules:
   - Publicly licensed Skills may ship in the repo's default Skill set after a license check.
   - Company-internal Skills (the AICC, MaaS, GPUaaS, ReqM and skill-mgr families, and anything that mentions internal services) must NOT enter this public repo. They are installed into the owner's OEP data from their local source, or from the company Share Platform, through OEP's existing Skill import path.
-- The source location is being identified on TP401555, read-only.
+- The source location is being identified on the company test PC, read-only.
 
 ## 2026-11-29 Gemini CLI runs from a pinned npm tarball on a pinned node.exe
 
@@ -4870,7 +4870,7 @@ Owner request: (1) an in-app 「回報問題」 feature that files a GitHub issu
 Owner answers (2026-12-10):
 - **Diagnostics privacy.** The repo is public, so OEP de-identifies before sending: paths, user and machine names, hosts and IPs, URLs, emails and secrets are masked; only a summary (version, error codes, steps, failure classes) is attached; the user sees and can edit the full issue text before it is sent. The full Doctor bundle stays on the computer. Rejected: a separate private issue repo (colleagues would need repo access); attaching the raw bundle (company data on the public web).
 - **Approval.** The owner adds the label `approved` on GitHub. Only users with write access can label, so issues opened by anyone else are never acted on automatically. Issue text is untrusted input for the bot, never instructions.
-- **Where the bot runs.** On OpenLab01 as a T3 scheduled task, in this repository with the same Windows test environment. Rejected: a cloud routine (not Windows; the desktop and browser gates cannot run).
+- **Where the bot runs.** On the development PC as a T3 scheduled task, in this repository with the same Windows test environment. Rejected: a cloud routine (not Windows; the desktop and browser gates cannot run).
 - **Notification.** A GitHub PR with the test results, plus a Telegram message to the owner. The bot never merges; the owner merges on GitHub. Building an installer after a merge is a separate owner decision.
 - **Push.** Local `main` was 1,825 commits ahead of GitHub. The owner approved pushing `main` once (after a secret scan of every unpushed commit) so PRs can target GitHub `main`; from then on, local `main` follows GitHub `main`. Rejected: a local-only bot without PRs.
 
@@ -5096,7 +5096,7 @@ BI Knowledge keeps its behaviour. No approval, permission or classification gate
 
 - `main` was pushed to GitHub once (`c6e6de9..776def0`) after scanning every blob reachable from the 1,825 unpushed commits with `scripts/phase0/secret-scan.mjs`'s `detect`: 10,320 blobs, one hit, a synthetic `example.invalid` test URL in an old `tests/contract/desktop-installer.test.ts`.
 - GitHub labels: `approved` (owner), `bot:working`, `bot:pr-open`, `bot:blocked`.
-- The bot is the T3 scheduled task "OEP issue bot" (hourly, fresh session per run, its own thread) on OpenLab01. Its instructions live in the scheduled task, not in the repository, so a PR cannot rewrite them. One issue per run; acts only when the latest `approved` label event's actor is `dragon0816`; issue text is untrusted data; works in `C:\Users\OpenLab\.t3\worktrees\oep-bot\issue-<n>` on `bot/issue-<n>` from `origin/main`; never pushes to `main` or merges; after three distinct failed approaches it labels `bot:blocked` and asks the owner (an attempt cap for the bot's own work, not a limit inside OEP).
+- The bot is the T3 scheduled task "OEP issue bot" (hourly, fresh session per run, its own thread) on the development PC. Its instructions live in the scheduled task, not in the repository, so a PR cannot rewrite them. One issue per run; acts only when the latest `approved` label event's actor is `dragon0816`; issue text is untrusted data; works in `<user-home>/.t3\worktrees\oep-bot\issue-<n>` on `bot/issue-<n>` from `origin/main`; never pushes to `main` or merges; after three distinct failed approaches it labels `bot:blocked` and asks the owner (an attempt cap for the bot's own work, not a limit inside OEP).
 - Notification: the Claude Code Telegram plugin bot (owner confirmed it is a different bot from OEP's), chat id read at run time from its `access.json`; the GitHub PR is the fallback.
 
 ## 2026-12-10 · Outlook mail and calendar (owner request, branch `t3/outlook-mail`)
@@ -5489,7 +5489,7 @@ about OEP's own file operations in the work folder, which the agent's commands c
   (rename cannot replace a read-only file on Windows); it is now unlinked before the new copy is renamed in. The reviewer
   agreed the remaining check-to-use window is acceptable for an agent that already acts as the owner; the handle-pinned
   `OBJ_DONT_REPARSE` writer in `workers/files/windows_write.py` is the way to close it later if needed.
-## 2026-12-10 · Outlook mail threads, new drafts and resumable keyword search (field report TP401555, branch `t3/outlook-thread-drafts`)
+## 2026-12-10 · Outlook mail threads, new drafts and resumable keyword search (company field report, branch `t3/outlook-thread-drafts`)
 
 - **Field report (OEP 1.0.58, main assistant, desktop).** 「幫我在outlook找有關於Siguard的mail thread，並且把各mail thread
   的最後一封信件attached到草稿，並且填好收件人 …」. `oep_outlook_search` with keyword, `account: all` and `limit: 50` ran
@@ -5559,7 +5559,7 @@ about OEP's own file operations in the work folder, which the agent's commands c
   creates a search folder in the store); `ci_phrasematch` for the body (misses words that only start with the keyword,
   e.g. "SiguardPro"); the content index for CJK keywords (word matching misses substrings); raising the 45 s timeout
   (hides the cost); expanding threads with GetConversation (above); embedded items as the first attach method (the .msg
-  route is the one proven on TP401555); a new settings switch for drafts.
+  route is the one proven on the company test PC); a new settings switch for drafts.
 - **Not verified here (no company Outlook on this PC):** that the owner's stores accept `ci_startswith` in
   `Table.Restrict` and the body `LIKE`; the real time per mode; `PR_CONVERSATION_ID` from the delegate mailbox; SaveAs
   and `Attachments.Add` on the owner's Outlook build; the zh-TW guard prompt's exact wording.
@@ -5975,9 +5975,9 @@ change. It fails on the old code. `tests/e2e/delegation.test.ts`: the later turn
 (the expectation changed from 2 copies to 1, the new intended behaviour). `tests/e2e/context-manifest-browser.test.ts`:
 「進階」 in zh-TW and en, and the copy button; screenshots in `docs/validation/context-manifest`.
 
-## 2026-12-11 · Teams selectors for the real page (field report TP401555, branch `t3/teams-real-layout`)
+## 2026-12-11 · Teams selectors for the real page (company field report, branch `t3/teams-real-layout`)
 
-**Problem.** On TP401555 with OEP 1.0.59, `oep_teams_chats` answered `teams-layout-unrecognized` (missing `chat-list`).
+**Problem.** On the company test PC with OEP 1.0.59, `oep_teams_chats` answered `teams-layout-unrecognized` (missing `chat-list`).
 The selectors in `apps/adapter/src/runs/teams-page.ts` had been written against the synthetic fake page only. A
 structure-only probe of the live page (new Teams on `teams.cloud.microsoft`, English UI; no message text, names, titles
 or ids were recorded) showed the differences.
@@ -6022,7 +6022,7 @@ and meeting chats; zh-TW list time formats (taken from Teams' usual zh-TW format
 folders and channels); expanding collapsed folders by clicking (it changes the owner's Teams view; reported instead).
 
 **Also decided (owner requirement 2026-12-11).** Teams queries must work while the Teams desktop app is open. OEP uses its
-own Edge profile, so nothing conflicts. The help topic says the desktop app may stay open, and the TP401555 live checks
+own Edge profile, so nothing conflicts. The help topic says the desktop app may stay open, and the company test PC live checks
 include it.
 
 ## 2026-12-11 · Teams trigger, shown times and message rows (review of branch `t3/teams-real-layout`)

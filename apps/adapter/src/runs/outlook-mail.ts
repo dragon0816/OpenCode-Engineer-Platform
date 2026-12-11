@@ -401,7 +401,7 @@ export class OutlookMail {
   }
 
   /**
-   * Mail threads about a keyword, sender or subject (field report TP401555, 1.0.58): one search over Inbox, Sent Items,
+   * Mail threads about a keyword, sender or subject (company field report, 1.0.58): one search over Inbox, Sent Items,
    * Drafts and Deleted Items of each chosen mailbox (subfolders only when named), grouped by Outlook's conversation id and
    * otherwise by the normalised subject. Only matching messages are counted; MailItem.GetConversation is not used (it
    * opens every message of a conversation, one COM call each, and can reach other mailboxes). One row per thread, newest
@@ -464,7 +464,7 @@ export class OutlookMail {
   }
 
   /**
-   * A new mail saved in Drafts, never sent (field report TP401555): recipients with display names, subject, plain or HTML
+   * A new mail saved in Drafts, never sent (company field report): recipients with display names, subject, plain or HTML
    * body, and messages attached by id as Outlook items. Like reply drafts it runs only in the owner's own turn, and every
    * address must be one the owner wrote in this or the previous message, so mail text cannot choose where a later send
    * goes. It reads the draft back and reports the recipient and attachment counts.

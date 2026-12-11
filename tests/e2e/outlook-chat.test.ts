@@ -162,7 +162,7 @@ test('「昨天誰寄信給我」 is answered from Outlook through oep_outlook_s
   } finally { await runtime.stop(); }
 });
 
-// Field report (TP401555, 1.0.58): the Siguard request through a paired Main chat turn. The message brings the Outlook
+// Company field report ( 1.0.58): the Siguard request through a paired Main chat turn. The message brings the Outlook
 // tools (「mail thread」「草稿」), the synthetic model calls oep_outlook_threads and then oep_outlook_draft with each thread's
 // latestId, and answers with the counts. Nothing is sent.
 test('「找 Siguard 的 mail thread 並把最後一封附到草稿」 runs oep_outlook_threads then oep_outlook_draft and reports the counts', { timeout: 180_000 }, async () => {
