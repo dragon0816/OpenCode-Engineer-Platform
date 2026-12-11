@@ -13,7 +13,8 @@
 ### 用檔案離線分享能力（2026-12-11，分支 `t3/offline-capability-file-sharing`）
 
 - [x] Skill、Workflow、MCP 與應用程式可「匯出成檔案」，在同一頁「從檔案匯入」。檔案格式與市集 v2 設計相同（Skill `.zip`、Workflow `.oepflow.json`、MCP `.oepmcp.json`、應用程式 `.oepapp`），格式程式碼放在共用模組 `package-formats.ts`。匯入走原本的同意與核准：Skill 不對任何智能體開啟、Workflow 是草稿、MCP 關閉且未信任並在對話框輸入密鑰。新增 `npm run test:capability-files`（往返、可重現、密鑰不外流、竄改與種類錯誤、中英文瀏覽器測試）與使用說明「用檔案分享能力（離線）」。 [決策紀錄](DECISIONS.md#2026-12-11--offline-capability-files-one-package-format-for-files-and-the-marketplace-owner-request-branch-t3offline-capability-file-sharing)
-- [ ] 合併 `t3/stream-large-mcp-plugin-export` 後，`reproducibleZip` 改用外掛匯出的 ZIP 寫入器，並把外掛匯出加入 `test:capability-files` 的往返測試。
+- [x] 合併 `t3/stream-large-mcp-plugin-export` 後，`reproducibleZip` 改用外掛匯出的 ZIP 寫入器（分支 `t3/marketplace-client-v2`，commit `204692f`）。
+- [ ] 把外掛匯出加入 `test:capability-files` 的往返測試（目前由 `test:e2e:agent-plugins-large` 驗證外掛匯出可重現）。
 - [x] 設計 Q4 已決（擁有者 2026-12-11）：Skill 套件只在 OEP 之間分享，AEP Host 繼續用 v1 Skill 清單。 [決策紀錄](DECISIONS.md#2026-12-11--owner-answers-to-the-marketplace-package-questions-design-note-8)
 
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
@@ -2695,20 +2696,23 @@ Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGE
 - [ ] AEP docs: `CONTRACTS.md`, `DECISIONS.md`, `docs/phases/MARKETPLACE_PACKAGES.md`, `START-HERE.md` (package store,
   disk, antivirus, backup before upgrade).
 
-**OEP track** (this repo):
-- [ ] O0 Merge `t3/stream-large-mcp-plugin-export` (prerequisite: 512 MiB streaming, `previewZipFile`, reproducible
-  export) (0.5 + 0.5).
-- [ ] O1 `share-platform/package-formats.ts` with the offline import/export engineer; `.oepmcp.json`, `.oepflow.json`,
-  Skill ZIP export (1.0 + 0.5).
-- [ ] O2 Features v2 parsing, streaming `PUT`/`GET` transport (1.0 + 0.5).
-- [ ] O3 Upload manager: journal, resume, retries, pause/resume/cancel, progress (2.0 + 1.0).
-- [ ] O4 Publish: agent plugin, Application through upload, Skill package, MCP bundle (`agent-plugins/mcp-bundle.ts`),
-  declaration, deprecate (2.5 + 1.0).
-- [ ] O5 Download manager, install routing, plugin consent section, receipts with content digest, settings form after
-  install (2.0 + 1.0).
-- [ ] O6 UI buttons and dialogs (外掛, 應用程式, MCP, 送審), i18n zh-TW/en, help pages (2.0 + 1.5).
-- [ ] O7 Synthetic marketplace v2 fixture (`tests/fixtures/marketplace/`), contract, e2e and browser tests with
-  screenshots (1.0 test).
+**OEP track** (this repo, branch `t3/marketplace-client-v2`, 2026-12-11): [Decision](DECISIONS.md#2026-12-11--marketplace-v2-client-uploads-downloads-and-installs-of-packages-branch-t3marketplace-client-v2)
+- [x] O0 Merged `t3/marketplace-package-uploads`, `t3/offline-capability-file-sharing` and
+  `t3/stream-large-mcp-plugin-export` (conflicts only in DECISIONS/TASKS, both sides kept).
+- [x] O1 `share-platform/package-formats.ts` shared with offline import/export; ZIPs use the plugin export writer.
+- [x] O2 Features v2 parsing, streaming `PUT`/`GET` transport.
+- [x] O3 Upload manager `share-platform/uploads.ts`: journal, outbox copy, chunk retries, renewal, restart resume,
+  pause/resume/cancel, progress, inspection and review status.
+- [x] O4 Publish: agent plugin, Application and Skill package through uploads, MCP bundle
+  (`agent-plugins/mcp-bundle.ts`), declaration, deprecate.
+- [x] O5 Download manager `share-platform/downloads.ts` (Range resume, digest checks), install routing, plugin consent
+  dialog, receipts with content digest, plugin settings opened after install.
+- [x] O6 上傳到市集 buttons on MCP, plugin, Application, Skill and Workflow cards; upload list and dialogs; zh-TW/en;
+  help page `marketplace-upload` plus `marketplace-install` and `marketplace-publish` updates.
+- [x] O7 Synthetic Marketplace v2 fixture, `tests/contract/share-package-transfers.test.ts` (in `npm test`),
+  `tests/e2e/share-packages.test.ts` (in `test:share-platform`), Chromium test
+  `tests/e2e/share-packages-browser.test.ts` (`npm run test:share-packages-browser`, zh-TW and en).
+- [ ] Screenshots of the upload list and plugin consent dialog for `docs/validation/` (not taken yet).
 
 **Joint:**
 - [ ] Integration against a local test AEP on 18776 (design note §5.3), about 2 days after A4 and O3.

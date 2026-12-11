@@ -5909,3 +5909,38 @@ They apply to the OEP client (`t3/marketplace-client-v2`) and the AEP server (`t
 
 - **Rejected alternatives:** the options listed beside each question in the design note (for example `claude_plugin`,
   self-approval for packages with programs, an Organization visibility, 512 MiB Applications).
+
+## 2026-12-11 · Marketplace v2 client: uploads, downloads and installs of packages (branch `t3/marketplace-client-v2`)
+
+Implements the OEP track O0–O7 of [MARKETPLACE_PACKAGES_V2_CONTRACT.md](design/MARKETPLACE_PACKAGES_V2_CONTRACT.md)
+against a synthetic Marketplace (`tests/fixtures/marketplace/synthetic-marketplace.ts`); no AEP change.
+
+- **One upload manager, one journal.** `share-platform/uploads.ts` keeps `uploads.json` and an `outbox/` copy of each
+  file under the OEP data folder, sends 4 MiB chunks (or the server's `chunk_bytes`) with a per-chunk and a whole-file
+  SHA-256, and resumes from the server's `received` list after a network drop, an expired session (renew, then
+  continue) or an OEP restart. Timings come from one `ShareTiming` object (contract §4.8) so tests can shorten them;
+  no new limit was added. *Rejected:* uploading straight from the source file (a moved or edited source would corrupt
+  a resumed upload), and one HTTP request per file (no resume past the server's request size).
+- **Downloads** (`downloads.ts`) write `<sha>.part`, resume with `Range`/`If-Range` and keep a file only when its
+  SHA-256 equals the catalog digest and the signed link's digest; otherwise nothing is installed.
+- **Installs use the offline paths.** An `agent_plugin` goes through `AgentPluginRegistry.previewZipFile` and the
+  same consent dialog; the name, version and content digest must match the catalog. A `skill_package` goes through
+  `library.installShare` under its frontmatter name. The reply says `settingsRequired` (a `setting` component, or an
+  MCP `${NAME}` credential variable) and the page opens the plugin's settings form, as the owner decided.
+- **Capability pages start the upload.** 上傳到市集 / Upload to Marketplace on MCP, plugin, Application, Skill and
+  Workflow cards opens the Marketplace page with that source selected; an MCP server can be packed with its program
+  folder as a plugin (`agent-plugins/mcp-bundle.ts`, stdio only, every path inside the folder, no secret values).
+
+**Ambiguities, decided by the contract text:**
+
+1. `assets/submissions` rows carry no SHA-256, so an unknown submit result is reconciled by family, version and
+   baseline; a `version_exists` whose `detail.sha256` equals ours counts as already submitted.
+2. The upload status `inspection` is the §7.2 *summary*; a full `oep.inspection/v1` report is also accepted.
+3. A chunk `PUT` answered `409 upload_state` is treated as already stored; the next status call settles it.
+4. Auto-resume after a restart first reads `marketplace/features`; uploads paused by the person stay paused.
+5. A Skill package whose frontmatter name differs from the asset name is refused as `share-hash-mismatch`.
+6. 停止提供 (deprecate) is offered on approved rows of every kind, with the reason the contract requires.
+7. An Application in the catalog may have no `content_digest`; then only the download SHA-256 is checked.
+
+- **Known unrelated failure:** `tests/e2e/prompt-budget.test.ts` reports 3459 system tokens against a 2972 budget,
+  the same at this branch's merge base `4f3313b`; not caused by this work.
