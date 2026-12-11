@@ -708,7 +708,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     find('choose-plugin').hidden = !view.ready || !submittable.plugin.submit && !packages;
     // The label follows the page language through its data-i18n key.
     find('choose-plugin').dataset.i18n = packages ? 'share.choose-package-file' : 'share.choose-application-file';
-    setText(find('choose-plugin'), message(find('choose-plugin').dataset.i18n));
+    setText(find('choose-plugin'), packages ? message('share.choose-package-file') : message('share.choose-application-file'));
     find('plugin-file').accept = packages ? '.zip,.skill,.oepapp,.oepplugin' : '.oepapp,.oepplugin';
     const counts = new Map();
     for (const { title } of view.sources) if (title) counts.set(title, (counts.get(title) ?? 0) + 1);
