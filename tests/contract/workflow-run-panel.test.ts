@@ -7,6 +7,7 @@ import { companyIds, companyWorkflows } from '../../apps/adapter/src/runs/compan
 import { bindWorkflowParameters, checkpointForm, targets, workflowFields } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { TelegramWorkflowFlow } from '../../apps/adapter/src/telegram/workflow-flow.ts';
 import { SyntheticCompanyConnectors } from '../fixtures/workflows/company.ts';
 
 // A synthetic Workflow with the shape of the owner's weekly report: a connector profile setting, an optional week whose
@@ -206,4 +207,29 @@ test('remembered run values never keep a secret-looking field or value', async (
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
     else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
+});
+
+test('Telegram asks for the weekly report v2 week with a Current week button and help that matches it', async () => {
+  const { root, store, close } = fixture();
+  const workflows = new WorkflowService(store, root, root, { redact: (text: string) => text, knowledge: undefined } as never, undefined,
+    new CompanyWorkflowService(new SyntheticCompanyConnectors(), () => ({})));
+  try {
+    store.capabilityLibrary().importWorkflows([companyWorkflows.weeklyV2]);
+    const workflow = workflows.get(companyIds.weeklyV2);
+    store.workflowStore().saveSettings(workflow.id, { profile: 'synthetic' });
+    const job = workflows.startOwner(workflow, 'preview', { github_repo: 'sample/repository' }, undefined,
+      { assistant: 'main', defaultModel: 'synthetic-model' });
+    store.workflowStore().approve(workflow, (await job.done).id);
+    const flow = new TelegramWorkflowFlow(workflows, store, () => 'synthetic-model', () => true);
+    const owner = { accountId: 'synthetic-account', agentId: 'main', bindingRevision: 1, conversationKey: 'synthetic-chat' } as never;
+    const signal = new AbortController().signal;
+    let reply = await flow.handle(owner, 1, '/run ' + companyIds.weeklyV2, signal) as { text: string; buttons: { text: string }[][] };
+    for (let update = 2; !reply.text.includes('報告週次') && update < 6; update++) {
+      reply = await flow.handle(owner, update, 'sample/repository', signal) as typeof reply;
+    }
+    assert.match(reply.text, /報告週次/);
+    assert.ok(reply.buttons.flat().some(({ text }) => text === '本週'));
+    assert.match(reply.text, /點「本週」使用本週/);
+    assert.doesNotMatch(reply.text, /留空|left empty/);
+  } finally { await workflows.close(); close(); }
 });

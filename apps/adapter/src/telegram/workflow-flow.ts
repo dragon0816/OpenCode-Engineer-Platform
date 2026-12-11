@@ -20,6 +20,7 @@ type Attachment = { name: string; size?: number; read: (limit: number) => Promis
 
 // Telegram asks for the week of both weekly reports, with a Current week button (the web form may leave it empty).
 const weeklyIds = new Set<string>([companyIds.weekly, companyIds.weeklyV2]);
+const weekHelp = '點「本週」使用本週，或傳送其他週次。 / Tap Current week for this week, or send another week.';
 function inputValue(field: Parameter, text: string) {
   if (['text_list', 'emails'].includes(field.kind) || field.multiple) return text.split(/[\n,，、]+/).map(item => item.trim()).filter(Boolean);
   if (['integer', 'number'].includes(field.kind)) return Number(text);
@@ -129,9 +130,10 @@ export class TelegramWorkflowFlow {
       if (!permitted(requested)) return unavailable;
       const form = this.workflows.inspect(requested);
       if (form.missingSettings.length) return say('Set the required values in Capabilities first.', '請先在能力頁儲存必要設定。');
-      const fields = fieldsForTelegram(form.fields).map(field => form.builtIn &&
-        (field.name === 'dry_run' || weeklyIds.has(requested) && field.name === 'week')
-        ? { ...field, required: true, default: undefined } : field);
+      // Telegram asks for the week, so its help names the 本週 button instead of the web's "leave it empty".
+      const fields = fieldsForTelegram(form.fields).map(field => !form.builtIn ? field
+        : weeklyIds.has(requested) && field.name === 'week' ? { ...field, required: true, default: undefined, help: weekHelp }
+          : field.name === 'dry_run' ? { ...field, required: true, default: undefined } : field);
       if (form.fields.some(field => field.scope === 'runtime' && field.required && field.default == null &&
           (!field.channels.includes('telegram') || ['file', 'folder'].includes(field.kind) || ['repository', 'workspace'].includes(field.name)))) {
         return say('Choose the required files or fields in Capabilities.', '請在能力頁選擇必要檔案或欄位。');
