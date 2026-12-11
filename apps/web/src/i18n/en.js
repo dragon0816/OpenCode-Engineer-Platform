@@ -2589,6 +2589,8 @@ export default {
   'agents.bi': "BI Data Processing",
   'agents.bi-intro': "Turn incoming data into BI cards and submit them for review",
   'agents.create': "Create assistant",
+  'agents.template-sales-interview': "Add a Sales interview assistant",
+  'agents.template-sales-interview-help': "One click: a Gateway assistant that records customer interviews in conversation and saves them to Sales notes.",
   'agents.details': "Assistant details",
   'agents.open-main': "Open main assistant settings",
   'agents.session-count': "Total sessions",

@@ -2589,6 +2589,8 @@ export default {
   'agents.bi': "BI 資料處理",
   'agents.bi-intro': "接收使用者傳來的資料，處理成 BI 卡片並送審",
   'agents.create': "建立智能體",
+  'agents.template-sales-interview': "新增業務訪談助手",
+  'agents.template-sales-interview-help': "一鍵建立：用對話整理客戶訪談並存到 Sales 筆記的 Gateway 助理。",
   'agents.details': "智能體詳情",
   'agents.open-main': "開啟主智能體設定",
   'agents.session-count': "會話總數",
