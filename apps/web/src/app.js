@@ -3960,7 +3960,8 @@ function applyLimits({ values, fields, concurrency, busyInputMode }) {
       const input = node(mode ? 'select' : 'input');
       input.id = id;
       if (mode) {
-        for (const option of sendMode.options) if (option.value) input.append(option.cloneNode(true));
+        // A copied option keeps its text but not its language binding, so each one is built from its message key.
+        for (const option of sendMode.options) if (option.value) input.append(optionText(message(option.dataset.i18n), option.value));
       } else {
         input.type = 'number';
         input.min = field.min;
