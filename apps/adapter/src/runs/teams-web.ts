@@ -192,10 +192,6 @@ export class TeamsWeb {
     return range;
   }
 
-  /**
-   * A row's time as local `YYYY-MM-DD HH:mm`: from its datetime, else from the text Teams shows (the live chat list shows
-   * only text; a day without a time is `YYYY-MM-DD`), else that text as it is.
-   */
   /** A row's instant: its datetime, else the text Teams shows (NaN when neither can be read). */
   private instant(at: string, shown: string) {
     const parsed = Date.parse(at);
@@ -203,6 +199,10 @@ export class TeamsWeb {
     return parseShownTime(shown, this.now(), this.timeZone)?.at ?? Number.NaN;
   }
 
+  /**
+   * A row's time as local `YYYY-MM-DD HH:mm`: from its datetime, else from the text Teams shows (the live chat list shows
+   * only text; a day without a time is `YYYY-MM-DD`), else that text as it is.
+   */
   private time(at: string, shown: string) {
     const parsed = Date.parse(at);
     if (Number.isFinite(parsed)) return localTime(parsed, this.timeZone);
