@@ -28,7 +28,7 @@ const spaced = String.raw`${name}+(?:[ \t]${name}+)*`;
 const before = String.raw`(?<![A-Za-z0-9])`;
 const alone = String.raw`(?<![\w.:/\\~-])`;
 // The last name of a path. Text goes on after it, so a space ends it, with one exception: a folder name of several
-// capitalized words (`My Documents`, `Team Share`, `Leo Chi`). It does not go on after a file name (`calc.py Then`),
+// capitalized words (`My Documents`, `Team Share`, `Ada Lovelace`). It does not go on after a file name (`calc.py Then`),
 // and a number on its own is never part of it (`calc 3 / 4`). Nor is the drive letter of the next path (`C:\x D:\y`): a
 // word right before a colon is not taken, so the next path is masked as a path of its own.
 const extension = String.raw`\.[A-Za-z][A-Za-z0-9]{0,4}`;
@@ -36,7 +36,7 @@ const last = String.raw`${name}+(?:(?<!${extension}[.,;!)\]}]*)[ \t](?!\d+(?:\.\
 // A forward slash, also as JSON writes it (`\/`).
 const slash = String.raw`(?:\\?/)+`;
 
-// A path in quotes is the whole quoted text: `"C:\Users\Leo Chi\notes final.txt"`.
+// A path in quotes is the whole quoted text: `"C:\Users\Ada Lovelace\notes final.txt"`.
 // It starts as a drive or as a server with a share: `"\\d+\\.\\d+"` and `"\\alpha\\beta"` are not paths.
 const server = String.raw`[A-Za-z0-9][A-Za-z0-9._-]+`;
 const root = String.raw`(?:[A-Za-z]:(?:\\+|${slash})${name}|\\{2}(?:\?\\UNC\\)?(?!\\)${server}\\(?!\\)${name}|` +
