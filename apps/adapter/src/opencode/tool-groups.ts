@@ -33,7 +33,7 @@ const outlookTriggers = new RegExp([
 export const teamsTriggers = new RegExp([
   /\b(?:ms|microsoft)\s*teams\b|\bteams\s+(?:chats?|messages?|meetings?|channels?|calls?|conversations?|discussions?|threads?|posts?)\b/,
   /\b(?:on|in|via|from|over|through|into)\s+teams\b|\bmeeting chats?\b|\bgroup chats?\b|\bmy chats?\s+with\b|\bchat history\b/,
-  /teams\s*(?:上|裡|裏|訊息|聊天|會議|頻道|群組|討論|對話)|(?:在|用|從|到)\s*teams/,
+  /teams\s*(?:上|裡|裏|訊息|聊天|會議(?![紀記]錄)|頻道|群組|討論|對話)|(?:在|用|從|到)\s*teams/,
   /聊天(?:紀錄|記錄|室|訊息|內容|清單|列表)|的聊天|會議聊天|群組聊天|頻道(?:訊息|裡|裏|上|中|討論|貼文)/,
   // Bare "teams" with a messaging word anywhere in the message ("今天teams有那些新的訊息", "Teams有人找我嗎"): 訊息 消息
   // 聊天 對話 會議 通知 找我 提到 私訊 回覆 未讀, message, chat, meeting, mention. 會議 followed by 紀錄 or

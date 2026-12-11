@@ -124,6 +124,8 @@ export class EdgeTeamsDriver implements TeamsDriver {
         // Out of time: what is loaded is returned, marked partial, rather than nothing at the broker's deadline.
         if (page.left() < scrollReserveMs) { partial = true; break; }
         const moved = await page.run<{ moved?: boolean; missing?: string }>('scroll-up');
+        // A pane OEP can no longer read is refused, not returned as if nothing older existed.
+        if (moved.missing) throw unrecognized(moved.missing);
         if (!moved.moved) break;
         const before = view.messages.length;
         // An older batch with a row OEP does not know refuses the whole read, never returns only the newer messages.

@@ -2841,3 +2841,12 @@ Design and choices in [DECISIONS](DECISIONS.md) 「Teams trigger, shown times an
 - [x] Teams trigger: bare teams + 會議 no longer fires for 會議紀錄/記錄 (meeting minutes), as in the Outlook trigger.
 - [x] Verified: lint, typecheck, scan 0 hits, contract (Teams + Outlook + tool-group users) 90/90, `test:e2e:teams` 32/32;
   both new e2e tests fail without the fixes.
+- [x] Second review (Gemini, ready) follow-ups fixed: a `scroll-up` that cannot find the pane refuses instead of returning
+  the newer messages; the adjacent teams+會議 pattern also skips 會議紀錄/記錄 (contract 17/17, `test:e2e:teams` 32/32).
+- [ ] Open LOW notes from the second review (watch in the owner's live test):
+  - Two chats with the same title: if the previous one has an unknown row, opening the other may refuse at once while
+    the pane is still switching (title-only pane identity). Fix idea: compare the selected chat key too.
+  - An older batch that takes longer than 3 s returns the newer messages without `partial`.
+  - The busy check covers all of `app-layout-area--main`; a widget there that stays busy would make search answer
+    `search-results` instead of `teams-slow`. Narrow to the search header + `[role=main]` if seen live.
+  - Test gaps: a delayed chat switch in the fake page; `scroll-up` returning `missing`.

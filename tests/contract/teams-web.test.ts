@@ -167,7 +167,7 @@ test('Teams words bring the Teams tools; ordinary words about teams, chat or cha
     // and message rows").
     '我們有三個teams', '這兩個teams的分工', '不同teams之間合作', '各teams負責人', '各teams中誰負責 5G', '三個 teams 的預算',
     // Meeting minutes are not Teams (the 會議 guard, as in outlookTriggers).
-    '我們三個teams的會議紀錄', '各teams的會議記錄']) {
+    '我們三個teams的會議紀錄', '各teams的會議記錄', 'teams會議紀錄', 'teams 會議記錄']) {
     assert.ok(!group.triggers.test(text), text);
     assert.ok(withheldTools([], text).withheld.has('oep_teams_read'), text);
   }
