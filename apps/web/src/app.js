@@ -356,13 +356,63 @@ function turnTiming(run, previous) {
     if (outcome === 'error') return message('chat.timing-tool-seconds-failed', params);
     return message('chat.timing-tool-seconds', params);
   });
-  const signature = JSON.stringify(timing);
+  const signature = JSON.stringify([timing, run.contextManifest]);
   if (card.dataset.signature === signature) return card;
   card.dataset.signature = signature;
   card.replaceChildren(node('summary', message('ui.advanced')), node('p', line),
     node('p', message('chat.timing-phases', { prepare: seconds(prepare), submit: seconds(phases.submit), loop: seconds(phases.loop),
-      finish: seconds(finish) })), ...(tools.length ? [node('p', joinText(tools, ' · '))] : []));
+      finish: seconds(finish) })), ...(tools.length ? [node('p', joinText(tools, ' · '))] : []),
+    ...(run.contextManifest ? contextSummary(run.contextManifest) : []));
   return card;
+}
+
+/**
+ * What the turn's model received (context manifest, 2026-12-10): the history of its last model call and the appended
+ * blocks, as counts. The copy button copies the manifest JSON, which holds no conversation content.
+ */
+function contextLines(manifest) {
+  // The last call that reached the Gateway: a final call that failed before it was sent has no history counts.
+  const call = manifest.calls?.findLast((entry) => typeof entry.history === 'number');
+  const lines = [];
+  if (call) {
+    const history = call.turns
+      ? message('chat.context-history-turns', { count: call.history, first: call.firstTurn, last: call.lastTurn })
+      : message('chat.context-history', { count: call.history });
+    lines.push(joinText([
+      history,
+      call.droppedMessages && (call.cap === 'bytes'
+        ? message('chat.context-dropped-bytes', { count: call.droppedMessages })
+        : message('chat.context-dropped-messages', { count: call.droppedMessages })),
+      message('chat.context-tools', { count: call.toolMessages }),
+      message('chat.context-merged', { count: call.merged }),
+      message('chat.context-helpers', { count: call.helperTurns }),
+    ].filter(Boolean), ' · '));
+  }
+  const { blocks } = manifest;
+  if (blocks) lines.push(joinText([
+    message('chat.context-standing', { tokens: blocks.standing.tokens }),
+    message('chat.context-delegation-results', { count: blocks.delegationResults.count }),
+    message('chat.context-delegation-list', { count: blocks.delegationList.count }),
+    blocks.projectMemory.injected ? message('chat.context-memory', { tokens: blocks.projectMemory.tokens }) : message('chat.context-memory-none'),
+    message('chat.context-attachments', { count: blocks.attachments.listed }),
+  ], ' · '));
+  return lines;
+}
+
+function contextSummary(manifest) {
+  const status = node('span', '', 'context-status');
+  setAttribute(status, 'role', 'status');
+  const copy = action(message('chat.context-copy'), async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(manifest, null, 2));
+      setText(status, message('chat.context-copied'));
+    } catch { setText(status, message('chat.context-copy-failed')); }
+  });
+  copy.dataset.contextCopy = manifest.run;
+  const lines = contextLines(manifest).map(text => node('p', text, 'context-manifest'));
+  const actions = node('p', '', 'context-actions');
+  actions.append(copy, status);
+  return [...lines, actions];
 }
 
 function toolCard(tool, previous) {

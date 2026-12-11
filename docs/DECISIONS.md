@@ -5874,3 +5874,103 @@ A Gemini re-check of round 2 proved four more findings; each has a fake-page or 
 - **A read whose scroll-back wait ends at the deadline is `partial`.** When the wait for older messages returns nothing and
   the operation signal ended or no time is left, the read is marked `partial`; a wait that ends with time left still
   means the chat has nothing older.
+
+## 2026-12-10 · Agents lose the latest discussion in long conversations: context manifest, orchestrator follows the latest instructions, Telegram history setting (owner decision, branch `t3/turn-context-manifest`)
+
+**Field report.** A colleague reported that agents do not reason from the latest discussion in long conversations: after
+a change of direction, an assistant (most visibly a project orchestrator) kept working from older material.
+
+**Investigation (code as of `8859d3b`).** Six mechanisms decide what a Gateway model call receives:
+
+1. *Merged messages live only in their run.* A message sent while a turn runs and merged into it is inserted by the relay
+   into that run's requests only (`opencode/merged-messages.ts` `injectMerged`; `runs/routed-messages.ts` `merges(targetRun)`;
+   `http/chat.ts` `merges:` on the turn boundary). OpenCode's own session never stores it, so later turns do not see it.
+2. *The history window counts messages.* `opencode/turn-limits.ts` (`historyLimitFields`: 40 messages / 256 KB;
+   `limitHistory`) keeps whole earlier turns, newest first, until either limit is passed. Every tool call is two
+   messages (call and result), so a previous turn with about 20 tool calls leaves no earlier turn at all.
+3. *Old delegation summaries ride with the latest message.* The project orchestrator's standing context, which is
+   attached to the newest user message every turn, listed earlier delegations with the first 150 characters of each
+   summary (`runs/delegation-ledger.ts` `context`, `earlierSummaryLength`; `http/chat.ts` `earlierResults`). The
+   auto-continue turn's fixed text said "Continue the task" (`continuationText`), with no reminder that the owner may
+   have changed direction meanwhile.
+4. *Project memory is injected only on the first turn* of a conversation (`runs/project-memory.ts` `capture(first)`;
+   `http/chat.ts` passes `first` when no earlier turn carried it).
+5. *Helper turns bypass the history window.* Exchanges with external helpers are inserted with their own 60,000-character
+   bound and are not counted against the owner's limits (`runs/helper-handoff.ts` `handoffCharacters`, `withHelperTurns`).
+6. *Telegram ignored the owner's history setting.* Telegram turns run in their own store (`telegram/service.ts`,
+   `telegram-chat.sqlite`), and the turn read the limits from that store (`http/chat.ts` `this.store.historyLimits()`),
+   which never has the row saved by Settings (`main.ts` → `saveHistoryLimits` on the central store;
+   `runs/web-store.ts` `historyLimits` falls back to the defaults). So Telegram always used 40 / 256 KB.
+
+**What changes (owner approved A, D and E).**
+
+- **A. Context manifest (diagnostic, content-free).**
+  - Each model request reports `context` in its trace (`RequestContext` in `packages/contracts/src/run.ts`,
+    `opencode/context-manifest.ts` `requestContext`). It holds the earlier messages and owner turns kept, the
+    first/last kept turn ordinal and run ID, the current turn ordinal, and the turns and messages the window left out
+    with the limit that stopped it (`cap: messages | bytes`, from `windowHistory`, which `limitHistory` now wraps). It
+    also counts tool messages in the kept history, merged messages carried and helper turns inserted with their
+    characters (`withHelperTurns` now returns `turns` and `chars`).
+  - The turn stores `RunRecord.contextManifest` (`version`, session and run IDs, the limits used, the appended blocks,
+    and one entry per model call with the existing `prompt` estimate). The blocks are standing context, delegation
+    results given in full, the delegation list, project memory (injected or not), each with characters and estimated
+    tokens, and the attachment listing count. It is part of the run record's JSON in the `runs` table, so it survives a
+    restart; no migration. Desktop, Telegram and delegated Gateway turns all record it; external helper turns have no
+    Gateway call and none.
+  - The turn's 「進階」 shows two lines, for example 「歷史：12 則（第 8–14 輪） · 因則數上限捨棄 9 則 · 工具訊息 6 則 ·
+    併入訊息 0 · 外部幫手 1 輪」 and 「固定脈絡約 157 tokens · 委派結果 0 筆 · 委派清單 0 筆 · 專案記憶未附加 · 先前附件 0 個」
+    (en: "History: 12 messages (turns 8–14) · left out by the message limit: 9 · …"). The history line describes the
+    turn's last model call. 「複製診斷資訊」 copies the manifest JSON.
+  - No content: the manifest is built only from counts, sizes, ordinals, OEP's own run and session IDs and the limit
+    values. No message text, file names or paths. The contract test feeds synthetic texts, file names and Windows and
+    POSIX paths through the real relay and asserts that none of them, or their pieces, appear in the manifest or in the
+    page's run object. The browser test checks the copied JSON the same way.
+  - Not added to the Doctor / 「回報問題」 summary in this branch. That summary is rebuilt from Doctor's allow-lists
+    (`runs/issue-report-redaction.ts` `allowListed`, Doctor export check), and run and session IDs are not on them.
+    Adding it needs a new allow-listed area. The owner shares a manifest with the copy button instead.
+- **D. The project orchestrator follows the latest instructions.**
+  - `continuationText` now reads: "[OEP] The delegations you started have finished; their results are below. First
+    re-read the owner's latest messages and follow them where they differ from the original task, then continue."
+    It is 188 characters, keeps the prefix the page uses for its label, and the continuation still starts by itself.
+  - A delegation's result is still given in full to the first answered turn after it finished. Later turns list each
+    earlier delegation by specialist, status, ID, finish time (ISO), file and review IDs and a failure code, without its
+    summary. The header says the results "are not repeated and may be outdated" and that `oep_delegation_result` reads
+    one if needed. That tool already existed (2026-12-04) and stays offered while the conversation has a finished
+    delegation (`delegation-results` tool group kept by `hasFinished`).
+  - **Choice: compact list, not a move into the standing block.** The list was already in the standing-context block,
+    and that block is itself attached to the newest user message every turn (OpenCode has no other slot for it).
+    Moving it there would change nothing the model sees. The summaries were the part that put old results next to the
+    owner's latest words. Dropping them removes that; the IDs keep every result reachable on demand.
+- **E. Telegram uses the history setting.** Gateway turns read the limits from the central store (`this.ledger`), the
+  same store Settings writes, so 「最近訊息則數」 and the history size apply to Telegram as on the desktop. The help page
+  `settings-history` says so.
+
+**Rejected alternatives.**
+
+- Raising the default history window, or counting a tool call and its result as one message: these are B/C territory.
+  Any message count is exceeded by a long enough turn. Wait for manifests from a real case first.
+- Keeping one-line summaries in the delegation list: not needed, because the on-demand tool exists, and even one line
+  per delegation kept old conclusions beside the latest message.
+- Moving the delegation list to the system prompt: it would change the system text per conversation and break the
+  provider prompt cache that OEP keeps stable (2026-12-02 "Chat turn latency"). It would also not make old results less salient.
+- Putting the manifest in a new table with a migration: the run record already holds per-turn diagnostics (`timing`,
+  `modelCalls`) as JSON, survives restarts and is returned with the run.
+- Recording message hashes or previews in the manifest so turns could be matched: any derived text is a leak risk in a
+  public issue; run IDs and ordinals are enough to line it up with the transcript.
+
+**Deferred (not changed in this branch, see TASKS).**
+
+- **B. Keep merged mid-run messages in later turns** (mechanism 1).
+- **C. A turn-based history window** (mechanism 2), for example counting owner turns, or a tool call and its result as one.
+- Both wait until manifests from a real long conversation show which mechanism drops the latest discussion. Project
+  memory (4) and helper turns (5) are visible in the manifest but unchanged.
+
+**Tests.** `tests/contract/context-manifest.test.ts`: the window counts for a normal conversation, a previous turn with 20
+tool calls (zero earlier turns kept, `cap: messages`), an oversized earlier file (`cap: bytes`), and the relay with a
+merged message and a helper turn, with the no-content assertions. `tests/contract/orchestrator-continuation.test.ts`: a
+turn after a change of direction lists the earlier delegation without its old summary, while the first turn after it
+finished still gets it in full, and the continuation text. Both fail on the old code.
+`tests/contract/telegram-history-limits.test.ts`: a Telegram turn uses the limits saved centrally, also after they
+change. It fails on the old code. `tests/e2e/delegation.test.ts`: the later turn carries the result only in its history
+(the expectation changed from 2 copies to 1, the new intended behaviour). `tests/e2e/context-manifest-browser.test.ts`:
+「進階」 in zh-TW and en, and the copy button; screenshots in `docs/validation/context-manifest`.

@@ -94,9 +94,14 @@ export function withoutStandingContext<T extends Message>(messages: readonly T[]
 // OpenCode 2.3.2 projects its output-limit continuation as a user-role message after the original turn.
 const outputContinuation = 'Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces.';
 
+/** An owner turn's message: a user message that is not OpenCode's output-limit continuation. */
+export function isTurnUser({ role, content }: Message) {
+  return role === 'user' && content !== outputContinuation &&
+    !(Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && content[0].text === outputContinuation);
+}
+
 export function latestTurnUser(messages: Message[]) {
-  return messages.findLastIndex(({ role, content }) => role === 'user' && content !== outputContinuation &&
-    !(Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && content[0].text === outputContinuation));
+  return messages.findLastIndex(isTurnUser);
 }
 
 function hasMarker(message: Message, marker: string): boolean {
@@ -110,21 +115,52 @@ export function markerIndex(messages: Message[], marker: string) {
   return messages.findLastIndex((message) => message.role === 'user' && hasMarker(message, marker));
 }
 
-export function limitHistory(messages: Message[], marker: string, limits: HistoryLimits,
-  current = markerIndex(messages, marker)) {
+/** Why the history window stopped adding earlier turns: the message count or the byte size (none: all fitted). */
+export type HistoryCap = 'messages' | 'bytes';
+export type HistoryWindow<T extends Message> = {
+  messages: T[];
+  /** Index of the first earlier message kept (the turn's own message when none was kept). */
+  start: number;
+  /** Earlier turns (owner messages) and messages the window left out. */
+  droppedTurns: number;
+  droppedMessages: number;
+  cap?: HistoryCap;
+};
+
+/**
+ * The messages of a request within the owner's history limits, whole turns at a time, newest first, and what was left
+ * out. Counts and the reason only, never content (context manifest, 2026-12-10).
+ */
+export function windowHistory<T extends Message>(messages: T[], marker: string, limits: HistoryLimits,
+  current = markerIndex(messages, marker)): HistoryWindow<T> | undefined {
   if (current < 0 || !hasMarker(messages[current], marker)) return;
   let start = current;
   let bytes = 0;
+  let cap: HistoryCap | undefined;
   while (start > 0) {
     let prior = start - 1;
     while (prior >= 0 && messages[prior].role !== 'user') prior--;
     if (prior < 0) break;
     const group = messages.slice(prior, start);
     bytes += Buffer.byteLength(JSON.stringify(group));
-    if (current - prior > limits.recentMessages || bytes > limits.historyBytes) break;
+    if (current - prior > limits.recentMessages) { cap = 'messages'; break; }
+    if (bytes > limits.historyBytes) { cap = 'bytes'; break; }
     start = prior;
   }
-  return messages.filter((message, index) => index >= start || message.role === 'system' || message.role === 'developer');
+  const kept = (message: T, index: number) => index >= start || message.role === 'system' || message.role === 'developer';
+  let droppedTurns = 0;
+  let droppedMessages = 0;
+  messages.forEach((message, index) => {
+    if (kept(message, index)) return;
+    droppedMessages++;
+    if (isTurnUser(message)) droppedTurns++;
+  });
+  return { messages: messages.filter(kept), start, droppedTurns, droppedMessages, ...(cap && { cap }) };
+}
+
+export function limitHistory(messages: Message[], marker: string, limits: HistoryLimits,
+  current = markerIndex(messages, marker)) {
+  return windowHistory(messages, marker, limits, current)?.messages;
 }
 
 export function countModelTools(frames: unknown[]) {

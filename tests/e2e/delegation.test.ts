@@ -647,10 +647,10 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     assert.equal(told('later', 'END-OF-THE-RESULT'), 1, 'the whole result is only in the history');
     assert.match(mainRequests.get('later')!, /Earlier delegations of this conversation/);
     assert.equal(told('later', 'Completed delegations from this conversation'), 1);
-    // The list of earlier delegations still says what each one was, in its first 150 characters, so the orchestrator
-    // knows it after the turn that carried the whole result has left the history window (review of 9a90d4f).
-    assert.equal(told('later', 'def c_to_f(c):'), 2, 'the history and the shortened summary in the list');
-    assert.match(mainRequests.get('later')!, /oep_delegation_result reads a whole result again/);
+    // The list of earlier delegations names each one (who, outcome, ID, finish time) without its summary: old results
+    // repeated next to the owner's latest message pulled the orchestrator back to them (field report 2026-12-10).
+    assert.equal(told('later', 'def c_to_f(c):'), 1, 'the summary is only in the history, not in the list');
+    assert.match(mainRequests.get('later')!, /results are not repeated and may be outdated, oep_delegation_result reads one if needed/);
     // And it can read the whole result again at any time, for its own conversation only.
     assert.equal(readBack.length, 2);
     assert.match(readBack[0], /END-OF-THE-RESULT/);

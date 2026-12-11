@@ -37,6 +37,65 @@ export type ModelCall = {
   prompt?: PromptSize;
   /** The run the request belonged to (scoped relay only; null when it matched no running turn). */
   turn?: string | null;
+  /** What the history of this request held and left out (counts and run IDs only, never content). */
+  context?: RequestContext;
+};
+
+/**
+ * The history one model request carried (context manifest, 2026-12-10). Turn ordinals count the owner turns of the
+ * conversation's OpenCode session from 1; merged messages and helper exchanges are not in that session and are counted
+ * on their own. Counts, ordinals and run IDs only: no message text, file names or paths.
+ */
+export type RequestContext = {
+  /** Messages of earlier turns kept by the history window (owner, assistant and tool messages). */
+  history: number;
+  /** Earlier owner turns kept. */
+  turns: number;
+  firstTurn?: number;
+  lastTurn?: number;
+  currentTurn: number;
+  firstRun?: string;
+  lastRun?: string;
+  /** Earlier owner turns and messages the history window left out, and the limit that stopped it. */
+  droppedTurns: number;
+  droppedMessages: number;
+  cap?: 'messages' | 'bytes';
+  /** Tool calls and tool results among the kept history messages. */
+  toolMessages: number;
+  /** Messages the owner sent during this turn that this request carried. */
+  merged: number;
+  /** Turns external helpers answered, inserted into this request, and their characters. */
+  helperTurns: number;
+  helperChars: number;
+};
+
+/** One block of a turn's appended context: its size in characters and estimated tokens. */
+export type ContextBlock = { chars: number; tokens: number };
+
+/**
+ * What a Gateway turn's model calls received, for diagnosis (owner decision 2026-12-10). It holds sizes, counts, run IDs
+ * and the session ID only, never message text, file names or paths, so the owner can share it as it is.
+ */
+export type ContextManifest = {
+  version: 1;
+  session: string;
+  run: string;
+  /** The owner's history limits the turn used. */
+  limits: { recentMessages: number; historyBytes: number };
+  /** The turn's appended context, by block. */
+  blocks: {
+    /** Sent again with every turn: assistant instructions, guidance, earlier attachments and delegations, Workflows. */
+    standing: ContextBlock;
+    /** Delegation results given in full to this turn. */
+    delegationResults: ContextBlock & { count: number };
+    /** Earlier delegations listed in the standing block. */
+    delegationList: ContextBlock & { count: number };
+    projectMemory: ContextBlock & { injected: boolean };
+    /** Attachments of earlier messages listed by ID, and attachments of this message. */
+    attachments: { listed: number; current: number };
+  };
+  /** One entry per model call, with the existing prompt size estimate. */
+  calls: ({ request: number; prompt?: PromptSize } & Partial<RequestContext>)[];
 };
 
 export type PromptSize = { system: number; tools: number; toolCount: number; history: number; turn: number; attachments: number; total: number };
@@ -101,6 +160,8 @@ export type RunRecord = {
   modelRequestRange?: { after: number; through: number };
   modelCalls?: ModelCall[];
   timing?: TurnTiming;
+  /** What the turn's model calls received (sizes and counts only, 2026-12-10). */
+  contextManifest?: ContextManifest;
   delegationSummary?: string;
   delegationReply?: string;
   delegationProjectFiles?: string[];
