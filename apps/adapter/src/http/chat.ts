@@ -94,6 +94,7 @@ import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
+import { runProjectCardCommand } from '../runs/card-commands.ts';
 import { prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { conversationPathGrants, coveringGrant, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathGate, outsidePathTarget,
@@ -765,10 +766,8 @@ export class ChatService {
       return runTerminalFolder(this.terminalWorkFolder(session), command, signal, this.runtime.redact, process.env, undefined, {}, onOutput);
     }
     if (!binding || !projects) throw new HttpError(409, 'terminal-project-unavailable');
-    const writer = 'card:' + randomUUID();
-    return projects.withWriter(agentID, writer, signal, () => projects.writerJobs.run(binding.identity, writer,
-      { kind: 'command', project: agentID, session: session.id }, signal,
-      (job, active) => runTerminalFolder(binding.path, command, active, this.runtime.redact, process.env, job, {}, onOutput)));
+    return runProjectCardCommand(projects, agentID, session.id, signal,
+      (folder, job, active) => runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job, {}, onOutput));
   }
   /**
    * Removes Main's terminal work folder of a deleted conversation. Only Main has one, in its conversation workspace; a

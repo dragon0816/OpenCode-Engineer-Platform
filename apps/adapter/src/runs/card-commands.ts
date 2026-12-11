@@ -6,6 +6,8 @@
 // is written to the conversation, and a restart forgets the runs.
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../http/errors.ts';
+import type { ProjectFolders } from './assistant-project-folders.ts';
+import type { WriterJob } from './project-writer-jobs.ts';
 import type { TerminalFolderResult } from './terminal-folder.ts';
 
 export type CardCommandShell = 'powershell' | 'cmd';
@@ -22,6 +24,8 @@ export type CardCommandExecute = (signal: AbortSignal, onOutput: (stream: Piece[
 const outputLimit = 128 * 1024;
 const runsPerSession = 20;
 const runningPerSession = 4;
+/** Limits across all conversations, so many conversations cannot make the registry grow without bound. */
+export const cardCommandLimits = { runs: 200, running: 16, output: 8 * 1024 * 1024 } as const;
 const keepMs = 60 * 60_000;
 
 /** The PowerShell command line for a card's script. UTF-8 output keeps non-ASCII text readable in the card. */
@@ -31,6 +35,25 @@ export function cardCommandArgs(shell: CardCommandShell, script: string) {
       '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n' + script];
 }
 
+type CardProjects = Pick<ProjectFolders, 'get' | 'withWriter' | 'writerJobs' | 'terminalDirectory'>;
+
+/**
+ * Runs a card command in a project assistant's folder under its writer lock. The folder goes through the same check as
+ * the interactive terminal (`terminalDirectory`): the binding's revision, the folder's identity (a junction or symbolic
+ * link swapped in fails) and the grant. It is checked before queueing and again once the lock is held, so a folder
+ * changed or a grant revoked while the run waited fails closed and nothing starts (review 2026-12-11).
+ */
+export async function runProjectCardCommand(projects: CardProjects, agentID: string, session: string, signal: AbortSignal,
+  run: (folder: string, job: WriterJob | undefined, signal: AbortSignal) => Promise<TerminalFolderResult>) {
+  const binding = projects.get(agentID);
+  if (!binding) throw new HttpError(409, 'terminal-project-unavailable');
+  projects.terminalDirectory(agentID, binding.revision);
+  const writer = 'card:' + randomUUID();
+  return projects.withWriter(agentID, writer, signal, () => projects.writerJobs.run(binding.identity, writer,
+    { kind: 'command', project: agentID, session }, signal,
+    (job, active) => run(projects.terminalDirectory(agentID, binding.revision), job, active)));
+}
+
 export class CardCommands {
   private readonly runs = new Map<string, Run>();
 
@@ -38,12 +61,31 @@ export class CardCommands {
 
   constructor(now: () => number = Date.now) { this.now = now; }
 
+  /**
+   * Forgets finished runs: every conversation's runs older than an hour, then the oldest finished runs of this
+   * conversation past its limit, then the oldest finished runs anywhere past the global run and output limits.
+   */
   private prune(session: string) {
     const limit = this.now() - keepMs;
+    for (const run of [...this.runs.values()]) if (run.finishedAt !== undefined && run.finishedAt < limit) this.runs.delete(run.id);
+    const finished = (runs: Run[]) => runs.filter(run => run.finishedAt !== undefined).sort((a, b) => a.finishedAt! - b.finishedAt!);
     const own = [...this.runs.values()].filter(run => run.session === session);
-    for (const run of own) if (run.finishedAt !== undefined && run.finishedAt < limit) this.runs.delete(run.id);
-    const finished = own.filter(run => run.finishedAt !== undefined && this.runs.has(run.id));
-    while (finished.length && own.filter(run => this.runs.has(run.id)).length >= runsPerSession) this.runs.delete(finished.shift()!.id);
+    const ownFinished = finished(own);
+    let ownCount = own.length;
+    while (ownFinished.length && ownCount >= runsPerSession) { this.runs.delete(ownFinished.shift()!.id); ownCount--; }
+    const all = finished([...this.runs.values()]);
+    let size = [...this.runs.values()].reduce((total, run) => total + run.size, 0);
+    while (all.length && (this.runs.size >= cardCommandLimits.runs || size > cardCommandLimits.output - outputLimit)) {
+      const oldest = all.shift()!;
+      size -= oldest.size;
+      this.runs.delete(oldest.id);
+    }
+  }
+
+  /** Runs kept and output bytes held, across all conversations. */
+  usage() {
+    const runs = [...this.runs.values()];
+    return { runs: runs.length, running: runs.filter(run => run.status === 'running').length, output: runs.reduce((total, run) => total + run.size, 0) };
   }
 
   /** A run the existing refusals turned down before anything started. */
@@ -57,8 +99,9 @@ export class CardCommands {
 
   start(session: string, execute: CardCommandExecute) {
     this.prune(session);
-    const running = [...this.runs.values()].filter(run => run.session === session && run.status === 'running').length;
-    if (running >= runningPerSession) throw new HttpError(429, 'terminal-input-busy');
+    const running = [...this.runs.values()].filter(run => run.status === 'running');
+    if (running.filter(run => run.session === session).length >= runningPerSession || running.length >= cardCommandLimits.running ||
+        this.runs.size >= cardCommandLimits.runs) throw new HttpError(429, 'terminal-input-busy');
     const run: Run = { id: randomUUID(), session, status: 'running', output: [], size: 0, truncated: false,
       startedAt: this.now(), controller: new AbortController() };
     this.runs.set(run.id, run);
