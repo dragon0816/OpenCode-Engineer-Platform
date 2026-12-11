@@ -3,6 +3,10 @@ import { errorText, projectLabel, request, serverText } from './api.js';
 import { bindCapabilitySearch, capabilityBadge } from './capability-cards.js';
 import { credentialPlaceholder, executableFolder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
 import { reloadAfterRestart } from './gateway-setup.js';
+import { bindFileImport, exportCapability } from './capability-files.js';
+import { showMcpConsent } from './mcp-consent.js';
+
+const filesEndpoint = '/api/capabilities/files/mcp';
 
 const endpoint = '/api/settings/mcp';
 const find = (id) => document.getElementById(id);
@@ -467,10 +471,13 @@ export function bindMcpSettings(projects, selectedProject) {
       // A plugin's server comes and goes with the plugin and its agent checkboxes; credentials, the connection test,
       // trust and tool switches stay here (PROPOSAL_APPLICATIONS_AND_PLUGINS C.3).
       const owner = server.plugin?.name;
+      // 匯出成檔案: an oep.mcp/v1 file without secrets or folders. OAuth services and plugin servers cannot travel this way.
+      const exportFile = control(message('capabilityFiles.export'), (event) => openExport(server, event.currentTarget));
+      exportFile.dataset.mcpExport = server.id;
       if (owner) actions.append(testConnection);
       else actions.append(control(message('jobs.edit'), (event) => open(server, event.currentTarget)),
         control(server.enabled ? message('tools.disable') : message('tools.enable'), (event) => apply({ action: 'enable', enabled: !server.enabled }, event.currentTarget)),
-        testConnection,
+        testConnection, ...(server.oauth ? [] : [exportFile]),
         control(message('chat.remove'), (event) => {
           if (window.confirm(t('tools.remove-this-server-configuration'))) void apply({ action: 'remove' }, event.currentTarget);
         }));
@@ -791,6 +798,80 @@ export function bindMcpSettings(projects, selectedProject) {
       setText(status, result.instance ? message('tools.restarting-this-tab-reloads') : message('tools.restarting-continue-in-the-oep-tab-that'));
       void reloadAfterRestart(result);
     } catch (error) { setText(status, errorText(error)); restart.disabled = false; }
+  });
+
+  // The export form asks what the publish form asks: the tools, their effect and the side effects, in plain words.
+  const exportDialog = find('mcp-export-dialog');
+  function openExport(server, origin) {
+    const heading = element('h2', message('capabilityFiles.mcp-export-title'));
+    heading.id = 'mcp-export-title';
+    const exportForm = element('form');
+    const labelled = (text, input) => {
+      const label = element('label');
+      label.append(element('span', text), input);
+      return label;
+    };
+    const tools = element('textarea');
+    tools.name = 'tools';
+    tools.rows = 3;
+    tools.maxLength = 8000;
+    tools.required = true;
+    tools.value = (results.get(server.id)?.tools ?? []).map(({ name }) => name).join('\n');
+    const effect = element('select');
+    effect.name = 'effect';
+    for (const value of ['read', 'write', 'send']) {
+      const option = element('option', message('share.mcp-effect.' + value));
+      option.value = value;
+      effect.append(option);
+    }
+    const sideEffects = element('input');
+    sideEffects.name = 'sideEffects';
+    sideEffects.maxLength = 500;
+    sideEffects.required = true;
+    const alert = element('p', '', 'share-error');
+    alert.setAttribute('role', 'alert');
+    const cancel = control(message('ui.cancel'), () => exportDialog.close());
+    const submit = element('button', message('capabilityFiles.export'));
+    submit.type = 'submit';
+    submit.className = 'button-primary';
+    submit.id = 'mcp-export-submit';
+    const buttons = element('div', '', 'settings-actions');
+    buttons.append(cancel, submit);
+    exportForm.append(element('p', message('capabilityFiles.mcp-export-help')),
+      labelled(message('share.mcp-publish-tools'), tools), labelled(message('share.mcp-publish-effect'), effect),
+      labelled(message('share.mcp-publish-side-effects'), sideEffects), alert, buttons);
+    exportForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!exportForm.reportValidity()) return;
+      submit.disabled = true;
+      const name = await exportCapability('mcp', { id: server.id, tools: tools.value, effect: effect.value, sideEffects: sideEffects.value }, alert);
+      submit.disabled = false;
+      if (!name) return;
+      exportDialog.close();
+      status.dataset.exported = name;
+      setText(status, message('capabilityFiles.exported', { file: name }));
+    });
+    exportDialog.replaceChildren(heading, exportForm);
+    exportDialog.addEventListener('close', () => { if (origin?.isConnected) origin.focus(); }, { once: true });
+    exportDialog.showModal();
+    tools.focus();
+  }
+
+  // 從檔案匯入: the descriptor gets the same install dialog as a Marketplace MCP; the server arrives disabled and untrusted.
+  bindFileImport(find('mcp-import-oep-file'), find('mcp-import-file'), async (file) => {
+    setText(status, message('capabilityFiles.importing'));
+    try {
+      const { consent } = await request(filesEndpoint + '/preview', { bytes: file, pluginFile: file.name });
+      status.textContent = '';
+      showMcpConsent(find('share-mcp-dialog'), { ...consent, fileName: file.name }, {
+        install: (data) => request(filesEndpoint + '/install', { data }),
+        done: async (result, text) => {
+          render(await request(endpoint + '/custom'));
+          setText(status, joinText([text, message('capabilityFiles.mcp-imported')], ' '));
+          find('mcp-server-' + result.server.id)?.focus();
+        },
+      });
+    } catch (error) { setText(status, errorText(error)); }
   });
 
   const refresh = async () => {

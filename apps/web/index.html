@@ -516,6 +516,8 @@
               <h3 data-i18n="ui.custom-servers"></h3>
               <div class="settings-actions">
                 <button type="button" id="mcp-add" data-i18n="ui.add-server"></button>
+                <input id="mcp-import-file" type="file" accept=".oepmcp.json,.json" hidden>
+                <button type="button" id="mcp-import-oep-file" data-i18n="capabilityFiles.import"></button>
                 <button type="button" class="button-primary" id="mcp-import" data-i18n="tools.mcp-import"></button>
               </div>
             </div>
@@ -1058,6 +1060,8 @@
             </select>
             <label class="capability-assistant"><span data-i18n="ui.assistant"></span> <select id="skill-assistant"></select></label>
             <input id="skill-file" type="file" accept=".zip" hidden>
+            <input id="skill-import-file" type="file" accept=".zip,.skill" hidden>
+            <button id="import-skill-file" type="button" data-i18n="capabilityFiles.import"></button>
             <details class="capability-add" id="skill-add">
               <summary data-i18n="capabilities.add"></summary>
               <div class="capability-add-options">
@@ -1083,7 +1087,9 @@
               <option value="draft" data-i18n="capabilities.workflow-state-draft"></option>
               <option value="needs-approval" data-i18n="capabilities.workflow-needs-approval"></option>
             </select>
-            <input id="workflow-file" type="file" accept=".json" hidden>
+            <input id="workflow-file" type="file" accept=".json,.oepflow.json" hidden>
+            <input id="workflow-import-file" type="file" accept=".oepflow.json,.json" hidden>
+            <button id="import-workflow-file" type="button" data-i18n="capabilityFiles.import"></button>
             <details class="capability-add" id="workflow-add">
               <summary data-i18n="capabilities.add"></summary>
               <div class="capability-add-options">
@@ -1466,6 +1472,7 @@
     <dialog id="plugin-dialog" class="settings-dialog" aria-labelledby="plugin-dialog-title"></dialog>
     <dialog id="agent-plugin-dialog" class="settings-dialog agent-plugin-dialog" aria-labelledby="agent-plugin-dialog-title"></dialog>
     <dialog id="share-mcp-dialog" class="settings-dialog" aria-labelledby="share-mcp-title"></dialog>
+    <dialog id="mcp-export-dialog" class="settings-dialog" aria-labelledby="mcp-export-title"></dialog>
     <dialog id="channel-dialog" class="settings-dialog" aria-labelledby="channel-dialog-title"></dialog>
     <!-- Outside #chat-view: conversations are deleted from the sidebar while any page is open, and a modal dialog
          inside a hidden page is invisible yet blocks the whole window. -->

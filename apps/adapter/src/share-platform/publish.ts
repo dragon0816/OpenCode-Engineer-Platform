@@ -13,10 +13,9 @@ import { verifyPackage } from '../plugins/package.ts';
 import type { VerifiedPlugin } from '../plugins/package.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import type { CustomMcp } from '../runs/custom-mcp.ts';
-import { oauthMcpTool } from '../runs/custom-mcp.ts';
 import { applicationWireKind } from './features.ts';
 import type { ShareFeatures, ItemKind } from './features.ts';
-import { describeServer, toolEffects } from './mcp-descriptor.ts';
+import { describeServer, toolEffects, toolNames } from './mcp-descriptor.ts';
 import type { ToolEffect } from './mcp-descriptor.ts';
 import { pluginAssetName, pluginFailure } from './items.ts';
 
@@ -270,8 +269,7 @@ export class SharePublishing {
     if (change !== 'patch' && change !== 'minor' && change !== 'major' || typeof tools !== 'string' || tools.length > 8000 ||
         !toolEffects.includes(effect as ToolEffect) || typeof sideEffects !== 'string' || !sideEffects.trim() ||
         sideEffects.length > 500) throw invalid();
-    const names = [...new Set(tools.split(/[\r\n,]+/).map((name) => name.trim()).filter(Boolean))];
-    if (!names.length || names.length > 128 || !names.every((name) => oauthMcpTool.test(name))) throw new HttpError(400, 'share-mcp-tools');
+    const names = toolNames(tools);
     const server = this.items!.mcpServers().find((entry) => entry.id === id);
     if (!server) throw new HttpError(404, 'share-source-missing');
     let descriptor: ReturnType<typeof describeServer>;

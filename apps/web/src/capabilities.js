@@ -8,6 +8,7 @@ import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capa
 import { bindSkillDetails } from './skill-details.js';
 import { proofSection } from './builder-review.js';
 import { bindTabs } from './tabs.js';
+import { exportCapability } from './capability-files.js';
 
 const find = (id) => document.getElementById(id);
 const endpoint = '/api/capabilities/';
@@ -187,7 +188,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const manage = element('details', undefined, 'capability-item-details');
       manage.dataset.skill = name;
       manage.open = expanded.has(name);
-      manage.append(element('summary', message('capabilities.manage')), controls,
+      // A built-in Skill is on every OEP, so only the owner's own Skills offer 匯出成檔案.
+      const exportFile = skill.bundled ? [] : [action(message('capabilityFiles.export'), () =>
+        void exportCapability('skill', { name }, find('skills-status')))];
+      manage.append(element('summary', message('capabilities.manage')), controls, ...exportFile,
         action(message('capabilities.uninstall'), () => {
           if (window.confirm(t('capabilities.skill-remove-confirm', { name }))) {
             void mutate('skills', 'remove', { data: { name } }, find('skill-add').firstElementChild);
@@ -214,7 +218,9 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const manage = action(primary, () => void manageWorkflow(id, manage));
       manage.className = 'button-primary';
       manage.dataset.featureFocus = 'workflow-' + id;
-      row.append(manage);
+      const exportFile = action(message('capabilityFiles.export'), () => void exportCapability('workflow', { id }, find('workflows-status')));
+      exportFile.dataset.exportWorkflow = id;
+      row.append(manage, exportFile);
       if (!entries.has(group)) entries.set(group, []);
       entries.get(group).push(row);
     }
@@ -760,7 +766,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     finally { if (reads.get(section) === read) reads.delete(section); }
   }
 
-  async function mutate(section, operation, options, focus) {
+  async function mutate(section, operation, options, focus, savedText) {
     if (busy.has(section)) return;
     reads.delete(section);
     busy.add(section);
@@ -773,7 +779,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         states.set(section, state);
         render(state);
         if (section === 'knowledge') void activateKnowledge();
-        setText(find(status), message('capabilities.saved'));
+        setText(find(status), savedText ?? message('capabilities.saved'));
       } else find(status).replaceChildren();
       if (focus && !opener?.isConnected && !view.hidden && selected === section) {
         const target = typeof focus === 'string' ? find(focus) : focus;
@@ -805,6 +811,11 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   assistant.addEventListener('change', () => { if (states.has('skills')) renderSkills(states.get('skills')); });
   upload('install-skill', 'skill-file', (file) => mutate('skills', 'zip', { bytes: file, pluginFile: file.name }));
   upload('import-workflow', 'workflow-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name }));
+  // 從檔案匯入: the same imports, with a note on what the owner does next (enable the Skill, approve the Workflow draft).
+  upload('import-skill-file', 'skill-import-file', (file) => mutate('skills', 'file', { bytes: file, pluginFile: file.name },
+    undefined, message('capabilityFiles.skill-imported')));
+  upload('import-workflow-file', 'workflow-import-file', (file) => mutate('workflows', 'import', { bytes: file, pluginFile: file.name },
+    undefined, message('capabilityFiles.workflow-imported')));
   find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
   find('import-oep-samples').addEventListener('click', () => void mutate('workflows', 'import-oep-samples', { data: {} }));
