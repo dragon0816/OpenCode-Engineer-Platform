@@ -252,6 +252,14 @@ export class AgentPluginRegistry {
 
   // Previews ------------------------------------------------------------------------------------------------------------
 
+  /**
+   * Drops a preview that was only made to read a ZIP (the Marketplace publish form checks a chosen plugin file this way)
+   * and its staged copy. Only the owner who made it can drop it.
+   */
+  discardPreview(token: string, owner: string) {
+    if (this.previews.get(token)?.owner === owner) this.dropPreview(token);
+  }
+
   /** Forgets a preview and removes its staging folder. */
   private dropPreview(token: string) {
     const preview = this.previews.get(token);
