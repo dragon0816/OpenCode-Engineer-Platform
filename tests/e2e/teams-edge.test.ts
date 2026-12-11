@@ -536,3 +536,19 @@ test('Teams refuses unknown message rows and ids at once, also when the unknown 
     assert.ok(elapsed < stepMs / 3, `${layout}: the refusal took ${elapsed} ms`);
   }
 });
+
+test('a Teams search sees the busy mark and the changes beside the results page\'s own main area', { timeout: 240_000 }, async t => {
+  // The results page has its own [role=main] inside the layout's main area; the busy mark and the result count sit in the
+  // search header beside it.
+  const { teams, signIn } = await setup(t, { searchRender: 'header-busy', searchDelayMs: 6_000 });
+  await signIn();
+  const falcon = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(falcon.count, 3, JSON.stringify(falcon));
+  // A different answer: while the header is busy for 6 s, the earlier rows (redrawn around, unchanged) are not this answer.
+  const notes = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  const expected = ['Meeting notes: lab move approved, owners Bob and Carol.'];
+  assert.deepEqual(notes.results?.map((result: Json) => result.text), expected, JSON.stringify(notes));
+  // The same answer again changes only the header beside the inner [role=main]: that change counts as the answer.
+  const again = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
+  assert.deepEqual(again.results?.map((result: Json) => result.text), expected, JSON.stringify(again));
+});

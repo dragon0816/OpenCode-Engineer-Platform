@@ -194,6 +194,9 @@ const program = String.raw`(S, K, op, args) => {
   // A row is clicked itself, or through its own link; never through a button inside it (Join, options).
   const clickable = element => element.matches('a[href]') ? element : element.querySelector(':scope > a[href]') || element;
   const main = () => first(S.mainArea);
+  // Every main area: the live results page has its own [role=main] inside the layout's main area (app-layout-area--main),
+  // and the search's busy marks and changes can sit beside it (the search header), so both count.
+  const mains = () => S.mainArea.flatMap(selector => all([selector]));
   // The innermost elements of the main area that say a search found nothing (Teams' own words, en and zh-TW).
   const emptyNodes = () => {
     const area = main();
@@ -349,9 +352,9 @@ const program = String.raw`(S, K, op, args) => {
   };
   const sameQuery = (box, query) => Boolean(box) && String(box.value).replace(/\s+/g, ' ').trim() === String(query).replace(/\s+/g, ' ').trim();
   const BUSY = '[aria-busy="true"]';
-  // The main area or the results list is (or holds, or sits inside) a visible busy mark or a loading indicator: the search
-  // still runs, and what shows meanwhile may still be the earlier answer. Inside counts because the live results page has
-  // its own [role=main] within the layout's main area, which may carry the busy mark.
+  // A main area or the results list is (or holds, or sits inside) a visible busy mark or a loading indicator: the search
+  // still runs, and what shows meanwhile may still be the earlier answer. Every main area is checked (mains): the live
+  // results page has its own [role=main] within the layout's main area, and the busy mark may sit on either or beside it.
   const busy = roots => roots.some(root => root && ([BUSY, ...S.loading].some(selector => {
     try { const marked = root.closest(selector); return Boolean(marked) && visible(marked); } catch { return false; }
   }) || all([BUSY, ...S.loading], root).length > 0));
@@ -366,7 +369,7 @@ const program = String.raw`(S, K, op, args) => {
     return { focused: document.activeElement === box };
   }
   if (op === 'arm') {
-    // Right before Enter: remember the query and what the main area shows now, and count every change in the main area from
+    // Right before Enter: remember the query and what the main area shows now, and count every change in a main area from
     // here on (the search box's own suggestion list aside). Only a change after this moment can be this search's answer.
     // An earlier search's observer is stopped first, even when this one fails its checks below.
     disarm();
@@ -378,8 +381,9 @@ const program = String.raw`(S, K, op, args) => {
       return !element || element === box || S.suggestions.some(selector => Boolean(element.closest(selector)));
     };
     record.observer = new MutationObserver(list => {
-      const area = main();
-      const counted = list.filter(change => !ignored(change.target) && (!area || area.contains(change.target) || change.target.contains(area)));
+      const areas = mains();
+      const counted = list.filter(change => !ignored(change.target) &&
+        (!areas.length || areas.some(area => area.contains(change.target) || change.target.contains(area))));
       if (!counted.length) return;
       record.changes += counted.length;
       record.last = Date.now();
@@ -397,7 +401,7 @@ const program = String.raw`(S, K, op, args) => {
     // The search box must still hold this query (Teams keeps it there while its results show).
     if (!sameQuery(first(S.searchBox), args.query)) return { pending: true };
     const now = answer();
-    if (busy([main(), now.region])) return { pending: true };
+    if (busy([...mains(), now.region])) return { pending: true };
     if (!now.region && !now.empty) return { pending: true };
     // Fresh: the main area changed after Enter and has been quiet since; an answer that looks like the one before Enter must
     // stay quiet longer (an earlier answer drawn again while this search runs looks exactly like it).

@@ -99,9 +99,12 @@ export type FakeTeamsState = {
   /**
    * How search answers: replace (new nodes for every answer); reuse (Teams/React keeps the same nodes: a busy mark while the
    * search runs, then the same rows and the same "no results" node are updated in place); rerender (the earlier results are
-   * drawn again as fresh nodes as soon as Enter is pressed, before this search answers).
+   * drawn again as fresh nodes as soon as Enter is pressed, before this search answers); header-busy (real; a search after
+   * a results page): the results page stays and only the search header beside its own [role=main] (inside the layout's
+   * main area) carries the busy mark while the search runs; a different answer first redraws the people carousel inside that
+   * [role=main] and then replaces the rows, the same answer again changes only the header's result count.
    */
-  searchRender: 'replace' | 'reuse' | 'rerender';
+  searchRender: 'replace' | 'reuse' | 'rerender' | 'header-busy';
   /** Only these chats are listed (all when unset; none when empty). */
   onlyKeys?: string[];
   /** How long the chat list takes to appear after the Chat button is pressed (default 0). */
@@ -384,13 +387,14 @@ searchBox.addEventListener('keydown', event => {
   // Drawn from the page's own copy of that answer, like React does, never from the DOM (which can carry OEP's marks).
   if (searchRender === 'rerender' && lastAnswer) { content.innerHTML = ''; content.innerHTML = lastAnswer; }
   if (searchRender === 'reuse') content.setAttribute('aria-busy', 'true');
+  if (searchRender === 'header-busy' && real && content.querySelector('[data-tid="all-messages"]')) return headerBusy(query);
   setTimeout(() => {
     side.innerHTML = '<p>Search (synthetic)</p>';
     if (header) header.innerHTML = '';
-    const found = chats.flatMap(chat => chat.messages.filter(message => message.text.toLowerCase().includes(query)).map(message => ({ chat, message })));
+    const found = matches(query);
     if (searchRender === 'reuse') return reuse(found, query);
     if (real) {
-      content.innerHTML = lastAnswer = searchPage(found.length ? '<div role="treegrid" data-tid="all-messages">' + found.map(({ chat, message }) =>
+      content.innerHTML = lastAnswer = searchPage(found.length ? '<div role="treegrid" data-tid="all-messages" data-synthetic-query="' + esc(query) + '">' + found.map(({ chat, message }) =>
         layout === 'unknown-rows' ? '<div class="row-v3">' + esc(message.text) + '</div>' : '<div>' + realCard(chat, message, query) + '</div>').join('') + '</div>' : noResults);
       return;
     }
@@ -399,11 +403,29 @@ searchBox.addEventListener('keydown', event => {
       '<div role="listitem" data-tid="search-result-message">' + resultInner(chat, message) + '</div>').join('') + '</div>' : noResults;
   }, searchDelay);
 });
+const matches = query => chats.flatMap(chat => chat.messages.filter(message => message.text.toLowerCase().includes(query)).map(message => ({ chat, message })));
+// header-busy: the busy mark sits on the search header, a sibling of the results page's own [role=main].
+function headerBusy(query) {
+  const list = content.querySelector('[data-tid="all-messages"]');
+  const head = content.querySelector('[data-tid="search-header"]');
+  const same = list.getAttribute('data-synthetic-query') === query;
+  head.setAttribute('aria-busy', 'true');
+  if (!same) content.querySelector('[data-tid="people-carousel"]').innerHTML = '<div data-tid="search-people-card"><span>Synthetic person (updating)</span></div>';
+  setTimeout(() => {
+    head.removeAttribute('aria-busy');
+    if (same) {
+      head.querySelector('[data-tid="synthetic-count"]').textContent = 'Synthetic results updated';
+      return;
+    }
+    list.innerHTML = matches(query).map(({ chat, message }) => '<div>' + realCard(chat, message, query) + '</div>').join('');
+    list.setAttribute('data-synthetic-query', query);
+  }, searchDelay);
+}
 // The real results page (second structure probe): header and tabs, then [role=main] > search-content with a people carousel
 // (person wrappers named search-message-card, not results), the message results treegrid and a files group.
 const searchPage = inner => '<div data-tid="slot-measurer"><div><div data-tid="search-header"><div><div><div role="tablist">' +
   '<button role="tab" data-tid="all-tab" aria-selected="true">All</button><button role="tab" data-tid="messages-tab" aria-selected="false">Messages</button>' +
-  '</div></div></div></div><div><div role="main"><div data-tid="search-content"><div><div data-tid="search-all-page-outer"><div><div>' +
+  '</div></div><span data-tid="synthetic-count"></span></div></div><div><div role="main"><div data-tid="search-content"><div><div data-tid="search-all-page-outer"><div><div>' +
   '<div data-tid="people-carousel"><div data-tid="search-people-card"><div data-tid="search-message-card" data-person-mri="8:orgid:synthetic-person">' +
   '<span>Synthetic person</span></div></div></div>' + inner +
   '<ul role="group" data-tid="all-files"><li data-tid="serp-file-preview-summary">Synthetic file</li></ul>' +
