@@ -338,6 +338,37 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .composer-send > [hidden] { display: none; }
 #send-mode { max-inline-size: 11rem; }
 .composer-running-hint { margin: var(--space-1) 0 0; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+/* The running bar above the composer (2026-12-11): one line, the names give way first on a narrow window. */
+.running-bar {
+  margin-block-end: var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--link); border-radius: var(--radius-control); background: var(--drop); font-size: var(--text-sm);
+}
+.running-bar-row { display: flex; align-items: center; gap: var(--space-2); min-inline-size: 0; }
+.running-bar-count { flex: none; font-weight: 600; white-space: nowrap; }
+.running-bar-names {
+  flex: 1 1 auto; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted);
+}
+.running-bar[data-mode="main"] .running-bar-count { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+.running-bar-row button { flex: none; white-space: nowrap; padding: var(--space-0-5) var(--space-2); font-size: var(--text-sm); }
+.running-bar-details { background: transparent; border-color: transparent; color: var(--link); text-decoration: underline; }
+.running-bar-details:hover { background: var(--selected); }
+.running-bar-stop:enabled { color: var(--danger); border-color: var(--danger); }
+.running-bar-stop:enabled:hover { background: var(--danger); color: var(--danger-text); }
+.running-bar-spinner {
+  flex: none; inline-size: .9rem; block-size: .9rem; border-radius: 50%;
+  border: 2px solid var(--line); border-block-start-color: var(--link); animation: running-bar-spin .9s linear infinite;
+}
+@keyframes running-bar-spin { to { transform: rotate(360deg); } }
+.running-bar-list { margin: var(--space-1) 0 0; padding: 0; list-style: none; display: grid; gap: var(--space-0-5); }
+.running-bar-list li { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); overflow-wrap: anywhere; }
+.running-bar-list-status { color: var(--muted); }
+.running-bar .composer-running-hint { margin-block-start: var(--space-0-5); font-size: var(--text-xs); }
+/* Details marks the running cards in the conversation for a moment. */
+.delegation-card[data-running-highlight] { outline: 2px dashed var(--link); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  /* No spinning: a still ring with the accent on one side still says "running". */
+  .running-bar-spinner { animation: none; }
+}
 #pending-messages { margin-block-end: var(--space-2); padding: var(--space-2); border: 1px dashed var(--line); border-radius: var(--radius-control); }
 #pending-messages h3 { margin: 0 0 var(--space-1); font-size: .85rem; color: var(--muted); }
 #pending-message-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }

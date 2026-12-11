@@ -839,6 +839,17 @@
           aria-keyshortcuts="Control+`" tabindex="-1" data-i18n="terminal.title"></button>
       </div>
       <form id="composer">
+        <section id="running-bar" class="running-bar" data-i18n-aria-label="runningBar.region" hidden>
+          <div class="running-bar-row">
+            <span class="running-bar-spinner" aria-hidden="true"></span>
+            <span class="running-bar-count" aria-live="polite"></span>
+            <span class="running-bar-names" data-ui-content></span>
+            <button class="running-bar-details" type="button" aria-expanded="false" aria-controls="running-bar-list" data-i18n="runningBar.details"></button>
+            <button class="running-bar-stop" type="button" data-i18n="runningBar.stop"></button>
+          </div>
+          <ul id="running-bar-list" class="running-bar-list" hidden></ul>
+          <p id="composer-running-hint" class="composer-running-hint" hidden data-i18n="routed.running-hint"></p>
+        </section>
         <div id="chat-browser-handoff"></div>
         <section id="pending-messages" hidden aria-labelledby="pending-messages-title">
           <h3 id="pending-messages-title" data-i18n="routed.waiting-title"></h3>
@@ -901,7 +912,6 @@
             <button id="cancel-turn" class="button-danger" type="button" hidden data-i18n="ui.stop-processing"></button>
           </div>
         </div>
-        <p id="composer-running-hint" class="composer-running-hint" hidden data-i18n="routed.running-hint"></p>
         <div class="composer-status">
           <small id="session-model-help" data-i18n="ui.changes-apply-to-the-next-message"></small>
           <small id="session-model-hint" hidden><a id="choose-more-models" href="#settings-model" data-i18n="model.choose-more"></a></small>
