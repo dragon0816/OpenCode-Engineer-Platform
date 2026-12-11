@@ -3,6 +3,7 @@ import { secretRequestTool } from '../runs/secret-entry.ts';
 import { officeToolNames } from './office-tools.ts';
 import { outlookCalendarTool, outlookReadTools, outlookSendTool, outlookToolNames } from './outlook-tools.ts';
 import { teamsToolNames } from './teams-tools.ts';
+import { salesInterviewTool } from './sales-interview-tools.ts';
 import { terminalTool } from './terminal-tools.ts';
 import { projectDocumentsTool } from '../runs/project-memory-format.ts';
 import { helpReadTool, helpSearchTool, statusTool } from '../help/tools.ts';
@@ -37,7 +38,7 @@ export const pythonTool = 'oep_python';
 export const runPluginAgentTool = 'oep_run_plugin_agent';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
   workflowTool, workflowPreviewTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
-  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, ...outlookToolNames, ...teamsToolNames, terminalTool, helpSearchTool, helpReadTool, projectDocumentsTool, runPluginAgentTool];
+  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, ...outlookToolNames, ...teamsToolNames, salesInterviewTool, terminalTool, helpSearchTool, helpReadTool, projectDocumentsTool, runPluginAgentTool];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean; help?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
@@ -49,7 +50,8 @@ type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolea
   /** The owner's Outlook modes (Settings → Local workbench) for this turn; only owner web and channel turns get them. */
   outlook?: { read: boolean; calendar: boolean; send: boolean };
   /** The owner's Teams switch for this turn; given to exactly the turns that get the Outlook modes (DECISIONS 2026-12-11). */
-  teams?: { read: boolean } };
+  teams?: { read: boolean };
+  /** The sales-interview Skill is enabled for this assistant (owner request 2026-12-11). */ salesInterview?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -103,6 +105,9 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.teams?.read && (scope.origin === 'web' || scope.origin === 'channel') && !scope.subagent) {
     for (const name of teamsToolNames) allow(name);
   }
+  // Saving a confirmed interview to Sales 筆記: the owner's own desktop and Telegram turns of an assistant with the
+  // sales-interview Skill (owner request 2026-12-11).
+  if (scope.salesInterview && (scope.origin === 'web' || scope.origin === 'channel') && !scope.subagent) allow(salesInterviewTool);
   // The owner's own desktop and Telegram turns (owner decision 2026-12-10), and project delegations in the sandbox copy.
   if (scope.terminal && ((scope.origin === 'web' || scope.origin === 'channel') && !scope.subagent ||
       scope.origin === 'delegation' && scope.projectDelegation)) allow(terminalTool);

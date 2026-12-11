@@ -6,6 +6,8 @@ import type { OutlookMail, OutlookOrigin } from '../runs/outlook-mail.ts';
 import { outlookTool } from '../opencode/outlook-tools.ts';
 import type { TeamsOrigin, TeamsWeb } from '../runs/teams-web.ts';
 import { teamsTool } from '../opencode/teams-tools.ts';
+import { salesInterviewCard, salesInterviewSkill, salesInterviewTool } from '../opencode/sales-interview-tools.ts';
+import type { WorkflowCardWrite } from '../../../../packages/knowledge/src/workflow-cards.ts';
 import { teamsTriggers } from '../opencode/tool-groups.ts';
 import { toolGroups } from '../opencode/tool-groups.ts';
 import type { PluginCommandStamp } from '../agent-plugins/bindings.ts';
@@ -511,10 +513,13 @@ export class ChatService {
   private outlook?: OutlookMail;
   private teams?: TeamsWeb;
   private help?: OepHelp;
+  private salesNotes?: (input: WorkflowCardWrite) => { id: string; title: string };
 
   useOffice(office: OfficeCapabilities) { this.office = office; }
   useOutlook(outlook: OutlookMail) { this.outlook = outlook; }
   useTeams(teams: TeamsWeb) { this.teams = teams; }
+  /** Saves a confirmed 業務訪談 record through the Sales 筆記 knowledge-card path (owner request 2026-12-11). */
+  useSalesNotes(save: (input: WorkflowCardWrite) => { id: string; title: string }) { this.salesNotes = save; }
   useHelp(help: OepHelp) { this.help = help; }
   private editionKind?: (vault: string, revision: string) => 'local' | 'imported' | undefined;
 
@@ -780,7 +785,7 @@ export class ChatService {
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
       secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean;
       pluginAgents?: boolean; subagent?: boolean; outlook?: { read: boolean; calendar: boolean; send: boolean };
-      teams?: { read: boolean } } = {}) {
+      teams?: { read: boolean }; salesInterview?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !this.help?.bundle && !task && session.project === 'default'),
@@ -896,7 +901,11 @@ export class ChatService {
       // The owner's Teams (read-only, DECISIONS 2026-12-11): exactly the turns that get the Outlook modes.
       teams: !task && !delegated && Boolean(this.teams && this.runtime.toolTickets) &&
         (origin === 'channel' || origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()))
-        ? this.ledger.teamsSettings() : undefined };
+        ? this.ledger.teamsSettings() : undefined,
+      // Saving a 業務訪談 record (owner request 2026-12-11): the owner's own desktop and Telegram turns of an assistant with
+      // the sales-interview Skill; never delegated, scheduled or sub-agent turns.
+      salesInterview: !task && !delegated && Boolean(this.salesNotes && this.runtime.toolTickets) && skillNames.includes(salesInterviewSkill) &&
+        (origin === 'channel' || origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current())) };
     const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults, canDelegate,
       skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
     const scope = { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
@@ -3606,6 +3615,18 @@ export class ChatService {
             return JSON.parse(this.runtime.redact(JSON.stringify(channel && !answer.isError
               ? { ...answer, reply: 'Telegram: answer in a few short lines.' } : answer)));
           } catch { return { isError: true, error: 'teams-failed' }; }
+        }
+        if (name === salesInterviewTool) {
+          const live = liveScope();
+          if (!this.salesNotes || !allowedModelTool(scope.permissions, name) || !live || !allowedModelTool(live.permissions, name)) {
+            return { isError: true, error: 'sales-interview-disabled' };
+          }
+          try {
+            const card = this.salesNotes(salesInterviewCard(args, { conversation: session.id, caller: scope.agentID, channel: Boolean(channel) }));
+            return { saved: true, vault: 'Sales 筆記', id: card.id, shortId: card.id.slice(0, 8), title: card.title };
+          } catch (error) {
+            return { isError: true, error: error instanceof Error && error.message === 'sales-interview-invalid' ? 'sales-interview-invalid' : 'sales-interview-failed' };
+          }
         }
         const help = this.help?.invoke(name, args);
         if (help !== undefined) return help;

@@ -576,6 +576,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     chat.useTeams(teamsWeb);
     telegram.useTeams(teamsWeb);
   }
+  // The 業務訪談 bot saves confirmed records to Sales 筆記 through the photo notes' knowledge-card path (owner request 2026-12-11).
+  const saveSalesInterview = (input: Parameters<typeof workflows.saveKnowledgeCard>[0]) => workflows.saveKnowledgeCard(input);
+  chat.useSalesNotes(saveSalesInterview);
+  telegram.useSalesNotes(saveSalesInterview);
   // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that
   // passes through OEP joins the runtime redaction markers at once.
   const markSecret = (value: string) => runtime.addRedactionMarker?.(value);
@@ -2012,7 +2016,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const input = await body(request, 160 * 1024);
       const approved = await claimProposal(input);
       try {
-        const result = await management.create(input, csrf);
+        const result = input.template !== undefined ? await management.createFromTemplate(input, csrf) : await management.create(input, csrf);
         approved?.finish(true);
         send(response, 201, agentModels(result));
       } finally { approved?.finish(false); }

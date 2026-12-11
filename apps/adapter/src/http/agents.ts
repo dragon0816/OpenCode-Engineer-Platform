@@ -20,6 +20,9 @@ import { dpapiStorage } from '../opencode/mcp-oauth-storage.ts';
 import type { startTelegram } from '../telegram/service.ts';
 import { parseAvatar } from './avatar.ts';
 import { HttpError } from './errors.ts';
+import { atRepo } from '../../../launcher/src/paths.ts';
+import { readSkillFolder } from '../runs/capability-library.ts';
+import { agentTemplates, agentTemplateSettings, isAgentTemplate } from '../runs/agent-templates.ts';
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
@@ -470,5 +473,24 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     return { ...detail(id), ...(restartRequired && { restartRequired }) };
   }
 
-  return { list, detail, create, update, projectsRoot, saveProjectsRoot, previewProjectFolder };
+  /**
+   * One-click built-in assistant (owner request 2026-12-11): installs the template's bundled Skill when the owner removed
+   * it, then creates the assistant through the normal create path.
+   */
+  async function createFromTemplate(input: Input, browser: string) {
+    const { template, locale, ...extra } = input;
+    if (Object.keys(extra).length || !isAgentTemplate(template) || locale !== 'en' && locale !== 'zh-TW') throw invalid();
+    const { skill, source } = agentTemplates[template];
+    const library = store.capabilityLibrary();
+    if (!library.list([]).skills.some(({ name }) => name === skill)) {
+      try { library.install(readSkillFolder(atRepo('apps/adapter/default-skills/' + skill)), source); }
+      catch (error) {
+        if (!(error instanceof HttpError) || error.detail.code !== 'skill-already-installed') throw error;
+      }
+      store.capabilitiesChanged();
+    }
+    return create({ ...agentTemplateSettings(template, locale), revision: choices().revision }, browser);
+  }
+
+  return { list, detail, create, createFromTemplate, update, projectsRoot, saveProjectsRoot, previewProjectFolder };
 }

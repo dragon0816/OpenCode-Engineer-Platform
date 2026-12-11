@@ -18,6 +18,7 @@ import { docsTool, ownerProductTools } from '../opencode/product-tools.ts';
 import { officeToolNames } from '../opencode/office-tools.ts';
 import { outlookToolNames } from '../opencode/outlook-tools.ts';
 import { teamsToolNames } from '../opencode/teams-tools.ts';
+import { salesInterviewTool } from '../opencode/sales-interview-tools.ts';
 import { terminalTool } from '../opencode/terminal-tools.ts';
 import { browserTool, builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, type Permission, pythonTool, readFileTool,
   runPluginAgentTool, searxngTool, webReadTool, webSearchTool, webTestTool, workflowPreviewTool, workflowTool, writeFileTool,
@@ -54,7 +55,7 @@ export type PluginAgentTemplate = {
 export const subagentExcludedTools: ReadonlySet<string> = new Set<string>([
   runPluginAgentTool, listSpecialistsTool, delegateTool, delegationResultTool,
   writeFileTool, writeWorkbookTool, terminalTool, projectDocumentsTool, pythonTool, ...builderToolNames,
-  secretRequestTool, ...officeToolNames, ...outlookToolNames, ...teamsToolNames, workflowPreviewTool, docsTool, ...ownerProductTools.map(({ name }) => name),
+  secretRequestTool, ...officeToolNames, ...outlookToolNames, ...teamsToolNames, salesInterviewTool, workflowPreviewTool, docsTool, ...ownerProductTools.map(({ name }) => name),
 ]);
 
 /** Tools a sub-agent gets only when its template's `tools` list names them (and the parent holds them). */

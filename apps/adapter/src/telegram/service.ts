@@ -178,6 +178,8 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     useOutlook: (outlook: Parameters<ChatService['useOutlook']>[0]) => chat.useOutlook(outlook),
     /** The owner's Teams (read-only) in the owner's Telegram chats, under the Teams switch (DECISIONS 2026-12-11). */
     useTeams: (teams: Parameters<ChatService['useTeams']>[0]) => chat.useTeams(teams),
+    /** Saving 業務訪談 records from the owner's Telegram chats (owner request 2026-12-11). */
+    useSalesNotes: (save: Parameters<ChatService['useSalesNotes']>[0]) => chat.useSalesNotes(save),
     configured: () => accounts.connections.size > 0,
     approvedBiOrigins: () => router.bi.approvedOrigins(),
     notifyIntake(destination: Destination, receipt: IntakeReceipt) {
