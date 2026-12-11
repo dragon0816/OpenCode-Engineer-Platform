@@ -63,8 +63,14 @@ test('the composer gear opens settings for the current session assistant in both
       await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
       await page.command('Page.navigate', { url: adapter.pairURL() });
       await page.ready("!!document.querySelector('[data-agent=main]') && location.hash === ''");
-      assert.equal(await page.evaluate(`${get(gear)}.disabled`), true, 'The gear is disabled without a session');
+      // Without a session the composer belongs to Main: sending starts a Main session (DECISIONS 2026-12-07 「Keep the
+      // workbench usable without the Gateway」), so the gear opens Main's settings.
+      assert.equal(await page.evaluate(`${get(gear)}.disabled`), false, 'The gear is enabled without a session');
       assert.equal(await page.evaluate(`${get('#prompt')}.disabled`), false, 'The prompt accepts typing without a session');
+      await click(gear);
+      await page.ready(`${get(panel + ' #agent-title')}?.textContent === ${JSON.stringify(names.main)}`);
+      await press('Escape', 27);
+      await page.ready(closed);
       const mainSession = await page.evaluate<string>(`(async () => {
         const { csrf } = await (await fetch('/api/bootstrap')).json();
         const response = await fetch('/api/projects/default/sessions', { method: 'POST',
@@ -151,7 +157,7 @@ test('the composer gear opens settings for the current session assistant in both
   } finally { await adapter.close(); }
 });
 
-test('saving a project assistant switches the existing chat from Claude Code to m1 and back', { timeout: 150_000 }, async t => {
+test('saving a project assistant keeps the existing chat on Claude Code; its own model choice switches to m1 and back', { timeout: 150_000 }, async t => {
   const root = dataDirectory();
   const workspace = guardedFixtureDirectory('oep-model-settings-');
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
@@ -228,14 +234,22 @@ test('saving a project assistant switches the existing chat from Claude Code to 
           }, 30_000);
         };
 
+        // Saving the assistant changes the default of later conversations; this conversation keeps the source it was
+        // created with (DECISIONS 2026-12-07 「Store picker choices with the conversation」).
         await save('m1', 'gateway');
+        assert.equal((await send('Synthetic message kept on Claude Code')).state, 'verified');
+        assert.deepEqual(gatewayTurns, []);
+        assert.equal(helper.launched.length, 1);
+        // The conversation's own model choice switches it to m1 and back to Claude Code.
+        await json(await api.post(route + '/model', { selection: { provider: 'gateway', model: 'm1' } }));
         assert.equal((await send('Synthetic message for Gateway')).state, 'verified');
         assert.deepEqual(gatewayTurns, ['m1']);
-        assert.equal(helper.launched.length, 0);
+        assert.equal(helper.launched.length, 1);
         await save('external:claude_code', provider);
+        await json(await api.post(route + '/model', { selection: { provider, model: null } }));
         assert.equal((await send('Synthetic message for Claude Code')).state, 'verified');
         assert.deepEqual(gatewayTurns, ['m1']);
-        assert.equal(helper.launched.length, 1);
+        assert.equal(helper.launched.length, 2);
         assert.equal(await page.evaluate(active), session);
       } finally { await page.close(); }
     } finally { await app.close(); }
