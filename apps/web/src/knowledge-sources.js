@@ -99,9 +99,24 @@ function issueMessage(issue) {
 }
 
 // Issues whose message names the address itself; the others get a separate line with the address and step.
-const addressed = new Set(['service-refused', 'service-timeout', 'service-dns', 'service-certificate', 'service-auth',
-  'service-offline', 'service-failed']);
-const steps = new Set(['connect', 'info', 'marketplace-ticket', 'marketplace-exchange', 'member', 'request']);
+// The keys are written out (not built from the code) so the catalogue check sees every one of them.
+const addressed = {
+  'service-refused': where => message('kbSources.service-refused-at', where),
+  'service-timeout': where => message('kbSources.service-timeout-at', where),
+  'service-dns': where => message('kbSources.service-dns-at', where),
+  'service-certificate': where => message('kbSources.service-certificate-at', where),
+  'service-auth': where => message('kbSources.service-auth-at', where),
+  'service-offline': where => message('kbSources.service-offline-at', where),
+  'service-failed': where => message('kbSources.service-failed-at', where),
+};
+const steps = {
+  connect: () => message('kbSources.step-connect'),
+  info: () => message('kbSources.step-info'),
+  'marketplace-ticket': () => message('kbSources.step-marketplace-ticket'),
+  'marketplace-exchange': () => message('kbSources.step-marketplace-exchange'),
+  member: () => message('kbSources.step-member'),
+  request: () => message('kbSources.step-request'),
+};
 
 /**
  * The message for a failed source result. A Knowledge Server failure names the address and port OEP tried, the step
@@ -111,17 +126,19 @@ export function failureText(result) {
   const { issue, address, port, step, detail } = result ?? {};
   if (typeof address !== 'string' || !Number.isInteger(port) || !Object.hasOwn(issues, issue)) return issueMessage(issue);
   const where = { address, port };
-  const stepName = steps.has(step) ? message('kbSources.step-' + step) : undefined;
+  const stepName = Object.hasOwn(steps, step) ? steps[step]() : undefined;
   // The step name is resolved when the text is drawn, so a language switch translates it too.
-  const withStep = (key, params = {}) => () => resolveText(message(key, { ...params, step: resolveText(stepName) }));
+  const withStep = (text) => () => resolveText(text(resolveText(stepName)));
+  const stepLine = withStep(name => message('kbSources.service-step', { step: name }));
   if (issue === 'service-failed') {
-    return joinText([message('kbSources.service-failed-at', { ...where, detail: detail ?? '-' }),
-      stepName && withStep('kbSources.service-step')].filter(Boolean), '\n');
+    return joinText([addressed[issue]({ ...where, detail: detail ?? '-' }), stepName && stepLine].filter(Boolean), '\n');
   }
-  const lines = [addressed.has(issue) ? message('kbSources.' + issue + '-at', where) : issues[issue]];
+  const isAddressed = Object.hasOwn(addressed, issue);
+  const lines = [isAddressed ? addressed[issue](where) : issues[issue]];
   if (step === 'marketplace-ticket') lines.push(message('kbSources.service-tried-marketplace', where));
-  else if (addressed.has(issue)) { if (stepName) lines.push(withStep('kbSources.service-step')); }
-  else lines.push(stepName ? withStep('kbSources.service-tried', where) : message('kbSources.service-tried-address', where));
+  else if (isAddressed) { if (stepName) lines.push(stepLine); }
+  else lines.push(stepName ? withStep(name => message('kbSources.service-tried', { ...where, step: name }))
+    : message('kbSources.service-tried-address', where));
   if (typeof detail === 'string' && detail) lines.push(message('kbSources.service-detail', { detail }));
   return joinText(lines, '\n');
 }
