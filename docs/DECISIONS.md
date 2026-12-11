@@ -6091,3 +6091,40 @@ planned for 1.0.60 and self-contained Applications ship together as one release,
 would make a repair silently install different code and break the rollback/repair guarantees); asking testers to
 uninstall before installing the rebuild (loses the upgrade path being tested and risks data handling mistakes); using a
 suffix such as 1.0.59.1 (the installer, updater and help `applies-to` compare three-part versions).
+
+## 2026-12-11 · Requests that need the pairing token wait for pairing (owner approved for 1.0.60, branch `t3/api-wait-for-pairing`)
+
+**Problem.** `apps/web/src/api.js` attached `X-OEP-CSRF` only when the token was already known (`csrf && …`). The token
+arrives with `/api/bootstrap`, so a request sent right after the page loaded went out without it: opening
+Settings → 本機工作台 before 「已連線」 sent `/api/settings/host-grants` untokened, the adapter answered 403
+`pairing-expired`, and the section showed 「無法驗證這次操作」 with no retry. The settings tests hit this as a race (fixed on the
+test side in `59c3c35`); the owner can hit it on a slow start.
+
+**Decision.** `request()` computes whether the request needs the token (the existing rule, unchanged: any body, `/api/agents`,
+`/api/python-envs` and the listed settings routes). If the request needs the token and the token is not known yet, the request
+waits until the first `loadBootstrap()` settles, for at most 15 seconds, then sends with whatever token there is. After the bound,
+or once bootstrap has failed, it goes out as before and the server's existing error is shown. Requests that need no token never
+wait. An aborted signal ends the wait. No new gate, prompt or retry loop.
+
+**Callers checked.**
+- `/api/pair` (in `connect()`, has a body, runs before bootstrap): exempted explicitly, so it never waits.
+- `/api/bootstrap`: a GET outside the token list, so it never waits.
+- `app.js`: `connect()` is the first awaited call of module start; everything before it only binds handlers, so no
+  token-needing request is awaited ahead of bootstrap. Startup calls after `connect()` already have the token.
+- `document-preview-page.js`: awaits `loadBootstrap()` before its one request.
+- Bootstrap failure (unpaired browser, 401): `loadBootstrap()` settles the wait in `finally`, so waiting requests fail at once
+  as before instead of after 15 s.
+- `rememberWorkbenchPreference` (keepalive), `attachment-diagnostics` (2 s timeout signal), plugin and upload requests
+  carry no special case: they either run after bootstrap or are bounded by their own signal.
+- Health and status routes (`/api/settings/limits`, `/api/settings/model`, `/api/doctor…` and similar GETs) are not on the token list
+  and are unaffected.
+
+**Rejected alternatives.**
+- Retrying once on 403 `pairing-expired`: hides real expiries behind a second request and still shows a failure first.
+- Disabling the Settings entry until 「已連線」: a new gate, which the owner ruled out.
+- An unbounded wait: a failed or hung bootstrap would leave the section spinning forever.
+
+**Tests.** `tests/e2e/pairing-wait-browser.test.ts` (added to `test:e2e:browser`): the browser holds `/api/bootstrap` after a
+reload, opens 設定 → 本機工作台 before 「已連線」, waits 2 s, then releases pairing; the section loads, shows no
+「無法驗證這次操作」, and host-grants is sent exactly once, with its token. On the old `api.js` it fails with
+「無法驗證這次操作。請重新開啟 OEP。」.
