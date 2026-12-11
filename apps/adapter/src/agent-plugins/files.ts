@@ -464,7 +464,7 @@ export function fileSource(fd: number): ZipSource {
   };
 }
 
-type CentralRecord = { name: string; mode: number; crc: number; flags: number; method: number; compressed: number; size: number; offset: number };
+export type CentralRecord = { name: string; mode: number; crc: number; flags: number; method: number; compressed: number; size: number; offset: number };
 const utf8Names = new TextDecoder();
 
 /**
@@ -472,9 +472,9 @@ const utf8Names = new TextDecoder();
  * archive is read as fflate's unzipSync (0.8) reads it, so an archive other tools list differently is refused rather
  * than read another way: the last end record within 65558 bytes of the end, the entry count at offset 8 (entries on this
  * disk) and the directory offset at 16, names decoded the same way. ZIP64 archives and entries, and archives whose two
- * entry counts differ, are refused.
+ * entry counts differ, are refused. Also used for Skill ZIPs and capability-file detection.
  */
-function centralDirectory(source: ZipSource): CentralRecord[] {
+export function centralDirectory(source: ZipSource): CentralRecord[] {
   if (source.size < 22) throw invalidPlugin('The file is not a ZIP archive');
   const start = Math.max(0, source.size - 22 - 65558 - 20);
   const tail = source.read(start, source.size - start);
