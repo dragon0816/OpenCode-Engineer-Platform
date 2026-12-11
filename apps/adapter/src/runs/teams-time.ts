@@ -5,8 +5,10 @@
 // - the last week: a weekday, "Mon", "Monday", 「週一」, 「星期一」, 「周一」, 「禮拜一」 (the latest such day before today);
 // - older: a date, "12/3" or 「12月3日」 (this year, or last year when that day is still ahead), "12/3/2025" (en-US
 //   month/day/year), "2025/12/3", "2025-12-03" or 「2025年12月3日」, optionally followed by a time.
-// Text that fits none of these is left as text. Dates without a time are day-precise, never shown as midnight.
-import { addDays, localDay, parseLocalDate, zonedInstant, type LocalDay } from './outlook-dates.ts';
+// Text that fits none of these is left as text, and so are future or ambiguous words (Tomorrow, 明天, 明日, 後天, 前天)
+// and 民國 dates (DECISIONS "Teams trigger, shown times and message rows"). Dates without a time are day-precise, never
+// shown as midnight.
+import { addDays, localDay, zonedInstant, type LocalDay } from './outlook-dates.ts';
 
 export type ShownTime = { at: number; precision: 'minute' | 'day' };
 
@@ -59,15 +61,28 @@ function dayOf(text: string, today: LocalDay): LocalDay | undefined {
     // The latest such day before today: Teams shows a time, not a weekday, for today.
     return addDays(today, -((current - wanted + 7) % 7 || 7));
   }
+  // Only the date forms Teams shows. Future or ambiguous words (Tomorrow, 明天, 明日, 後天, 前天) and 民國 dates are not
+  // list times: they are refused, never mapped to some past day.
+  let match: RegExpExecArray | null;
   // en-US month/day/year.
-  const american = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(word);
-  if (american) return parseLocalDate(`${american[3]}-${american[1]}-${american[2]}`, today)?.day;
-  const parsed = parseLocalDate(word, today);
-  if (!parsed || parsed.hour !== undefined) return;
-  // A month and day without a year that is still ahead is last year's (the list shows only past activity).
-  const yearless = !/\d{4}/.test(word);
-  const ahead = Date.UTC(parsed.day.year, parsed.day.month - 1, parsed.day.day) > Date.UTC(today.year, today.month - 1, today.day);
-  return yearless && ahead ? { ...parsed.day, year: parsed.day.year - 1 } : parsed.day;
+  if ((match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(word))) return realDay(+match[3], +match[1], +match[2]);
+  if ((match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(word) ?? /^(\d{4})年(\d{1,2})月(\d{1,2})[日號号]?$/.exec(word))) {
+    return realDay(+match[1], +match[2], +match[3]);
+  }
+  match = /^(\d{1,2})\/(\d{1,2})$/.exec(word) ?? /^(\d{1,2})月(\d{1,2})[日號号]?$/.exec(word);
+  if (!match) return;
+  const month = +match[1], date = +match[2];
+  // A month and day without a year that is still ahead is last year's (the list shows only past activity). The day is
+  // checked in the year it lands in: 2/29 that falls in a year without one is refused, never read as 3/1.
+  const ahead = Date.UTC(today.year, month - 1, date) > Date.UTC(today.year, today.month - 1, today.day);
+  return realDay(ahead ? today.year - 1 : today.year, month, date);
+}
+
+/** A calendar day that exists (no rollover: 2/30 and 2/29 of a common year are not days). */
+function realDay(year: number, month: number, day: number): LocalDay | undefined {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? { year, month, day } : undefined;
 }
 
 /** The instant a chat list row's shown time names, in the time zone; undefined when the text is not one Teams shows. */

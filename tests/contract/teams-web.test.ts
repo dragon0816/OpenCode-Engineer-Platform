@@ -372,6 +372,22 @@ test('the chat list\'s shown times are read in both UI languages (the live list 
     ['2025年11月6日', '2025-11-06'], ['Draft', undefined], ['13:75', undefined], ['', undefined], ['Synthetic words 12/3 here', undefined],
   ];
   for (const [text, expected] of cases) assert.equal(read(text), expected, text);
+  // Future or ambiguous words and 民國 dates are not list times: refused, never mapped to a past day.
+  for (const text of ['Tomorrow', 'tomorrow 9:00 AM', '明天', '明日', '後天', '前天', '明天 上午 9:00', '民國115年11月6日', '民國114年11月6日 10:00', '2/30', '13/1']) {
+    assert.equal(parseShownTime(text, fakeTeamsNow, 'Asia/Taipei'), undefined, text);
+  }
+  // A yearless day rolled back a year is checked in that year: 2/29 seen in January 2028 would be 2027-02-29, which does
+  // not exist, so it is refused rather than read as 3/1; in March 2028 it is this year's leap day.
+  const at = (text: string, now: string) => {
+    const value = parseShownTime(text, Date.parse(now), 'Asia/Taipei');
+    return value && localTime(value.at, 'Asia/Taipei').slice(0, 10);
+  };
+  assert.equal(at('2/29', '2028-01-15T02:00:00Z'), undefined);
+  assert.equal(at('2月29日', '2028-01-15T02:00:00Z'), undefined);
+  assert.equal(at('2/29', '2028-03-05T02:00:00Z'), '2028-02-29');
+  assert.equal(at('2/29', '2026-12-11T02:00:00Z'), undefined);
+  assert.equal(at('2/29/2027', '2028-03-05T02:00:00Z'), undefined);
+  assert.equal(at('12/31', '2028-01-15T02:00:00Z'), '2027-12-31');
   // The service shows such a time as a local time, a day without a time as a day, and other text as it is.
   const driver = new FakeTeamsDriver();
   const shown = ['上午 8:05', 'Yesterday', 'Draft'];
