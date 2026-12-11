@@ -10,6 +10,12 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 用檔案離線分享能力（2026-12-11，分支 `t3/offline-capability-file-sharing`）
+
+- [x] Skill、Workflow、MCP 與應用程式可「匯出成檔案」，在同一頁「從檔案匯入」。檔案格式與市集 v2 設計相同（Skill `.zip`、Workflow `.oepflow.json`、MCP `.oepmcp.json`、應用程式 `.oepapp`），格式程式碼放在共用模組 `package-formats.ts`。匯入走原本的同意與核准：Skill 不對任何智能體開啟、Workflow 是草稿、MCP 關閉且未信任並在對話框輸入密鑰。新增 `npm run test:capability-files`（往返、可重現、密鑰不外流、竄改與種類錯誤、中英文瀏覽器測試）與使用說明「用檔案分享能力（離線）」。 [決策紀錄](DECISIONS.md#2026-12-11--offline-capability-files-one-package-format-for-files-and-the-marketplace-owner-request-branch-t3offline-capability-file-sharing)
+- [ ] 合併 `t3/stream-large-mcp-plugin-export` 後，`reproducibleZip` 改用外掛匯出的 ZIP 寫入器，並把外掛匯出加入 `test:capability-files` 的往返測試。
+- [ ] 待決（設計 Q4）：AEP Host 是否讀取 Skill 套件 ZIP；在那之前，Skill 檔案只能在 OEP 之間分享。
+
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
 - [x] 開啟「專案面板」的 ⋯ 按鈕從上方深色列移到對話標題列，緊鄰資料夾按鈕左側，外觀與大小相同；面板改在按鈕正下方開啟、右緣對齊，視窗太矮時退回右上角，不超出視窗。沒有資料夾按鈕時仍在標題列最右側，長標題換行不會擠掉按鈕。更新 `tests/e2e/project-panel-browser.test.ts`（390／1440 像素、中英文）與使用說明。

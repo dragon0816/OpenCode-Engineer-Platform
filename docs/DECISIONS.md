@@ -5702,3 +5702,44 @@ An independent review found these gaps; each fix has a regression test that fail
 - **Known limit.** A renamed PC keeps showing its old name on existing projects until the project is saved again.
   Comparing the recorded name with the live one to flag a moved data folder was not added; it would mark every project
   unavailable after a simple rename.
+
+## 2026-12-11 · Offline capability files: one package format for files and the Marketplace (owner request, branch `t3/offline-capability-file-sharing`)
+
+- **Request.** Every capability kind can be exported to a file and imported from it with no Marketplace or network
+  (USB, mail, shared folder). The file is the same package the Marketplace uploads and serves, and import goes through
+  each kind's existing consent and approval, with no shortcut and no new gate.
+- **Audit (main `4f3313b`).** Skill: ZIP and folder install, no export. Workflow: JSON import as a draft, no export.
+  MCP: Marketplace descriptor install and the `mcp.json` snippet import (a different format), no file import or export.
+  Agent plugin: ZIP install on main, 「匯出」 on the unmerged `t3/stream-large-mcp-plugin-export` (not duplicated here).
+  Application: `.oepapp`/`.oepplugin` preview and install, no export.
+- **Formats** follow `MARKETPLACE_PACKAGES_V2_CONTRACT.md` §2 (branch `t3/marketplace-package-uploads`) and live in the
+  shared module `apps/adapter/src/share-platform/package-formats.ts` (design step O1), which the Marketplace upload
+  track reuses: kind detection by content, default names, media types, size limits, canonical JSON, the reproducible
+  ZIP writer, content digest and per-kind readers that wrap the existing parsers.
+  - Skill: `<name>.zip`, the Skill folder under `<name>/`, sorted, time 1980-01-01, deflate. Bundled Skills are not
+    exported (every OEP has them).
+  - Workflow: `<name>-<version>.oepflow.json`, canonical JSON in the contract's key order, without `metadata.package`,
+    `replacement`, `deprecation_reason` and `owner`, marked `lifecycle: draft`, `visibility: private`. Duplicate keys
+    are now refused on import.
+  - MCP: `<name>.oepmcp.json`, the `oep.mcp/v1` descriptor without `metadata`, after the Marketplace's secret and
+    local-path checks. Plugin-owned servers point to the plugin export; OAuth servers are not exportable (as in v1).
+  - Application: the exact installed package bytes, re-verified; `.oepapp`, or `.oepplugin` for `oep.plugin/v1`.
+- **Import paths.** Skill: `skills/file` = the ZIP install (enabled for no agent). Workflow: `workflows/import` (draft
+  needing preview and approval). MCP: `/api/capabilities/files/mcp/preview` + `/install` reuse the Marketplace MCP
+  consent dialog (`mcp-consent.js`, extracted from `share-platform.js`) and `ShareItems`' definition builder
+  (`mcpDefinition`, the MCP settings validators): created disabled and untrusted; secrets go to Credential Manager from
+  the dialog; a program missing from this PC is named before anything is created (`capability-file-mcp-program-missing`).
+  Application: the existing preview and consent. A file of another kind gets a message naming the right page.
+- **Rejected.**
+  - A separate Skill manifest file (`.oepskill`) for one-file Skills: an earlier draft of this branch did it; the
+    design makes the Skill ZIP the only Skill package, so the v1 manifest stays a Marketplace submission form only.
+  - New extensions `.oepworkflow` / `.oepmcp`: replaced by the design's `.oepflow.json` / `.oepmcp.json`.
+  - Bundling programs in an MCP file: a server that travels with its program is an agent plugin (mcp-bundle, a later
+    Marketplace task).
+  - Re-serialising the Application on export: the stored package is exported as is, so its digest matches the
+    original.
+- **Known limits.** The ZIP writer is fflate's `zipSync` with fixed time and order until the plugin export writer of
+  `t3/stream-large-mcp-plugin-export` is merged (TODO in `reproducibleZip`). The Workflow import route keeps its 1 MiB
+  limit for files made before this format; the 192 KiB package limit applies on Marketplace upload. The static web
+  allowlist in `main.ts` must list every new web module (`/mcp-consent.js`, `/capability-files.js`); the browser test
+  caught the omission.
