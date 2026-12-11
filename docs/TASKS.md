@@ -2785,6 +2785,8 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
     sent; note the search time and whether a continuation was needed;
   - Teams: turn on Teams in 設定, sign in in the Edge window OEP opens, then ask 「Teams 最近有誰找我」 and 「明天 Teams 有什麼會議」;
     answers list real chats and meetings and nothing is posted or changed in Teams;
+  - Teams queries work while the Teams desktop app is open (owner requirement 2026-12-11): keep the Teams desktop app
+    running, then ask the Teams questions above; the answers match and the desktop app keeps working;
   - Outlook in Telegram: in your own Telegram DM with the OEP bot ask 「昨天誰寄信給我」; the answer lists senders; a request
     to send asks first;
   - project computer name: every project card (including archived ones) shows this computer's name; hover shows the
@@ -2794,3 +2796,24 @@ Investigation and decisions: DECISIONS 2026-12-10 "Agents lose the latest discus
   - context line in 進階: in a long conversation open 進階 on the latest turn; it shows how many history messages were
     sent (turn range), how many were dropped by the limit, tool messages and the standing-context size, and
     「複製診斷資訊」 copies these numbers without message text.
+
+## 2026-12-11 · Teams selectors for the real page (field report TP401555, branch `t3/teams-real-layout`)
+
+Design and choices in [DECISIONS](DECISIONS.md) 「Teams selectors for the real page」. Blocks release 1.0.59.
+
+- [x] `teams-page.ts` follows the structure-only probe of the live page: chat tree `simple-collab-dnd-rail`, only
+  `data-item-type="chat"` rows, one row per conversation, meeting chats by key, text-only list times, Chat button by
+  label (en/zh-TW) inside the app shell, main area `app-layout-area--main`, header `h2[data-tid=chat-title]`, message
+  author/time/body also from the message's own row, divider rows ignored. Older candidates kept as fallbacks.
+- [x] `teams-time.ts`: list times from their shown text in en and zh-TW (time, Yesterday/昨天, weekday, dates).
+- [x] `teams-layout-unrecognized` names the exact missing part in `detail.missing` and in the owner-facing text;
+  collapsed folders → `chat-folders-collapsed`.
+- [x] Fake page defaults to a synthetic copy of the probed structure (en and zh-TW; `structure: 'legacy'` keeps the old
+  one); new e2e test for both languages, legacy, collapsed folders and authors beside the message; contract tests for
+  shown-time parsing and the live tree program.
+- [x] Help `teams` (en, zh-TW): the Teams desktop app may stay open. TP401555 live check added under 1.0.59.
+- [x] Verified: typecheck, lint, scan, Teams contract 17/17, `test:e2e:teams` 30/30 (first runs found a fixture
+  form-submit bug and an empty-chat divider bug, both fixed before the final run).
+- [ ] Owner live test on TP401555 (structure details still unverified, see DECISIONS): `oep_teams_chats`, a read of a
+  1:1, a group and a meeting chat, a search, with the Teams desktop app open; if a `teams-layout-unrecognized` names
+  `message-*` or `search-*`, a second structure-only probe of the message pane and the search results page is needed.
