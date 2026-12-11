@@ -3064,13 +3064,14 @@ Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGE
 - [ ] Merge `t3/stream-large-mcp-plugin-export-fixes` into `t3/marketplace-client-v2`.
 
 
-## 2026-12-11 · Self-contained Application UI (owner decision 選 A, target 1.0.61)
+## 2026-12-11 · Self-contained Application UI (owner decision 選 A, ships in the combined 1.0.60)
 
 Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md). Decision: DECISIONS 2026-12-11
 「Applications truly independent of the OEP core」. Estimates are AI-agent working days (coding / testing).
 
 - [x] Design document, DECISIONS entry and this task list (branch `t3/application-self-contained-ui-design`).
-- [ ] Owner: answer the six questions in §8 of the design.
+- [x] Owner: answer the six questions in §8 of the design. 2026-12-11: all six recommendations accepted, every release
+  number one earlier (design §8.1; DECISIONS 2026-12-11 「Self-contained Applications: owner answers…」).
 - [ ] Phase 0 · Spike (1.5 / 0.5): opaque iframe in the desktop and browser workbench, asset route with the page grant
   in the path, CSP, `will-frame-navigate` lock, WebRTC measurement, pdf.js with a `blob:` worker, CDP access to the
   frame in `tests/e2e/chromium.ts`. Record results in DECISIONS.
@@ -3081,11 +3082,50 @@ Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md)
   through `secrets.request`, `localStorage` seeding, legacy fallback and update notice for ≤ 1.1.x, port
   `tests/e2e/kb-sources.test.ts` into the frame, import-only update test (design §4.4).
 - [ ] Phase 3 · BI Knowledge into `oep.bi-knowledge` 1.9.0 (3 / 3): same for BI; port the builder parts of
-  `tests/e2e/bi-plugin.test.ts`. May slip to 1.0.62 (design Q3).
+  `tests/e2e/bi-plugin.test.ts`. May slip to 1.0.61 (design Q3).
 - [ ] Phase 4 · App SDK (2 / 1.5): `page-ui` template, UI asset validation, `build`, `preview` with a fake host, help
   topic `application-development`, bundled-SDK e2e.
 - [ ] Phase 5 · Security hardening (1.5 / 2): bridge fuzzing, permission matrix, exfiltration tests, Marketplace v2
   inspection report field `components.ui`, independent security review.
 - [ ] Release integration (1 / 1): release notes, upgrade and rollback e2e, screenshots.
-- [ ] Phase 6 · After 1.0.61: remove the legacy builder after the deprecation window (Q2); Application source kinds
+- [ ] Phase 6 · After 1.0.60: remove the legacy builder in 1.0.62 (kept in 1.0.60 and 1.0.61, Q2); Application source kinds
   (Q5); pipeline steps as Application flow (Q4).
+
+## 2026-12-11 · 1.0.60 integration (owner decision: one combined release)
+
+OEP 1.0.60 = the Teams fixes already on main + the reviewed branches below + self-contained Applications (next). Merged
+into local main with `git merge --no-ff`, in this order (not pushed):
+
+- [x] `9ee95c0` t3/api-wait-for-pairing · `41e4e5c` t3/codex-workspace-routing · `430b914`
+  t3/kb-server-connection-settings-2 · `b567881` t3/workflow-run-panel-fixes · `071aaef` t3/sales-interview-bot ·
+  `cd5f481` t3/chat-message-cards · `f9d3302` t3/marketplace-client-v2 · `92d5a44`
+  t3/application-self-contained-ui-design.
+- [x] Conflicts: DECISIONS/TASKS append-only (both kept); `package.json` `test:e2e:browser` (every side's new file kept:
+  pairing-wait, sales-interview, chat-cards, share-packages); `apps/web/src/api.js` (both `waitForPairing` and
+  `uploadWithProgress` kept, and the upload now waits for pairing like `request()`); `apps/web/src/capabilities.js`
+  (installed Workflow cards keep Run and View and gain 匯出 and 上傳到市集; drafts keep one button plus those two);
+  `docs/HANDOFF.md` took the newer Marketplace state.
+- [x] Follow-ups: `ab57668` replaces a test machine name brought in by the sales-interview branch; `f2d0222` refreshes the
+  Workflow run panel screenshots; `ea8f6b2` records the owner answers for self-contained Applications (design §8.1,
+  DECISIONS); `147d077` writes out the Knowledge Server error message keys (the KB branch failed `web-i18n` on its own).
+- [x] Gates on `147d077`: lint, typecheck, scan (2268 files, 0 hits); `test:knowledge` 49/49; `test:e2e:teams` 32/32;
+  browser files touched by these branches: pairing-wait 1/1, sales-interview 1/1, chat-cards 5/5, share-packages 3/3,
+  workflow-run-panel 3/3, capability-files 3/3; `test:share-platform` 28/28, `test:capability-files` 13/13.
+- [ ] **Owner decision needed (blocks a green `npm test`)**: `npm test` 1429 tests, 1424 pass, 2 skipped; after `147d077`
+  2 still fail, both already on the `t3/workflow-run-panel-fixes` tip: `tests/contract/agent-ledger.test.ts` ("Share
+  workflows … revoke grants on removal": a removed and reinstalled Workflow is granted to `main` again) and
+  `tests/contract/plugin-events.test.ts` ("approved event workflows …": an Application event's Workflow runs on `main`
+  without an explicit grant instead of `handler-unavailable`). Both come from "Gateway assistants get every installed
+  Workflow by default". Decide whether the default grant also applies after a remove and reinstall, and to Workflows
+  started by Application events; then change either the code or the two expectations.
+- [ ] New intermittent failure: `tests/e2e/kb-sources.test.ts` "signs in with the Marketplace account, pushes a managed
+  KB …", `en` subtest (line 521), "Probe deadline expired". Failed 2 of 5 runs after the merges, 0 of 3 on `12f0a2e`. The
+  KB branch changed this flow (connection behind ⚙, panel closed after sign-in).
+- [ ] Intermittent, from the Marketplace branch: `test:e2e:agent-plugins-large` 130 MB plugin memory check
+  (`keptAfterCollection` 87 MiB against 32 MiB) failed 2 of 3 runs after the merge and 1 of 3 on the branch tip.
+- [ ] Already failing on main before the merges: `test:telegram` 8/9 (conversation handoff text in the specialist
+  session; same result on `12f0a2e`). Known browser failures (composer-assistant-settings, web-browser line 423,
+  doctor-self-service, busy-notice) are being fixed on `t3/green-gates`; the full `test:e2e:browser` was not run.
+- [ ] Not merged on purpose: `t3/conversation-running-bar*` (owner confirmations pending), `t3/green-gates` (in review).
+- [ ] Next: self-contained Applications (section above), then the 1.0.60 release notes (the draft
+  `docs/releases/1.0.60.md` covers Teams only and is not committed), install/upgrade gates.

@@ -1,37 +1,34 @@
 # OEP 交接
 
-更新 2026-12-11（Asia/Taipei），分支 `t3/marketplace-client-v2`（worktree `t3-1bcc819d-bcc219317381adaa`）。舊內容見 `git log -p docs/HANDOFF.md`。
+更新 2026-12-11（Asia/Taipei），本機 `main`（`1.0.60 integration` 之後，尚未 push；`origin/main` 仍在 `3fd7981`）。舊內容見 `git log -p docs/HANDOFF.md`。
 
 ## 目前目標
 
-市集 v2「套件上傳」的 OEP 用戶端（設計說明 `docs/design/MARKETPLACE_PACKAGES_DESIGN.md`、線路契約 `docs/design/MARKETPLACE_PACKAGES_V2_CONTRACT.md`，OEP 工作項 O0–O7）。外掛（`agent_plugin`）、技能套件（`skill_package`）、應用程式、MCP 與工作流程可從各能力頁「上傳到市集」，分段上傳（每段與整檔 SHA-256）、中斷或重新啟動後續傳、顯示市集檢查與審核結果；從市集安裝時分段續傳下載並核對摘要，安裝走與離線匯入相同的同意流程，需要設定的外掛裝好後直接開啟設定。AEP 伺服器端（A1–A7）不在這個 repo。
+擁有者 2026-12-11 決定：OEP 1.0.60 是一次合併發行，內容為 main 上已有的 Teams 修正、下列已審查分支，以及接著要實作的「自帶畫面的應用程式」（self-contained Applications）。版號一旦離開建置電腦就不再重建（DECISIONS 2026-12-11「Never rebuild a shipped version number」）。
 
 ## 已完成
 
-- O0–O7 全部完成，狀態與檔案見 `docs/TASKS.md`「OEP track」；決策與 7 個契約模糊處見 `docs/DECISIONS.md` 2026-12-11「Marketplace v2 client」條目。
-- 已合併：`t3/marketplace-package-uploads`、`t3/offline-capability-file-sharing`、`t3/stream-large-mcp-plugin-export`、`t3/offline-capability-file-sharing-fixes`（到 `0b2ea5a`）。最後一次合併的衝突：保留串流版 `centralDirectory`（`ZipSource`）並匯出，`readSkillZip` 與 `zipNames` 透過 `bufferSource` 使用；市集所有讀 ZIP 的路徑都經過 `centralDirectory`／`readSkillZip`／`previewZipFile`。
-- 測試：合成市集 `tests/fixtures/marketplace/synthetic-marketplace.ts`；`tests/contract/share-package-transfers.test.ts`（在 `npm test`）；`tests/e2e/share-packages.test.ts`（在 `test:share-platform`）；中英文 Chromium 測試 `npm run test:share-packages-browser`（也在 `test:e2e:browser`）。
-- 使用說明：新增 `marketplace-upload`，更新 `marketplace-install`、`marketplace-publish`（中英文）。
-- 驗證結果見本檔最後的「驗證狀態」。
+- 8 個分支以 `git merge --no-ff` 依序合併到本機 main：api-wait-for-pairing、codex-workspace-routing、kb-server-connection-settings-2、workflow-run-panel-fixes、sales-interview-bot、chat-message-cards、marketplace-client-v2、application-self-contained-ui-design。合併 commit、衝突處理與後續修正見 `docs/TASKS.md`「2026-12-11 · 1.0.60 integration」。
+- 自帶畫面應用程式的設計（`docs/design/APPLICATION_SELF_CONTAINED_UI.md`）：擁有者接受 §8 全部 6 項建議，所有版號提前一版（§8.1；DECISIONS 2026-12-11「Self-contained Applications: owner answers…」）。建置引擎 ID 限制在 1.0.60 保留；舊版建置頁保留到 1.0.60 與 1.0.61，1.0.62 移除。
+- 驗證（main `147d077`）：lint、typecheck、scan（0 命中）、`test:knowledge` 49/49、`test:e2e:teams` 32/32，以及這些分支動到的瀏覽器測試全部通過；細節見 TASKS。
 
 ## 未完成與已知問題
 
-- 尚未對真正的 AEP 測試伺服器（18775／18776）聯測；目前只對合成市集驗證。
-- `tests/e2e/prompt-budget.test.ts` 失敗（system 3459 tokens，上限 2972），在分支起點 `4f3313b` 也一樣失敗，與本工作無關。
-- 已知既有失敗：`test:e2e:capabilities`（2 項）與 `test:e2e:mcp`（「No turn or reconciliation deadline is armed」），本次未重跑。
-- 外掛匯出尚未加入 `test:capability-files` 的往返測試（由 `test:e2e:agent-plugins-large` 涵蓋可重現性）。
-- 上傳清單與外掛同意視窗的截圖尚未放進 `docs/validation/`。
+- **需要擁有者決定**：`npm test` 仍有 2 項失敗（`agent-ledger`、`plugin-events`），在 `t3/workflow-run-panel-fixes` 分支本身就失敗。原因是「Gateway 智能體預設可用所有已安裝工作流程」與舊測試的期待衝突：移除後重新安裝的工作流程會再度對 main 開放；應用程式事件觸發的工作流程不需明確授權即可執行。需決定預設授權是否適用這兩種情況，再改程式或改測試期待。
+- 新的偶發失敗：`tests/e2e/kb-sources.test.ts` 市集登入並推送受管知識庫的測試（en，第 521 行逾時），合併後 5 次失敗 2 次，`12f0a2e` 上 3 次全過；KB 分支改過這段流程。
+- 偶發：`test:e2e:agent-plugins-large` 130 MB 外掛記憶體檢查，在市集分支本身也偶發。
+- main 原本就失敗：`test:telegram` 8/9。`t3/green-gates` 正在修 composer-assistant-settings、web-browser 第 423 行、doctor-self-service 與 busy-notice；完整 `test:e2e:browser` 未跑。
+- 市集 v2 用戶端尚未對真正的 AEP 測試伺服器聯測（只對合成市集）。
+- `docs/releases/1.0.60.md` 是只有 Teams 的草稿，刻意未提交。
+- 未合併：`t3/conversation-running-bar*`（等擁有者確認）、`t3/green-gates`（審查中）。
 
 ## 建議下一步
 
-1. 由獨立代理審查本分支（重點：`share-platform/uploads.ts`、`downloads.ts`、`install.ts`、`items.ts`、`http/share-platform.ts`、`apps/web/src/share-platform.js`）。
-2. AEP 端 A1–A6 有測試伺服器後，在 18775／18776 聯測（設計說明 §5.3）：上傳中斷續傳、檢查報告、第二位管理員核准、Range 下載、停止提供。
-3. 聯測通過後才合併到 main；合併前依常設發行關卡跑完整驗證。
+1. 請擁有者決定上面的預設授權問題，修正後讓 `npm test` 全過。
+2. 調查 kb-sources 市集登入測試的偶發逾時。
+3. 依設計 §7 實作自帶畫面應用程式（第 0 階段 spike 起），併入 1.0.60。
+4. 合併 `t3/green-gates`（審查通過後），跑完整發行關卡（含 install／upgrade），再寫完整的 1.0.60 發行說明。
 
 ## 限制
 
-不 push；不用 `--no-verify`；不碰 `%LOCALAPPDATA%\Programs\OEP`、`%LOCALAPPDATA%\OEP`、`%LOCALAPPDATA%\oep-gateway`、`C:\OEPKB`、真實認證管理員項目、port 8776、真實 `~/.claude`／`~/.codex`；repo 公開，只用合成資料。測試時取消 `ELECTRON_RUN_AS_NODE`，`OEP_DATA_DIR` 設為 `%TEMP%` 下已存在的短資料夾。
-
-## 驗證狀態
-
-（待填）
+不 push 到 main（除非擁有者明確指示）；不用 `--no-verify`；不碰 `%LOCALAPPDATA%\Programs\OEP`、`%LOCALAPPDATA%\OEP`、`%LOCALAPPDATA%\oep-gateway`、`C:\OEPKB`、真實認證管理員項目、port 8776、真實 Telegram bot、真實 `~/.claude`／`~/.codex`；repo 公開，只用合成資料，不寫機器名、帳號或使用者路徑。測試時取消 `ELECTRON_RUN_AS_NODE`，`OEP_DATA_DIR` 設為 `%TEMP%` 下新的資料夾。提交時逐一指定檔案，不要整個資料夾 `git add`（`docs/releases/1.0.60.md` 不可提交）。
