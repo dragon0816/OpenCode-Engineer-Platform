@@ -110,12 +110,28 @@ export class WorkflowStore {
     });
   }
 
+  /**
+   * The installed Workflows an assistant may run in chat. An assistant on the LLM Gateway may run every installed Workflow
+   * unless the owner turned it off for that assistant (owner decision 2026-12-11); an assistant on an external CLI (Claude
+   * Code, Codex, Cursor…) keeps the explicit grant. Installation (approval) is still required either way.
+   */
   grants(assistant: string) {
-    return this.db.prepare(`SELECT x.id FROM imported_workflows x JOIN workflow_approvals p ON p.workflow_id=x.id
-      JOIN agent_capabilities c ON c.capability_id=x.id
-      JOIN agents a ON a.id=c.agent_id
-      WHERE c.kind='workflow' AND c.enabled=1 AND a.id=? AND a.state='active' ORDER BY x.id LIMIT 50`)
+    return this.db.prepare(`SELECT DISTINCT x.id FROM imported_workflows x JOIN workflow_approvals p ON p.workflow_id=x.id
+      JOIN agents a ON a.id=? AND a.state='active'
+      LEFT JOIN agent_capabilities c ON c.agent_id=a.id AND c.kind='workflow' AND c.capability_id=x.id
+      WHERE (c.enabled=1 OR c.enabled IS NULL AND a.id NOT LIKE 'external-%'
+        AND COALESCE((SELECT source FROM agent_model_sources WHERE agent_id=a.id),'gateway')='gateway'
+        AND NOT EXISTS (SELECT 1 FROM share_installations s WHERE s.kind='workflow' AND s.local_id=x.id
+          GROUP BY s.local_id HAVING MAX(s.active)=0)
+        AND NOT EXISTS (SELECT 1 FROM workflow_revisions r WHERE r.workflow_id=x.id AND r.discarded=1))
+      ORDER BY x.id LIMIT 200`)
       .all(assistant).map(({ id }) => String(id));
+  }
+
+  /** Whether the assistant gets installed Workflows by default (it runs on the LLM Gateway). */
+  defaultGrant(assistant: string) {
+    return !assistant.startsWith('external-') &&
+      (this.db.prepare('SELECT source FROM agent_model_sources WHERE agent_id=?').get(assistant)?.source ?? 'gateway') === 'gateway';
   }
 
   enable(assistant: string, workflow: Workflow, enabled: boolean) {

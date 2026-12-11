@@ -271,7 +271,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     for (const field of ['skills', 'workflows', 'plugins'] as const) {
       if (settings[field]?.some((id) => !available[field].some((item) => item.id === id))) throw invalid();
     }
-    if (settings.workflows && settings.workflows.length > 50) throw invalid();
+    if (settings.workflows && (settings.workflows.length > 200 || new Set(settings.workflows).size !== settings.workflows.length)) throw invalid();
     if (settings.mcpGrants) {
       const prior = id ? store.agentBindings(id).mcpGrants : [];
       const eligible = (tool: typeof available.tools[number]) => tool.enabled && !tool.paused &&

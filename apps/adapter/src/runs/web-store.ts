@@ -747,6 +747,14 @@ export class WebStore extends Ledger {
       this.db.prepare('DELETE FROM agent_capabilities WHERE agent_id=? AND kind=?').run(id, kind);
       const insert = this.db.prepare('INSERT INTO agent_capabilities VALUES (?,?,?,1)');
       for (const capability of grants) insert.run(id, kind, capability);
+      // A Gateway assistant has every installed Workflow by default, so one the owner left unchecked is saved as off.
+      const source = settings.modelSource ?? this.agentModelSource(id);
+      if (kind === 'workflow' && source === 'gateway' && !id.startsWith('external-')) {
+        const off = this.db.prepare("INSERT OR IGNORE INTO agent_capabilities VALUES (?,'workflow',?,0)");
+        for (const { workflow } of this.db.prepare('SELECT workflow_id AS workflow FROM workflow_approvals').all()) {
+          if (!grants.includes(String(workflow))) off.run(id, String(workflow));
+        }
+      }
     }
     if (settings.modelSource === 'gateway') this.db.prepare('DELETE FROM agent_model_sources WHERE agent_id=?').run(id);
     else if (settings.modelSource) this.db.prepare(`INSERT INTO agent_model_sources (agent_id,source) VALUES (?,?)

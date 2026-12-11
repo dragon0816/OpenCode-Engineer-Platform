@@ -90,15 +90,16 @@ test('main chat identifies both weekly Workflows as not imported, including with
   assert.deepEqual(messages.flatMap(({ tools }) => tools ?? []), []);
 });
 
-test('main chat distinguishes an imported weekly draft from an installed Workflow without a grant', async t => {
+test('main chat distinguishes an imported weekly draft from an installed Workflow the owner turned off', async t => {
   let installed = false;
-  const { turn, install, library } = await fixture(t, async (_text, tools, _invoke, guidance) => {
+  const { turn, install, library, grants } = await fixture(t, async (_text, tools, _invoke, guidance) => {
     assert.ok(!tools.includes(workflowTool));
     assert.ok(!guidance.split('\n').find(line => line.startsWith('Company Workflows not imported:'))?.includes(weekly));
     const status = installed ? 'Installed Workflows not granted to this assistant' : 'Workflows imported but not installed';
     assert.ok(guidance.includes(`${status}: ["${weeklyV2}","${weekly}"]`) ||
       guidance.includes(`${status}: ["${weekly}","${weeklyV2}"]`));
     assert.ok(guidance.includes(grantLabel));
+    assert.match(guidance, /Never say that a Workflow requires, or can only be used by, another named assistant/);
     assert.ok(guidance.includes('Installed Skills not granted to this assistant:') && guidance.includes(`"${skill}"`));
     if (!installed) assert.ok(guidance.includes('預覽試跑 → 核准並安裝'));
     return installed ? '已安裝，尚未授權此智能體。' + grantLabel : '已匯入，尚待安裝。';
@@ -106,8 +107,9 @@ test('main chat distinguishes an imported weekly draft from an installed Workflo
   library.install(readSkillFolder(skillFolder), skillSource);
   library.importWorkflows([companyWorkflows.weekly, companyWorkflows.weeklyV2]);
   await turn();
-  await install(weekly);
-  await install(weeklyV2);
+  // Installed Workflows are granted to Gateway assistants by default (owner decision 2026-12-11); the owner turns them off.
+  grants.enable('main', await install(weekly), false);
+  grants.enable('main', await install(weeklyV2), false);
   installed = true;
   const messages = await turn();
   assert.ok(messages.some(({ text }) => text.includes('尚未授權此智能體')));
@@ -144,6 +146,28 @@ test('main chat offers the granted SDE weekly Workflow form before knowledge loo
   assert.equal(connectors.reads.length, reads);
   assert.deepEqual(connectors.writes, []);
   assert.deepEqual(grants.history(weekly).map(({ origin }) => origin), ['owner']);
+});
+
+test('an installed Workflow is granted to every Gateway assistant by default, but not to an external CLI assistant', async t => {
+  const { turn, install, library, grants } = await fixture(t, async (_text, tools, invoke, guidance) => {
+    assert.ok(tools.includes(workflowTool));
+    assert.ok(guidance.split('\n').find(line => line.startsWith('Workflows authorized for this turn:'))?.includes(weeklyV2));
+    assert.ok(!guidance.includes('Installed Workflows not granted to this assistant:'));
+    assert.deepEqual(await invoke(workflowTool, { id: weeklyV2, parameters: {} }),
+      { kind: 'workflow_form', id: weeklyV2, assistant: 'main', prefill: {} });
+    return '請選擇「開啟工作流程」填寫表單。';
+  });
+  library.importWorkflows([companyWorkflows.weeklyV2]);
+  const workflow = await install(weeklyV2);
+  assert.deepEqual(grants.grants('main'), [weeklyV2]);
+  assert.equal(grants.defaultGrant('main'), true);
+  assert.equal(grants.defaultGrant('external-claude-code'), false);
+  assert.deepEqual(grants.grants('external-claude-code'), []);
+  assert.equal((await turn()).flatMap(({ tools }) => tools ?? []).length, 1);
+  grants.enable('main', workflow, false);
+  assert.deepEqual(grants.grants('main'), []);
+  grants.enable('main', workflow, true);
+  assert.deepEqual(grants.grants('main'), [weeklyV2]);
 });
 
 test('main chat reports a missing Workflow tool separately from an assistant grant', async t => {
