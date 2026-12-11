@@ -1,6 +1,7 @@
 import { errorText, request, serverText } from './api.js';
 import { formatDate, joinText, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
 import { bindTabs } from './tabs.js';
+import { showMcpConsent } from './mcp-consent.js';
 
 const endpoint = '/api/capabilities/share';
 const find = (id) => document.getElementById('share-' + id);
@@ -94,11 +95,7 @@ const signedInActor = (state) => state?.member?.needsSignIn ? undefined : state?
 const itemKinds = ['plugin', 'mcp'];
 const isItem = (kind) => itemKinds.includes(localKind(kind));
 const noFeatures = { plugin: { install: false, submit: false }, mcp: { install: false, submit: false } };
-const effectLabels = { read: message('share.mcp-effect.read'), write: message('share.mcp-effect.write'), send: message('share.mcp-effect.send') };
-const stripQuotes = (value) => value.trim().replace(/^"(.*)"$/, '$1');
 const manageLabels = { plugin: message('share.manage-application'), mcp: message('share.manage-mcp') };
-const transportLabels = { stdio: message('share.mcp-transport.stdio'), remote: message('share.mcp-transport.remote') };
-const mcpConsentLabels = { stdio: message('share.mcp-consent.stdio'), remote: message('share.mcp-consent.remote') };
 
 export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   const workspace = find('workspace');
@@ -592,109 +589,10 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
 
   const mcpDialog = find('mcp-dialog');
 
-  function mcpConsent({ token, descriptor, marketplace }, proposal, decline) {
-    const opener = document.activeElement;
-    const local = descriptor.transport === 'stdio';
-    const heading = element('h2', message('share.mcp-dialog-title'));
-    heading.id = 'share-mcp-title';
-    const info = element('dl');
-    info.className = 'share-asset-info';
-    field(info, message('share.kind'), 'MCP');
-    field(info, message('share.publisher'), marketplace.publisher);
-    field(info, message('share.review-status'), marketplace.reviewedAt
-      ? message('share.review-approved-date', { date: formatDate(Date.parse(marketplace.reviewedAt)) }) : message('share.review.approved'));
-    field(info, message('share.mcp-transport'), transportLabels[descriptor.transport]);
-    if (local) {
-      field(info, message('share.mcp-program'), descriptor.command.program);
-      field(info, message('share.mcp-arguments'), descriptor.command.args.join(' ') || message('share.none'));
-    } else field(info, message('share.mcp-url'), descriptor.url);
-    const tools = element('ul');
-    tools.append(...descriptor.tools.map((tool) => {
-      const row = element('li');
-      row.append(element('strong', tool.name), ' · ', element('span', effectLabels[tool.effect]));
-      if (tool.description) row.append(' — ', element('span', tool.description));
-      return row;
-    }));
-    field(info, message('share.mcp-tools')).append(tools);
-    field(info, message('share.mcp-side-effects'), descriptor.side_effects);
-    field(info, message('share.mcp-data-scope'), descriptor.data_scope);
-    field(info, message('share.mcp-secrets'), descriptor.env.map(({ name }) => name).join(', ') || message('share.none'));
-    const labelled = (text, control) => {
-      const label = element('label');
-      label.append(element('span', text), control);
-      return label;
-    };
-    const textInput = (id) => {
-      const control = element('input');
-      control.id = id;
-      control.autocomplete = 'off';
-      control.spellcheck = false;
-      return control;
-    };
-    const program = textInput('share-mcp-program');
-    const folder = textInput('share-mcp-cwd');
-    const fields = local ? [labelled(message('share.mcp-program-path', { program: descriptor.command.program }), program),
-      element('p', message('share.mcp-program-help')), labelled(message('share.mcp-working-folder'), folder)] : [];
-    const secrets = descriptor.env.map(({ name, description }, index) => {
-      const control = element('input');
-      control.type = 'password';
-      control.autocomplete = 'new-password';
-      control.id = 'share-mcp-secret-' + index;
-      const label = labelled(message('share.mcp-secret-label', { name }), control);
-      if (description) label.append(element('small', description));
-      return { name, control, label };
-    });
-    if (secrets.length) fields.push(element('p', message('share.mcp-secret-help')), ...secrets.map(({ label }) => label));
-    // The dialog says what the server can do; Install is the owner's click, with no consent checkbox (DECISIONS 2026-11-30).
-    const consentLabel = element('p', mcpConsentLabels[descriptor.transport]);
-    const alert = element('p');
-    alert.className = 'share-error';
-    alert.setAttribute('role', 'alert');
-    const cancel = button(message('ui.cancel'), () => mcpDialog.close());
-    let completed = false;
-    const confirm = button(message('share.mcp-install'), async event => {
-      if (proposal && !event.isTrusted) return;
-      confirm.disabled = cancel.disabled = true;
-      alert.replaceChildren();
-      try {
-        const result = await request(endpoint + '/install-mcp', { proposal, data: { token,
-          ...(local && { executable: stripQuotes(program.value), cwd: stripQuotes(folder.value) }) } });
-        // Secrets go straight to the existing MCP credential storage, never through the marketplace.
-        let failure;
-        for (const { name, control } of secrets) {
-          const value = control.value;
-          control.value = '';
-          if (!value || failure) continue;
-          try { await request('/api/settings/mcp/custom', { data: { action: 'credential', id: result.server.id, name, value } }); }
-          catch (error) { failure = message('share.mcp-secret-failed', { name, error: errorText(error) }); }
-        }
-        completed = true;
-        mcpDialog.close();
-        installed(result, failure ?? message('share.mcp-installed'));
-      } catch (error) {
-        setText(alert, errorText(error));
-        cancel.disabled = false;
-        update();
-      }
-    });
-    confirm.className = 'button-primary';
-    confirm.id = 'share-mcp-install';
-    const update = () => {
-      confirm.disabled = local && (!program.value.trim() || !folder.value.trim());
-    };
-    for (const control of [program, folder]) control.addEventListener('input', update);
-    update();
-    const actions = element('div');
-    actions.className = 'settings-actions';
-    actions.append(cancel, confirm);
-    mcpDialog.replaceChildren(heading, element('p', message('share.mcp-intro')), info, ...fields, consentLabel, alert, actions);
-    mcpDialog.addEventListener('close', () => {
-      if (!completed) void decline?.(proposal);
-      for (const { control } of secrets) control.value = '';
-      if (opener?.isConnected) opener.focus();
-    }, { once: true });
-    mcpDialog.showModal();
-    cancel.focus();
+  function mcpConsent(consent, proposal, decline) {
+    showMcpConsent(mcpDialog, consent, { proposal, decline,
+      install: (data) => request(endpoint + '/install-mcp', { proposal, data }),
+      done: (result, text) => installed(result, text) });
   }
 
   const publishForm = find('publish-form');

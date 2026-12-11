@@ -4,6 +4,7 @@ import { bindCapabilityTabs } from './capabilities.js';
 import { formatDate, getLocale, message, setAttribute, setText } from './i18n.js';
 import { effectLabel } from './scheduled-tasks.js';
 import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capability-cards.js';
+import { exportCapability } from './capability-files.js';
 
 const find = (id) => document.getElementById(id);
 const localized = (text) => () => text[getLocale()];
@@ -580,6 +581,12 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       if (plugin.status === 'integrity-failed') actions.append(button(actionLabels['reinstall-file'], () => chooseFile(plugin.id)));
       else actions.append(button(actionLabels[changeState], () => confirmChange(plugin, changeState)));
       if (plugin.previousVersion) actions.append(button(actionLabels.rollback, () => confirmChange(plugin, 'rollback')));
+      // 匯出成檔案: the exact package it was installed from, re-verified; settings and data stay on this computer.
+      if (plugin.status !== 'integrity-failed') {
+        const exportFile = button(message('capabilityFiles.export'), () => void exportCapability('application', { id: plugin.id }, status));
+        exportFile.dataset.exportApplication = plugin.id;
+        actions.append(exportFile);
+      }
       actions.append(button(actionLabels.uninstall, () => confirmChange(plugin, 'uninstall')));
       const options = element('details', undefined, 'capability-item-details');
       options.append(element('summary', message('capabilities.manage')), actions);
