@@ -1278,13 +1278,16 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   await click(browser, '#bi-builder-step-convert');
   await selectFile(browser, '#bi-builder-file', large);
   await press(browser, '#bi-builder-run');
-  await until(async () => (await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.catalog', params: {} }, undefined,
-    { 'x-oep-plugin': grant })).json()).runs.some(({ source, state, conversion }: { source: { ref: string }; state: string; conversion?: unknown }) =>
-    source.ref === 'synthetic-large-note.txt' && conversion && !['queued', 'converting'].includes(state)) || undefined, 120_000)
+  const largeRun = await until(async () => (await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.catalog', params: {} }, undefined,
+    { 'x-oep-plugin': grant })).json()).runs.find(({ source, state, conversion }: { source: { ref: string }; state: string; conversion?: unknown }) =>
+    source.ref === 'synthetic-large-note.txt' && conversion && !['queued', 'converting'].includes(state)) as { id: string } | undefined, 120_000)
     .catch(async error => { throw new Error('Large file: ' + JSON.stringify((await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.catalog', params: {} },
       undefined, { 'x-oep-plugin': grant })).json()).runs.map(({ source, state, issue, conversion }: Record<string, unknown>) => ({ ref: (source as { ref: string }).ref, state, issue, conversion: Boolean(conversion) })))
       + ' page: ' + await browser.evaluate<string>('document.querySelector("#bi-builder-status, #bi-builder-convert-panel [role=status]")?.textContent ?? ""'), { cause: error }); });
-  await browser.ready('!document.querySelector("#bi-builder-raw-sources").disabled', 30_000);
+  // The adapter finishes the conversion before the page hears of it: the page polls the run every 400 ms, and
+  // 「檢視原始資料」 lists the files the page knows when it opens. Wait until the page shows the converted file (stage 2
+  // lists it), so the panel is opened from the page's real state, not from the adapter's.
+  await browser.ready(`Boolean(document.querySelector('#bi-builder-ingest-file-list input[data-ingest-source=${JSON.stringify(largeRun.id)}]'))`, 30_000);
   await press(browser, '#bi-builder-raw-sources');
   await browser.ready('[...document.querySelectorAll("#chat-files #bi-builder-raw-list button")].some(item => item.textContent.startsWith("synthetic-large-note.txt"))', 30_000);
   await browser.evaluate(`[...document.querySelectorAll('#bi-builder-raw-list button')].find(item => item.textContent.startsWith('synthetic-large-note.txt')).click()`);
