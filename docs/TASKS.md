@@ -2713,3 +2713,18 @@ Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGE
 **Joint:**
 - [ ] Integration against a local test AEP on 18776 (design note §5.3), about 2 days after A4 and O3.
 - [ ] Owner deploys AEP; live checklist with a test namespace.
+
+## 2026-12-10 · Large plugins with their data, streamed install and 匯出 (owner request, branch `t3/stream-large-mcp-plugin-export`)
+
+- [x] Plugin and ZIP limits 512 MiB (5000 files and depth unchanged); streamed upload, extraction, hashing and staged
+  install with atomic rename; every ZIP safety check kept. [Decision](DECISIONS.md#2026-12-10--large-plugins-with-their-data-streamed-install-and-匯出-owner-request-branch-t3stream-large-mcp-plugin-export)
+- [x] Start-up check: small files and MCP programs now, large data files in the background.
+- [x] 匯出 on each plugin card: reproducible ZIP without settings; save dialog in the desktop app.
+- [x] Upload progress and busy lines; a ZIP over the limit is refused with the limit named.
+- [x] Tests: `tests/contract/agent-plugin-streaming.test.ts`, `tests/e2e/agent-plugin-large.test.ts`
+  (`npm run test:e2e:agent-plugins-large`; screenshots with `OEP_CAPTURE_AGENT_PLUGIN_EXPORT=1` in
+  `docs/validation/agent-plugin-export/`); help page `agent-plugins` (en, zh-TW).
+- [ ] Owner confirms: the Claude Code helper view copies a plugin's data files into its per-turn folder (streamed, no
+  memory; skipping data files there is the alternative); the new 64 MiB Markdown total; export file name
+  `<name>-<version>.zip`; level-1 deflate for large files; preview staging uses disk for up to 10 minutes.
+- [ ] Try the colleague's real MCP server ZIP on a PC with OEP once the branch is released.

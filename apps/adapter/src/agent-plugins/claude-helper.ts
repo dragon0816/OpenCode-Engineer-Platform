@@ -11,12 +11,12 @@
 // run the server in the helper's writable work folder) and expands `${VAR}` there from its own environment; the launcher
 // starts the program in the plugin's stored copy with a minimal environment instead (review follow-up, DECISIONS).
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep, isAbsolute } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { nodeChildEnvironment } from '../node-child.ts';
 import { claudePathRule, type ClaudePlugins } from '../runs/external-cli.ts';
-import type { PluginFiles } from './files.ts';
+import { type PluginFileSet, StoredFile } from './files.ts';
 import { helperView } from './helper-view.ts';
 import { splitFrontmatter, substituteVariables } from './projection.ts';
 
@@ -44,7 +44,7 @@ export type HelperPluginServer = { name: string; state: 'ready' | 'program-chang
  * made unique at install); `agents` are its agent templates (file path in the plugin and description), which the Codex
  * helper registers as agent roles (phase 5).
  */
-export type HelperPlugin = { name: string; root: string; data: string; files: PluginFiles; manifest?: Record<string, unknown>;
+export type HelperPlugin = { name: string; root: string; data: string; files: PluginFileSet; manifest?: Record<string, unknown>;
   settings: Readonly<Record<string, string>>; servers: HelperPluginServer[];
   skills: { name: string; path: string; description: string; projected?: string }[];
   agents?: { name: string; path: string; description: string }[] };
@@ -202,7 +202,11 @@ export function stageClaudePlugins(profile: string, plugins: readonly HelperPlug
       const file = resolve(target, ...path.split('/'));
       if (!inside(target, file)) throw new Error('A plugin path left its view');
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, data, { flag: 'wx', mode: 0o644 });
+      if (data instanceof StoredFile) {
+        // A data file is copied by the file system, never read into memory; `${CLAUDE_PLUGIN_ROOT}` in a Skill still finds it.
+        copyFileSync(data.file, file, constants.COPYFILE_EXCL);
+        chmodSync(file, 0o644);
+      } else writeFileSync(file, data, { flag: 'wx', mode: 0o644 });
     }
     dirs.push(target);
     for (const server of view.included) {

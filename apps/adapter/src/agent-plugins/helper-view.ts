@@ -3,7 +3,7 @@
 // Phase 4 stages it per run for --plugin-dir (claude-helper.ts), adding back only the MCP servers OEP checked; hooks never
 // run (D.4).
 import { isMap, parseDocument } from 'yaml';
-import type { PluginFiles } from './files.ts';
+import { fileBytes, type StoredFile } from './files.ts';
 import { manifestPath, frontmatterPattern, type ParsedPlugin } from './format.ts';
 
 // `userConfig` goes too: OEP substitutes the owner's values into the view itself (claude-helper.ts), so Claude Code never
@@ -59,7 +59,9 @@ function withoutFrontmatterKeys(data: Buffer) {
   return Buffer.from(`${bom}${body}`);
 }
 
-export function helperView(files: PluginFiles, plugin: Pick<ParsedPlugin, 'name' | 'manifest'>): PluginFiles {
+/** Data files (StoredFile) pass through unread; Markdown is read to remove frontmatter keys. */
+export function helperView<T extends Buffer | StoredFile>(files: ReadonlyMap<string, T>, plugin: Pick<ParsedPlugin, 'name' | 'manifest'>):
+  Map<string, T | Buffer> {
   const manifest = { ...(plugin.manifest ?? { name: plugin.name }) };
   const removed = new Set(strippedFiles);
   for (const key of strippedKeys) {
@@ -74,12 +76,12 @@ export function helperView(files: PluginFiles, plugin: Pick<ParsedPlugin, 'name'
     if (Object.keys(rest).length) manifest.experimental = rest;
     else delete manifest.experimental;
   }
-  const view: PluginFiles = new Map();
+  const view = new Map<string, T | Buffer>();
   for (const [path, data] of files) {
     const lower = path.toLowerCase();
     if (removed.has(lower) || strippedFolders.some(folder => lower.startsWith(folder)) ||
       [...removed].some(folder => lower.startsWith(folder + '/'))) continue;
-    view.set(path, /\.md$/i.test(path) ? withoutFrontmatterKeys(data) : data);
+    view.set(path, /\.md$/i.test(path) ? withoutFrontmatterKeys(fileBytes(data)) : data);
   }
   view.set(manifestPath, Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
   return view;

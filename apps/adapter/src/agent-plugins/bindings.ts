@@ -12,7 +12,7 @@ import { blockedEnvironment, type CustomMcp, type CustomStdioMcp, environmentNam
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { type McpFingerprint, type McpTrust, monitorMcpTrust } from '../runs/mcp-trust.ts';
 import { claudeExpands, type HelperPlugin, type HelperPluginServer, unsafeMcpArgument } from './claude-helper.ts';
-import { AgentPluginError, digestFiles, readPluginFolder, sha256 } from './files.ts';
+import { AgentPluginError, sha256 } from './files.ts';
 import { type McpDetails, parsePlugin, type PluginComponent } from './format.ts';
 import { commandInside, credentialReference, expandCommand, pluginServerId, pluginSkillText, projectedSkillName,
   resolveMcpProgram, splitFrontmatter, substituteVariables } from './projection.ts';
@@ -634,13 +634,10 @@ export class AgentPluginBindings {
       const recorded = this.digest(name);
       if (!recorded) continue;
       const { root, data } = this.registry.paths(name);
-      let files;
-      try { files = readPluginFolder(root, { skipGit: false }); }
-      catch { files = undefined; }
-      if (!files || digestFiles(files).digest !== recorded) {
-        this.registry.verify(name);
-        continue;
-      }
+      // Checked against the record (large data files by their signature once hashed); Markdown and small JSON are read and
+      // hashed, data files stay on disk and are copied or left out by the views, never read into a prompt.
+      const files = this.registry.helperFiles(name);
+      if (!files) continue;
       let manifest: Record<string, unknown> | undefined;
       try { manifest = parsePlugin(files, name).manifest; }
       catch { continue; }

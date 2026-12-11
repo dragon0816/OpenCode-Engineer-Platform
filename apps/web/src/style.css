@@ -1296,6 +1296,8 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 .agent-plugin-components { list-style: none; padding: 0; }
 .agent-plugin-component + .agent-plugin-component { margin-block-start: var(--space-3); }
 .agent-plugin-component p { margin-block: var(--space-1) 0; }
+.agent-plugin-progress { inline-size: min(15rem, 100%); vertical-align: middle; }
+.agent-plugin-working:empty { display: none; }
 .agent-plugin-hooks p { color: var(--muted); }
 #gateway-setup[open] { position: fixed; inset: var(--space-4) var(--space-4) auto auto; margin: 0; z-index: 20; }
 .model-gateway { margin-block: var(--space-3); }

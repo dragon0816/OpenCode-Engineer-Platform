@@ -82,6 +82,33 @@ export async function request(path, { data, file, bytes, sha256, audio, signal, 
   return result;
 }
 
+/**
+ * Uploads a file as the body of a POST and reports upload progress (fetch has none): `onProgress(sent, total)` while the
+ * browser sends it, then `onProgress(total, total)` once it is sent and the server is working. Errors read like request().
+ */
+export function uploadWithProgress(path, file, { pluginFile, onProgress } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (pluginFile) xhr.setRequestHeader('X-OEP-Filename', encodeURIComponent(pluginFile));
+    if (csrf) xhr.setRequestHeader('X-OEP-CSRF', csrf);
+    xhr.responseType = 'text';
+    xhr.upload.addEventListener('progress', (event) => { if (event.lengthComputable) onProgress?.(event.loaded, event.total); });
+    xhr.upload.addEventListener('load', () => onProgress?.(file.size, file.size));
+    xhr.addEventListener('error', () => reject(new LocalizedError(message('api.could-not-read-the-oep-response-make'))));
+    xhr.addEventListener('load', () => {
+      let result;
+      try { result = JSON.parse(xhr.responseText); }
+      catch (error) { reject(new LocalizedError(message('api.could-not-read-the-oep-response-make'), { cause: error })); return; }
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(result); return; }
+      const text = result?.errorDetail ? serverText(result.errorDetail) : errorText(result?.error);
+      reject(new RequestError(xhr.status, result?.errorPath ? joinText([result.errorPath, text]) : text, result?.errorDetail));
+    });
+    xhr.send(file);
+  });
+}
+
 export async function uploadAttachment(sessionPath, file) {
   const report = (code) => request(sessionPath + '/attachment-diagnostics', {
     data: { code }, signal: AbortSignal.timeout(2000),

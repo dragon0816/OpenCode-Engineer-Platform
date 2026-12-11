@@ -29,6 +29,7 @@ import { codexPluginServerSetting, codexRoleSettings, codexShellExclusion } from
 import { copyPathAllowed, stagedSkillsFolder, type StagedHelperFile } from '../runs/external-copy.ts';
 import { claudeServerName, expandedCommandSection, launcherSpecs, pluginMcpLauncher, pluginTextView, readPluginSecrets, type HelperPlugin,
   type PausedServer } from './claude-helper.ts';
+import { fileBytes } from './files.ts';
 import { projectedSkillName, splitFrontmatter, substituteVariables } from './projection.ts';
 
 export { codexAgentMode, codexAgentRoleMinimum } from '../runs/external-cli.ts';
@@ -154,7 +155,7 @@ export function stageCodexPlugins(folder: string, plugins: readonly HelperPlugin
         if (!path.startsWith(prefix) || path === main[0] || !codexSkillResource(path.slice(prefix.length)) ||
           data.length > resourceLimit) continue;
         if (++count > resourcesPerSkill) break;
-        stage(folderName, path.slice(prefix.length), data);
+        stage(folderName, path.slice(prefix.length), fileBytes(data));
       }
     }
 

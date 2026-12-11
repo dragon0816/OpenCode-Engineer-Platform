@@ -5829,3 +5829,57 @@ Design note, file lists, order and owner questions: [MARKETPLACE_PACKAGES_DESIGN
   limit for files made before this format; the 192 KiB package limit applies on Marketplace upload. The static web
   allowlist in `main.ts` must list every new web module (`/mcp-consent.js`, `/capability-files.js`); the browser test
   caught the omission.
+
+## 2026-12-10 · Large plugins with their data, streamed install and 匯出 (owner request, branch `t3/stream-large-mcp-plugin-export`)
+
+**Field request.** A colleague's MCP server is about 100 MB, more than 90% of it data files the server reads at run
+time. It must install in one step from one file, with its configuration, and move to another PC the same way.
+
+**Limits.** `pluginLimits.totalBytes` and `archiveBytes` go from 64 MiB to 512 MiB; 5000 files, path length 1024 and
+depth 32 stay. A new `markdownTotalBytes` (64 MiB) caps the Markdown kept in memory for the parser (each file still at
+most 1 MiB). 512 MiB covers the request five times over and keeps every size field below ZIP64 (refused as before). It
+also keeps the start-up check short: SHA-256 runs at about 1 GB/s on the reference PC, so a full 512 MiB check is about
+half a second (and runs in the background, see below). An upload over the limit gets 413 `agent-plugin-too-large`
+naming the limit, and the page refuses a larger file before it uploads anything.
+
+**Streaming design** (`apps/adapter/src/agent-plugins/files.ts`).
+- Long work is a generator stepping about 1 MiB at a time. `finish()` runs it synchronously (tests, old sync APIs);
+  `finishAsync()` yields to the event loop every 20 ms, so the adapter keeps answering during a 512 MiB install.
+- An upload is written to `.staging/upload-<uuid>.zip` as it arrives (never held in memory) and read through its
+  central directory from a file handle. Every check from before runs before anything is written: zip-slip and path
+  rules, reserved device names, length and depth, duplicate and case-colliding names (the last duplicate wins), symlink
+  modes, ZIP64, method 0/8 only, no encryption, the size budget and the expansion ratio (over 1 MiB and over 200×).
+- Each entry is inflated in steps: native `inflateRawSync` with `maxOutputLength` up to 4 MiB, fflate's streaming
+  `Inflate` above it (64 KiB input steps). Output may never pass the declared size, must equal it and must match the
+  CRC-32. Files go straight into `.staging/preview-<uuid>`, hashed as they are written and made read-only; only Markdown
+  and JSON up to 1 MiB (16 MiB in total) are kept in memory for the parser. Install hashes the staged copy again,
+  renames it into place (atomic on the same volume) and commits the record. A preview's staged copy is removed when it
+  is installed, replaced or expires (10 minutes).
+- Memory bound: the 1 MiB read/write buffers, at most about 66 MiB of transient inflate output for a crafted entry
+  (normally a few hundred KiB), at most 64 MiB of Markdown and 16 MiB of JSON for the parser, and a central directory
+  of at most 16 MiB. Measured for a 130 MiB plugin through HTTP: nothing kept after a forced collection (0 MiB); the
+  working set peaks 179 MiB above its start because V8 collects the finished buffers lazily, independent of plugin size.
+- Integrity: files up to 1 MiB and every MCP program file (command and arguments under `${CLAUDE_PLUGIN_ROOT}` or
+  relative) are hashed at start-up, so a changed server script disables the plugin before its server starts. Larger
+  files are hashed in the background right after start-up (`checkLater`); a difference turns the plugin
+  integrity-failed. Between full checks, a large file whose signature (size, mtime, ctime, inode, device) is unchanged
+  since it was hashed is not read again. The launcher's sha256 check and `monitorMcpTrust` still guard the program.
+- Readers: the Claude Code helper view copies data files with `copyFileSync` (no memory), Codex gets resources as
+  before, and data files are never read into a prompt. Backup, restore and upgrade (`data-snapshot.mjs`) already
+  stream; uninstall reads nothing.
+
+**匯出 (Export).** 能力 → 外掛 → 匯出 writes the plugin's stored files as a ZIP that the existing ZIP install accepts
+on another OEP. Rules: only the plugin's own files (no setting values, secrets, credential references, install keys or
+OEP records), so the other PC asks for the settings again; files under a `<name>/` folder; byte-reproducible (sorted
+entries, fixed 1980-01-01 time, UTF-8 names, no extra fields, independent 1 MiB deflate segments: level 6 up to 1 MiB,
+level 1 above; stored when deflate does not shrink a file or the ratio would trip the reader's bomb check). Named
+`<name>-<version>.zip`. A plugin whose copy fails its check is not exported. The desktop app shows a save dialog
+(Electron `will-download`); the browser uses the existing download.
+
+**Rejected.**
+- Keep 64 MiB and point the server at data outside the plugin through a `userConfig` path: two steps on every PC, the
+  data is unchecked and outside backup, and the one-file install the owner asked for is lost.
+- A separate data-pack format next to the plugin: a second install path, a second integrity model and a format no
+  other tool reads, for what one ZIP in the existing format already carries.
+- Keeping the archive in memory with a higher limit: up to twice 512 MiB in one process.
+- A new dependency for streaming ZIP: node:zlib plus fflate (already used) cover it.
