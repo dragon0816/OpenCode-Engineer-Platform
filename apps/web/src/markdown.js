@@ -111,9 +111,9 @@ export function appendMarkdown(target, text, makeButton = button, renderImage, r
   const inline = (element, value) => inlineMarkdown(element, value, true, renderImage);
   for (let i = 0; i < lines.length;) {
     const line = lines[i++];
-    const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*(\S*)/.exec(line);
+    const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*(\S*)[ \t]*(.*)$/.exec(line);
     if (fence) {
-      const [, marker, language] = fence;
+      const [, marker, language, info] = fence;
       const close = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \\t]*$`);
       const start = i;
       while (i < lines.length && !close.test(lines[i])) i++;
@@ -126,7 +126,7 @@ export function appendMarkdown(target, text, makeButton = button, renderImage, r
       pre.append(code);
       section.append(pre);
       const source = renderCode && block.map((line, index) => line + (index < block.length - 1 ? endings[start + index] : '')).join('');
-      if (renderCode?.(section, { language, text: source, closed })) setText(code, source);
+      if (renderCode?.(section, { language, info: info.trim(), text: source, closed })) setText(code, source);
       else {
         const copy = makeButton(message('chat.copy-code'), async () => {
           try { await navigator.clipboard.writeText(value); setText(copy, message('chat.copied')); }

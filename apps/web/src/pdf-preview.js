@@ -149,3 +149,35 @@ export async function renderPDF(body, bytes, signal, { slides = false } = {}) {
   resize.observe(scroller);
   await draw();
 }
+
+/**
+ * Draws the first page of a PDF into `canvas`, `width` CSS pixels wide, for the thumbnail of a PDF in the conversation
+ * (owner request 2026-12-11). The document and its worker are closed as soon as the page is drawn. Returns the page count.
+ */
+export async function renderPDFThumbnail(canvas, bytes, width, signal) {
+  signal?.throwIfAborted();
+  const port = new Worker('/pdfjs/build/pdf.worker.mjs', { type: 'module' });
+  const worker = PDFWorker.create({ port });
+  const loading = getDocument({ data: bytes, worker,
+    cMapUrl: '/pdfjs/cmaps/', standardFontDataUrl: '/pdfjs/standard_fonts/', wasmUrl: '/pdfjs/wasm/',
+    maxImageSize: 16_000_000, canvasMaxAreaInBytes: 16 * 1024 * 1024 });
+  try {
+    const pdf = await Promise.race([loading.promise, new Promise((_, reject) => port.addEventListener('error', reject, { once: true }))]);
+    signal?.throwIfAborted();
+    const page = await pdf.getPage(1);
+    const scale = width / page.getViewport({ scale: 1 }).width;
+    const viewport = page.getViewport({ scale });
+    const ratio = Math.min(devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.floor(viewport.width * ratio));
+    canvas.height = Math.max(1, Math.floor(viewport.height * ratio));
+    canvas.style.width = `${Math.floor(viewport.width)}px`;
+    canvas.style.height = `${Math.floor(viewport.height)}px`;
+    await page.render({ canvas, viewport, annotationMode: AnnotationMode.DISABLE, transform: [ratio, 0, 0, ratio, 0, 0] }).promise;
+    page.cleanup();
+    return pdf.numPages;
+  } finally {
+    await loading.destroy().catch(() => {});
+    worker.destroy();
+    port.terminate();
+  }
+}
