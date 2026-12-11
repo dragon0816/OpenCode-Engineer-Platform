@@ -360,8 +360,8 @@ export function bindAgentPlugins(view) {
         applied(await request(api + '/install', { data: { token: preview.token, ...(enableFor.length && { enableFor }) } }),
           message('agentPlugins.saved'));
         if (choices) openingAgent = undefined;
-        // Owner decision 2026-12-11 (Q7): a plugin with settings opens them right after it is installed.
-        if (preview.components?.some(component => component.kind === 'setting')) setTimeout(() => void openSettings(preview.name), 0);
+        // Owner decision 2026-12-11 (Q7): a plugin with settings still to fill in opens them right after it is installed.
+        if (preview.components?.some(component => component.kind === 'setting')) setTimeout(() => void openSettings(preview.name, true), 0);
       },
     }]);
   }
@@ -424,14 +424,23 @@ export function bindAgentPlugins(view) {
     } catch (error) { setText(status, errorText(error)); }
   }
 
-  async function openSettings(name) {
+  /** A setting with no saved value: a credential not stored yet, or an empty text or number. */
+  const unset = (setting) => setting.sensitive ? !setting.configured : setting.type !== 'boolean' && (setting.value ?? '') === '';
+
+  async function openSettings(name, onlyUnset = false) {
     if (dialog.open) return;
+    if (onlyUnset) {
+      try {
+        const detail = await request(`${api}/${encodeURIComponent(name)}`);
+        if (!detail.settings?.some(unset) || dialog.open) return;
+      } catch { return; }
+    }
     if (!plugins.some(plugin => plugin.name === name)) await refresh();
     const plugin = plugins.find(item => item.name === name);
     if (plugin) await details(plugin);
   }
   // A plugin installed from the Marketplace page opens its settings here too.
-  document.addEventListener('oep:agent-plugin-settings', (event) => void openSettings(event.detail.name));
+  document.addEventListener('oep:agent-plugin-settings', (event) => void openSettings(event.detail.name, true));
 
   /** Plugin settings (userConfig); a sensitive value is a password field saved in the Windows credential store. */
   function settingsForm(settings) {

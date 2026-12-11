@@ -391,7 +391,9 @@ test('a 130 MB MCP plugin installs from one ZIP, its server reads its data on a 
       const dialog = await page.evaluate<string>('document.querySelector("#agent-plugin-dialog").innerText');
       assert.ok(dialog.includes('Synthetic Lookup') && dialog.includes(`${expected.files + 4} 個檔案，共 130 MiB`), dialog);
       await page.evaluate('document.querySelector("#agent-plugin-dialog .button-primary").click()');
-      await page.ready('!document.querySelector("#agent-plugin-dialog").open && document.querySelector("#agent-plugins-status").textContent === "外掛已儲存。"', 120_000);
+      // Its settings are empty, so the settings form opens right after the install (owner decision 2026-12-11, Q7).
+      await page.ready('document.querySelector("#agent-plugins-status").textContent === "外掛已儲存。" && document.querySelector("#agent-plugin-dialog").open && !!document.querySelector("#agent-plugin-dialog .agent-plugin-settings")', 120_000);
+      await page.evaluate('document.querySelector("#agent-plugin-dialog").close()');
       await page.ready('[...document.querySelectorAll(\'[data-agent-plugin="big-lookup"] button\')].some(button => button.textContent === "匯出")');
       await screenshot('zh-TW-export-button');
 
