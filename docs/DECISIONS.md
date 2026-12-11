@@ -6791,3 +6791,85 @@ unchanged.
 **Rejected alternatives.** Sending the list only when a message mentions a Workflow, Skill or report (about 600 tokens
 less per plain turn, but the 2026-12-04 decision made the list independent of the owner's wording); shortening the lists
 (saves too little to fit the old budget).
+
+## 2026-12-11 · Running bar above the composer (owner request, release 1.0.60, branch `t3/conversation-running-bar`)
+
+Owner: 「目前agent在執行的時候，看不太出來在運行，可否像入件紅色虛線顯示正在執行的subagent」 (with a screenshot of a one-line
+"Waiting on 4 subagents … Details Stop" bar above a chat composer).
+
+- **One bar per conversation, directly above the message box (`#running-bar`, `apps/web/src/running-bar.js`).** It shows
+  while the conversation the owner is viewing still has work running: a spinner, 「正在執行：N 個子智能體」 /
+  "Running: N subagent(s)" (`runningBar.count-one` / `-other`), and the names, comma-separated and cut with an ellipsis
+  (the full list is the names' tooltip). On a narrow window the names give way first; the count and both buttons stay
+  whole. The count text is `aria-live="polite"` and is rewritten only when the list changes, so a refresh does not
+  re-announce it. The spinner stands still under `prefers-reduced-motion: reduce`. Colours are the existing tokens
+  (`--drop`, `--line`, `--link`, `--danger`) in light and dark.
+- **What it lists: every unfinished row of `state.delegations`.** That list already carries the plugin sub-agents
+  (`store.subagents.cards`), the delegations to other agents and to external helpers (Claude Code, Codex, Cursor…) and
+  the project orchestrator's child runs. Unfinished means the cards' own rule (`running`, `queued`,
+  `awaiting_confirmation`, exported as `delegationPending`). A row awaiting the owner's confirmation, a path permission
+  (`pathRequest` without a decision) or a queue slot says so after its name: 「（等待確認）」, 「（等待許可）」, 「（排隊中）」.
+  It is per conversation, not an agent list, so the owner's rule that sub-agents never appear in the agent list
+  (2026-12-08) is untouched.
+- **Live without a new poll.** The bar is updated from `setControls()`, which `render()` calls after every state refresh;
+  those refreshes already follow the conversation's event stream (the adapter sends a `delegation` activity when a row
+  changes). No timer or request was added.
+- **Details** scrolls the first running card into view (smoothly unless reduced motion is set), marks every running card
+  with a dashed outline for 2.5 s (`data-running-highlight`) and moves focus to the first card. When no card is in the
+  transcript (not loaded yet) it opens a short list under the bar instead. With only the main turn running it scrolls to
+  the latest reply.
+- **Stop** uses the cards' semantics: one `window.confirm` naming the count and every item, then the cards' cancel route
+  (`POST /api/delegations/<id>/cancel`, now `cancelDelegation` in `delegations.js`) for each listed item; a failure is
+  shown like the card's. It stops only the listed items, not the conversation's own turn, which keeps its own 「停止處理」.
+- **Main turn only: 「主智能體執行中…」, Stop = the existing turn stop.** When no delegation runs but the conversation's own
+  turn does (the same condition that shows 「停止處理」), the bar reads 「主智能體執行中…」 and its Stop calls the existing
+  `stopTurn()` without an extra confirmation, exactly like 「停止處理」 and Esc (the owner asked for the existing turn stop;
+  adding a confirmation only here would make the two Stops behave differently).
+- **The composer's running hint is merged into the bar (not duplicated).** The keyboard hint (`#composer-running-hint`,
+  「Enter 使用所選的送出方式。Tab 排到後面…」) used to appear under the composer's buttons whenever the turn ran. It now lives
+  inside the bar as a second, smaller line with the same show/hide rule, so there is one running area above the message
+  box instead of two running signals. The top bar's progress text (「正在產生回覆，已等候 N 秒」) is unchanged: it shows
+  elapsed time and queue reasons, which the bar does not repeat. Rejected: hiding the hint behind the bar's tooltip (the
+  keys would no longer be visible while typing); a second bar under the composer.
+- No new permission gate or time limit; Telegram is out of scope.
+- Test: `tests/e2e/running-bar-browser.test.ts` (`npm run test:e2e:running-bar`, also in `test:e2e:browser`), Chromium,
+  zh-TW and en. The conversation, its turns and the held main turn are real (OEP with OpenCode and a synthetic model);
+  the sub-agent rows are synthetic rows added to the page's own state responses, with their cancel answered in the page
+  and the adapter's `delegation` activity replayed on the page's event stream. The cancel route itself stays covered by
+  the delegation and sub-agent suites. Screenshots: `docs/validation/running-bar/` ("before" is the same build with the
+  bar hidden and the keyboard hint back under the buttons, as in 1.0.59).
+
+## 2026-12-11 · Running bar review fixes (branch `t3/conversation-running-bar-fixes-2`)
+
+An independent review of the running bar (entry above) found three problems; each now has a check in
+`tests/e2e/running-bar-browser.test.ts` that fails on ed5dd26. This entry replaces the "What it lists" and "Stop" bullets
+above where they differ.
+
+- **Path-permission waits are listed, but Stop never cancels them.** A helper that asked to read a path outside the
+  project is `status: 'needs_input'` with `reasonCode: 'external-path-request'` and a `pathRequest` without a decision
+  (delegation-ledger.ts). The bar's filter only kept `running` / `queued` / `awaiting_confirmation`, so this wait never
+  showed and its 「（等待許可）」 label was dead code. The bar now also lists `needs_input` rows with an unanswered
+  `pathRequest`. The ledger's `cancel()` only cancels `queued` and `running` rows, and answering the request is the
+  owner's decision, so Stop leaves them alone: the confirmation names only the cancellable items and adds one line,
+  「N 個等待許可的項目請在卡片上回答」 / "Answer the N item(s) awaiting permission on its/their card(s)."
+  (`runningBar.confirm-permission-one` / `-other`), and Stop's label counts only the cancellable items. When only
+  permission waits remain, Stop is hidden and Details stays; it scrolls to the card's permission question. Rejected:
+  making Stop deny the request (an answer the owner did not give); leaving the wait out of the bar (the conversation
+  still waits on it).
+- **The main turn's Stop is disabled while the turn is being stopped.** `setControls()` passes `cancelling` to
+  `runningBar.update`, and Stop's disabled state and 「正在取消…」 text are set before the unchanged-list check, without
+  rewriting the polite live text. A double click no longer reaches `stopTurn()` twice, which showed 「目前沒有可停止的回合。」.
+- **Stop's state belongs to the conversation.** The in-flight flag and the accepted cancels are kept per conversation
+  context (a `WeakMap`), so stopping in one conversation and switching to another no longer shows the other's Stop as
+  「正在取消…」. An accepted cancel keeps Stop disabled for that item until the refreshed state no longer lists it, or for
+  10 s at most (the ledger may still report the row as running after "cancellation-requested"); a refused cancel is
+  offered again at once.
+- **A refused cancel stays on screen.** The refresh after Stop used to clear the error straight away; the bar now reports
+  it through `showStopError`, which marks the conversation's request error as the refused delete does.
+
+## 2026-12-11 · Running bar details confirmed by the owner
+
+The owner accepted all five running bar details as built: the keyboard hint is the bar's second line; the main turn's
+Stop stops without a second question; the sub-agent Stop asks first and stops only the listed sub-agents (permission
+waits are answered on their cards); delegations to other agents and external helpers are all called 子智能體; Details
+marks cards with a blue dashed outline (not red, which the page uses for errors). The bar ships in the combined 1.0.60.

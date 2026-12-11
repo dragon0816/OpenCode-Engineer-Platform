@@ -89,6 +89,13 @@ export const delegationStatusText = (status) => statuses[status] ?? message('del
 const statusText = delegationStatusText;
 const route = (id) => '/api/delegations/' + id;
 const pending = (status) => status === 'running' || status === 'queued' || status === 'awaiting_confirmation';
+/** Work that has not finished yet: the card offers Stop, and the running bar above the composer lists it. */
+export const delegationPending = pending;
+/** The card's title: a plugin sub-agent, BI, or the specialist or helper the work was delegated to. */
+export const delegationName = (item) => item.subagent ? message('delegations.subagent-title', { name: item.specialistName })
+  : item.targetAgentId === 'bi' && item.specialistName === 'BI 資料處理' ? message('agents.bi') : item.specialistName;
+/** Cancels one delegation or sub-agent, as the card's Stop does after its confirmation. */
+export const cancelDelegation = (id, signal) => request(route(id) + '/cancel', { data: {}, signal });
 
 export function bindDelegationResults({ node, action, openPreview, openRunTab, openReview, openProjectChanges, toolCard, showError, refresh }) {
   function control(label, id, key, handler) {
@@ -281,8 +288,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
   function card(item, context, readOnly = false) {
     const id = item.delegationId;
     // A run-scoped sub-agent (a plugin agent run by this turn, PROPOSAL_APPLICATIONS_AND_PLUGINS C.5) uses the same card.
-    const name = item.subagent ? message('delegations.subagent-title', { name: item.specialistName })
-      : item.targetAgentId === 'bi' && item.specialistName === 'BI 資料處理' ? message('agents.bi') : item.specialistName;
+    const name = delegationName(item);
     const section = node('section', undefined, 'delegation-card');
     section.dataset.delegation = id;
     section.dataset.status = item.status;
@@ -349,7 +355,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       button.disabled = true;
       setText(button, message('delegations.cancelling'));
       try {
-        await request(route(id) + '/cancel', { data: {}, signal: context.abort.signal });
+        await cancelDelegation(id, context.abort.signal);
         refresh(context);
       } catch (error) {
         if (!context.abort.signal.aborted) showError(error);

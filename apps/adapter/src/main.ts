@@ -172,6 +172,7 @@ const assets = new Map([
   ['/commands.js', ['src/commands.js', 'text/javascript; charset=utf-8']],
   ['/message-operations.js', ['src/message-operations.js', 'text/javascript; charset=utf-8']],
   ['/transcript-navigation.js', ['src/transcript-navigation.js', 'text/javascript; charset=utf-8']],
+  ['/running-bar.js', ['src/running-bar.js', 'text/javascript; charset=utf-8']],
   ['/app.js', ['src/app.js', 'text/javascript; charset=utf-8']],
   ['/product-docs.js', ['src/product-docs.js', 'text/javascript; charset=utf-8']],
   ['/doctor.js', ['src/doctor.js', 'text/javascript; charset=utf-8']],

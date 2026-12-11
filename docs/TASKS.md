@@ -34,6 +34,12 @@
 - [ ] 把外掛匯出加入 `test:capability-files` 的往返測試（目前由 `test:e2e:agent-plugins-large` 驗證外掛匯出可重現）。
 - [x] 設計 Q4 已決（擁有者 2026-12-11）：Skill 套件只在 OEP 之間分享，AEP Host 繼續用 v1 Skill 清單。 [決策紀錄](DECISIONS.md#2026-12-11--owner-answers-to-the-marketplace-package-questions-design-note-8)
 
+### 對話執行列（2026-12-11，擁有者要求，目標 1.0.60，分支 `t3/conversation-running-bar`）
+
+- [x] 訊息框正上方的執行列：對話還有子智能體、交辦、外部幫手或專案協調子工作在執行時，顯示旋轉圖示、「正在執行：N 個子智能體」與名稱（等待確認／許可／排隊會註明），「詳細」捲到並標示卡片，「停止」確認後逐一取消；只有主回合時顯示「主智能體執行中…」，停止沿用「停止處理」。鍵盤提示併入執行列。沒有新增輪詢、權限或時間限制。測試 `npm run test:e2e:running-bar`（中英文），截圖在 `docs/validation/running-bar/`。 [決策紀錄](DECISIONS.md#2026-12-11--running-bar-above-the-composer-owner-request-release-1060-branch-t3conversation-running-bar)
+- [x] 審查修正（分支 `t3/conversation-running-bar-fixes-2`）：等待許可的幫手會列出並註明「（等待許可）」，但「停止」不會取消它，確認框另註明請在卡片上回答；只剩等待許可時隱藏「停止」、「詳細」帶到許可問題。主回合「停止」連點不再出現「沒有可停止」錯誤；停止狀態改為每個對話各自記錄；部分取消失敗時錯誤會保留在畫面上。 [決策紀錄](DECISIONS.md#2026-12-11--running-bar-review-fixes-branch-t3conversation-running-bar-fixes-2)
+- [ ] 擁有者在 1.0.60 實機確認：用一個會叫外掛子智能體或交辦給 Claude Code／Codex 的提示，看執行列是否出現、名稱是否正確、「停止」是否停下所有項目。
+
 ### 專案面板按鈕移到對話標題列（2026-12-10，分支 `t3/move-project-panel-button`）
 
 - [x] 開啟「專案面板」的 ⋯ 按鈕從上方深色列移到對話標題列，緊鄰資料夾按鈕左側，外觀與大小相同；面板改在按鈕正下方開啟、右緣對齊，視窗太矮時退回右上角，不超出視窗。沒有資料夾按鈕時仍在標題列最右側，長標題換行不會擠掉按鈕。更新 `tests/e2e/project-panel-browser.test.ts`（390／1440 像素、中英文）與使用說明。
