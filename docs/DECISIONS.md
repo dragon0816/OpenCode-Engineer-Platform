@@ -6073,3 +6073,18 @@ page (message pane of a 1:1 chat, search results page; no user content recorded,
 they now refuse with `message-row`, so a probe of such a row is the next step if the owner sees it); the live "no results"
 page and a results page without message results (they still time out as `search-results` rather than answer "none");
 the search date text formats beyond the chat list's; zh-TW for both.
+
+## 2026-12-11 · Prompt budget baseline re-measured (owner decision)
+
+**Problem.** `npm run test:e2e:prompt-budget` failed on main: the plain Main turn's system part measured 3,491 estimated
+tokens (budget 2,972) and the tool definitions 2,087 (budget 2,063). Most of the growth since the 1.0.43 baseline is the
+Workflow/Skill availability list and guidance sent with every turn (`6967108`, owner decision 2026-12-04), whose commit
+did not update the baseline as the budget rule requires.
+
+**Decision.** The owner chose to accept the measured size: the baseline in `tests/e2e/prompt-budget.test.ts` is now
+system 3,491, tools 2,087, total 5,714 (measured on main `3fd7981`), with the same 5 % allowance. Model behaviour is
+unchanged.
+
+**Rejected alternatives.** Sending the list only when a message mentions a Workflow, Skill or report (about 600 tokens
+less per plain turn, but the 2026-12-04 decision made the list independent of the owner's wording); shortening the lists
+(saves too little to fit the old budget).
