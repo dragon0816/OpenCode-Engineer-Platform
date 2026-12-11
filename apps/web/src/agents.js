@@ -1,4 +1,4 @@
-import { bindFilePicker, joinText, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
+import { bindFilePicker, getLocale, joinText, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
 import { errorText, request } from './api.js';
 import { classificationControl, gatewayModelOption, groupModelOptions, modelChoice, openExternalLogin } from './external-helpers.js';
 import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup.js';
@@ -113,6 +113,29 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   function basic(parent) {
+    if (wizard) {
+      // Built-in template (owner request 2026-12-11): creates the assistant at once through the normal create path.
+      const template = agentButton(message('agents.template-sales-interview'), async () => {
+        if (busy) return;
+        busy = true;
+        template.disabled = true;
+        setText(status, message('chat.saving'));
+        try {
+          const detail = await request('/api/agents', { data: { template: 'sales-interview', locale: getLocale() === 'en' ? 'en' : 'zh-TW' } });
+          applyDetail(detail, 0);
+          afterCreate();
+          title.focus();
+          await onChange().catch(() => {});
+          setText(status, message('chat.saved'));
+        } catch (error) { setText(status, errorText(error, message('agents.save-error'))); }
+        finally { busy = false; template.disabled = false; }
+      });
+      template.id = 'agent-template-sales-interview';
+      const help = node('small', message('agents.template-sales-interview-help'));
+      help.id = 'agent-template-sales-interview-help';
+      template.setAttribute('aria-describedby', help.id);
+      parent.append(template, help);
+    }
     for (const [key, limit] of [['name', 80], ['introduction', 500], ['instructions', 4000]]) {
       const labels = { name: message('ui.assistant-name'), introduction: message('ui.introduction'), instructions: message('ui.assistant-instructions') };
       const control = field(parent, key, node(key === 'name' ? 'input' : 'textarea'), 'assistant-' + key, labels[key]);

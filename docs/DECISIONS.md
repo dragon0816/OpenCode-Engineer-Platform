@@ -6321,3 +6321,48 @@ A review of the entry above found five problems. Each fix has a test that fails 
 
 **Tests.** `tests/contract/workflow-run-panel.test.ts`, `tests/contract/workflow-chat-availability.test.ts`,
 `tests/contract/web-static-files.test.ts`, `tests/e2e/workflow-run-panel-browser.test.ts`.
+
+## 2026-12-11 · Built-in 業務訪談 (Sales interview) assistant instead of a Workflow (owner request, branch `t3/sales-interview-bot`)
+
+**Context.** A colleague spent an hour asking the main agent for a Workflow that guides a salesperson through recording a
+customer interview. Workflows are fixed pipelines: checkpoint forms appear only when the owner runs a Workflow on the web,
+and `oep/extract-fields` reads only OCR output. The owner decided this is an OEP assistant (a long-lived specialist in the
+agent list, reachable from Telegram) with a Skill. Target release 1.0.60.
+
+**Decisions.**
+
+- **Skill `sales-interview`** (`apps/adapter/default-skills/sales-interview/SKILL.md`), bundled as default set 7, off for
+  every assistant (Main does not get it). Required fields Application, Budget, End customer, Decision, Time; captured when
+  given Competitor, Customer/company, Contact, Date (today by default). Every reply shows 已有／還缺 and asks for one or two
+  missing fields; 「不知道」 marks a field 待確認; values are copied literally; the record is shown and saved only after an
+  explicit yes.
+- **Field keys.** Reuse `salesFields`/`salesNoteFields`/`salesFieldLabels`; the new key `End customer` (終端客戶) is added
+  to the labels and aliases and to a separate `salesInterviewFields` list. The photo Workflow's own field list is left
+  unchanged, so Workflows approved on earlier releases keep their digest; photo cards simply have no End customer.
+- **Saving: one narrow tool, `oep_sales_interview_save`**, not a Workflow. A built-in Workflow would need import, preview,
+  approval and a per-assistant grant before the first save, which are the gates the owner said not to add. The tool writes
+  a new card to the Sales 筆記 vault through `WorkflowService.saveKnowledgeCard` (the path the Telegram photo notes use),
+  with a raw source note holding the record and the user's own text (no photos), basis `sales-interview` and origin
+  `chat-interview` or `telegram-interview`. The user's yes in chat is the consent; no review step.
+- **Who gets the tool.** Only the owner's own desktop (paired) and Telegram turns of an assistant whose Skills include
+  `sales-interview`; never delegated, scheduled, plugin-event or sub-agent turns (also in `subagentExcludedTools`). It is
+  not in a tool group: its schema is small and it is only offered where the Skill is enabled.
+- **Template mechanism.** OEP had no assistant templates. The simplest one: `POST /api/agents { template, locale }` builds
+  fixed settings (`apps/adapter/src/runs/agent-templates.ts`) and calls the normal create path; it reinstalls the bundled
+  Skill if the owner removed it. The new-assistant form shows 「新增業務訪談助手」 / "Add a Sales interview assistant" as
+  a one-click button. The assistant: Gateway, default model, reply language from the UI locale, only the
+  `sales-interview` Skill, no web, delegation or orchestration. Telegram is bound later in its Channel tab as usual.
+- **Workflow builder Skill** gains a short "Not a Workflow: conversations" paragraph pointing to this assistant or an
+  assistant with its own Skill; refreshed only on the untouched copy (`oep-workflow-builder-conversation-v1`).
+- **Tests in the regular gate.** `tests/e2e/sales-interview.test.ts` joins `npm run test:e2e:sales-notes`; it uses a
+  scripted Gateway model that reads the whole conversation it is sent. `tests/contract/sales-interview.test.ts` runs in
+  `npm test`. A standing live-acceptance item is in TASKS.
+
+**Rejected alternatives.**
+
+- A built-in Workflow run from chat: approval and grant gates before the first save; Workflow forms do not converse.
+- A server-side check that the latest user message is a yes before saving: brittle across wording and languages and a new
+  gate the owner did not ask for. The Skill requires the explicit yes; the decline path is covered by the e2e test.
+- Adding End customer to the photo Workflow's fields: it changes the approved Workflow definition and its vision prompt.
+- Enabling the Skill on Main: Main has many Skills and would have to pick the right one; a dedicated assistant keeps
+  the Skill set minimal.

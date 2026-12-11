@@ -6,7 +6,11 @@ export const salesFields = ['Application', 'Budget', 'Competitor', 'Decision', '
 export const salesNoteFields = [...salesFields, 'Customer/company', 'Contact', 'Date'];
 export const salesSource = (id: string) => workflowSourceRef(salesNotesVault.id, id);
 export const salesFieldLabels: Record<string, string> = { Application: '應用', Budget: '預算', Competitor: '競爭對手', Decision: '決策',
-  Time: '時程', 'Customer/company': '客戶／公司', Contact: '聯絡人', Date: '日期' };
+  Time: '時程', 'Customer/company': '客戶／公司', Contact: '聯絡人', Date: '日期', 'End customer': '終端客戶' };
+// The 業務訪談 bot's record (DECISIONS 2026-12-11): the photo-note fields plus End customer (the customer's customer). The
+// photo Workflow keeps its own field list, so Workflows approved on earlier releases keep their digest.
+export const salesInterviewRequired = ['Application', 'Budget', 'End customer', 'Decision', 'Time'] as const;
+export const salesInterviewFields = [...salesInterviewRequired, 'Competitor', 'Customer/company', 'Contact', 'Date'] as const;
 export const salesTranscriptLabels = new Map<string, string>([...salesNoteFields.map(name => [name.toLowerCase(), name] as const),
   ...Object.entries(salesFieldLabels).map(([name, label]) => [label.normalize('NFKC'), name] as const),
   ['應用場景', 'Application'], ['rival', 'Competitor'], ['決策者', 'Decision'], ['決策流程', 'Decision'], ['專案時程', 'Time'],
@@ -14,7 +18,8 @@ export const salesTranscriptLabels = new Map<string, string>([...salesNoteFields
 export const salesFieldAliases = new Map<string, string>([...salesTranscriptLabels,
   ['use case', 'Application'], ['用途', 'Application'], ['競品', 'Competitor'], ['對手', 'Competitor'],
   ['decision maker', 'Decision'], ['timeline', 'Time'], ['時間', 'Time'], ['meeting date', 'Date'],
-  ['客戶', 'Customer/company'], ['公司', 'Customer/company'], ['customer', 'Customer/company'], ['company', 'Customer/company']]);
+  ['客戶', 'Customer/company'], ['公司', 'Customer/company'], ['customer', 'Customer/company'], ['company', 'Customer/company'],
+  ['end customer', 'End customer'], ['終端客戶', 'End customer'], ['最終客戶', 'End customer']]);
 
 // Applied when running the built-in workflow, including copies already approved on earlier releases.
 export const salesNotesVisionFormat = `Preserve explicit field headings in the reconstructed text. For every stated sales field,

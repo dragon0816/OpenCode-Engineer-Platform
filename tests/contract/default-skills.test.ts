@@ -355,7 +355,7 @@ test('set 6 adds the Office automation Skill on for Main, and a 1.0.20 folder ga
   assert.deepEqual(upgraded.find(item => item.name === office)?.enabledFor, ['main']);
   assert.deepEqual(upgraded.find(item => item.name === harness)?.enabledFor, []);
   assert.match(skillSource(path, office), /Use absolute local paths/);
-  assert.equal(withStore(path, store => store.capabilityLibrary().defaultGeneration()), 6);
+  assert.equal(withStore(path, store => store.capabilityLibrary().defaultGeneration()), 7);
 });
 
 test('the Workflow builder Skill learns OCR, fields and websites only where it is the untouched 1.0.18 copy', t => {
@@ -494,5 +494,46 @@ test('the previous Workflow builder Skill gains round conclusions and keeps the 
   } finally { db.close(); }
   const upgraded = skills(path);
   assert.match(skillSource(path, name), /After each check, trial or assembly[\s\S]*When the loop ends/);
+  assert.deepEqual(upgraded.find(item => item.name === name)?.enabledFor, ['main']);
+});
+
+test('set 7 adds the sales-interview Skill off for every assistant, also on an upgraded folder', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = 'sales-interview';
+  assert.deepEqual(entries.filter(entry => entry.since === 7).map(({ name, enabled, source }) => ({ name, enabled, source })),
+    [{ name, enabled: false, source: 'OEP · Sales interview' }]);
+  const path = join(directory, 'web.sqlite');
+  const fresh = skills(path);
+  assert.deepEqual([fresh.find(item => item.name === name)?.bundled, fresh.find(item => item.name === name)?.enabledFor], [1, []]);
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name='skills-v7'").run();
+    db.prepare('DELETE FROM installed_skills WHERE name=?').run(name);
+  } finally { db.close(); }
+  const upgraded = skills(path);
+  assert.deepEqual(upgraded.find(item => item.name === name)?.enabledFor, []);
+  assert.match(skillSource(path, name), /要儲存這筆訪談紀錄嗎/);
+  assert.match(skillSource(path, name), /oep_sales_interview_save/);
+});
+
+test('the previous Workflow builder Skill learns to suggest an assistant for conversations and keeps the grant', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = 'oep-workflow-builder';
+  const shipped: [string, Buffer][] = [['LICENSE', readFileSync(`apps/adapter/default-skills/${name}/LICENSE`)],
+    ['SKILL.md', readFileSync('tests/fixtures/upgrade/oep-workflow-builder-before-conversation.md')]];
+  const path = join(directory, 'web.sqlite');
+  skills(path);
+  const previous = parseSkill(new Map(shipped));
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name='oep-workflow-builder-conversation-v1'").run();
+    db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+      .run(previous.description, previous.instructions, encoded(shipped), name);
+  } finally { db.close(); }
+  assert.doesNotMatch(skillSource(path, name), /Not a Workflow: conversations/);
+  const upgraded = skills(path);
+  assert.match(skillSource(path, name), /Not a Workflow: conversations[\s\S]*業務訪談/);
   assert.deepEqual(upgraded.find(item => item.name === name)?.enabledFor, ['main']);
 });
