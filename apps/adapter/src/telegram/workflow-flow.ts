@@ -18,6 +18,8 @@ type Flow = { workflow: string; fields: Parameter[]; values: Record<string, unkn
   choices?: string[]; uploadDone?: string[]; uploadNames?: Record<string, string[]> };
 type Attachment = { name: string; size?: number; read: (limit: number) => Promise<Uint8Array> };
 
+// Telegram asks for the week of both weekly reports, with a Current week button (the web form may leave it empty).
+const weeklyIds = new Set<string>([companyIds.weekly, companyIds.weeklyV2]);
 function inputValue(field: Parameter, text: string) {
   if (['text_list', 'emails'].includes(field.kind) || field.multiple) return text.split(/[\n,，、]+/).map(item => item.trim()).filter(Boolean);
   if (['integer', 'number'].includes(field.kind)) return Number(text);
@@ -95,7 +97,7 @@ export class TelegramWorkflowFlow {
       } else {
         const hints = field.kind === 'boolean' ? [field.trueLabel ?? say('yes', '是'), field.falseLabel ?? say('no', '否')]
           : field.choices.slice(0, 24).map(choice => choice.value);
-        if (flow.workflow === companyIds.weekly && !flow.run && field.name === 'week') {
+        if (weeklyIds.has(flow.workflow) && !flow.run && field.name === 'week') {
           keys.push({ value: '/run current-week', label: say('Current week', '本週') });
         }
         if (field.kind === 'boolean') keys.push({ value: 'yes', label: label(hints[0]) }, { value: 'no', label: label(hints[1]) });
@@ -128,7 +130,7 @@ export class TelegramWorkflowFlow {
       const form = this.workflows.inspect(requested);
       if (form.missingSettings.length) return say('Set the required values in Capabilities first.', '請先在能力頁儲存必要設定。');
       const fields = fieldsForTelegram(form.fields).map(field => form.builtIn &&
-        (field.name === 'dry_run' || requested === companyIds.weekly && field.name === 'week')
+        (field.name === 'dry_run' || weeklyIds.has(requested) && field.name === 'week')
         ? { ...field, required: true, default: undefined } : field);
       if (form.fields.some(field => field.scope === 'runtime' && field.required && field.default == null &&
           (!field.channels.includes('telegram') || ['file', 'folder'].includes(field.kind) || ['repository', 'workspace'].includes(field.name)))) {
@@ -166,7 +168,7 @@ export class TelegramWorkflowFlow {
         }
         return save(existing);
       }
-      const value = existing.workflow === companyIds.weekly && !existing.run && field.name === 'week' && text === '/run current-week'
+      const value = weeklyIds.has(existing.workflow) && !existing.run && field.name === 'week' && text === '/run current-week'
         ? weeklyWindow({}).week : inputValue(field, text);
       if (!text || !parameterMatches(field, value)) return save(existing);
       existing.values[field.name] = value;
