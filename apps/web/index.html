@@ -1366,6 +1366,8 @@
                       <option value="agent" data-i18n="share.kind.agent"></option>
                       <option value="mcp" disabled>MCP</option>
                       <option value="plugin" disabled data-i18n="capabilities.applications"></option>
+                      <option value="agent_plugin" disabled data-i18n="share.kind.agent-plugin"></option>
+                      <option value="skill_package" disabled data-i18n="share.kind.skill-package"></option>
                     </select>
                   </label>
                   <label><span data-i18n="share.category"></span> <select id="share-category"></select></label>
@@ -1397,6 +1399,8 @@
                   <input id="share-plugin-file" type="file" accept=".oepapp,.oepplugin" hidden>
                 </div>
                 <p id="share-publish-availability" class="share-muted" data-i18n="share.publish-availability" hidden></p>
+                <h3 id="share-uploads-heading" data-i18n="share.uploads" hidden></h3>
+                <ul id="share-upload-list" class="feature-list share-upload-list" aria-live="polite"></ul>
                 <ul id="share-submission-list" class="feature-list"></ul>
                 <div id="share-submission-recovery" class="capability-toolbar"></div>
                 <form id="share-publish-form" class="share-form" autocomplete="off" hidden>
@@ -1422,6 +1426,11 @@
                       <option value="major" data-i18n="share.major"></option>
                     </select>
                   </label>
+                  <section id="share-declaration-submission" hidden>
+                    <p data-i18n="share.declaration-help"></p>
+                    <label><span data-i18n="share.declaration-side-effects"></span> <textarea name="declarationSideEffects" maxlength="500" rows="2" disabled></textarea></label>
+                    <label><span data-i18n="share.declaration-data-scope"></span> <textarea name="declarationDataScope" maxlength="2000" rows="3" disabled></textarea></label>
+                  </section>
                   <section id="share-mcp-submission" hidden>
                     <p data-i18n="share.mcp-publish-help"></p>
                     <label><span data-i18n="share.mcp-publish-tools"></span> <textarea name="tools" maxlength="8000" rows="3" disabled></textarea></label>
@@ -1472,6 +1481,7 @@
     <dialog id="plugin-dialog" class="settings-dialog" aria-labelledby="plugin-dialog-title"></dialog>
     <dialog id="agent-plugin-dialog" class="settings-dialog agent-plugin-dialog" aria-labelledby="agent-plugin-dialog-title"></dialog>
     <dialog id="share-mcp-dialog" class="settings-dialog" aria-labelledby="share-mcp-title"></dialog>
+    <dialog id="share-agent-plugin-dialog" class="settings-dialog" aria-labelledby="share-agent-plugin-title"></dialog>
     <dialog id="mcp-export-dialog" class="settings-dialog" aria-labelledby="mcp-export-title"></dialog>
     <dialog id="channel-dialog" class="settings-dialog" aria-labelledby="channel-dialog-title"></dialog>
     <!-- Outside #chat-view: conversations are deleted from the sidebar while any page is open, and a modal dialog

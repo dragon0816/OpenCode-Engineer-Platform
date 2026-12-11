@@ -42,7 +42,8 @@ const exactIdentity = (asset) => identity(asset) + '@' + asset.version;
 const displayName = (item) => item.displayName || item.asset.name.replace(/(^|-)([a-z])/g, (_, join, letter) =>
   (join ? ' ' : '') + letter.toUpperCase()).replaceAll('-', ' ');
 const kinds = { skill: message('share.kind.skill'), workflow: message('share.kind.workflow'), agent: message('share.kind.agent'),
-  knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.applications'), mcp: 'MCP' };
+  knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.applications'), mcp: 'MCP',
+  agent_plugin: message('share.kind.agent-plugin'), skill_package: message('share.kind.skill-package') };
 // A newer marketplace lists Applications under kind `application`; OEP shows both kinds as an Application.
 const localKind = (kind) => kind === 'application' ? 'plugin' : kind;
 const kindLabel = (kind) => Object.hasOwn(kinds, localKind(kind)) ? kinds[localKind(kind)] : kind;
@@ -93,11 +94,29 @@ function signInError(error, mode) {
 const signedInActor = (state) => state?.member?.needsSignIn ? undefined : state?.member?.actor;
 // Plugin and MCP items appear only when the marketplace advertises them.
 const itemKinds = ['plugin', 'mcp'];
-const isItem = (kind) => itemKinds.includes(localKind(kind));
+// Package kinds of Marketplace v2 (contract v2 §2.2); a Skill package installs like a Skill, without a consent dialog.
+const packageKinds = ['agent_plugin', 'skill_package'];
+const consentKinds = [...itemKinds, 'agent_plugin'];
+const isItem = (kind) => consentKinds.includes(localKind(kind));
 const noFeatures = { plugin: { install: false, submit: false }, mcp: { install: false, submit: false } };
-const manageLabels = { plugin: message('share.manage-application'), mcp: message('share.manage-mcp') };
+const manageLabels = { plugin: message('share.manage-application'), mcp: message('share.manage-mcp'),
+  agent_plugin: message('share.manage-agent-plugin') };
+const uploadStates = {
+  uploading: message('share.upload.uploading'), paused: message('share.upload.paused'), verifying: message('share.upload.verifying'),
+  submitting: message('share.upload.submitting'), submitted: message('share.upload.submitted'), rejected: message('share.upload.rejected'),
+  refused: message('share.upload.refused'), unknown: message('share.upload.unknown'), cancelled: message('share.upload.cancelled'),
+};
+const verifyPhases = { assemble: message('share.upload.phase-assemble'), inspect: message('share.upload.phase-inspect'),
+  scan: message('share.upload.phase-scan') };
+const antivirusLabels = { pass: message('share.upload.antivirus-pass'), not_configured: message('share.upload.antivirus-not-configured'),
+  error: message('share.upload.antivirus-error'), fail: message('share.upload.antivirus-fail') };
+const activeUploads = new Set(['uploading', 'verifying', 'submitting']);
+const megabytes = (bytes) => (bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0);
 
 export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
+  let uploadsView = [];
+  let uploadTimer;
+  let pendingSource;
   const workspace = find('workspace');
   const settings = find('settings');
   const detail = find('detail');
@@ -361,6 +380,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       find('availability-' + kind).hidden = none || features[kind].install;
       find('kind').querySelector(`option[value="${kind}"]`).disabled = !features[kind].install;
     }
+    for (const kind of packageKinds) find('kind').querySelector(`option[value="${kind}"]`).disabled = !features[kind]?.install;
   }
 
   function catalog(view) {
@@ -499,7 +519,8 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
 
   // Plugins and MCP descriptors are confirmed in their own local consent dialogs after download.
   function consentStep(result, proposal, decline) {
-    if (result.consent?.kind === 'plugin') reviewPlugin(result.consent,
+    if (result.consent?.kind === 'agent_plugin') agentPluginConsent(result.consent, proposal, decline);
+    else if (result.consent?.kind === 'plugin') reviewPlugin(result.consent,
       (view) => installed(view, message('share.application-installed')), proposal, decline);
     else if (result.consent?.kind === 'mcp') mcpConsent(result.consent, proposal, decline);
     else catalog(result);
@@ -588,6 +609,82 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   }
 
   const mcpDialog = find('mcp-dialog');
+  const agentPluginDialog = find('agent-plugin-dialog');
+
+  /**
+   * 安裝外掛 from the Marketplace: the verified package's own preview, the Marketplace review and the publisher's
+   * declaration, then the same install as 從 ZIP 安裝. The settings form opens next when the plugin needs settings.
+   */
+  function agentPluginConsent(consent, proposal, decline) {
+    const { preview, marketplace } = consent;
+    const heading = element('h2', message('share.agent-plugin-consent-title'));
+    heading.id = 'share-agent-plugin-title';
+    const name = element('p');
+    const title = element('strong', preview.displayName ?? preview.name);
+    title.dataset.uiContent = '';
+    name.append(title, ' ', element('code', preview.name + '@' + preview.version));
+    const content = [heading, name];
+    if (preview.description) {
+      const text = element('p', preview.description);
+      text.dataset.uiContent = '';
+      content.push(text);
+    }
+    const counts = new Map();
+    for (const component of preview.components ?? []) counts.set(component.kind, (counts.get(component.kind) ?? 0) + 1);
+    const info = element('dl');
+    info.className = 'share-asset-info';
+    field(info, message('share.package-files'), String(preview.fileCount ?? 0));
+    field(info, message('share.package-size'), message('share.package-size-mib', { size: megabytes(preview.totalBytes ?? 0) }));
+    field(info, message('share.agent-plugin-components'), message('share.agent-plugin-component-counts', {
+      skills: counts.get('skill') ?? 0, commands: counts.get('command') ?? 0, agents: counts.get('agent') ?? 0,
+      mcp: counts.get('mcp') ?? 0, hooks: counts.get('hook') ?? 0, settings: counts.get('setting') ?? 0 }));
+    field(info, message('share.artifact-hash'), preview.digest);
+    const review = element('dl');
+    review.className = 'share-asset-info';
+    field(review, message('share.publisher'), marketplace.publisher);
+    if (marketplace.reviewedAt) field(review, message('share.review-status'),
+      message('share.review-approved-date', { date: formatDate(Date.parse(marketplace.reviewedAt)) }));
+    const declared = marketplace.declaration;
+    field(review, message('share.declaration-side-effects'), declared?.sideEffects ?? message('share.declaration-missing'))
+      .dataset.uiContent = '';
+    field(review, message('share.declaration-data-scope'), declared?.dataScope ?? message('share.declaration-missing')).dataset.uiContent = '';
+    const inspection = marketplace.inspection;
+    if (inspection) {
+      field(review, message('share.inspection'), message('share.inspection-summary', { files: inspection.files ?? 0,
+        executables: inspection.executables ?? 0, hooks: inspection.hooks ?? 0 }));
+      if (inspection.antivirus) field(review, message('share.antivirus'), antivirusLabels[inspection.antivirus] ?? inspection.antivirus);
+    }
+    content.push(info, element('h3', message('share.agent-plugin-marketplace')), review,
+      element('p', message('share.agent-plugin-consent')));
+    const alert = element('p');
+    alert.className = 'plugin-dialog-error';
+    alert.setAttribute('role', 'alert');
+    const controls = element('div');
+    controls.className = 'settings-actions';
+    let answered = false;
+    const cancel = button(message('ui.cancel'), () => agentPluginDialog.close());
+    cancel.autofocus = true;
+    const install = button(message('share.install'), async () => {
+      for (const control of controls.querySelectorAll('button')) control.disabled = true;
+      alert.replaceChildren();
+      try {
+        const result = await request(endpoint + '/install-agent-plugin', { proposal, data: { token: consent.token } });
+        answered = true;
+        agentPluginDialog.close();
+        installed(result, result.settingsRequired ? message('share.agent-plugin-installed-settings') : message('share.agent-plugin-installed'));
+        // Owner decision 2026-12-11 (Q7): the plugin's settings open right after it is installed when it has any.
+        if (result.settingsRequired) document.dispatchEvent(new CustomEvent('oep:agent-plugin-settings', { detail: { name: result.pluginName } }));
+      } catch (error) {
+        setText(alert, errorText(error));
+        for (const control of controls.querySelectorAll('button')) control.disabled = false;
+      }
+    });
+    install.className = 'button-primary';
+    controls.append(cancel, install);
+    agentPluginDialog.replaceChildren(...content, alert, controls);
+    agentPluginDialog.addEventListener('close', () => { if (!answered) decline?.(); }, { once: true });
+    agentPluginDialog.showModal();
+  }
 
   function mcpConsent(consent, proposal, decline) {
     showMcpConsent(mcpDialog, consent, { proposal, decline,
@@ -603,8 +700,16 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   function publishing(view) {
     const selected = publishSource.value;
     const submittable = view.features ?? noFeatures;
-    find('publish-availability').hidden = !view.ready || itemKinds.some((kind) => submittable[kind].submit);
-    find('choose-plugin').hidden = !view.ready || !submittable.plugin.submit;
+    features = submittable;
+    const uploadsOn = Boolean(submittable.uploads);
+    find('publish-availability').hidden = !view.ready || [...itemKinds, ...packageKinds].some((kind) => submittable[kind]?.submit);
+    // With upload sessions one chooser takes every package file; the content decides the kind (contract v2 §2.2).
+    const packages = uploadsOn && (submittable.plugin.submit || packageKinds.some((kind) => submittable[kind]?.submit));
+    find('choose-plugin').hidden = !view.ready || !submittable.plugin.submit && !packages;
+    // The label follows the page language through its data-i18n key.
+    find('choose-plugin').dataset.i18n = packages ? 'share.choose-package-file' : 'share.choose-application-file';
+    setText(find('choose-plugin'), message(find('choose-plugin').dataset.i18n));
+    find('plugin-file').accept = packages ? '.zip,.skill,.oepapp,.oepplugin' : '.oepapp,.oepplugin';
     const counts = new Map();
     for (const { title } of view.sources) if (title) counts.set(title, (counts.get(title) ?? 0) + 1);
     const sources = view.sources.map(({ kind, id, title, revision }) => {
@@ -623,7 +728,113 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     else if (view.submissions) publishRows = view.submissions;
     unresolvedSubmissions = view.unresolved;
     renderSubmissions();
+    if (view.uploads) showUploads(view.uploads);
+    const wanted = pendingSource;
+    pendingSource = undefined;
+    if (wanted && view.ready) chooseSource(view, wanted);
     updateNamespace();
+  }
+
+  /** Selects a capability chosen with 上傳到市集 on its own page; an MCP server with its program is packed first. */
+  function chooseSource(view, wanted) {
+    if (wanted.bundle) {
+      void run('/mcp-bundle', { id: wanted.id, folder: wanted.folder }, (result) => {
+        publishing(result);
+        selectSource(result.staged);
+        setText(find('publish-status'), message('share.mcp-bundle-ready', { files: result.bundle.files,
+          size: megabytes(result.bundle.bytes) }));
+      });
+      return;
+    }
+    const candidates = wanted.kinds.map((kind) => ({ kind, id: wanted.ids?.[kind] ?? wanted.id }));
+    const found = candidates.find((candidate) => view.sources.some(({ kind, id }) => kind === candidate.kind && id === candidate.id));
+    if (found) selectSource(found);
+    else setText(find('publish-status'), message('share.source-not-publishable'));
+  }
+
+  function selectSource(staged) {
+    const option = [...publishSource.options].find(({ value }) => {
+      if (!value) return false;
+      const { kind, id } = JSON.parse(value);
+      return id === staged.id && kind === staged.kind;
+    });
+    if (!option) return;
+    publishSource.value = option.value;
+    publishSource.dispatchEvent(new Event('change', { bubbles: true }));
+    publishSource.focus();
+  }
+
+  /** 上傳中的套件: progress, the Marketplace check, its result and the review that follows (contract v2 §4, §7). */
+  function showUploads(uploads) {
+    const before = new Map(uploadsView.map((entry) => [entry.id, entry.state]));
+    uploadsView = uploads;
+    const list = find('upload-list');
+    find('uploads-heading').hidden = !uploads.length;
+    list.replaceChildren(...uploads.map(uploadRow));
+    clearTimeout(uploadTimer);
+    const waiting = uploads.some((entry) => activeUploads.has(entry.state) || entry.state === 'paused' && entry.pause !== 'person');
+    if (waiting && pane === 'publish') uploadTimer = setTimeout(pollUploads, 1500);
+    // A finished upload is a new submission: the review list shows it.
+    if (uploads.some((entry) => entry.state === 'submitted' && before.has(entry.id) && before.get(entry.id) !== 'submitted') && !busy) {
+      void run('/submissions', {}, publishing);
+    }
+  }
+
+  async function pollUploads() {
+    if (pane !== 'publish') return;
+    try { showUploads((await request(endpoint + '/uploads')).uploads); }
+    catch { uploadTimer = setTimeout(pollUploads, 5000); }
+  }
+
+  function uploadRow(entry) {
+    const node = element('li');
+    node.className = 'share-upload';
+    node.dataset.upload = entry.id;
+    node.dataset.state = entry.state;
+    const title = element('strong', entry.asset.name + (entry.asset.version ? '@' + entry.asset.version : ''));
+    title.dataset.uiContent = '';
+    const head = element('div');
+    head.className = 'capability-toolbar';
+    head.append(title, element('span', kindLabel(entry.kind)), element('span', uploadStates[entry.state] ?? entry.state));
+    node.append(head);
+    if (entry.state === 'uploading' || entry.state === 'paused') {
+      const bar = element('progress');
+      bar.max = entry.size;
+      bar.value = entry.sentBytes;
+      setAttribute(bar, 'aria-label', message('share.upload.progress', { name: entry.asset.name }));
+      node.append(bar, element('p', message('share.upload.sent', { sent: megabytes(entry.sentBytes), size: megabytes(entry.size) })));
+    }
+    if (entry.state === 'verifying' && entry.verifying) node.append(element('p', verifyPhases[entry.verifying.phase] ?? ''));
+    if (entry.problem) {
+      const problem = element('p', serverText(entry.problem));
+      problem.className = entry.state === 'paused' ? 'share-muted' : 'share-error';
+      node.append(problem);
+    }
+    const summary = entry.inspection?.summary;
+    if (summary) {
+      node.append(element('p', message('share.inspection-summary', { files: summary.files ?? 0, executables: summary.executables ?? 0,
+        hooks: summary.hooks ?? 0 })));
+      if (summary.antivirus) node.append(element('p', antivirusLabels[summary.antivirus] ?? summary.antivirus));
+    }
+    if (entry.receipt) {
+      node.append(element('p', entry.receipt.status === 'pending' && entry.review === 'administrator'
+        ? message('share.upload.waiting-administrator') : reviewLabels[entry.receipt.status]));
+    } else if (entry.alreadySubmitted) node.append(element('p', message('share.upload.already-submitted')));
+    const tools = element('div');
+    tools.className = 'capability-toolbar';
+    const act = (label, action) => tools.append(button(label, () => void run('/' + action, { id: entry.id },
+      (result) => showUploads(result.uploads))));
+    if (entry.state === 'uploading') act(message('share.upload.pause'), 'upload-pause');
+    if (entry.state === 'paused' || entry.state === 'unknown') act(message('share.upload.resume'), 'upload-resume');
+    if (['uploading', 'paused', 'verifying', 'unknown'].includes(entry.state)) {
+      tools.append(button(message('share.upload.cancel'), () => {
+        if (window.confirm(t('share.upload.cancel-confirm', { name: entry.asset.name }))) {
+          void run('/upload-cancel', { id: entry.id }, (result) => showUploads(result.uploads));
+        }
+      }));
+    }
+    if (tools.childElementCount) node.append(tools);
+    return node;
   }
 
   function renderSubmissions() {
@@ -633,8 +844,9 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       const node = element('li', undefined);
       const tools = element('div');
       tools.className = 'capability-toolbar';
-      tools.append(element('strong', exactIdentity(row.asset)), element('span', reviewLabels[row.status]),
-        element('span', formatDate(Date.parse(row.submittedAt))));
+      tools.append(element('strong', exactIdentity(row.asset)), element('span', kindLabel(row.kind)),
+        element('span', reviewLabels[row.status]), element('span', formatDate(Date.parse(row.submittedAt))));
+      if (row.size) tools.append(element('span', message('share.package-size-mib', { size: megabytes(row.size) })));
       if (unresolvedSubmissions.includes(identity(row.asset))) {
         tools.append(element('span', row.id), button(message('share.match-submission'), () => {
           if (window.confirm(t('share.match-confirm', { id: row.id }))) {
@@ -647,7 +859,23 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
           void run('/withdraw', { id: row.id }, showReceipt);
         }
       }));
+      // 停止提供: new installs stop; installed copies stay and earlier selections can still download it (§6.3).
+      if (row.status === 'approved') tools.append(button(message('share.deprecate'), () => {
+        const reason = window.prompt(t('share.deprecate-reason', { asset: exactIdentity(row.asset) }));
+        if (!reason?.trim()) return;
+        if (window.confirm(t('share.deprecate-confirm', { asset: exactIdentity(row.asset) }))) {
+          void run('/deprecate', { asset: row.asset, reason: reason.trim(), confirmed: true }, (result) => {
+            publishing(result);
+            setText(feedback, message('share.deprecated-done', { asset: exactIdentity(row.asset) }));
+          });
+        }
+      }));
       node.append(tools);
+      if (row.reason) {
+        const reason = element('p', message('share.review-reason', { reason: row.reason }));
+        reason.dataset.uiContent = '';
+        node.append(reason);
+      }
       list.append(node);
     }
     const recovery = find('submission-recovery');
@@ -682,7 +910,16 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   function updateNamespace() {
     const kind = publishSource.value && JSON.parse(publishSource.value).kind;
     const knowledge = kind === 'bi_dataset';
-    const item = isItem(kind);
+    const packaged = packageKinds.includes(kind);
+    const item = isItem(kind) || packaged;
+    // A declaration goes with every agent plugin and, once uploads exist, every Application (contract v2 §6.1).
+    const declared = kind === 'agent_plugin' || kind === 'plugin' && Boolean(features.uploads);
+    find('declaration-submission').hidden = !declared;
+    for (const name of ['declarationSideEffects', 'declarationDataScope']) {
+      const control = publishForm.elements.namedItem(name);
+      control.disabled = !declared;
+      control.required = declared;
+    }
     const namespace = publishForm.elements.namedItem('namespace');
     find('namespace-field').hidden = !knowledge && kind !== 'skill' && !item;
     namespace.required = !find('namespace-field').hidden;
@@ -690,8 +927,8 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     find('knowledge-visibility-help').hidden = !knowledge;
     find('item-visibility-help').hidden = !item;
     // A plugin's version comes from its package, so there is no change level to choose.
-    find('change-field').hidden = knowledge || kind === 'plugin';
-    publishForm.elements.namedItem('change').disabled = knowledge || kind === 'plugin';
+    find('change-field').hidden = knowledge || kind === 'plugin' || kind === 'agent_plugin';
+    publishForm.elements.namedItem('change').disabled = knowledge || kind === 'plugin' || kind === 'agent_plugin';
     find('mcp-submission').hidden = kind !== 'mcp';
     for (const name of ['tools', 'effect', 'sideEffects']) {
       const control = publishForm.elements.namedItem(name);
@@ -716,9 +953,9 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     if (!publishSource.value) return;
     const revision = publishRevision;
     const data = { ...Object.fromEntries(new FormData(publishForm)), ...JSON.parse(publishSource.value) };
-    void run('/publish-preview', data, ({ origin, asset, payload, digest, nextVersion, exportedAt, visibility }) => {
+    void run('/publish-preview', data, ({ origin, asset, payload, digest, nextVersion, exportedAt, visibility, staged, review }) => {
       if (revision !== publishRevision) return;
-      publishInput = { ...data, digest, exportedAt };
+      publishInput = { ...data, digest, exportedAt, ...(staged && { staged }) };
       const knowledge = data.kind === 'bi_dataset';
       const plugin = data.kind === 'plugin';
       setText(find('authorization-label'), knowledge ? message('share.knowledge-rights-confirm')
@@ -726,11 +963,19 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       const info = find('publish-info');
       info.replaceChildren();
       field(info, message('share.portal'), origin);
-      field(info, message('share.next-version'), identity(asset) + '@' + nextVersion);
+      field(info, message('share.next-version'), identity(asset) + (nextVersion ? '@' + nextVersion : ''));
       field(info, message('share.visibility'), visibility === 'team' ? message('share.team') : message('share.private'));
       const preview = find('publish-payload');
-      preview.hidden = knowledge || plugin;
-      if (plugin) {
+      preview.hidden = knowledge || plugin || Boolean(staged);
+      if (staged) {
+        // A package: what goes up is this exact file (contract v2 §6.1).
+        field(info, message('share.kind'), kindLabel(payload.kind === 'application' ? 'plugin' : payload.kind));
+        field(info, message('share.package-file'), payload.fileName).dataset.uiContent = '';
+        field(info, message('share.package-size'), message('share.package-size-mib', { size: megabytes(payload.size) }));
+        if (payload.files !== undefined) field(info, message('share.package-files'), String(payload.files));
+        field(info, message('share.artifact-hash'), payload.sha256);
+        if (review === 'administrator') field(info, message('share.review-status'), message('share.review-administrator'));
+      } else if (plugin) {
         field(info, message('share.application-id'), payload.pluginId);
         field(info, message('share.package-publisher'), payload.publisher);
         field(info, message('share.permissions'), payload.permissions.operations.join(', ') || message('share.none'));
@@ -752,7 +997,13 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   authorization.addEventListener('change', () => { submit.disabled = !readyToSubmit(); });
   submit.addEventListener('click', () => {
     if (readyToSubmit() && window.confirm(t('share.submit-confirm'))) {
-      void run('/submit', { ...publishInput, confirmed: true, authorized: true }, showReceipt);
+      void run('/submit', { ...publishInput, confirmed: true, authorized: true }, (result) => {
+        if (!result.upload) return showReceipt(result);
+        // A package uploads in the background; its row shows progress, the check and then the review.
+        hidePreview();
+        publishing(result);
+        setText(feedback, message('share.upload-started', { name: result.upload.asset.name }));
+      });
     }
   });
 
@@ -775,7 +1026,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     setup('/configure');
   });
   find('check').addEventListener('click', () => setup('/check'));
-  bindTabs(find('navigation'), {
+  const selectPane = bindTabs(find('navigation'), {
     horizontalAt: '(max-width: 850px)',
     canSelect: () => !busy,
     onSelect: (tab) => {
@@ -798,7 +1049,9 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     setBusy(true);
     feedback.replaceChildren();
     try {
-      const view = await request(endpoint + '/plugin-package', { bytes: file });
+      const packages = !find('plugin-file').accept.startsWith('.oepapp');
+      setText(find('publish-status'), message('share.package-reading', { file: file.name }));
+      const view = await request(endpoint + (packages ? '/package-file' : '/plugin-package'), { bytes: file, pluginFile: file.name });
       publishing(view);
       const option = [...publishSource.options].find(({ value }) => value && JSON.parse(value).id === view.staged.id);
       if (option) {
@@ -882,6 +1135,12 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     });
   });
   const open = () => display(pane);
+  /** 上傳到市集 on a capability's own page: the publish form opens with that capability chosen. */
+  open.publish = (source) => {
+    pendingSource = source;
+    pane = 'publish';
+    selectPane(find('open-publish'));
+  };
   open.propose = (item, continuation, opener, decline) => {
     const panel = openPanel('marketplace-asset', displayName(item), opener, () => { assetPanel = undefined; });
     assetPanel = panel;
