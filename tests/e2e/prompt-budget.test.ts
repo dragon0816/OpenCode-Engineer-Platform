@@ -27,8 +27,12 @@ import { buildHelp } from '../../scripts/help/build-help.mjs';
  * Estimated tokens of the first request of a plain Main turn in a new conversation, by part, as measured on 1.0.43
  * (`ebefe1e`) with `npm run benchmark:turn`, whose plain turn is the message "OK". The budget allows 5 % on top, so a change that adds a tool definition or a
  * paragraph of guidance to every turn has to be a decision, with this number changed in the same commit.
+ *
+ * 2026-12-11 (owner decision): system, tools and total re-measured on main `3fd7981` with this test. The growth since
+ * 1.0.43 is mostly the Workflow/Skill availability list and guidance sent with every turn (`6967108`, owner decision
+ * 2026-12-04), whose commit did not update this baseline. See docs/DECISIONS.md, "Prompt budget baseline re-measured".
  */
-const baseline = { system: 2830, tools: 1964, toolCount: 12, turn: 172, total: 5139 };
+const baseline = { system: 3491, tools: 2087, toolCount: 12, turn: 172, total: 5714 };
 const allowance = 1.05;
 
 test('a plain turn stays within the prompt budget, and earlier turns do not repeat their standing context', { timeout: 180_000 }, async () => {

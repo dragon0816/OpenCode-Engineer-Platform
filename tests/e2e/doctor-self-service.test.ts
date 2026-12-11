@@ -91,7 +91,8 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
         assert.equal(existsSync(join(projects, 'Synthetic project')), false);
         const cards = await browser.evaluate<{ requestId: string; action: string; state: string }[]>(
           `fetch('${sessionPath}/state').then(response => response.json()).then(state => state.proposals)`);
-        assert.deepEqual(cards.map(card => card.action).sort(), ['knowledge', 'mcp', 'plugin', 'project', 'skill', 'workflow']);
+        // Plugins were renamed to Applications (owner decision 2026-12-08, 7800b51); a proposal's kind is application.
+        assert.deepEqual(cards.map(card => card.action).sort(), ['application', 'knowledge', 'mcp', 'project', 'skill', 'workflow']);
         assert.ok(cards.every(card => card.state === 'review_required'));
         const project = cards.find(card => card.action === 'project')!;
         const other = await fetch(new URL('/api/chat-proposals/' + project.requestId + '/review', adapter.pairURL()),
@@ -102,7 +103,10 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
         assert.equal(await browser.evaluate("document.querySelector('#project-create-project-name').value"), 'Synthetic project');
         assert.equal(existsSync(join(projects, 'Synthetic project')), false);
         await click('#project-create-submit');
-        await until(async () => existsSync(join(projects, 'Synthetic project')) ? true : undefined, 15_000);
+        // The folder is made during the request; the proposal is recorded as applied when the request finishes.
+        const applied = () => readFileSync(proposalLog, 'utf8').trim().split('\n')
+          .filter(line => JSON.parse(line).event === 'applied').map(line => JSON.parse(line).action);
+        await until(async () => existsSync(join(projects, 'Synthetic project')) && applied().length ? true : undefined, 15_000);
         const report = await post<{ status: number; data: { reportId: string; files: Record<string, string> } }>(
           '/api/doctor/v1/report', { areas: ['gateway', 'versions', 'mcp'] });
         assert.equal(report.status, 200);
@@ -118,7 +122,7 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
           .map(([name, data]) => [name, strFromU8(data)])), report.data.files);
         const entries = readFileSync(proposalLog, 'utf8').trim().split('\n');
         assert.equal(entries.filter(line => JSON.parse(line).event === 'prepared').length, 6);
-        assert.deepEqual(entries.filter(line => JSON.parse(line).event === 'applied').map(line => JSON.parse(line).action), ['project']);
+        assert.deepEqual(applied(), ['project']);
         await until(async () => (await browser.evaluate<boolean>("!!document.querySelector('#open-doctor')")) ? true : undefined, 1000);
         // Request paths never carry a query, so Doctor status must arrive in the body and render for every area.
         const versions = await post<{ status: number; data: { status?: unknown } }>('/api/doctor/v1/status', { area: 'versions' });

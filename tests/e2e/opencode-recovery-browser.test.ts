@@ -111,9 +111,11 @@ test('the OpenCode busy notice uses the warning style, not the error style, in b
       await page.ready(`document.querySelector(${selector})`);
       // The page reads the conversation's state again when it opens it after a reload.
       const reopen = async (mode: 'busy' | 'failed') => {
-        await page.evaluate(`sessionStorage.setItem('syntheticTurn', ${JSON.stringify(mode)})`);
+        // The old document also matches the ready condition until the reload replaces it, so it is marked first.
+        await page.evaluate(`sessionStorage.setItem('syntheticTurn', ${JSON.stringify(mode)});
+          document.documentElement.dataset.stale = 'true'`);
         await page.command('Page.reload');
-        await page.ready(`document.readyState === 'complete' && document.querySelector(${selector})`);
+        await page.ready(`!document.documentElement.dataset.stale && document.readyState === 'complete' && document.querySelector(${selector})`);
         await page.evaluate(`document.querySelector(${selector}).click()`);
       };
       const tone = () => page.evaluate<{ role: string | null; tone?: string; background: string; color: string; warning: string; error: string }>(`(() => {

@@ -338,7 +338,15 @@ test('paired channel settings verify a third bot, route specialist sessions and 
       await ready('the second external reply to commit', () => sent('update-5', account.accountId) === 1);
       assert.equal(sends.some(({ bot, text }) => bot === 73 && text.includes('/confirm')), false);
       assert.equal(sends.filter(({ bot, text }) => bot === 73 && text === 'Synthetic external reply').length, 2);
-      assert.deepEqual(helper.launched, ['Synthetic input 73 event 4', 'Synthetic input 73 event 5']);
+      // The in-memory helper cannot resume a native session, so its second turn gets the conversation so far before the
+      // owner's message (DECISIONS 2026-12-07 「Share conversation memory when the owner switches AI」); the message itself
+      // still reaches the helper as written.
+      assert.equal(helper.launched.length, 2);
+      assert.equal(helper.launched[0], 'Synthetic input 73 event 4');
+      const [handoff, current] = helper.launched[1].split('[End of OEP conversation handoff]\n\nThe owner\'s current message:\n\n');
+      assert.equal(current, 'Synthetic input 73 event 5');
+      assert(handoff.startsWith('[OEP conversation handoff]\n\n'), helper.launched[1]);
+      assert(handoff.includes('[Owner to Codex]\nSynthetic input 73 event 4\n\n[Codex]\nSynthetic external reply\n\n'), helper.launched[1]);
       assert.equal(prompts.length, 3, 'verified external-source Telegram messages must not reach Gateway');
     } finally { settings.close(); }
   } finally {

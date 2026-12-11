@@ -189,6 +189,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         includeReference ? [name, 'picker-reference.csv'] : [name]);
     }
   }
+  // The checks after the layout loop use the wide layout, where Settings stays in the visible sidebar.
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const setSource = async (modelSource: string) => {
     const { agent } = await json(await api.get('/api/agents/main'));
     await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource }));
@@ -281,7 +283,10 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await page.ready(`document.querySelector('${advanced} input').checkVisibility()`);
   assert.equal(await page.evaluate(`document.querySelector('${advanced} input').type`), 'password');
   assert.match(await page.evaluate<string>(`document.querySelector('${advanced} label').textContent`), /OpenAI API key/);
+  // The sign-in dialog is checked at the narrow width again; the rest of the test stays on the wide layout.
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
   await assertWorkbenchFits(page, 'external sign-in en 390');
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await escape();
   await page.ready(`!document.querySelector('${dialog}')`);
   const { agent } = await json(await api.get('/api/agents/main'));

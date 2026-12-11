@@ -4021,7 +4021,8 @@ function applyLimits({ values, fields, concurrency, busyInputMode }) {
       const input = node(mode ? 'select' : 'input');
       input.id = id;
       if (mode) {
-        for (const option of sendMode.options) if (option.value) input.append(option.cloneNode(true));
+        // A copied option keeps its text but not its language binding, so each one is built from its message key.
+        for (const option of sendMode.options) if (option.value) input.append(optionText(message(option.dataset.i18n), option.value));
       } else {
         input.type = 'number';
         input.min = field.min;
@@ -4553,6 +4554,9 @@ async function removeSession(session, opener) {
     card.addEventListener('close', closed);
     card.showModal();
   });
+  // The answer comes before the dialog has closed, and closing gives focus back to what was focused before it opened.
+  // Return focus to the opener only once the dialog is closed.
+  if (card.open) await new Promise((resolve) => card.addEventListener('close', resolve, { once: true }));
   opener.focus({ preventScroll: true });
   try {
     await request(path + '/remove', { data: { decision } });

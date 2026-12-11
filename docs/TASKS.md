@@ -3129,3 +3129,18 @@ into local main with `git merge --no-ff`, in this order (not pushed):
 - [ ] Not merged on purpose: `t3/conversation-running-bar*` (owner confirmations pending), `t3/green-gates` (in review).
 - [ ] Next: self-contained Applications (section above), then the 1.0.60 release notes (the draft
   `docs/releases/1.0.60.md` covers Teams only and is not committed), install/upgrade gates.
+
+## 2026-12-11 · Green gates after the 1.0.59 rebuild (branch `t3/green-gates`)
+
+Fixes the failures listed under "Rebuild from main `0c94e6d`". Each case was checked against DECISIONS. A test was updated only where the product changed on purpose.
+
+- [x] `test:telegram` paired-channel test: the in-memory helper cannot resume a native session, so since `efa6a2d` its second turn gets the conversation handoff (DECISIONS 2026-12-07 「Share conversation memory」). The test asserts the handoff and the unchanged current message.
+- [x] `composer-assistant-settings`: without a session the composer belongs to Main (`cc766fc`), so the gear is enabled and opens Main's settings. A conversation keeps its own model choice (DECISIONS 2026-12-07 「Store picker choices with the conversation」), so the test switches it with the conversation's model choice.
+- [x] `web-browser.test.ts` (it stopped at line 423, so later steps had drifted):
+  - product: the default send-mode options in Settings → turn limits now follow a language switch (they were cloned without their language binding);
+  - product: after Esc or Cancel on the delete question, focus returns to the conversation's ⋯ button (the dialog's own focus restore overrode it since `db8e836`);
+  - test: the zh-TW check accepts the product names LLM Gateway and Antigravity and the composer's Gateway offline notice; workbooks and CSV open in the sheet view without a browser link (DECISIONS 2026-12-02); the wizard has a fourth choice group, plugins (`792536e`); the helper checks after the layout loop use the wide layout; the sign-in fixture can keep a Gemini key in memory (opt-in, as `03eedf4` shows the key field only with a credential store).
+- [x] `doctor-self-service`: the proposal kind is `application` (owner decision 2026-12-08, `7800b51`). The test now waits for the `applied` record instead of the project folder, which appears mid-request.
+- [x] `opencode-recovery-browser` busy notice: the ready check after reload also matched the old page. The old page is now marked first. Before: 2 of 8 runs failed with the same error; after: 8 of 8 passed.
+- [x] `test:e2e:prompt-budget`: owner chose (A) on 2026-12-11; baseline re-measured (system 3,491, tools 2,087, total 5,714), 1/1. Gemini review of this branch: ready; its LOW note (the 390 px sign-in check ran at 1440 px) fixed, `web-browser` 1/1.
+- [x] Verified on `t3/green-gates`, each suite with a fresh `OEP_DATA_DIR` under `%TEMP%`: lint (1238 files), typecheck, scan 0 hits (2186 files), `npm test` 1372/1374 (2 skipped, 0 failed), `test:telegram` 9/9, all 27 `test:e2e:browser` files run alone (all pass).
