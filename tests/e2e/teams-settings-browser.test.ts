@@ -58,7 +58,9 @@ test('the Teams switch starts on, saves and survives a reload, and the sign-in b
       try {
         await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
         await page.command('Page.navigate', { url: app.pairURL() });
-        await page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
+        // 「已連線」 appears once the page has its pairing token. Settings opened before that send their requests without the
+        // token and show 「無法驗證這次操作」 (#open-capabilities is never disabled, so it is no readiness signal).
+        await page.ready("location.hash === '' && /^(?:已連線|Connected)$/.test(document.querySelector('#connection').textContent.trim())");
         assert.deepEqual((await view()).teams, { read: true });
         for (const locale of ['zh-TW', 'en'] as const) {
           await selectLocale(page, locale);
@@ -82,7 +84,7 @@ test('the Teams switch starts on, saves and survives a reload, and the sign-in b
           assert.deepEqual((await view()).teams, { read: false });
           assert.deepEqual((await view()).signIn.state, 'unknown');
           await run('window.oepBeforeReload = true; location.reload();');
-          await page.ready("!window.oepBeforeReload && location.hash === '' && !document.querySelector('#open-capabilities').disabled");
+          await page.ready("!window.oepBeforeReload && location.hash === '' && /^(?:已連線|Connected)$/.test(document.querySelector('#connection').textContent.trim())");
           await openSection();
           assert.equal(await page.evaluate("document.querySelector('[data-teams-mode=read]').checked"), false);
           await click('[data-teams-mode=read]');
