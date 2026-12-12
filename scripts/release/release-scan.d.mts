@@ -1,3 +1,4 @@
 export declare const upstreamBlockingHits: string[];
-export declare function upstreamReleaseText(path: string): boolean;
-export declare function upstreamPackageEntry(path: string): boolean;
+export declare const pdfVendorNames: readonly ('pdf.mjs' | 'pdf-worker.js')[];
+export declare function upstreamReleaseText(path: string, bytes?: Uint8Array, pdfDigests?: Record<string, string>): boolean;
+export declare function upstreamPackageEntry(path: string, bytes?: Uint8Array, pdfDigests?: Record<string, string>): boolean;

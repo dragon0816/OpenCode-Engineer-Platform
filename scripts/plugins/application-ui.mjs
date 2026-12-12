@@ -89,6 +89,14 @@ async function pdfWorkerModule() {
 }
 
 /**
+ * pdf.js as the builder page ships it in ui/vendor/, built from node_modules/pdfjs-dist. The release scan compares the
+ * shipped copies with these bytes before it reads them with the upstream policy (scripts/release/release-scan.mjs).
+ */
+export async function pdfVendorFiles() {
+  return { 'pdf.mjs': readFileSync(join(pdfBuild, 'pdf.min.mjs')), 'pdf-worker.js': await pdfWorkerModule() };
+}
+
+/**
  * Returns the ui/ payload files of the builder page: index.html, main.js, oep.css, frame.css and pdf.js in ui/vendor/.
  */
 export async function buildBuilderUi({ multiSource }) {
@@ -107,7 +115,6 @@ export async function buildBuilderUi({ multiSource }) {
     'ui/main.js': Buffer.from(script.contents),
     'ui/oep.css': readFileSync(join(web, 'style.css')),
     'ui/frame.css': readFileSync(join(shared, 'frame.css')),
-    'ui/vendor/pdf.mjs': readFileSync(join(pdfBuild, 'pdf.min.mjs')),
-    'ui/vendor/pdf-worker.js': await pdfWorkerModule(),
+    ...Object.fromEntries(Object.entries(await pdfVendorFiles()).map(([name, bytes]) => ['ui/vendor/' + name, bytes])),
   };
 }
