@@ -203,6 +203,8 @@ function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, wri
   const command = helperCommand(file, args, environment);
   if ((job || writerJob) && process.platform === 'win32') {
     if (onJob) environment = { ...environment, OEP_HELPER_RELEASE_BYTE: '1' };
+    // Only the test-only option hides the sign-in console; an inherited value never reaches the Job helper.
+    environment = Object.fromEntries(Object.entries(environment).filter(([key]) => key.toUpperCase() !== 'OEP_HELPER_HIDDEN_CONSOLE'));
     if (console && hiddenConsole) environment = { ...environment, OEP_HELPER_HIDDEN_CONSOLE: '1' };
     const encoded = Buffer.from(command.line, 'utf8').toString('base64');
     const options = { cwd, env: environment, stdio: 'pipe', windowsHide: true } as const;
