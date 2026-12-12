@@ -3195,4 +3195,4 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   (447 s and 448 s; inside them the upload case took 12.3 s and 14.6 s, the file 33 s and 39 s; no agent-terminal
   EPERM seen); lint (1277 files), typecheck, scan 0 hits (2289 files).
 - [ ] Still a probe per journal write and two per `folder()` call (each chunk); left on purpose (they check paths that are
-  used). Remaining cost under full-suite load is about 1 s per chunk.
+  used). Their share of the 12–15 s upload case under full-suite load was not measured separately.
