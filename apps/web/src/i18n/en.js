@@ -3347,6 +3347,7 @@ export default {
   'chat.helper-plugin-paused-secret-missing': 'a secret setting it needs could not be read. Enter it again in the plugin settings under Capabilities → Plugins.',
   'chat.helper-plugin-paused-unavailable': 'it is not ready (its program was not found, or a plugin setting is missing).',
   'chat.helper-index-partial': "The project has more files than OEP lists for a helper. The helper was told the list is incomplete and can open the folders itself.",
+  'chat.helper-teams-gateway': "Teams tools are offered only in conversations that use a Gateway model; this conversation uses {helper}. To ask about Teams, press Model under the message box, choose a model under Company Gateway, and ask again.",
   'chat.helper-path-readable': "The helper asked to read {path}, which it can already read (it is in the project or was allowed earlier). No permission is needed: send your request again and ask it to open the path directly.",
   'server.external-project-confidential': "This project is marked confidential, so external helpers cannot process it. Use an LLM Gateway model instead.",
   'server.external-path-request-missing': "This read request was already answered or no longer exists. Refresh the conversation.",

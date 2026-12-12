@@ -15,6 +15,7 @@ import type { WebEvents } from '../http/events.ts';
 import { withConversionWarnings, type ProgressResult, type TurnProgress } from './progress.ts';
 import { parseIntakeCallback, type IntakeDispatcher, type IntakeReceipt } from '../plugins/intake.ts';
 import type { TelegramSalesNotes } from './sales-notes.ts';
+import { teamsHintLine } from '../opencode/teams-hint.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
@@ -321,8 +322,12 @@ export class TelegramRouter {
     signal.throwIfAborted();
     const run = state.runs.find((item) => item.id === id);
     if (run?.state === 'cancelled') return messages.cancelled;
-    if (run?.state === 'failed') return run.errorDetail && this.sessions.get(id).external
-      ? messages.externalIssue(run.errorDetail.code, String(run.errorDetail.params?.name ?? ''), run.errorDetail.text) : messages.failed;
+    // A Teams question a helper answered gets OEP's own line under the reply (owner decision 2026-12-12).
+    const hint = run && 'externalTeamsHint' in run && run.externalTeamsHint
+      ? teamsHintLine(run.externalTeamsHint.code, run.externalTeamsHint.helper, this.locale(owner.agentId)) : '';
+    const withHint = (text: string) => hint ? text.slice(0, 4000 - hint.length - 2) + '\n\n' + hint : text;
+    if (run?.state === 'failed') return withHint(run.errorDetail && this.sessions.get(id).external
+      ? messages.externalIssue(run.errorDetail.code, String(run.errorDetail.params?.name ?? ''), run.errorDetail.text) : messages.failed);
     if (run?.state !== 'verified') return undefined;
     if (!state.messages) return undefined;
     const index = state.messages.findIndex((message) => message.id === this.sessions.get(id).submissionID);
@@ -338,7 +343,7 @@ export class TelegramRouter {
       const locale = this.locale(owner.agentId);
       return pathRequestReply(locale, this.agentName(owner.agentId, locale), run.id, run.agentPathRequest, text);
     }
-    return text || messages.completed;
+    return withHint(text || messages.completed);
   }
 }
 
