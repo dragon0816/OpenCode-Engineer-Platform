@@ -2,18 +2,20 @@
 // reply shows a warning that its command came from a reply that read external content. OEP adds no confirmation: the
 // owner's click on 「執行」 stays the consent. External content is web pages, Outlook mail, Teams, attached or read
 // files, knowledge and Marketplace content and a helper's reply. The check is conservative: a turn that called any tool
-// other than OEP's few tools that read nothing, had files attached or was answered by a helper counts, and so does a
-// reply OEP cannot place in a turn.
+// other than OEP's few tools that read only OEP's own content, had files attached or was answered by a helper counts, and
+// so does a reply OEP cannot place in a turn.
 
-/** OEP tools whose results are OEP's own, never outside content. Every other tool counts as reading content. */
-const localTools = new Set(['oep_list_specialists', 'oep_file_write', 'oep_workbook_write']);
+/**
+ * OEP tools whose results are OEP's own, never outside content. Every other tool counts as reading content. Besides the
+ * writers: OEP's bundled help, its redacted diagnostics, the owner's masked secret entry (the value never reaches the
+ * reply) and a proposal's state (company test PC, 1.0.60: a Gateway reply that only searched the help got the warning).
+ */
+const localTools = new Set(['oep_list_specialists', 'oep_file_write', 'oep_workbook_write', 'oep_docs_search', 'oep_doctor_status',
+  'oep_request_secret', 'oep_proposal_status']);
 
-function localTool(name) {
-  // A custom MCP server's tool (oep_custom_<id>_<name>) is never OEP's own, whatever its name ends with.
-  if (String(name ?? '').startsWith('oep_custom_')) return false;
-  const base = /(?:^|_)(oep_[a-z_]+)$/.exec(String(name ?? ''))?.[1];
-  return localTools.has(base);
-}
+// Exact names only: OEP's broker tools reach the transcript as `oep_<tool>`, so a custom or other MCP tool whose name
+// merely ends with one of these (`<server>_oep_docs_search`, `oep_custom_<id>_oep_file_write`) still counts as external.
+const localTool = (name) => localTools.has(name);
 
 /** The IDs of the turns that read external content, from the conversation state the page already has. */
 export function externalTurns({ runs = [], transcript = [], attachments = [] } = {}) {

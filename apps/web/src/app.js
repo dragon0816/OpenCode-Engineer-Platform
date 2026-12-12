@@ -266,7 +266,7 @@ function setControls() {
   sendMode.hidden = runningHint.hidden = sendWhileRunning.hidden;
   sendMode.disabled = sendWhileRunning.disabled;
   // The keyboard hint above lives inside the running bar, which shows whenever the conversation still has work running.
-  runningBar.update(current, { main: cancellable, hidden: Boolean(arriving) || stopped, cancelling: Boolean(current?.cancelling) });
+  runningBar.update(current, { main: cancellable, agent: assistant, hidden: Boolean(arriving) || stopped, cancelling: Boolean(current?.cancelling) });
 }
 
 function canStartMainSession() {

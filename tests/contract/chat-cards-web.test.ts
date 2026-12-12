@@ -39,7 +39,7 @@ test('terminal cards warn on replies whose turn read external content, and are u
     { id: 'u2', role: 'user', runId: 'web', createdAt: 20 },
     { id: 'a2', role: 'assistant', runId: 'web', createdAt: 21, tools: [{ name: 'oep_web_read' }] },
     { id: 'u3', role: 'user', runId: 'local', createdAt: 30 },
-    { id: 'a3', role: 'assistant', runId: 'local', createdAt: 31, tools: [{ name: 'oep_file_write' }, { name: 'synthetic-mcp_oep_list_specialists' }] },
+    { id: 'a3', role: 'assistant', runId: 'local', createdAt: 31, tools: [{ name: 'oep_file_write' }, { name: 'oep_list_specialists' }] },
     { id: 'u4', role: 'user', runId: 'mail', createdAt: 40 },
     { id: 'a4', role: 'assistant', runId: 'mail', createdAt: 41, tools: [{ name: 'synthetic_outlook_read_mail' }] },
     { id: 'u5', role: 'user', runId: 'attached', createdAt: 50 },
@@ -49,12 +49,20 @@ test('terminal cards warn on replies whose turn read external content, and are u
     { id: 'a7', role: 'assistant', createdAt: 70 },
     { id: 'u8', role: 'user', runId: 'custom', createdAt: 80 },
     { id: 'a8', role: 'assistant', runId: 'custom', createdAt: 81, tools: [{ name: 'oep_custom_' + '0'.repeat(32) + '_oep_file_write' }] },
+    // OEP's own content only: its bundled help, its redacted diagnostics, the owner's masked secret entry and a proposal's
+    // state (company test PC, 1.0.60: a Gateway reply that only searched the help got the note).
+    { id: 'u9', role: 'user', runId: 'own', createdAt: 90 },
+    { id: 'a9', role: 'assistant', runId: 'own', createdAt: 91, tools: [{ name: 'oep_docs_search' }, { name: 'oep_doctor_status' },
+      { name: 'oep_request_secret' }, { name: 'oep_proposal_status' }] },
+    // Another MCP server's tool that only ends with an OEP name is not OEP's own (exact names only).
+    { id: 'u10', role: 'user', runId: 'spoof', createdAt: 100 },
+    { id: 'a10', role: 'assistant', runId: 'spoof', createdAt: 101, tools: [{ name: 'synthetic-mcp_oep_docs_search' }] },
   ];
   const runs = [{ id: 'plain' }, { id: 'web' }, { id: 'local' }, { id: 'mail' }, { id: 'attached' }, { id: 'helper', external: true },
-    { id: 'custom' }];
+    { id: 'custom' }, { id: 'own' }, { id: 'spoof' }];
   const turns = externalTurns({ runs, transcript, attachments: [{ createdAt: 45, kind: 'reference' }] });
   const warned = transcript.filter(item => item.role === 'assistant' && fromExternalContent(item, turns)).map(item => item.id);
-  assert.deepEqual(warned, ['a2', 'a4', 'a5', 'helper-external-reply', 'a7', 'a8']);
+  assert.deepEqual(warned, ['a2', 'a4', 'a5', 'helper-external-reply', 'a7', 'a8', 'a10']);
   assert.deepEqual([...externalTurns({})], []);
 });
 

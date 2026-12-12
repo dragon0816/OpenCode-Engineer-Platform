@@ -135,6 +135,8 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   [['知識庫來源類型', 'bi-builder-source-kind'], ['知識庫', 'bi-builder-schema'], ['知識庫領域', 'bi-builder-domain-scope']]);
   assert.deepEqual(await frame.dom(`[...document.querySelectorAll('#bi-builder-steps button')].map(item => item.id)`),
     ['bi-builder-step-convert', 'bi-builder-step-ingest', 'bi-builder-step-testing', 'bi-builder-step-review', 'bi-builder-step-publish']);
+  // The view tabs name the Knowledge-Base page's views, not BI Knowledge's (company test PC, 1.0.60).
+  assert.equal(await frame.dom(`document.querySelector('#bi-builder-views').getAttribute('aria-label')`), '知識庫檢視');
   await screenshot('kb-sources-zh-TW-light');
 
   // ⚙ opens the Knowledge Server connection in the frame's own side panel; closing it returns the gear's state.
@@ -198,6 +200,8 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');
   await frame.ready(`document.documentElement.lang === 'en' && document.querySelector('#bi-builder-top-choices label span').innerText.trim() === 'Knowledge source type'`);
+  // The view tabs' name follows the language switch while the page stays open.
+  await frame.ready(`document.querySelector('#bi-builder-views').getAttribute('aria-label') === 'Knowledge Base views'`);
   await browser.evaluate(`document.documentElement.dataset.theme = 'dark'`);
   await frame.ready(`document.documentElement.dataset.theme === 'dark' && getComputedStyle(document.documentElement).colorScheme === 'dark'`);
   await screenshot('kb-sources-en-dark');
@@ -221,6 +225,8 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   const reopened = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await reopened.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   assert.equal(await reopened.dom(`document.querySelector('#bi-builder-title').value`), 'Unsent synthetic name');
+  // Opened in English: the view tabs' English name.
+  assert.equal(await reopened.dom(`document.querySelector('#bi-builder-views').getAttribute('aria-label')`), 'Knowledge Base views');
   await reopened.dom(`document.querySelector('#bi-builder-top-toggle').click()`);
   await reopened.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
   await delay(500);
@@ -258,6 +264,7 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
     steps: [...document.querySelectorAll('#bi-builder-steps button')].map(item => item.id),
     kind: Boolean(document.querySelector('${sourceKind}')), gear: Boolean(document.querySelector('${serverGear}')),
   })`), { steps: ['bi-builder-step-convert', 'bi-builder-step-ingest', 'bi-builder-step-testing'], kind: false, gear: false });
+  assert.equal(await frame.dom(`document.querySelector('#bi-builder-views').getAttribute('aria-label')`), 'BI 知識庫檢視');
   await screenshot('bi-knowledge-zh-TW-light');
 
   await frameFill(frame, '#bi-builder-title', 'Synthetic BI frame workspace');

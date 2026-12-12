@@ -1152,7 +1152,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const viewTabs = element('div', undefined, 'views');
   viewTabs.className = 'bi-view-tabs';
   viewTabs.setAttribute('role', 'tablist');
-  viewTabs.setAttribute('aria-label', resolveText(message('biBuilder.views')));
+  // The Knowledge-Base page names its own views (company test PC, 1.0.60: it read 「BI 知識庫檢視」).
+  setAttribute(viewTabs, 'aria-label', multiSource ? message('kbSources.views') : message('biBuilder.views'));
   const build = element('div', undefined, 'build');
   build.className = 'bi-build-view';
   const inspection = biInspection(api, signal, selectedTarget, () => selectView('cards', true), openWorkingCard, () => packDomain, openPanel,
