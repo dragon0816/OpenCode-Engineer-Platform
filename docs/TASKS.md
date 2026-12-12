@@ -3117,18 +3117,27 @@ into local main with `git merge --no-ff`, in this order (not pushed):
 - [x] Gates on `147d077`: lint, typecheck, scan (2268 files, 0 hits); `test:knowledge` 49/49; `test:e2e:teams` 32/32;
   browser files touched by these branches: pairing-wait 1/1, sales-interview 1/1, chat-cards 5/5, share-packages 3/3,
   workflow-run-panel 3/3, capability-files 3/3; `test:share-platform` 28/28, `test:capability-files` 13/13.
-- [ ] **Owner decision needed (blocks a green `npm test`)**: `npm test` 1429 tests, 1424 pass, 2 skipped; after `147d077`
-  2 still fail, both already on the `t3/workflow-run-panel-fixes` tip: `tests/contract/agent-ledger.test.ts` ("Share
-  workflows … revoke grants on removal": a removed and reinstalled Workflow is granted to `main` again) and
-  `tests/contract/plugin-events.test.ts` ("approved event workflows …": an Application event's Workflow runs on `main`
-  without an explicit grant instead of `handler-unavailable`). Both come from "Gateway assistants get every installed
-  Workflow by default". Decide whether the default grant also applies after a remove and reinstall, and to Workflows
-  started by Application events; then change either the code or the two expectations.
-- [ ] New intermittent failure: `tests/e2e/kb-sources.test.ts` "signs in with the Marketplace account, pushes a managed
-  KB …", `en` subtest (line 521), "Probe deadline expired". Failed 2 of 5 runs after the merges, 0 of 3 on `12f0a2e`. The
-  KB branch changed this flow (connection behind ⚙, panel closed after sign-in).
-- [ ] Intermittent, from the Marketplace branch: `test:e2e:agent-plugins-large` 130 MB plugin memory check
-  (`keptAfterCollection` 87 MiB against 32 MiB) failed 2 of 3 runs after the merge and 1 of 3 on the branch tip.
+- [x] Owner decision 2026-12-12 (branch `t3/integration-test-fixes`): the Gateway default Workflow grant also applies
+  after a remove and reinstall and to Workflows started by Application events; Workflows that change something still
+  wait for the owner's approval. No product change was needed; `agent-ledger` and `plugin-events` now expect the default
+  and also check that an explicit off (`enabled=0`) refuses the event start and that a write Workflow waits for (and
+  respects a refusal of) the owner's approval. [Decision](DECISIONS.md#2026-12-12--the-gateway-default-workflow-grant-also-covers-reinstalls-and-application-event-starts-owner-decision-branch-t3integration-test-fixes)
+- [x] `tests/e2e/kb-sources.test.ts` Marketplace test, `en` half (branch `t3/integration-test-fixes`): not the sign-in or
+  ⚙ flow. The attached page's `<picture>` sometimes chose no source, because the sandboxed preview frame parsed its
+  document before it had a size and never chose again (product, `apps/web/src/document-preview.js`). The frame now gets
+  its document after layout. Before: 4 of 4 runs failed under a parallel large-plugin test; after: 6 of 6 passed (4
+  under the same load). [Decision](DECISIONS.md#2026-12-12--html-previews-get-their-content-after-the-frame-has-its-size-1060-integration-flake-branch-t3integration-test-fixes)
+- [x] `test:e2e:agent-plugins-large` 130 MB memory check (branch `t3/integration-test-fixes`): a measurement problem, not
+  a leak. One `gc()` left dead buffers counted while V8 swept them in the background (all 5 failing integration runs
+  read exactly 87 MiB with no collection during the install); the check now collects twice, limits unchanged. The
+  test's folder removal also failed with EPERM because Edge helper processes kept its profile open; it now ends them
+  first. After: 12 of 12 runs passed, all 0 MiB kept. [Decision](DECISIONS.md#2026-12-12--large-plugin-memory-check-measure-after-the-background-arraybuffer-sweep-1060-integration-flake)
+- [x] Gates on `t3/integration-test-fixes`: lint (1276 files), typecheck, scan (2288 files, 0 hits), `npm test` 1427/1429
+  (2 skipped, 0 failed); `kb-sources` 7/7, `bi-plugin` 15/15, `assistant-project-browser` 1/1 (HTML previews);
+  `web-browser.test.ts` still stops at "body summary contains English UI text: workbook", the same without this branch's
+  preview change (known main failure, fixed on `t3/green-gates`).
+- [ ] Seen once under heavy load: `tests/contract/share-package-transfers.test.ts` timed out waiting for the submission
+  (46 s) during `npm test` while a browser test loop ran; 3 of 3 alone and the next full `npm test` passed. Watch it.
 - [ ] Already failing on main before the merges: `test:telegram` 8/9 (conversation handoff text in the specialist
   session; same result on `12f0a2e`). Known browser failures (composer-assistant-settings, web-browser line 423,
   doctor-self-service, busy-notice) are being fixed on `t3/green-gates`; the full `test:e2e:browser` was not run.
