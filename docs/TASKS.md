@@ -3316,3 +3316,20 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   decision 2026-12-13 (option 1): tests create the sign-in console without a window; real sign-in unchanged. Done
   2026-12-13 on branch `t3/1061-hidden-signin-console` (DECISIONS "Tests create the Antigravity sign-in console without
   a window"); verified 0 new windows after the Antigravity tests.
+- [x] Build and gates (2026-12-13, main `2c3c848`): lint, typecheck, scan 0 hits; `npm test` 1467/1469 (2 skipped, 0
+  failed); `test:e2e:teams` 42/42; `test:telegram` 9/9; `test:e2e:browser` all files pass (the build plan reload race
+  fixed in `9b76b68`); `test:install` 1/1, `test:upgrade` 9/9 against `dist/OEP-1.0.61-windows-x64-desktop.zip`;
+  `test:plugins` 32/32 with `OEP_PREVIOUS_REF=aa80e76` (the Applications migration test needs the pre-Applications
+  release; the 1.0.60 ref does not apply). Release notes: `docs/releases/1.0.61.md`. Artifacts:
+  - `OEP-1.0.61-windows-x64-desktop-setup.exe` — 476,583,262 bytes, SHA-256 `7cb38cb84a639b511e172ba7883e61c5023aa89e9de91924a3b1fabb2c4932eb`;
+  - `OEP-1.0.61-windows-x64-desktop-company-setup.exe` — 476,583,463 bytes, SHA-256 `be0cf539c1e55d855a10203cd616a7643c0d6e7b70a98768b189d8a861605516` (internal distribution only);
+  - `OEP-1.0.61-windows-x64-desktop.zip` — 930,646,650 bytes, SHA-256 `748d655091f9f1049c6c4999874f887654bf6c0dd95faf68f6ffa18890a3ba14`;
+  - `plugins/Knowledge-Base.oepapp` (1.2.1) — 3,532,297 bytes, SHA-256 `cd09549268215865826e741a70277bec3a84b0a99ae4413538f0edfa79d32237`;
+  - `plugins/BI-Knowledge.oepapp` (1.9.1) — 3,531,042 bytes, SHA-256 `d1d90397b7eb55f7189fc31c8c2ada26b906b959d9bdf869ff699265d781c190`.
+- [ ] Company test PC check of 1.0.61: upgrade 1.0.60 → 1.0.61, Applications 1.2.1/1.9.1; Teams chat list on the first
+  call, meeting chat events and times, older group history, the Gateway note in a Claude Code conversation, Gateway
+  default kept, running bar name, no false external-content note, Knowledge-Base tab label.
+- [ ] Knowledge server from the company test PC (2026-12-13): connection timed out. The development PC's knowledge server
+  serves only on its Wi-Fi address and its firewall rule allows Domain/Private only, while the wired company network is
+  Public; the test PC reaches neither address. Not an OEP fault (the message named the cause). Needs the owner's choice:
+  serve on the wired network (administrator + firewall change) or test against a reachable server later.
