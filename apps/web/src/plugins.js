@@ -207,6 +207,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     document.dispatchEvent(new CustomEvent('oep:plugin-opened', { detail: plugin.id }));
     const selection = activePage = { id: page?.id, digest: plugin.digest, stop: new AbortController() };
     setText(pageTitle, localized(page?.title ?? plugin.name));
+    // A page with its own code hides this text once it is ready; every page starts with it shown again.
+    pageContent.hidden = false;
     setText(pageContent, message('applications.loading'));
     pageActions.replaceChildren();
     if (!page) {
@@ -220,7 +222,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
       const api = pageAPI(plugin, view.token, selection.stop.signal);
       const mailbox = hasMailbox(plugin) ? mailboxPanel(plugin, selection.stop.signal) : undefined;
-      if (view.updateNotice) pageActions.append(updateNotice());
+      // With the page's text, which the legacy builder leaves alone (it redraws the actions area).
+      if (view.updateNotice) pageContent.append(updateNotice());
       if (view.ui) {
         const key = plugin.id + '/' + view.id;
         if (!pageSessions.has(key)) pageSessions.set(key, new Map());
