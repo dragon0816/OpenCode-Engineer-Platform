@@ -15,7 +15,7 @@ import { assertTarFriendly, assertTarFriendlyNames } from './zip-check.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
 import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
-import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
+import { upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
@@ -157,12 +157,21 @@ function scan(files) {
       }
     } else if (detect(path, secrets).length) {
       throw new Error('發行路徑未通過敏感資料掃描。');
-    } else {
-      const hits = detect(decodeText(bytes), secrets);
-      const blocked = upstreamReleaseText(path) ? hits.filter((hit) => upstreamBlockingHits.includes(hit)) : hits;
-      if (blocked.length) throw new Error('發行內容未通過敏感資料掃描：' + path + ' (' + blocked.join(', ') + ')');
-    }
+    } else if (path === biArtifact || path === kbSourcesArtifact) {
+      // The first-party Applications are read entry by entry: their own files with the full rules, the pdf.js they
+      // carry unchanged under payload/ui/vendor/ with the upstream policy (release-scan.mjs).
+      for (const [entry, data] of Object.entries(unzipSync(bytes))) {
+        if (detect(entry, secrets).length) throw new Error('發行路徑未通過敏感資料掃描。');
+        scanText(path + ' → ' + entry, data, secrets, upstreamPackageEntry(entry));
+      }
+    } else scanText(path, bytes, secrets, upstreamReleaseText(path));
   }
+}
+
+function scanText(label, bytes, secrets, upstream) {
+  const hits = detect(decodeText(bytes), secrets);
+  const blocked = upstream ? hits.filter((hit) => upstreamBlockingHits.includes(hit)) : hits;
+  if (blocked.length) throw new Error('發行內容未通過敏感資料掃描：' + label + ' (' + blocked.join(', ') + ')');
 }
 
 async function main() {

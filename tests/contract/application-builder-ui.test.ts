@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildBuilderUi } from '../../scripts/plugins/application-ui.mjs';
+import { detect } from '../../scripts/phase0/secret-scan.mjs';
 
 /** The source of a top-level declaration (`function name`, `export function name`, `const name =`), without `export`. */
 function declaration(file: string, name: string) {
@@ -34,12 +35,21 @@ test('both builder pages build reproducibly, carry only the catalogue they use a
     .update(JSON.stringify(Object.entries(files).map(([name, bytes]) => [name, createHash('sha256').update(bytes).digest('hex')]))).digest('hex');
   const kb = await buildBuilderUi({ multiSource: true });
   const bi = await buildBuilderUi({ multiSource: false });
-  assert.deepEqual(Object.keys(kb).sort(), ['ui/frame.css', 'ui/index.html', 'ui/main.js', 'ui/oep.css']);
-  assert.equal(digest(await buildBuilderUi({ multiSource: true })), digest(kb), 'the KB page builds the same twice');
+  assert.deepEqual(Object.keys(kb).sort(), ['ui/frame.css', 'ui/index.html', 'ui/main.js', 'ui/oep.css',
+    'ui/vendor/pdf-worker.js', 'ui/vendor/pdf.mjs']);
+  // pdf.js ships unchanged as vendor files, so the release scan can hold the page code to the full rules (release-scan.mjs).
+  assert.ok(kb['ui/vendor/pdf.mjs'].equals(readFileSync('node_modules/pdfjs-dist/build/pdf.min.mjs')), 'pdf.js is the upstream build');
+  // esbuild once wrote a "use strict" line on some runs only; several builds catch that kind of drift.
+  for (let run = 0; run < 3; run++) assert.equal(digest(await buildBuilderUi({ multiSource: true })), digest(kb), 'the KB page builds the same bytes');
   assert.notEqual(digest(bi), digest(kb), 'the two pages differ in their source mode');
   for (const [name, files] of [['kb', kb], ['bi', bi]] as const) {
     const script = files['ui/main.js'].toString('utf8');
     assert.ok(!script.includes('__OEP_MULTI_SOURCE__'), name + ': the source mode is a constant');
+    // No build-machine path: modules are named by their path in the repository.
+    const here = process.cwd();
+    for (const root of [here, here.replaceAll('\\', '/'), here.replaceAll('\\', '\\\\')]) {
+      assert.ok(!script.includes(root), name + ': no path of the build machine');
+    }
     // The workbench request layer (its upload headers) and its unrelated catalogue namespaces stay out.
     assert.ok(!script.includes('X-OEP-Voice-Model'), name + ': no workbench api.js');
     assert.ok(script.includes('"biBuilder.title"'), name + ': the builder catalogue is bundled');
@@ -48,6 +58,8 @@ test('both builder pages build reproducibly, carry only the catalogue they use a
     const html = files['ui/index.html'].toString('utf8');
     for (const [, url] of html.matchAll(/(?:src|href)="([^"]+)"/g)) assert.match(url, /^[\w.-]+$/, name + ': ' + url);
     assert.doesNotMatch(script, /\bimport\s*\(\s*["'`]https?:/, name + ': no remote module import');
-    assert.doesNotMatch(script, /^import .* from ["'`]/m, name + ': one self-contained module');
+    const imports = [...new Set([...script.matchAll(/^import .* from ["'`]([^"'`]+)["'`]/gm)].map(match => match[1]))].sort();
+    assert.deepEqual(imports, ['./vendor/pdf-worker.js', './vendor/pdf.mjs'], name + ': only the vendored pdf.js is imported');
+    for (const file of ['ui/main.js', 'ui/index.html', 'ui/frame.css']) assert.deepEqual(detect(files[file].toString('utf8')), [], name + ': ' + file + ' passes the release scan');
   }
 });
