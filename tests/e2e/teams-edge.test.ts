@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { EdgeTeamsDriver } from '../../apps/adapter/src/runs/teams-edge.ts';
 import { layoutMessage, TeamsWeb, teamsMessages, type MeetingSource, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
-import { fakeChats, fakeTeamsNow, startFakeTeams, type FakeChat, type FakeTeamsState } from '../fixtures/teams/fake-teams.ts';
+import { fakeChats, fakeTeamsNow, groupEventsChat, meetingEventsChat, startFakeTeams, type FakeChat, type FakeTeamsState } from '../fixtures/teams/fake-teams.ts';
 import { leftover } from './edge-processes.ts';
 import { dataDirectory } from './test-data.ts';
 
@@ -555,9 +555,9 @@ test('a Teams search sees the busy mark and the changes beside the results page\
 
 // Third live probe (DECISIONS "Teams start-up, system rows and empty list times").
 
-test('Teams third probe: the first list call after Edge starts waits for the app bar drawn after the shell', { timeout: 240_000 }, async t => {
-  // The app shell shows at once; its app bar's buttons (and so the chat list) only 3 s later.
-  const { teams, signIn, restart } = await setup(t, { startupDelayMs: 3_000 });
+test('Teams third probe: the first list call after Edge starts waits for the app bar drawn after the shell; empty list times', { timeout: 240_000 }, async t => {
+  // The app shell shows at once; its app bar's buttons (and so the chat list) only 3 s later. Every list time is empty.
+  const { teams, signIn, restart } = await setup(t, { startupDelayMs: 3_000, emptyListTimes: true });
   await signIn();
   await restart();
   // The first list call after Edge starts waits for the app bar instead of refusing at its first look (missing chat-app).
@@ -566,8 +566,71 @@ test('Teams third probe: the first list call after Edge starts waits for the app
   assert.equal(chats.isError, undefined, JSON.stringify(chats));
   assert.ok(Date.now() - started >= 3_000, 'the list came after the app bar');
   assert.deepEqual(chats.chats.map((chat: Json) => chat.name), fakeChats.map(chat => chat.title));
+  // Empty list times are unknown times: no "last", and the result says so.
+  assert.ok(chats.chats.every((chat: Json) => chat.last === undefined), JSON.stringify(chats));
+  assert.match(chats.note, /Teams shows no last-activity time in its chat list/);
   // A search right after a fresh start works too (the search box is waited for like the app bar).
   await restart();
   const found = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
   assert.equal(found.count, 3, JSON.stringify(found));
+});
+
+/** The meeting chat with system rows, read for yesterday: [kind or author, time, text]. */
+const meetingRows = [
+  ['event', '2026-12-10 07:00', 'Meeting started'], ['event', '2026-12-10 07:06', 'Carol Sample joined the chat.'],
+  ['event', '2026-12-10 07:12', 'Bob Example joined the chat.'], ['event', '2026-12-10 07:18', 'Carol Sample named the meeting "Synthetic design review".'],
+  ['event', '2026-12-10 07:24', 'Carol Sample invited 2 others to the chat.'], ['Carol Sample', '2026-12-10 07:30', 'Review the synthetic antenna layout first.'],
+  ['Bob Example <bob.example@example.org>', '2026-12-10 07:36', '[image]'], ['Carol Sample', '2026-12-10 07:42', '\u{1F44D}'],
+  ['event', '2026-12-10 07:48', 'Carol Sample added Dana Placeholder to the chat.'], ['event', '2026-12-10 08:00', 'Meeting ended: 30m']];
+const shownRow = (message: Json) => [message.kind ?? message.from, message.time, message.text];
+
+test('Teams third probe: a meeting chat with system rows, an image-only and an emoji-only message, in en and zh-TW', { timeout: 240_000 }, async t => {
+  const { fake, teams, signIn, restart } = await setup(t, { extraChats: [meetingEventsChat] });
+  await signIn();
+  // Events in their place, no author, times from the checked message ids; the image-only and emoji-only messages are marked
+  // from their own structure. The title comes from the meeting header's topic span.
+  const meeting = await teams().invoke('read', { chat: 'Synthetic design review', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(meeting.isError, undefined, JSON.stringify(meeting));
+  assert.equal(meeting.chat, 'Synthetic design review');
+  assert.equal(meeting.meeting, true);
+  assert.deepEqual(meeting.messages.map(shownRow), meetingRows, JSON.stringify(meeting));
+  assert.equal(meeting.count, 3);
+  assert.equal(meeting.events, 7);
+  assert.match(meeting.note, /kind "event" are Teams system events/);
+
+  // zh-TW UI: the same rows with Chinese system texts.
+  fake.state.language = 'zh-TW';
+  await restart();
+  const chinese = await teams().invoke('read', { chat: 'Synthetic design review', range: 'yesterday' }, turn, signal()) as Json;
+  assert.equal(chinese.isError, undefined, JSON.stringify(chinese));
+  assert.deepEqual(chinese.messages.map((message: Json) => message.kind ?? 'message'), meetingRows.map(([kind]) => kind === 'event' ? 'event' : 'message'));
+  assert.deepEqual([chinese.messages[0].text, chinese.messages[1].text, chinese.messages.at(-1).text],
+    ['會議已開始', 'Carol Sample 已加入聊天。', '會議已結束： 30m']);
+  // Read-only: the meeting header's Join button and the compose box's send button were never pressed.
+  assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve']);
+});
+
+test('Teams third probe: system rows in a group chat\'s older history are read as events; unknown row kinds are still refused', { timeout: 240_000 }, async t => {
+  const { fake, teams, signIn, restart } = await setup(t, { extraChats: [meetingEventsChat, groupEventsChat] });
+  await signIn();
+  // The newest batch has messages only: the older batch loaded by scrolling up brings system rows, which are read as events
+  // rather than refusing the whole read.
+  const group = await teams().invoke('read', { chat: 'Synthetic lab group' }, turn, signal()) as Json;
+  assert.equal(group.isError, undefined, JSON.stringify(group));
+  assert.equal(group.count, 10, JSON.stringify(group));
+  assert.equal(group.events, 3);
+  assert.deepEqual(group.messages.slice(0, 4).map((message: Json) => [message.kind ?? message.from, message.text]), [
+    ['event', 'Bob Example added Dana Placeholder to the chat.'], ['event', 'Bob Example invited 3 others to the chat.'],
+    ['Bob Example <bob.example@example.org>', 'Welcome to the synthetic lab group.'], ['event', 'Carol Sample joined the chat.']]);
+
+  // A top-level row of a kind OEP does not know is still refused, also among system rows; so is a system row whose message
+  // id OEP does not accept.
+  for (const [layout, missing] of [['system-row', 'message-row'], ['bad-mid', 'message-id']] as const) {
+    fake.state.layout = layout;
+    await restart();
+    const refused = await teams().invoke('read', { chat: 'Synthetic design review', range: 'yesterday' }, turn, signal());
+    assert.equal(refused.error, 'teams-layout-unrecognized', JSON.stringify(refused));
+    assert.deepEqual(refused.detail, { missing }, layout);
+  }
+  assert.deepEqual(fake.requests.filter(request => request.startsWith('POST')), ['POST /login/approve']);
 });

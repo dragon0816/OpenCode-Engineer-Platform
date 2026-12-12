@@ -23,7 +23,9 @@
 // found by its label (en and zh-TW); there is no `[role="main"]`. The older candidates stay as fallbacks. A second
 // structure probe (DECISIONS "Teams trigger, shown times and message rows") covered the message pane (rows under the
 // runway, parts keyed by the message id) and the search results page. The fake page in tests/fixtures/teams mirrors the
-// probed structures (its default) and the older one.
+// probed structures (its default) and the older one. A third probe (DECISIONS "Teams start-up, system rows and empty list
+// times") found the app bar drawn about 2.6 s after the app shell, system rows (`control-message-renderer`) in meeting
+// chats and in older group chat history, empty list times, image- or emoji-only messages and the meeting chat title span.
 
 /** Where the driver opens Teams. The account may redirect to another Teams host (teams.cloud.microsoft). */
 export const teamsStartUrl = 'https://teams.microsoft.com/v2/';
@@ -53,12 +55,14 @@ export const teamsSelectors = {
   chatTitle: ['span[role="text"][id^="title-chat-list-item"]', '[id^="title-chat-list-item"]', '[data-tid="chat-list-item-title"]'],
   chatPreview: ['[data-tid="chat-list-item-preview"]', '[id^="last-message-chat-list-item"]'],
   // The live list's `<time>` has no `datetime`: its shown text ("10:32 AM", "Yesterday", 「上午 10:32」, 「昨天」) is kept.
+  // The third probe found it empty in every row (no text, no attribute): the list time is then unknown.
   chatTime: ['time[datetime]', '[id^="time-chat-list-item"] time', '[id^="time-chat-list-item"]', '[data-tid="chat-list-item-time"]'],
   meetingMarker: ['[data-tid="chat-list-item-meeting-icon"]', '[data-tid="meeting-chat-icon"]'],
   unreadMarker: ['[data-tid="chat-list-item-unread"]', '[data-tid="unread-badge"]'],
   // The open conversation: its header title and the message list. The live page has no `[role="main"]`; its main area is
   // `app-layout-area--main` (`mainArea`).
-  paneTitle: ['h2[data-tid="chat-title"]', '[data-tid="chat-header-title"]', '[data-tid="chat-title"]', '[role="main"] h2'],
+  // A meeting chat's (and a named chat's) header holds the topic in `h2 > div > span#custom-chat-topic-renderer[title]`.
+  paneTitle: ['h2[data-tid="chat-title"] [id="custom-chat-topic-renderer"]', 'h2[data-tid="chat-title"]', '[data-tid="chat-header-title"]', '[data-tid="chat-title"]', '[role="main"] h2'],
   mainArea: ['[role="main"]', '[data-tid="app-layout-area--main"]'],
   messagePane: ['[data-tid="message-pane-list-viewport"]', '[role="main"] [role="list"][aria-label*="message" i]',
     '[role="main"] [role="list"][aria-label*="訊息"]'],
@@ -69,6 +73,12 @@ export const teamsSelectors = {
   messageRow: ['[data-tid="message-pane-list-runway"] > div > [data-tid="chat-pane-item"]'],
   divider: ['[role="heading"] > [id^="divider-"]', '[id^="divider-"]'],
   bodyText: ['[data-ask-copilot-content]'],
+  // A system row (third probe): meeting started or ended, people joined, were added or invited, the meeting was named. Its
+  // renderer carries the message id (`data-mid`, `message-body-<mid>`); the heading `control-message-<mid>` is a screen-reader
+  // sentence and the body `content-control-message-<mid>` the shown text. It has no author and no time element.
+  controlMessage: ['[data-tid="control-message-renderer"]'],
+  // Images in a message body: emoji are images inside the emoticon renderer, other images are pictures.
+  emoticon: ['[data-tid="emoticon-renderer"]'],
   author: ['[data-tid="message-author-name"]', '[data-tid="message-author"]'],
   time: ['time[datetime]'],
   body: ['[data-tid="message-body-content"]', '[id^="content-"]', '[data-tid="message-body"]'],
@@ -165,6 +175,18 @@ const program = String.raw`(S, K, op, args) => {
   const stamp = root => {
     const time = root && (root.matches && root.matches('time[datetime]') ? root : first(S.time, root));
     return time ? { at: time.getAttribute('datetime') || '', shown: line(time) } : { at: '', shown: '' };
+  };
+  // A title element's text, or its title attribute when it shows none.
+  const titleText = element => element ? line(element) || String(element.getAttribute('title') || '').replace(/\s+/g, ' ').trim() : undefined;
+  // A body without text (an image or emoji alone): its images are named from the body's own structure, never guessed.
+  // Emoji keep their own short alt text (the emoji itself), other images are '[image]'.
+  const imagesOf = content => {
+    if (!content) return '';
+    return [...content.querySelectorAll('img')].map(image => {
+      const emoji = S.emoticon.some(selector => Boolean(image.closest(selector)));
+      const alt = String(image.getAttribute('alt') || '').replace(/\s+/g, ' ').trim();
+      return emoji ? (alt && alt.length <= 16 ? alt : '[emoji]') : '[image]';
+    }).join(' ');
   };
   const host = location.hostname.toLowerCase();
   // The app shell counts only on a Teams host (or the configured test host).
@@ -286,7 +308,7 @@ const program = String.raw`(S, K, op, args) => {
     // neither a message nor a divider is a layout OEP does not know, so nothing is read rather than misattributed.
     // A structural refusal also names the shown title, so that the driver refuses only for the chat it asked for (never
     // for the previous chat still showing while the pane switches).
-    const refuse = missing => ({ missing, structural: true, title: titleElement ? line(titleElement) : undefined });
+    const refuse = missing => ({ missing, structural: true, title: titleText(titleElement) });
     const runwayRows = all(S.messageRow, pane).filter(row => !row.hasAttribute('data-person-mri'));
     if (runwayRows.length) {
       const keyed = [];
@@ -294,7 +316,17 @@ const program = String.raw`(S, K, op, args) => {
         const elements = all(['[data-tid="chat-pane-message"]'], row);
         if (!elements.length) {
           if (first(S.divider, row)) continue;
-          return refuse('message-row');
+          // A system row (meeting started, someone joined): an event without author or time, found by its own message id.
+          const renderer = first(S.controlMessage, row);
+          if (!renderer) return refuse('message-row');
+          const id = renderer.getAttribute('data-mid') || '';
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return refuse('message-id');
+          const content = row.querySelector('[id="content-control-message-' + id + '"]');
+          const heading = row.querySelector('[id="control-message-' + id + '"]');
+          const text = line(content) || line(heading);
+          if (!text) return refuse('event-text');
+          keyed.push({ kind: 'event', author: '', address: '', at: '', shown: '', text: text.slice(0, 500), bodied: true, keyed: true, mid: id });
+          continue;
         }
         for (const message of elements) {
           const id = message.getAttribute('data-mid') || (message.id.startsWith('message-body-') ? message.id.slice('message-body-'.length) : '');
@@ -305,13 +337,13 @@ const program = String.raw`(S, K, op, args) => {
           const content = part('content-');
           const attachments = part('attachments-');
           const body = content ? first(S.bodyText, content) || content : null;
-          const text = block(body) || (attachments ? '[attachment] ' + line(attachments) : '');
+          const text = block(body) || (attachments ? '[attachment] ' + line(attachments) : '') || imagesOf(content);
           keyed.push({ author: line(author), address: addressOf(author), at: time ? time.getAttribute('datetime') || '' : '',
-            shown: line(time), text: text.slice(0, 8000), bodied: Boolean(content || attachments), keyed: true });
+            shown: line(time), text: text.slice(0, 8000), bodied: Boolean(content || attachments), keyed: true, mid: id });
         }
       }
       // Only dividers (a new chat): the placeholder rules below decide between an empty chat and unknown content.
-      if (keyed.length) return { title: titleElement ? line(titleElement) : undefined, messages: keyed, content: true, top: pane.scrollTop };
+      if (keyed.length) return { title: titleText(titleElement), messages: keyed, content: true, top: pane.scrollTop };
     }
     // Panes without the runway (older layouts): the message's own row (chat-pane-item) when it holds only this message; the
     // author and time may sit beside the message element there rather than inside it.
@@ -332,7 +364,7 @@ const program = String.raw`(S, K, op, args) => {
     const text = line(pane);
     // A new chat with no messages yet shows a placeholder: a known state (empty), unlike unknown content without rows.
     const empty = !messages.length && (Boolean(first(S.chatEmpty, pane)) || text.length <= 200 && K.noMessageWords.some(word => text.includes(word)));
-    return { title: titleElement ? line(titleElement) : undefined, messages, content: text.length > 0, ...(empty && { empty: true }), top: pane.scrollTop };
+    return { title: titleText(titleElement), messages, content: text.length > 0, ...(empty && { empty: true }), top: pane.scrollTop };
   }
   if (op === 'scroll-up') {
     const pane = first(S.messagePane);
@@ -455,6 +487,10 @@ export type ChatItem = { key: string; title: string; titled: boolean; preview: s
 /**
  * `address`: the author's e-mail address when the page shows one with the author (empty otherwise). `keyed`: the parts
  * were found by the message's own id (the live pane), so an empty author is unknown, never the previous message's author.
+ * `kind: 'event'`: a Teams system row (meeting started or ended, people joined, were added or invited, the meeting was
+ * named), without author or time. `mid`: the message id of the live pane (never shown; teams-web.ts checks whether it
+ * can stand for an event's time).
  */
-export type PageMessage = { author: string; address?: string; at: string; shown: string; text: string; bodied: boolean; keyed?: boolean };
+export type PageMessage = { author: string; address?: string; at: string; shown: string; text: string; bodied: boolean; keyed?: boolean;
+  kind?: 'event'; mid?: string };
 export type PageResult = PageMessage & { chat: string };

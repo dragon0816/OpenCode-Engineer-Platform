@@ -148,7 +148,10 @@ export class EdgeTeamsDriver implements TeamsDriver {
         view = await this.settled(page, grown);
       }
       // A pane with a known "no messages yet" placeholder is an empty chat; other content without rows is unrecognized.
-      checkRows(view.messages, 'message', view.content && !view.empty);
+      // System events (meeting started, someone joined) carry no time and are not messages: only messages are checked, and
+      // a pane that shows events alone is a chat OEP knows.
+      const posts = view.messages.filter(message => message.kind !== 'event');
+      checkRows(posts, 'message', view.content && !view.empty && posts.length === view.messages.length);
       return { title: view.title ?? chat.title, messages: view.messages, ...(partial && { partial: true }) };
     });
   }
