@@ -1571,9 +1571,11 @@ export class WebStore extends Ledger {
       const pending = this.db.prepare("SELECT section FROM web_settings_audit WHERE section IN ('gateway-connection', 'gateway-catalog-refreshed') " +
         'ORDER BY id DESC LIMIT 1').get()?.section === 'gateway-connection';
       if (!pending) return this.writeModelCatalog(catalog, builtIns);
-      const { defaultAlias } = this.modelSelection(builtIns, fallback);
-      const available = catalog.ids.includes(defaultAlias);
-      this.replaceGatewayCatalog(catalog, builtIns, available ? defaultAlias : catalog.ids[0]);
+      // The previous default is the owner's saved one. The selection derived without a saved list (built-ins while the
+      // old catalog is unknown) can miss it, which replaced a default the Gateway still served (company test PC, 1.0.60).
+      const previous = this.defaultAlias() ?? this.modelSelection(builtIns, fallback).defaultAlias;
+      const available = catalog.ids.includes(previous);
+      this.replaceGatewayCatalog(catalog, builtIns, available ? previous : catalog.ids[0]);
       if (!available) this.auditSettings('gateway-default-review');
       this.auditSettings('gateway-catalog-refreshed');
     });

@@ -173,6 +173,30 @@ test('model storage preserves legacy defaults and the last good catalog, and val
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a reconnected Gateway keeps the saved default it still serves and asks for review only when it is gone', () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-model-review-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const [a, b] = ['synthetic-model-a', 'synthetic-model-b'];
+    // A Gateway that serves none of the built-ins and no saved selection: the owner's default is the only saved choice.
+    store.saveModelCatalog({ ids: [b, a], discoveredAt: 100 }, gatewayAliases);
+    assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [b], defaultAlias: b });
+    store.saveDefaultAlias(b);
+    // The connection is saved again without a model list (company test PC after the 1.0.59 → 1.0.60 upgrade).
+    store.saveGatewayConnection(undefined, gatewayAliases);
+    assert.equal(store.modelCatalog(), undefined);
+    store.saveModelCatalog({ ids: [a, b], discoveredAt: 200 }, gatewayAliases, gatewayAliases[0]);
+    assert.equal(store.defaultAlias(), b);
+    assert.equal(store.gatewayDefaultNeedsReview(), false, 'the previous default is still served');
+    assert.ok(store.modelSelection(gatewayAliases).ids.includes(b));
+    // The notice stays when the Gateway really stopped serving the default.
+    store.saveGatewayConnection(undefined, gatewayAliases);
+    store.saveModelCatalog({ ids: [a], discoveredAt: 300 }, gatewayAliases, gatewayAliases[0]);
+    assert.equal(store.defaultAlias(), a);
+    assert.equal(store.gatewayDefaultNeedsReview(), true);
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('owner notes survive refreshing, model removal and reopening the store', () => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-model-notes-'));
   const path = join(root, 'web.sqlite');
