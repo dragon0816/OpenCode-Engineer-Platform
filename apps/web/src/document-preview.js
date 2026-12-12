@@ -172,12 +172,22 @@ export async function renderHTML(body, response, title, signal, { quote, locator
   frame.title = title;
   frame.setAttribute('sandbox', '');
   frame.referrerPolicy = 'no-referrer';
-  frame.addEventListener('load', () => { frame.dataset.loaded = 'true'; }, { once: true });
   const policy = `default-src 'none'; script-src 'none'; style-src 'nonce-${nonce}'; img-src data:; base-uri 'none'; form-action 'none'`;
   // A fresh document starts with our policy. The source never supplies its head, active elements or navigation attributes.
-  frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">` +
+  const content = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">` +
     `<style nonce="${nonce}">${styles.join('\n').replaceAll('<', '\\3c ')}</style><body>${template.innerHTML}</body>`;
   body.replaceChildren(frame);
+  // The document is created only once the page has laid the frame out. The sandboxed frame runs in its own process, and a
+  // document parsed before the frame had its size chose each <picture> source against a 0-wide view and never chose
+  // again, so a source with a width media query showed its fallback (DECISIONS 2026-12-12).
+  const sized = new ResizeObserver(() => {
+    sized.disconnect();
+    if (signal.aborted) return;
+    frame.addEventListener('load', () => { frame.dataset.loaded = 'true'; }, { once: true });
+    frame.srcdoc = content;
+  });
+  sized.observe(frame);
+  signal.addEventListener('abort', () => sized.disconnect(), { once: true });
   if (links.size) {
     const details = element('details', undefined, 'preview-links');
     details.append(element('summary', message('preview.links')));

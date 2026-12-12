@@ -6894,3 +6894,23 @@ marks cards with a blue dashed outline (not red, which the page uses for errors)
 - **Rejected alternative.** Keep requiring an explicit grant for Workflows started by Application events (opt-in only for
   event starts). The owner wants one rule for Gateway assistants; the per-effect approval and the explicit off already
   cover the risk of an event running something unattended.
+
+## 2026-12-12 · HTML previews get their content after the frame has its size (1.0.60 integration flake, branch `t3/integration-test-fixes`)
+
+- **Symptom.** `tests/e2e/kb-sources.test.ts` "signs in with the Marketplace account, pushes a managed KB …", `en` half,
+  failed with a bare "Probe deadline expired" (2 of 5 runs after the 1.0.60 merges). The sign-in and ⚙ connection were
+  not involved: the unlabelled 10 s wait for the attached page's `<picture>` ("Wide chart") to choose its stored source
+  timed out.
+- **Cause (product).** `renderHTML` set the sandboxed preview frame's `srcdoc` before putting the frame in the page. The
+  frame runs in its own process, so its document could be parsed before the frame had a size; the stored
+  `<source media="(min-width: 1px)">` was then evaluated against a 0-wide view and Edge never chose again. Evidence from
+  the failing runs: the frame was 1111 px wide and fully loaded, `matchMedia('(min-width: 1px)')` was true, the markup
+  was intact, and a fresh copy of the same `<picture>` inserted next to it chose the image at once; only the original
+  stayed empty. Under load (a parallel large-plugin test) it failed 4 of 4 runs.
+- **Decision.** The frame is put in the page first; a `ResizeObserver` sets its `srcdoc` (and the `load` listener that
+  marks `data-loaded`) once the page has laid it out. `renderHTML` still returns at once, so a caller that renders into
+  a section it attaches later does not wait. A preview in a hidden container gets its document when it is shown.
+- **Rejected.** Dropping `media` from stored `<source>` elements (a picture whose first source is, say, a dark-mode
+  variant would show the wrong image); waiting a fixed time before reading the picture in the test (hides a real
+  display fault from the person viewing the attachment); a longer wait in the test (the choice is never redone).
+- **Test.** The wait now names what it waited for ("Picture source in the builder: none chosen"). No timeout changed.
