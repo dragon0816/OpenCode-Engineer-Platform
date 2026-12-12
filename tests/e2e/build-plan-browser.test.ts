@@ -183,9 +183,11 @@ test('the plan card shows the plan in both languages, follows edits by reply, bu
           assert.equal(conclusions.length, 3);
           assert.match(conclusions[1], /^第 2 輪 · 組裝、檢查與試跑 · 通過/);
           assert.match(conclusions[2], /^結論：工作流程草稿已通過檢查及試跑/);
+          // Mark the old document: Page.reload returns before it unloads, so a check could still pass on the old page.
+          await page.evaluate('window.__beforeReload = true');
           await page.command('Page.reload');
           // The transcript can render again right after the reload, so wait for the exact lines instead of reading once.
-          await page.ready(`JSON.stringify([...document.querySelectorAll('.workflow-conclusion')].map(line => line.innerText)) ===
+          await page.ready(`!window.__beforeReload && JSON.stringify([...document.querySelectorAll('.workflow-conclusion')].map(line => line.innerText)) ===
             ${JSON.stringify(JSON.stringify(conclusions))}`, 60_000).catch(async (error) => {
             throw new Error(error.message + ' · ' + JSON.stringify(await lines()));
           });
