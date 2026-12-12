@@ -3087,16 +3087,43 @@ Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md)
   Done 2026-12-12 (branch `t3/application-self-contained-ui`): results and choices in DECISIONS 2026-12-12
   「Self-contained Applications phases 0–1」; tests `tests/contract/app-bridge.test.ts` and
   `npm run test:e2e:application-ui` (zh-TW/en, dark, 390 px, isolation probes, import update, version mismatch).
-- [ ] Phase 2 · KB builder into `oep.kb-sources` 1.2.0, first value (5 / 4): `plugins/shared-ui`, strings, Git token
+- [x] Phase 2 · KB builder into `oep.kb-sources` 1.2.0, first value (5 / 4): `plugins/shared-ui`, strings, Git token
   through `secrets.request`, `localStorage` seeding, legacy fallback and update notice for ≤ 1.1.x, port
   `tests/e2e/kb-sources.test.ts` into the frame, import-only update test (design §4.4).
-- [ ] Phase 3 · BI Knowledge into `oep.bi-knowledge` 1.9.0 (3 / 3): same for BI; port the builder parts of
-  `tests/e2e/bi-plugin.test.ts`. May slip to 1.0.61 (design Q3).
-- [ ] Phase 4 · App SDK (2 / 1.5): `page-ui` template, UI asset validation, `build`, `preview` with a fake host, help
-  topic `application-development`, bundled-SDK e2e.
+  Done 2026-12-12. The builder page is built from the workbench modules (DECISIONS 2026-12-12 「Self-contained
+  Applications phases 2–5」). Frame tests are in `npm run test:e2e:application-builders`. The large suite stays on the
+  test-only legacy package until 1.0.62 (`npm run build:plugin:legacy`).
+- [x] Phase 3 · BI Knowledge into `oep.bi-knowledge` 1.9.0 (3 / 3): same for BI, including PDF rendering in the frame.
+  Done 2026-12-12; nothing slipped. `bi-plugin` and `bi-ocr` use the legacy BI package (1.8.0) until 1.0.62.
+- [x] Phase 4 · App SDK (2 / 1.5): `page-ui` template, UI asset validation, `preview` with a fake host, help topic
+  `application-development`, bundled-SDK e2e. Done 2026-12-12. `oep-app build` was not added (DECISIONS). Tests:
+  `tests/contract/app-sdk-page-ui.test.ts`, `npm run test:e2e:application-sdk` (template → preview → pack → install →
+  run in OEP), `tests/e2e/app-sdk-bundled.test.ts` (page-ui and preview from the packaged layout).
 - [ ] Phase 5 · Security hardening (1.5 / 2): bridge fuzzing, permission matrix, exfiltration tests, Marketplace v2
   inspection report field `components.ui`, independent security review.
+  - [x] Bridge fuzzing: `tests/contract/app-bridge-fuzz.test.ts`. It found that a request with an unknown field got no
+    answer; fixed.
+  - [x] Permission matrix: `tests/e2e/application-permissions.test.ts` in `test:plugins`. OEP and the SDK preview
+    must agree for every page method.
+  - [x] Exfiltration probes: already in `application-ui-browser` (phase 1).
+  - [ ] Marketplace v2 inspection field `components.ui = { pages, files, bytes, bridge }`, on the marketplace contract
+    branch.
+  - [ ] Independent security review of the branch, by someone other than the implementer.
 - [ ] Release integration (1 / 1): release notes, upgrade and rollback e2e, screenshots.
+  - [x] Release-note text, below, to merge into `docs/releases/1.0.60.md` (that draft is not in this branch).
+  - [x] Screenshots from the e2e runs (`OEP_APPLICATION_UI_SCREENSHOTS`).
+  - [ ] Full release gates with install and upgrade, on the integrated main.
+- [ ] Before 1.0.62: move the builder modules into `plugins/shared-ui`, remove the legacy builder, and port the
+  kb-sources, bi-plugin and bi-ocr suites to the frame (the legacy test packages go away).
+
+Release-note text (zh-TW) for 1.0.60:
+
+> **知識庫與 BI 知識建置頁改由應用程式自己提供。** 「知識庫」應用程式 1.2.0 與「BI 知識」1.9.0 自帶建置頁，
+> OEP 會在與工作台隔離的框中顯示它，畫面與操作和之前相同（含 ⚙ 連線設定、Git 權杖改由 OEP 的密鑰輸入視窗設定）。
+> 之後建置頁的修正只要匯入新版應用程式即可，不必等 OEP 更新。仍安裝舊版（知識庫 1.1.x、BI 1.8.x 以前）時，
+> OEP 1.0.60 與 1.0.61 會繼續顯示原本的建置頁，並提示可以更新；1.0.62 起只支援新版。
+> **開發者：** `oep-app new page-ui` 建立含自己頁面的應用程式範本，`oep-app preview` 可在瀏覽器中以模擬的
+> OEP 預覽頁面，說明文件主題：`application-development`。
 - [ ] Phase 6 · After 1.0.60: remove the legacy builder in 1.0.62 (kept in 1.0.60 and 1.0.61, Q2); Application source kinds
   (Q5); pipeline steps as Application flow (Q4).
 

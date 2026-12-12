@@ -6917,3 +6917,77 @@ design's room while building the spike and the bridge core.
   fingerprint. OEP-plugin adopts it after 1.0.60.
 - Tests: `tests/contract/app-bridge.test.ts` (in `npm test`) and `tests/e2e/application-ui-browser.test.ts`
   (`npm run test:e2e:application-ui`, also in `test:e2e:browser`).
+
+## 2026-12-12 · Self-contained Applications phases 2–5: builder pages, SDK page UI and hardening (branch `t3/application-self-contained-ui`, release 1.0.60)
+
+Choices made within the room of [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md) while moving the
+KB and BI builder pages into their Applications and building the SDK path. Owner answers (design §8.1) unchanged.
+
+- **One source for the builder page until 1.0.62.** `scripts/plugins/application-ui.mjs` bundles
+  `plugins/shared-ui/src` with the workbench's own builder modules (`apps/web/src/bi-*.js`, `knowledge-sources.js`, …)
+  into `ui/main.js` with esbuild. An alias plugin replaces the workbench services those modules import with bridge
+  stand-ins in `plugins/shared-ui/src/shims/` (api, document-preview, knowledge-export, browser-handoff, agents,
+  external-helpers, pdf.js). `__OEP_MULTI_SOURCE__` is the only difference between the KB and BI pages. The legacy
+  workbench builder (kept in 1.0.60 and 1.0.61, owner answer 2) and the frame run the same code. Rejected: copying the
+  modules into `plugins/shared-ui` now. The two copies would drift during the legacy period. The files move physically
+  when the legacy builder is removed in 1.0.62.
+- **Four helpers are copied, not imported**: `agentName`, `gatewayModelOption`, `serverText` and `errorText`. Their
+  modules pull in workbench state. `tests/contract/application-builder-ui.test.ts` fails if a copy differs from its
+  original. The same test checks that the build is reproducible, is one self-contained module, has no remote imports,
+  and carries only the catalogue namespaces its code names. Each package is about 3.7 MB: the builder, pdf.js and the
+  filtered catalogues.
+- **pdf.js in the frame.** The worker becomes a classic IIFE script started from a `blob:` URL. Chromium refuses module
+  workers from `blob:` in an opaque-origin frame (measured: module failed, classic worked). CMaps, standard fonts and
+  wasm come from OEP's existing `/pdfjs/` assets through a new host method, `assets.pdf`. It only allows a fixed path
+  pattern and is not builder-only. Rejected: bundling the CMaps, fonts and wasm (about 3.7 MB more per
+  package), and allowing `connect-src` (that would break the network isolation).
+- **Pick handles everywhere a UI grant picks.** `bi.pick` and `bi.sourcepick` return `oep-pick:<uuid>` with a display
+  name to a UI grant. `bi.schemas`, `bi.importdraft`, `bi.source` and `bi.create` resolve the handle in the runtime, so
+  the frame never sees a host path. The legacy page still gets paths.
+- **Bridge parameters as JSON would send them.** `@oep/app-bridge` `jsonParams` drops `undefined` members and turns
+  `undefined` array items into `null` before posting. The builder code passes objects such as `{ title: undefined }`, as
+  it did with `fetch`. The host now answers every request that has a usable id, including ones it refuses for a bad
+  value or an unknown field. Before, such a request got no answer and the page waited forever: the BI `bi.start` hang,
+  and an unknown-field case the fuzz test found.
+- **The update notice sits in the page content**, above the legacy builder. The legacy builder redraws the page action
+  row, which removed the notice when it was there. Opening a page now also shows the fallback content again after a
+  frame page hid it.
+- **The large suites stay on test-only legacy packages until 1.0.62.** These are `tests/e2e/kb-sources.test.ts`,
+  `bi-plugin.test.ts` and `bi-ocr.test.ts` (about 5,000 lines of workbench-DOM checks). They now use
+  `dist/plugins/Knowledge-Base-legacy.oepapp` and `BI-Knowledge-legacy.oepapp`. `npm run build:plugin:legacy` builds
+  them from the same sources: KB 1.1.1 and BI 1.8.0, with their old OEP ranges, no `ui` and page 1.0.0. They test the
+  builder code itself, which is the same in the frame. `tests/e2e/application-builders-browser.test.ts` covers the
+  frame parts: both builders in zh-TW, en, dark and 390 px; the ⚙ panel; the Git token through OEP's secret entry;
+  folder picks; PDF rendering; the legacy notice; rollback; and a UI-only 1.2.1 import. Rejected: porting the large
+  suites into the frame now. That would mean two ports of the same checks, because the legacy builder is removed in
+  1.0.62 anyway.
+- **SDK page UI.**
+  - `oep-app new page-ui` copies a template with a `ui` page, a worker, `viewer.*`, `jobs.start` with `jobs.watch`,
+    en and zh-TW strings as a JavaScript module, and copies of `lib/app-bridge.js`, `oep-tokens.css` and
+    `oep-base.css`. `tests/contract/app-sdk-page-ui.test.ts` keeps those copies equal to the library files.
+  - `oep-tokens.css` is generated from the `:root` tokens of `apps/web/src/style.css` by
+    `scripts/plugins/sdk-styles.mjs` and committed; the same test fails when it is out of date.
+  - `validate` prints the page-UI summary and the parser's warnings.
+  - `oep-app build` is not added: the template needs no build step, and first-party pages use
+    `scripts/plugins/application-ui.mjs`. Adding it would bundle esbuild into the release `sdk/` folder, which nothing
+    requires.
+- **`oep-app preview` is a loopback server.** It rebuilds the package on every host-page load, so a browser reload shows
+  edits. It serves `ui/` with OEP's exact page headers: the CSP and the other headers moved into
+  `applicationUiHeaders` in `apps/adapter/src/plugins/package.ts`, which OEP's UI route and the preview both use. The
+  fake host is OEP's own `app-bridge-host.js` (shipped as `sdk/preview/app-bridge-host.js`) and takes its answers from
+  `preview/fixtures/<method>.json` (not packed). Its permission rules (`previewAllows`) mirror `runtime.call`.
+  `tests/e2e/application-permissions.test.ts` runs every page method, for three manifests, through OEP's bridge host
+  against the real adapter runtime and requires the same allow or refuse outcome as the preview. That test found that
+  `settings.*` needs a page declared with `"settings": true`, and the preview now applies that rule. No live link into
+  OEP (owner answer 6).
+- **SDK contract fingerprint refreshed only.** Moving the page CSP into `package.ts` changed the host-rule sources but
+  nothing a package can observe. The headers are byte-identical, as `application-ui-browser` checks. Contract stays
+  1.3.0.
+- **Hardening done here:**
+  - the seeded bridge fuzz test (`tests/contract/app-bridge-fuzz.test.ts`, 600 messages);
+  - the permission matrix above;
+  - the existing frame isolation probes (fetch, external fetch, storage, `window.open`, top navigation, beacon, image,
+    form).
+- **Not done here (follow-ups):**
+  - the Marketplace v2 inspection field `components.ui`, which lives on the marketplace contract branch;
+  - an independent security review. It must come from someone other than the implementer.
