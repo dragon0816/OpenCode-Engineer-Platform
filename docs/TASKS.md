@@ -3149,18 +3149,27 @@ into local main with `git merge --no-ff`, in this order (not pushed):
 - [x] Gates on `147d077`: lint, typecheck, scan (2268 files, 0 hits); `test:knowledge` 49/49; `test:e2e:teams` 32/32;
   browser files touched by these branches: pairing-wait 1/1, sales-interview 1/1, chat-cards 5/5, share-packages 3/3,
   workflow-run-panel 3/3, capability-files 3/3; `test:share-platform` 28/28, `test:capability-files` 13/13.
-- [ ] **Owner decision needed (blocks a green `npm test`)**: `npm test` 1429 tests, 1424 pass, 2 skipped; after `147d077`
-  2 still fail, both already on the `t3/workflow-run-panel-fixes` tip: `tests/contract/agent-ledger.test.ts` ("Share
-  workflows … revoke grants on removal": a removed and reinstalled Workflow is granted to `main` again) and
-  `tests/contract/plugin-events.test.ts` ("approved event workflows …": an Application event's Workflow runs on `main`
-  without an explicit grant instead of `handler-unavailable`). Both come from "Gateway assistants get every installed
-  Workflow by default". Decide whether the default grant also applies after a remove and reinstall, and to Workflows
-  started by Application events; then change either the code or the two expectations.
-- [ ] New intermittent failure: `tests/e2e/kb-sources.test.ts` "signs in with the Marketplace account, pushes a managed
-  KB …", `en` subtest (line 521), "Probe deadline expired". Failed 2 of 5 runs after the merges, 0 of 3 on `12f0a2e`. The
-  KB branch changed this flow (connection behind ⚙, panel closed after sign-in).
-- [ ] Intermittent, from the Marketplace branch: `test:e2e:agent-plugins-large` 130 MB plugin memory check
-  (`keptAfterCollection` 87 MiB against 32 MiB) failed 2 of 3 runs after the merge and 1 of 3 on the branch tip.
+- [x] Owner decision 2026-12-12 (branch `t3/integration-test-fixes`): the Gateway default Workflow grant also applies
+  after a remove and reinstall and to Workflows started by Application events; Workflows that change something still
+  wait for the owner's approval. No product change was needed; `agent-ledger` and `plugin-events` now expect the default
+  and also check that an explicit off (`enabled=0`) refuses the event start and that a write Workflow waits for (and
+  respects a refusal of) the owner's approval. [Decision](DECISIONS.md#2026-12-12--the-gateway-default-workflow-grant-also-covers-reinstalls-and-application-event-starts-owner-decision-branch-t3integration-test-fixes)
+- [x] `tests/e2e/kb-sources.test.ts` Marketplace test, `en` half (branch `t3/integration-test-fixes`): not the sign-in or
+  ⚙ flow. The attached page's `<picture>` sometimes chose no source, because the sandboxed preview frame parsed its
+  document before it had a size and never chose again (product, `apps/web/src/document-preview.js`). The frame now gets
+  its document after layout. Before: 4 of 4 runs failed under a parallel large-plugin test; after: 6 of 6 passed (4
+  under the same load). [Decision](DECISIONS.md#2026-12-12--html-previews-get-their-content-after-the-frame-has-its-size-1060-integration-flake-branch-t3integration-test-fixes)
+- [x] `test:e2e:agent-plugins-large` 130 MB memory check (branch `t3/integration-test-fixes`): a measurement problem, not
+  a leak. One `gc()` left dead buffers counted while V8 swept them in the background (all 5 failing integration runs
+  read exactly 87 MiB with no collection during the install); the check now collects twice, limits unchanged. The
+  test's folder removal also failed with EPERM because Edge helper processes kept its profile open; it now ends them
+  first. After: 12 of 12 runs passed, all 0 MiB kept. [Decision](DECISIONS.md#2026-12-12--large-plugin-memory-check-measure-after-the-background-arraybuffer-sweep-1060-integration-flake)
+- [x] Gates on `t3/integration-test-fixes`: lint (1276 files), typecheck, scan (2288 files, 0 hits), `npm test` 1427/1429
+  (2 skipped, 0 failed); `kb-sources` 7/7, `bi-plugin` 15/15, `assistant-project-browser` 1/1 (HTML previews);
+  `web-browser.test.ts` still stops at "body summary contains English UI text: workbook", the same without this branch's
+  preview change (known main failure, fixed on `t3/green-gates`).
+- [ ] Seen once under heavy load: `tests/contract/share-package-transfers.test.ts` timed out waiting for the submission
+  (46 s) during `npm test` while a browser test loop ran; 3 of 3 alone and the next full `npm test` passed. Watch it.
 - [ ] Already failing on main before the merges: `test:telegram` 8/9 (conversation handoff text in the specialist
   session; same result on `12f0a2e`). Known browser failures (composer-assistant-settings, web-browser line 423,
   doctor-self-service, busy-notice) are being fixed on `t3/green-gates`; the full `test:e2e:browser` was not run.
@@ -3182,3 +3191,23 @@ Fixes the failures listed under "Rebuild from main `0c94e6d`". Each case was che
 - [x] `opencode-recovery-browser` busy notice: the ready check after reload also matched the old page. The old page is now marked first. Before: 2 of 8 runs failed with the same error; after: 8 of 8 passed.
 - [x] `test:e2e:prompt-budget`: owner chose (A) on 2026-12-11; baseline re-measured (system 3,491, tools 2,087, total 5,714), 1/1. Gemini review of this branch: ready; its LOW note (the 390 px sign-in check ran at 1440 px) fixed, `web-browser` 1/1.
 - [x] Verified on `t3/green-gates`, each suite with a fresh `OEP_DATA_DIR` under `%TEMP%`: lint (1238 files), typecheck, scan 0 hits (2186 files), `npm test` 1372/1374 (2 skipped, 0 failed), `test:telegram` 9/9, all 27 `test:e2e:browser` files run alone (all pass).
+
+## 2026-12-12 · `web-browser` after the 1.0.60 integration (branch `t3/web-browser-after-integration`)
+
+On main `8df80fe`, `tests/e2e/web-browser.test.ts` stopped at "body summary contains English UI text: workbook". Each case
+checked against DECISIONS; product text fixed, the checker widened only for one product name.
+
+- [x] Cause 1 (from `t3/chat-message-cards`, DECISIONS 2026-12-11 "Chat message cards" §1): the one-line tool row showed
+  the tool name minus `oep_` with spaces ("workbook write"), English in zh-TW. Product: OEP's 59 broker tools
+  (`brokerToolNames`) now have catalogue names in en and zh-TW (`chat.tool-label-*`, written out in `app.js`); MCP and
+  other tools keep their own names. A Workflow card without a Workflow offer shows that name instead of "Workflow
+  workflow run". `chat-cards-browser` expectations updated (they asserted the English "knowledge ask" in zh-TW).
+- [x] Cause 2 (from `t3/sales-interview-bot`): zh-TW `agents.template-sales-interview-help` said "Gateway 助理"; now
+  閘道智能體 (the zh-TW term in `outlook.help`). The checker accepts 「Sales 筆記」 in that line only: it is the name of
+  the knowledge base the assistant saves to (`chat.ts` `vault: 'Sales 筆記'`).
+- [x] `web-browser.test.ts` then ran to its end with no further drift.
+- [x] Verified (fresh `OEP_DATA_DIR` under `%TEMP%` per file): lint (1276 files), typecheck, scan 0 hits (2288 files);
+  all 32 `test:e2e:browser` files run alone pass (`agent-path-card-browser` and `context-manifest-browser` need the data
+  folder to exist first). `npm test` 1429: 1424 pass, 2 skipped, 3 fail: the two known agent-ledger / plugin-events
+  cases (owner decision above) and `agent-terminal` "a folder terminal releases the writer only after its detached child
+  is gone" (EPERM removing its temp folder under full-suite load; 5 of 5 alone).

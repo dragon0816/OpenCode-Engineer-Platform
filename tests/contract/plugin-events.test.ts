@@ -245,19 +245,20 @@ test('the Gateway forwards event data as a separate message only during the auth
   } finally { await relay.close(); }
 });
 
-test('approved event workflows use granted parameters as data and reject dynamic instructions', async (t) => {
+test('approved event workflows follow the default grant, use parameters as data, wait for write approval and reject dynamic instructions', async (t) => {
   const { root, store } = fixture(t);
   const calls: unknown[] = [];
   const workflowService = new WorkflowService(store, root, root, { redact: text => text, knowledge: undefined });
   t.after(() => workflowService.close());
   const bindData = { source: 'run', path: ['message'] };
   const fixedPrompt = 'Summarize the event data.';
-  const define = (name: string, prompt: unknown) => {
+  const define = (name: string, prompt: unknown,
+    step: unknown = { capability: targets.model, inputs: { prompt, input: bindData } }) => {
     const id = `example/${name}@1.0.0`;
     const artifact = Buffer.from(JSON.stringify({
       metadata: { identity: id }, description: 'Handle a synthetic event.',
       parameters: [{ name: 'message', kind: 'text', channels: ['agent'], required: true }],
-      steps: [{ capability: targets.model, inputs: { prompt, input: bindData } }],
+      steps: [step],
     }));
     store.capabilityLibrary().importWorkflow(artifact);
     const workflow = store.capabilityLibrary().workflow(id)!;
@@ -269,6 +270,9 @@ test('approved event workflows use granted parameters as data and reject dynamic
   };
   const fixed = define('fixed-instructions', { source: 'fixed', value: fixedPrompt });
   const dynamic = define('dynamic-instructions', bindData);
+  const writeStep = { capability: targets.write,
+    inputs: { name: { source: 'fixed', value: 'synthetic-event.txt' }, content: bindData } };
+  const write = define('write-result', undefined, writeStep);
   const workflows = {
     get: workflowService.get.bind(workflowService),
     check: workflowService.check.bind(workflowService),
@@ -294,15 +298,39 @@ test('approved event workflows use granted parameters as data and reject dynamic
   const message = 'Synthetic data for the workflow';
   const task: AgentTask = { assistantId: 'main', workflow: fixed.id, instruction: 'Host instruction',
     input: { message }, origin: { kind: 'plugin-event', pluginId: sampleID, eventId: 'synthetic' } };
-  await assert.rejects(dispatch(task, signal, () => true), /handler-unavailable/);
+  // Owner decision 2026-12-12: the Gateway default grant also covers Workflows started by Application events.
+  assert.equal(await dispatch(task, signal, () => true), undefined);
   const ledger = store.workflowStore();
+  ledger.enable('main', fixed, false);
+  await assert.rejects(dispatch(task, signal, () => true), /handler-unavailable/);
   ledger.enable('main', fixed, true);
   ledger.enable('main', dynamic, true);
   assert.equal(await dispatch(task, signal, () => true), undefined);
+  // A Workflow that changes something still waits for the owner's approval before it starts.
+  const reviewed: string[] = [];
+  let answer!: (approved: boolean) => void;
+  const review = (effect: { kind: string }) => {
+    reviewed.push(effect.kind);
+    return new Promise<boolean>(resolve => { answer = resolve; });
+  };
+  const writeTask = { ...task, workflow: write.id };
+  const refused = dispatch(writeTask, signal, () => true, { review });
+  while (!reviewed.length) await setImmediate();
+  assert.equal(calls.length, 2);
+  answer(false);
+  assert.equal(await refused, 'dispatch-failed');
+  assert.equal(calls.length, 2);
+  const approved = dispatch(writeTask, signal, () => true, { review });
+  while (reviewed.length < 2) await setImmediate();
+  assert.equal(calls.length, 2);
+  answer(true);
+  assert.equal(await approved, undefined);
+  assert.deepEqual(reviewed, ['workflow', 'workflow']);
   await assert.rejects(dispatch({ ...task, workflow: dynamic.id }, signal, () => true),
     { status: 404, detail: { code: 'workflow-unavailable', text: '此工作流程、執行紀錄或智能體無法使用。' } });
-  assert.deepEqual(calls, [{
-    definition: fixed.id, step: { capability: targets.model, inputs: { prompt: { source: 'fixed', value: fixedPrompt }, input: bindData } },
-    mode: 'run', input: { message }, assistant: 'main', event: true, origin: 'chat',
-  }]);
+  const call = (definition: string, step: unknown) =>
+    ({ definition, step, mode: 'run', input: { message }, assistant: 'main', event: true, origin: 'chat' });
+  const fixedCall = call(fixed.id,
+    { capability: targets.model, inputs: { prompt: { source: 'fixed', value: fixedPrompt }, input: bindData } });
+  assert.deepEqual(calls, [fixedCall, fixedCall, call(write.id, writeStep)]);
 });

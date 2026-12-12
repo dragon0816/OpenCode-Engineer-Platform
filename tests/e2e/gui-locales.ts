@@ -104,7 +104,9 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
     / p#gateway-search-status$/.test(scope) ? provider.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
     /#settings-model\s+(?:p#active-search-path|li|label)$/.test(scope) ?
       provider.replace(/\bGateway\b/g, '') : provider;
-  const word = model.match(/\b[A-Za-z]{2,}\b/);
+  // 「Sales 筆記」 is the name of the built-in sales notes knowledge base (DECISIONS 2026-12-11, 業務訪談).
+  const named = / small#agent-template-sales-interview-help$/.test(scope) ? model.replace('「Sales 筆記」', '') : model;
+  const word = named.match(/\b[A-Za-z]{2,}\b/);
   assert.ok(!word, scope + ' contains English UI text: ' + word?.[0]);
 }
 

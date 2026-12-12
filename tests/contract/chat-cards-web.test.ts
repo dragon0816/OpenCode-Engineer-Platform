@@ -116,3 +116,20 @@ test('previews evicted from the cache revoke their object URLs and keep previews
   assert.deepEqual([...entries.keys()], ['new']);
   assert.deepEqual(revoked, ['blob:synthetic-gone', 'blob:synthetic-shown']);
 });
+
+test('only exact OEP tool names get an OEP label or a Workflow card; custom and external tools keep their own names', async () => {
+  const { ownToolKey, plainToolName, workflowToolName } = await web<{
+    ownToolKey: (name: string) => string; plainToolName: (name: string) => string; workflowToolName: (name: string) => boolean;
+  }>('tool-names.js');
+  const custom = 'oep_custom_' + '0'.repeat(32) + '_';
+  assert.equal(ownToolKey('oep_file_write'), 'file_write');
+  assert.equal(ownToolKey('oep_workbook_write'), 'workbook_write');
+  for (const spoof of [custom + 'oep_file_write', 'ext_mcp_oep_outlook_send', 'synthetic-mcp_oep_file_write', custom + 'file_write', 'file_write']) {
+    assert.equal(ownToolKey(spoof), '', spoof);
+  }
+  assert.equal(workflowToolName('oep_workflow_run'), true);
+  assert.equal(workflowToolName('oep_workflow_preview'), true);
+  for (const spoof of [custom + 'oep_workflow_run', 'ext_oep_workflow_run', 'oep_workflow_runner']) assert.equal(workflowToolName(spoof), false, spoof);
+  assert.equal(plainToolName('ext_mcp_oep_outlook_send'), 'outlook send');
+  assert.equal(plainToolName('synthetic_search'), 'synthetic search');
+});
