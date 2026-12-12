@@ -6991,3 +6991,35 @@ KB and BI builder pages into their Applications and building the SDK path. Owner
 - **Not done here (follow-ups):**
   - the Marketplace v2 inspection field `components.ui`, which lives on the marketplace contract branch;
   - an independent security review. It must come from someone other than the implementer.
+
+## 2026-12-12 · Builder page: reproducible build, pdf.js as vendor files, release scan per package entry
+
+Context: `npm run test:release:determinism` and `npm test` showed three problems with the builder pages that ship in
+Knowledge-Base 1.2.0 and BI Knowledge 1.9.0.
+
+- The bundle named modules by absolute path, so it held the build machine's user path.
+- esbuild sometimes wrote a `"use strict"` line, so two builds could differ.
+- The release sensitive-data scan blocked BI Knowledge for an "internal hostname". That text comes from pdf.js, which
+  was bundled into `main.js`.
+
+Decisions:
+
+- **Modules are named by their repository path, and the stray `"use strict"` lines are removed** in
+  `scripts/plugins/application-ui.mjs`. `tests/contract/application-builder-ui.test.ts` builds the KB page four times,
+  requires identical bytes, and checks that no build-machine path is in the bundle.
+- **pdf.js ships unchanged as `payload/ui/vendor/pdf.mjs` and `payload/ui/vendor/pdf-worker.js`.** `main.js` imports
+  only these two files. The test checks that `pdf.mjs` equals `node_modules/pdfjs-dist/build/pdf.min.mjs` and that the
+  page's own files pass the full scan rules.
+- **The release scan reads the two first-party `.oepapp` files entry by entry.** In `build-release.mjs`, only
+  `payload/ui/vendor/<file>` entries get the upstream policy (`upstreamPackageEntry`). The unpacked copies under
+  `plugins/bi-knowledge/` and `plugins/kb-sources/` get the same policy through `upstreamReleaseText`. Every other entry
+  keeps the full rules.
+
+Rejected alternatives:
+
+- Allow-listing the whole `.oepapp` as upstream text. This would stop scanning first-party page code.
+- Patching the hostname text out of pdf.js. That changes an upstream file, and the next pdf.js update would bring the
+  text back.
+
+The kb-sources contract test now packs the official packages through `scripts/plugins/bi.mjs`. Before, it packed
+copies of the source folders that had no page code.

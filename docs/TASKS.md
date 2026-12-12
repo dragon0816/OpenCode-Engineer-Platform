@@ -3112,6 +3112,8 @@ Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md)
 - [ ] Release integration (1 / 1): release notes, upgrade and rollback e2e, screenshots.
   - [x] Release-note text, below, to merge into `docs/releases/1.0.60.md` (that draft is not in this branch).
   - [x] Screenshots from the e2e runs (`OEP_APPLICATION_UI_SCREENSHOTS`).
+  - [x] Release scan and determinism: pdf.js ships as vendor files, and the first-party packages are scanned entry by
+    entry (DECISIONS 2026-12-12 「Builder page: reproducible build…」).
   - [ ] Full release gates with install and upgrade, on the integrated main.
 - [ ] Before 1.0.62: move the builder modules into `plugins/shared-ui`, remove the legacy builder, and port the
   kb-sources, bi-plugin and bi-ocr suites to the frame (the legacy test packages go away).
