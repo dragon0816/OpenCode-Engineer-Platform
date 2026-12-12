@@ -18,15 +18,17 @@ type Manifest = Verified['manifest'];
  * checks them for a page grant. Methods outside this list (bi.*, the builder-only host methods, worker-only methods) are
  * refused in the preview as an ordinary Application's page is refused in OEP.
  */
-export function previewAllows(manifest: Manifest, method: string, params: Record<string, unknown> = {}) {
+export function previewAllows(manifest: Manifest, method: string, params: Record<string, unknown> = {}, pageId?: string) {
   const { operations, sourceBroker } = manifest.permissions;
   const has = (operation: string) => (operations as readonly string[]).includes(operation);
   switch (method) {
     case 'jobs.start': return manifest.components.pythonWorkers.some(({ id }) => id === params.worker);
     case 'jobs.status': case 'jobs.cancel': case 'components.list':
-    case 'settings.read': case 'settings.write':
     case 'intake.list': case 'intake.resume': case 'intake.submit':
       return true;
+    // Only a page declared with "settings": true (which also needs data.read and data.write).
+    case 'settings.read': case 'settings.write':
+      return manifest.components.pages.some(page => page.id === pageId && 'settings' in page && page.settings === true);
     case 'sources.list': case 'sources.reference': case 'sources.url': return sourceBroker === 'approved-sources';
     case 'data.read': case 'data.write': return has(method);
     case 'reviews.status': return has('review.submit');
@@ -100,7 +102,7 @@ export async function startPreview(folder: string, location: SdkLocation, { port
       application: { id: manifest.id, version: manifest.version, name: manifest.name },
       page: { id: page.id, title: { en: strings('en') ?? page.id, 'zh-TW': strings('zh-TW') ?? page.id }, ui: page.ui },
       permissions: manifest.permissions,
-      methods: previewPageMethods.filter(method => method === 'jobs.start' ? manifest.components.pythonWorkers.length > 0 : previewAllows(manifest, method)),
+      methods: previewPageMethods.filter(method => method === 'jobs.start' ? manifest.components.pythonWorkers.length > 0 : previewAllows(manifest, method, {}, page.id)),
       workers: manifest.components.pythonWorkers.map(({ id }) => id),
       fixtures: fixtures(source),
       warnings: current.ui?.warnings ?? [],
