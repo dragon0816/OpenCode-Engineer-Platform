@@ -3108,7 +3108,18 @@ Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md)
   - [x] Exfiltration probes: already in `application-ui-browser` (phase 1).
   - [ ] Marketplace v2 inspection field `components.ui = { pages, files, bytes, bridge }`, on the marketplace contract
     branch.
-  - [ ] Independent security review of the branch, by someone other than the implementer.
+  - [x] Independent security review of the branch, by someone other than the implementer. Done 2026-12-12: 2 high,
+    2 medium, 2 low findings.
+  - [x] Fix the security review findings (2026-12-12, DECISIONS 「Self-contained Applications: security review
+    fixes」): OEP's own confirmation before `nav.external` and the reader (reader builder-only) and no loopback address
+    in the browser; Knowledge Server certificate trust only through OEP's dialog (per-action field allowlist,
+    fingerprint and origin from the adapter); pdf.js upstream scan bound to the two files and their pdfjs-dist SHA-256;
+    rate limits on `jobs.start`, `ui.download`, `secrets.*` and one secret dialog at a time; `secrets.clear`;
+    `viewer.set` prototype keys and file size; required ids in host methods; a failed frame is removed. Tests:
+    `tests/contract/app-bridge.test.ts`, `release-scan.test.ts`, `kb-sources.test.ts`, `kb-marketplace.test.ts`,
+    `tests/e2e/application-ui-browser.test.ts`, `application-permissions.test.ts`.
+  - [ ] Follow-up: decide whether a page may open `blob:` child frames on the desktop (CSP allows `frame-src blob:`, the
+    desktop navigation lock refuses them; no first-party page uses one). See the same DECISIONS entry.
 - [ ] Release integration (1 / 1): release notes, upgrade and rollback e2e, screenshots.
   - [x] Release-note text, below, to merge into `docs/releases/1.0.60.md` (that draft is not in this branch).
   - [x] Screenshots from the e2e runs (`OEP_APPLICATION_UI_SCREENSHOTS`).

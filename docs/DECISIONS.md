@@ -7086,3 +7086,52 @@ copies of the source folders that had no page code.
   (bounded at 15 s) before removing the folder, with 10 retries instead of 3. Only that test's processes are matched.
 - **Rejected.** Raising the 32 MiB ceiling (it would hide a real regression of up to the measured 87 MiB); waiting a
   fixed time before reading memory (a timing guess, and the second `gc()` is exact).
+
+## 2026-12-12 · Self-contained Applications: security review fixes (branch `t3/application-self-contained-ui`, release 1.0.60)
+
+An independent review of the branch found two high, two medium and two low issues. Each fix has a test that failed
+before it.
+
+- **Links and the reader need OEP's own confirmation (high).** `nav.external` opened the browser, and
+  `nav.open({ target: 'reader' })` made the adapter fetch any address, with no action by the person. Now both show
+  OEP's dialog first (`apps/web/src/app-confirm.js`): workbench DOM outside the frame, naming the Application and the
+  full address, with Cancel focused. Only one such dialog is open at a time; a second request gets `bridge-busy`. The
+  reader is also limited to the first-party builder pages, the only pages that use it. `/api/preview/open` now
+  refuses loopback addresses with the same rule as the desktop shell (`apps/desktop/src/policy.ts`), so a page cannot
+  hand OEP's own service or a pairing link to the browser.
+  Rejected: a button inside the reader panel that starts the fetch (two code paths for the workbench and the frame);
+  no gate for links, as before (the design says host confirm).
+- **Certificate trust only through OEP's dialog (high).** `sources.service` passed every frame field to the broker, so
+  a page could send `fingerprint` / `useSystemTrust` and pin a certificate of its choice. Now each action sends only
+  its own fields (`serviceCall` in `apps/web/src/app-bridge-host.js`); a page never sends a fingerprint, system trust
+  choice or operator token. When the broker answers a connect with `service-trust`, `service-pin-changed` or
+  `service-use-system-trust`, OEP shows its own dialog with the server origin, fingerprint and issuer that the
+  adapter reported (`CertificateOffer.origin` is new in the result) and sends the connect again with that fingerprint
+  only after the person presses Trust. The Trust button inside the frame now just asks again, which shows OEP's
+  dialog. The workbench's own (legacy) builder keeps its in-page trust button, which is OEP's own UI.
+- **pdf.js upstream scan bound to two files and their bytes (medium).** The relaxed scan rule matched any file under
+  `payload/ui/vendor/`. It now matches only `pdf.mjs` and `pdf-worker.js` (in the packages and in the unpacked
+  copies), and only when their SHA-256 equals the copy built from `node_modules/pdfjs-dist` (`pdfVendorFiles()` in
+  `scripts/plugins/application-ui.mjs`, computed in `build-release.mjs` before the scan). Anything else is scanned
+  with the full rules.
+- **Per-method limits (medium, design §6.2).** Per frame: `jobs.start` 20 per minute, `ui.download` 10 per minute,
+  `secrets.request` and `secrets.clear` 6 per minute and one secret dialog at a time, with 2 s after it closes before
+  the next (`bridge-busy`). `models.complete` stays reserved: a page cannot call it yet, so it needs no limit now; add
+  one when the page-side model call lands. The adapter's existing job limits (3 active jobs, one per Application)
+  stay.
+- **`secrets.clear` (low).** Builder pages may ask OEP to remove the stored Git token; OEP asks in its own dialog and
+  then deletes it (`CredentialStore.delete`, Windows Credential Manager in production). The test uses an in-memory
+  store.
+- **Smaller fixes (low).** `viewer.set` refuses `constructor` / `prototype` / `__proto__` keys and any write whose file
+  would pass the 512 KiB read limit (escaped characters grow the file). The viewer file was also checked against the
+  128 KiB plugin data limit before each write, so ordinary state above 128 KiB could no longer be written; the write
+  now uses the viewer limit. Host methods that need an id (`jobs.watch`, `jobs.unwatch`, `panels.get`,
+  `bi.originalpdf`, `reviews.action`, `knowledge.passage`) refuse a missing one with `bridge-invalid` instead of
+  passing `undefined` on. A frame that fails (second load, version mismatch, ready timeout) is removed from the
+  workbench, not only cut off.
+- **Known mismatch, not changed: `frame-src blob:` and the desktop navigation lock.** The UI CSP allows a page to open
+  `blob:` child frames (design §2.2). The desktop's `will-frame-navigate` rule (`frameNavigationAllowed`) refuses any
+  sub-frame navigation that is not on the OEP origin, so such a child frame works in the browser workbench and not on
+  the desktop. No first-party page uses one. Allowing it would need the parent frame's URL in the rule; tightening
+  the CSP would change the design. Left as a follow-up in TASKS.
+
