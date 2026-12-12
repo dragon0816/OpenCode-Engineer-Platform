@@ -8,7 +8,7 @@ import { bridgeVersion, sha256, uiMinimumOep, verifyPackage } from '../../apps/a
 import { applicationUiPolicy } from '../../apps/adapter/src/plugins/http.ts';
 import { applicationUiPrefix, frameNavigationAllowed } from '../../apps/desktop/src/policy.ts';
 import { bridgeLimits, bridgeMajor, cleanValue, parseRequest, serveBridge, bridgeVersion as hostBridgeVersion } from '../../apps/web/src/app-bridge-host.js';
-import { bridgeCompatible, bridgeOverPort, cleanResult, clientVersion } from '../../apps/app-sdk/lib/app-bridge.js';
+import { bridgeCompatible, bridgeOverPort, cleanResult, clientVersion, jsonParams } from '../../apps/app-sdk/lib/app-bridge.js';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 
 type Entries = Record<string, Uint8Array>;
@@ -126,6 +126,11 @@ test('host message validation refuses malformed, oversized, nested and prototype
   // The client refuses the same keys in host results.
   assert.throws(() => cleanResult(JSON.parse('{"a":{"__proto__":{"polluted":true}}}')), /reserved key/);
   assert.deepEqual(cleanResult({ a: [1, { b: 'c' }] }), { a: [1, { b: 'c' }] });
+  // A refused request that names its id is refused with that id, so the host can answer it (a page never waits forever).
+  assert.throws(() => parseRequest({ id: 9, method: 'x.y', params: { title: undefined } }),
+    (error: { code: string; id: number }) => error.code === 'bridge-invalid' && error.id === 9);
+  // The client sends params as JSON would: undefined members are left out, undefined array items become null.
+  assert.deepEqual(jsonParams({ a: undefined, b: [undefined, 1], c: { d: undefined, e: 'x' } }), { b: [null, 1], c: { e: 'x' } });
 });
 
 function connectPair(options: Parameters<typeof serveBridge>[1]) {
@@ -155,6 +160,10 @@ test('the bridge forwards runtime methods, keeps host-only and reserved methods,
   });
   try {
     assert.deepEqual(await client.call('host.info'), { bridge: bridgeVersion });
+    // Params with undefined members, as pages build them, arrive without those members (the builder's bi.start sends
+    // title: undefined; before this, the host refused it without an id and the page waited forever).
+    assert.deepEqual(await client.call('jobs.start', { worker: 'w', title: undefined }), { ok: true, echo: { worker: 'w' } });
+    forwarded.length = 0;
     assert.deepEqual(await client.call('viewer.get', { key: 'scope' }), { ok: true, echo: { key: 'scope' } });
     assert.equal(Object.getPrototypeOf(forwarded[0][1]), Object.prototype, 'the runtime gets a plain JSON body');
     // The adapter's manifest check refuses: the page gets the server code to show its own text.

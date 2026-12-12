@@ -37,6 +37,7 @@ export interface Bridge {
 }
 
 export declare function cleanResult<T>(value: T): T;
+export declare function jsonParams<T>(value: T): T;
 export declare function applyTheme(theme: HostTheme | undefined, root?: HTMLElement): void;
 export declare function bridgeOverPort(port: MessagePort, options?: { version?: string }): Bridge;
 export declare function connect(options?: { timeout?: number; keyboard?: boolean }): Promise<Bridge & { host: HostInfo }>;

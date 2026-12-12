@@ -75,7 +75,11 @@ export function plain(value) {
 /** Checks a request from the frame: `{ id, method, params }`. Returns the cleaned request. */
 export function parseRequest(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new BridgeError('bridge-invalid', 'A request is an object.');
-  const message = cleanValue(data);
+  // A request with a usable id is always answered, even when the rest is refused, so the page never waits forever.
+  const known = Number.isSafeInteger(data.id) && data.id >= 1 ? data.id : undefined;
+  let message;
+  try { message = cleanValue(data); }
+  catch (error) { throw known === undefined ? error : Object.assign(error, { id: known }); }
   const keys = Object.keys(message);
   if (keys.some(key => !['id', 'method', 'params'].includes(key))) throw new BridgeError('bridge-invalid', 'Unknown request field.');
   const { id, method } = message;

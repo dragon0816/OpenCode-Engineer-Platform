@@ -113,8 +113,9 @@ export function bridgeOverPort(port, { version = clientVersion } = {}) {
       const id = ++next;
       const { promise, resolve, reject } = Promise.withResolvers();
       pending.set(id, { resolve, reject });
-      const buffers = transfer ?? collectBuffers(params);
-      try { port.postMessage({ id, method, params }, buffers); }
+      const body = jsonParams(params) ?? {};
+      const buffers = transfer ?? collectBuffers(body);
+      try { port.postMessage({ id, method, params: body }, buffers); }
       catch (error) {
         pending.delete(id);
         return Promise.reject(new BridgeError('bridge-invalid', error?.message ?? 'The request could not be sent.'));
@@ -147,6 +148,20 @@ export function bridgeOverPort(port, { version = clientVersion } = {}) {
     },
   };
   return bridge;
+}
+
+/**
+ * Request params as JSON would send them: object members that are undefined are left out and undefined array items
+ * become null, so a page can pass the objects it builds (`{ title: undefined }`) as it would to fetch(). ArrayBuffers
+ * stay as they are.
+ */
+export function jsonParams(value) {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== 'object' || value instanceof ArrayBuffer) return value;
+  if (Array.isArray(value)) return value.map(item => item === undefined ? null : jsonParams(item));
+  const copy = {};
+  for (const key of Object.keys(value)) if (value[key] !== undefined) copy[key] = jsonParams(value[key]);
+  return copy;
 }
 
 function collectBuffers(value, found = new Set()) {
