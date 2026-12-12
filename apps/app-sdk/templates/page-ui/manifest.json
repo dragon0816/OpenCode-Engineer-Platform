@@ -1,0 +1,34 @@
+{
+  "format": "oep.app/v1",
+  "id": "example.pageui",
+  "version": "1.0.0",
+  "name": { "en": "Page UI Example", "zh-TW": "自訂頁面範例" },
+  "publisher": "Example Publisher",
+  "category": "tools",
+  "oepCompatibility": ">=1.0.60 <2.0.0",
+  "events": [],
+  "permissions": {
+    "operations": ["worker.run"],
+    "dataScope": "none",
+    "workers": ["example.pageui.greet"],
+    "modelBroker": "none",
+    "sourceBroker": "none"
+  },
+  "components": {
+    "skills": [],
+    "workflows": [],
+    "pythonWorkers": [{ "id": "example.pageui.greet", "version": "1.0.0", "entry": "greet.py", "timeoutMs": 5000 }],
+    "dataSchemas": [],
+    "pages": [{
+      "id": "example.pageui.page",
+      "version": "1.0.0",
+      "entry": "page.json",
+      "titleKey": "page.title",
+      "strings": { "en": "en.json", "zh-TW": "zh-tw.json" },
+      "ui": { "entry": "ui/index.html", "bridge": "^1.0", "minHeight": 480 }
+    }],
+    "panels": [],
+    "reviewTypes": [],
+    "collections": []
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "page.title": "自訂頁面範例",
+  "page.instructions": "應用程式自己的頁面無法啟動，所以 OEP 顯示這個簡易頁面。執行一次合成的問候。",
+  "action.run": "執行問候"
+}

@@ -1,0 +1,5 @@
+{
+  "page.title": "Page UI Example",
+  "page.instructions": "This OEP shows the simple page because the Application page could not start. Run a synthetic greeting.",
+  "action.run": "Run greeting"
+}

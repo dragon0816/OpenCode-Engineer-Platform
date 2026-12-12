@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OEP Application preview</title>
+  <link rel="stylesheet" href="/oep-tokens.css">
+  <link rel="stylesheet" href="/oep-base.css">
+  <link rel="stylesheet" href="/host.css">
+  <script type="module" src="/host.js"></script>
+</head>
+<body>
+  <header class="actions">
+    <strong id="application">OEP Application preview</strong>
+    <label class="inline">Language
+      <select id="locale"><option value="zh-TW">繁體中文 (zh-TW)</option><option value="en">English (en)</option></select>
+    </label>
+    <label class="inline">Theme
+      <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+    </label>
+    <button type="button" id="reload">Reload page</button>
+    <span id="state" class="muted" role="status"></span>
+  </header>
+  <p id="problem" class="error" role="alert" hidden></p>
+  <ul id="warnings" hidden></ul>
+  <div id="frame-area"></div>
+  <details open>
+    <summary>Bridge calls</summary>
+    <ol id="calls"></ol>
+  </details>
+</body>
+</html>

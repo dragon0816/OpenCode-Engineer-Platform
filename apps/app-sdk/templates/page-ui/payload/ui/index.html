@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page UI Example</title>
+  <link rel="stylesheet" href="oep-tokens.css">
+  <link rel="stylesheet" href="oep-base.css">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <main id="app" class="card" aria-live="polite">
+    <h1 id="title"></h1>
+    <p id="intro"></p>
+    <form id="greet" class="actions">
+      <label><span id="name-label"></span><input id="name" name="name" autocomplete="off" maxlength="80"></label>
+      <button type="submit" id="run"></button>
+    </form>
+    <p id="result" class="status" role="status"></p>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p><small id="remembered"></small></p>
+  </main>
+</body>
+</html>

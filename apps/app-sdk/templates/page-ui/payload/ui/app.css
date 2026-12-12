@@ -1,0 +1,4 @@
+/* This Application's own styles, after oep-tokens.css and oep-base.css. */
+#app { max-inline-size: 40rem; }
+#greet { align-items: end; margin-block-end: var(--space-3); }
+#greet label { flex: 1 1 14rem; }
