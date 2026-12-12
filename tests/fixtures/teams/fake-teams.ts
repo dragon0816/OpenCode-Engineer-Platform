@@ -18,6 +18,10 @@
 //   `attachments-<mid>`), the body text in `[data-ask-copilot-content]`, a date divider row per day and an
 //   attachment-only message; the chat title's name sits in `ul[data-tid=chat-topic-menu]` inside the h2. Only structure
 //   comes from the probes: every id, key, mri, name and text is invented.
+//   The third probe (DECISIONS "Teams start-up, system rows and empty list times") added: an app bar drawn after the app
+//   shell (`startupDelayMs`), system rows (`control-message-renderer`: meeting started or ended, joined, added, invited,
+//   named; no author, no time) for messages with `event`, empty list times (`emptyListTimes`), image-only and emoji-only
+//   messages, and the meeting chat title `h2 > div > span#custom-chat-topic-renderer[title]`.
 // - legacy: the synthetic structure the tools were first written against (kept as the fallback candidates' test).
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -27,8 +31,15 @@ import type { AddressInfo } from 'node:net';
 export const fakeTeamsNow = Date.parse('2026-12-11T02:00:00Z');
 const hours = (value: number) => new Date(fakeTeamsNow - value * 3_600_000).toISOString();
 
-/** `attachment`: a file shown with the message (the text may be empty: an attachment-only message). */
-export type FakeMessage = { author: string; at: string; text: string; sameAuthor?: boolean; attachment?: string };
+/** A Teams system row: meeting started or ended, someone joined, was added or invited others, the meeting was named. */
+export type FakeEvent = 'started' | 'ended' | 'joined' | 'added' | 'invited' | 'named';
+/**
+ * `attachment`: a file shown with the message (the text may be empty: an attachment-only message). `image`: a picture
+ * alone; `emoji`: an emoji alone (both with empty text). `event`: a system row of `author`; its `text` is the meeting name
+ * (named), the person added (added) or the number of people invited (invited).
+ */
+export type FakeMessage = { author: string; at: string; text: string; sameAuthor?: boolean; attachment?: string; image?: boolean; emoji?: string;
+  event?: FakeEvent };
 /** A synthetic address placed so that a cut at 1500 characters falls right after its '@'. */
 export const longAddressText = 'Synthetic padding text. '.repeat(62).slice(0, 1482) + ' bob.longaddress@example.org';
 /** Synthetic addresses the fake page shows as the author's hover title (Teams shows only the name otherwise). */
@@ -60,6 +71,29 @@ export const fakeChats: FakeChat[] = [
     { author: 'Bob Example', at: hours(5), text: longAddressText },
   ] },
 ];
+
+/** A meeting chat full of system rows, an image-only and an emoji-only message (third probe). */
+export const meetingEventsChat: FakeChat = { key: '19:meeting-synthetic-review', title: 'Synthetic design review', meeting: true, messages: [
+  { author: 'Carol Sample', at: hours(27), text: '', event: 'started' },
+  { author: 'Carol Sample', at: hours(26.9), text: '', event: 'joined' },
+  { author: 'Bob Example', at: hours(26.8), text: '', event: 'joined' },
+  { author: 'Carol Sample', at: hours(26.7), text: 'Synthetic design review', event: 'named' },
+  { author: 'Carol Sample', at: hours(26.6), text: '2', event: 'invited' },
+  { author: 'Carol Sample', at: hours(26.5), text: 'Review the synthetic antenna layout first.' },
+  { author: 'Bob Example', at: hours(26.4), text: '', image: true },
+  { author: 'Carol Sample', at: hours(26.3), text: '', emoji: '\u{1F44D}' },
+  { author: 'Carol Sample', at: hours(26.2), text: 'Dana Placeholder', event: 'added' },
+  { author: 'Carol Sample', at: hours(26), text: '', event: 'ended' },
+] };
+/** A group chat whose newest batch (6 rows) has messages only; its older history, loaded by scrolling up, has system rows. */
+export const groupEventsChat: FakeChat = { key: '19:synthetic-lab-group', title: 'Synthetic lab group', group: true, messages: [
+  { author: 'Bob Example', at: hours(150), text: 'Dana Placeholder', event: 'added' },
+  { author: 'Bob Example', at: hours(149.5), text: '3', event: 'invited' },
+  { author: 'Bob Example', at: hours(149), text: 'Welcome to the synthetic lab group.' },
+  { author: 'Carol Sample', at: hours(148), text: '', event: 'joined' },
+  ...Array.from({ length: 9 }, (_, index) => ({ author: index % 2 ? 'Carol Sample' : 'Bob Example', at: hours(120 - index * 10),
+    text: `Synthetic lab group note ${index + 1}.` })),
+] };
 
 export type FakeTeamsState = {
   /**
@@ -111,6 +145,10 @@ export type FakeTeamsState = {
   chatListDelayMs: number;
   /** Addresses an opened chat shows as images (synthetic stand-ins for images, link previews and cards in a chat). */
   beacons: string[];
+  /** Real structure: the app shell shows at once, its app bar buttons (and so the chat list) only after this delay (default 0). */
+  startupDelayMs: number;
+  /** Real structure: every chat list row's `<time>` is empty (no text, no attributes), as on the live page in the third probe. */
+  emptyListTimes: boolean;
 };
 
 const page = (body: string, title = 'Microsoft Teams', lang = 'en') =>
@@ -129,7 +167,7 @@ function realFrame(state: FakeTeamsState) {
       data-tid="AUTOSUGGEST_INPUT" placeholder="${zh ? '搜尋' : 'Search'}" autocomplete="off"${state.searchBoxDisabled ? ' disabled' : ''}></div></form></div></div>
   </div></div></div>
   <div data-tid="app-layout-area--nav"><div data-tid="slot-measurer"><div data-tid="app-bar-wrapper"><div><div role="navigation" aria-label="${zh ? '應用程式' : 'Apps'}">
-    ${app('a001', zh ? '活動' : 'Activity')}${app('a002', zh ? '聊天 (Ctrl+Shift+2)' : 'Chat (Ctrl+Shift+2)', ' data-synthetic="chat-app"')}${app('a003', zh ? '行事曆' : 'Calendar')}
+    ${state.startupDelayMs ? '<template id="synthetic-app-bar">' : ''}${app('a001', zh ? '活動' : 'Activity')}${app('a002', zh ? '聊天 (Ctrl+Shift+2)' : 'Chat (Ctrl+Shift+2)', ' data-synthetic="chat-app"')}${app('a003', zh ? '行事曆' : 'Calendar')}${state.startupDelayMs ? '</template><div role="progressbar" id="synthetic-starting">…</div>' : ''}
   </div></div></div></div></div>
   <div data-tid="app-layout-area--mid-nav"><div data-tid="slot-measurer"><div id="side"><p>Activity feed (synthetic)</p></div></div></div>
   <div data-tid="app-layout-area--header" id="header"></div>
@@ -142,7 +180,7 @@ function appPage(state: FakeTeamsState) {
   const data = JSON.stringify({ chats: state.onlyKeys ? all.filter(chat => state.onlyKeys!.includes(chat.key)) : all, layout: state.layout,
     searchDelay: state.searchDelayMs, scrollDelay: state.scrollDelayMs, inert: state.inertKeys, beacons: state.beacons,
     searchRender: state.searchRender, listDelay: state.chatListDelayMs, addresses: fakeAuthorAddresses, structure: state.structure,
-    language: state.language, now: fakeTeamsNow }).replace(/</g, '\\u003c');
+    language: state.language, now: fakeTeamsNow, startupDelay: state.startupDelayMs, emptyListTimes: state.emptyListTimes }).replace(/</g, '\\u003c');
   const decoy = state.layout === 'decoy';
   const real = state.structure === 'real';
   return page(`<style>
@@ -165,7 +203,7 @@ ${real ? realFrame(state) : `${decoy ? '<header><button aria-label="Chat setting
   </main>
 </div>`}
 <script>
-const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, listDelay, addresses, structure, language, now } = ${data};
+const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, listDelay, addresses, structure, language, now, startupDelay, emptyListTimes } = ${data};
 const real = structure === 'real';
 const zh = language === 'zh-TW';
 const header = document.getElementById('header');
@@ -211,7 +249,7 @@ function showRealList() {
       '<div><div><div data-tid="PersonaAvatar"><span aria-hidden="true">' + esc(chat.title.slice(0, 1)) + '</span></div></div></div>' +
       '<div><div><span role="text" id="title-chat-list-item_' + id + '">' + esc(chat.title) + '</span></div></div>' +
       (layout === 'join-rows' && chat.meeting ? '<button type="button" class="join">Join</button>' : '') +
-      '<div aria-hidden="true"><div><div id="time-chat-list-item_' + id + '"><time>' + esc(listText(last.at)) + '</time></div></div></div></div></div>';
+      '<div aria-hidden="true"><div><div id="time-chat-list-item_' + id + '"><time>' + (emptyListTimes ? '' : esc(listText(last.at))) + '</time></div></div></div></div></div>';
   };
   const folder = (name, label, type, inner) => '<div role="treeitem" aria-level="1" aria-expanded="' + open + '" data-conversation-folder="true" data-item-type="' +
     type + '" draggable="false" tabindex="-1" data-fui-tree-item-value="Folder|synthetic-folder~' + name + '"><div data-testid="folder-header"><div>' +
@@ -274,8 +312,39 @@ function showList() {
 // heading, div#menur… > div > [header, body]]. The header is [author, time] in rows with an avatar and [time, author] in
 // rows without one (the owner's own messages, a follow-up by the same person); the body holds the avatar wrapper (a nested
 // chat-pane-item with data-person-mri) and the message group, whose parts carry its message id.
+// A system row of the real pane (third probe): chat-pane-item > [an icon span (not in the expandable kind), a screen-reader
+// heading #control-message-<mid>, a focus guard, the renderer #message-body-<mid>[data-mid] > #content-control-message-<mid>,
+// a focus guard]. No author element, no <time>. The texts are synthetic, in the page's language.
+const person = name => '<div role="button" aria-haspopup="dialog" aria-label="' + esc(name) + '" data-is-focusable="true" data-mention-type="person" ' +
+  'data-person-mri="8:orgid:synthetic-' + esc(name.split(' ')[0].toLowerCase()) + '" tabindex="0"><span role="button" dir="auto">' + esc(name) + '</span></div>';
+const guard = '<i role="none" aria-hidden="true" data-tabster-dummy="" tabindex="0"></i>';
+function eventHtml(message, mid) {
+  const icon = '<span><svg aria-hidden="true" width="16" height="16"></svg><svg aria-hidden="true" width="16" height="16"></svg></span>';
+  const words = {
+    started: () => [zh ? '會議已開始' : 'Meeting started', '<div><span dir="auto">' + (zh ? '會議已開始' : 'Meeting started') + '</span><span dir="auto"></span></div>'],
+    ended: () => [zh ? '會議已結束' : 'Meeting ended', '<div><div><div><span dir="auto">' + (zh ? '會議已結束：' : 'Meeting ended:') + '</span><span dir="auto"></span>' +
+      '<span dir="auto"> 30m</span><span dir="auto"></span><span></span></div><div></div></div><div></div></div>'],
+    joined: () => [message.author + (zh ? ' 已加入聊天' : ' joined the chat'), '<div>' + person(message.author) + (zh ? ' 已加入聊天。' : ' joined the chat.') + '</div>'],
+    named: () => [message.author + (zh ? ' 已將會議命名為 ' : ' named the meeting ') + message.text, '<div>' + person(message.author) +
+      '<span dir="auto">' + esc(zh ? ' 已將會議命名為「' + message.text + '」。' : ' named the meeting "' + message.text + '".') + '</span></div>'],
+    invited: () => [message.author + (zh ? ' 邀請了 ' + message.text + ' 位其他人' : ' invited ' + message.text + ' others'),
+      '<div><span role="img" aria-hidden="true" data-tid="expand-control-message"><svg role="presentation" focusable="false" width="12" height="12"></svg></span>' +
+      '<svg aria-hidden="true" width="16" height="16"></svg><svg aria-hidden="true" width="16" height="16"></svg>' +
+      '<div role="group" aria-label="' + esc(message.author + (zh ? ' 邀請了其他人' : ' invited others')) + '" tabindex="0"><div>' + person(message.author) +
+      esc(zh ? ' 邀請了 ' + message.text + ' 位其他人加入聊天。' : ' invited ' + message.text + ' others to the chat.') + '</div></div></div>'],
+    added: () => [message.author + (zh ? ' 已新增 ' : ' added ') + message.text, '<div>' + person(message.author) + (zh ? ' 已將 ' : ' added ') +
+      person(message.text) + (zh ? ' 新增到聊天。' : ' to the chat.') + '</div>'],
+  }[message.event]();
+  return '<div><div data-tid="chat-pane-item">' + (message.event === 'invited' ? '' : icon) +
+    '<div role="heading" aria-level="6" dir="auto" id="control-message-' + mid + '">' + esc(words[0]) + (zh ? '。範例螢幕閱讀器文字。' : '. Synthetic screen-reader text.') + '</div>' +
+    guard + '<div role="group" data-tid="control-message-renderer" id="message-body-' + mid + '" data-mid="' + mid + '" aria-labelledby="control-message-' + mid +
+    '" data-last-visible="false" tabindex="0"><div id="content-control-message-' + mid + '" data-message-content="true">' + words[1] + '</div></div>' + guard + '</div></div>';
+}
+// A 1×1 transparent GIF: the image-only and emoji-only messages load nothing over the network.
+const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 function realMessageHtml(message) {
   if (layout === 'unknown-rows') return '<div class="row-v3">' + esc(message.author) + ': ' + esc(message.text) + '</div>';
+  if (message.event) return eventHtml(message, layout === 'bad-mid' ? 'synthetic event!' : String(Date.parse(message.at)));
   const mid = layout === 'bad-mid' && message.text.startsWith('Also bring') ? 'synthetic mid!' : String(Date.parse(message.at));
   const avatar = message.author !== 'Synthetic Owner' && !message.sameAuthor;
   const missingAuthor = layout === 'no-author' && message.text.startsWith('Also bring');
@@ -286,8 +355,13 @@ function realMessageHtml(message) {
   const head = '<div>' + (avatar ? author + stamp : stamp + author) + '</div>';
   const avatarHtml = avatar ? '<div data-tid="chat-pane-item" data-person-mri="8:orgid:synthetic-' + esc(message.author.split(' ')[0].toLowerCase()) +
     '"><span data-tid="message-avatar" aria-hidden="true"></span></div>' : '';
-  const body = '<div id="content-' + mid + '" data-message-content="true" dir="auto" aria-label="' + esc(message.text.slice(0, 30)) + '">' +
-    '<div data-ask-copilot-content="true">' + (message.text ? '<p>' + esc(message.text) + '</p>' : '') + '</div></div>';
+  // Image-only and emoji-only bodies (third probe): no text in [data-ask-copilot-content], an image with an alt text.
+  const inner = message.image ? '<div><img data-tid="lazy-image-2" alt="Synthetic picture" width="40" height="30" src="' + pixel + '"></div>' :
+    message.emoji ? '<p><span data-tid="emoticon-renderer"><img alt="' + esc(message.emoji) + '" width="20" height="20" src="' + pixel + '"></span></p>' :
+    message.text ? '<p>' + esc(message.text) + '</p>' : '';
+  const label = message.image ? 'Image' : message.emoji ? 'Emoji' : message.text.slice(0, 30);
+  const body = '<div id="content-' + mid + '" data-message-content="true" dir="auto" aria-label="' + esc(label) + '">' +
+    '<div data-ask-copilot-content="true">' + inner + '</div></div>';
   const files = message.attachment ? '<div data-tid="file-attachment-grid" id="attachments-' + mid + '"><div><span>' + esc(message.attachment) + '</span></div></div>' : '';
   return '<div><div data-tid="chat-pane-item"><div data-testid="synthetic-message-row"><div role="heading" aria-level="4" dir="auto">Synthetic summary</div>' +
     '<div id="menur-m' + mid + '"><div>' + head + '<div><i role="none" aria-hidden="true"></i>' + avatarHtml +
@@ -301,6 +375,8 @@ const dividerHtml = label => '<div><div data-tid="chat-pane-item"><div role="hea
   '"><div id="divider-synthetic-' + dividerCount + '">' + esc(label) + '</div></div></div></div>';
 function messageHtml(message) {
   if (real) return realMessageHtml(message);
+  // The first synthetic structure has no system rows.
+  if (message.event) return '';
   if (layout === 'unknown-rows') return '<div class="row-v3">' + esc(message.author) + ': ' + esc(message.text) + '</div>';
   return '<div role="listitem" data-tid="chat-pane-item"><div class="msg" data-tid="chat-pane-message">' +
     (message.sameAuthor ? '' : authorHtml(message.author) + ' ') + time(message.at) +
@@ -312,10 +388,16 @@ function openChat(key) {
   const placeholder = chat.messages.length ? '' : '<p class="placeholder">No messages yet. Say hello to start the conversation.</p>';
   const images = beacons.map(url => '<img alt="" width="1" height="1" src="' + esc(url) + '">').join('');
   if (real) {
-    // The h2 has no text of its own: the name sits in the topic menu's participant span.
-    header.innerHTML = '<div data-tid="entity-header"><div data-tid="chat-header-emblem"></div><h2 data-tid="chat-title"><div>' +
+    // The h2 has no text of its own: the name sits in the topic menu's participant span; a meeting chat's h2 holds only the
+    // topic span (third probe), with the title also in its title attribute.
+    header.innerHTML = chat.meeting ? '<div data-tid="entity-header"><h2 data-tid="chat-title" as="h2"><div><span dir="auto" id="custom-chat-topic-renderer" title="' +
+      esc(chat.title) + '">' + esc(chat.title) + '</span></div></h2><button type="button" data-tid="chat-join-button">' + (zh ? '加入' : 'Join') + '</button></div>' :
+      '<div data-tid="entity-header"><div data-tid="chat-header-emblem"></div><h2 data-tid="chat-title"><div>' +
       '<ul role="list" data-tid="chat-topic-menu"><li role="listitem" data-tid="chat-topic-menu-list-item"><div data-person-mri="8:orgid:synthetic-topic">' +
       '<span data-tid="participant-synthetic"><span id="chat-topic-person-0">' + esc(chat.title) + '</span></span></div></li></ul></div></h2></div>';
+    // The header's Join button does something on the server: the read-only tools must never press it.
+    const join = header.querySelector('[data-tid="chat-join-button"]');
+    if (join) join.addEventListener('click', () => fetch('/joined', { method: 'POST' }));
     content.innerHTML = '<div data-tid="message-pane-layout"><div data-tid="message-pane-body"><div data-tid="chat-pane-message-list">' +
       '<div id="viewport" data-tid="message-pane-list-viewport"><div data-tid="message-pane-list-runway" id="messages"></div>' + placeholder + '</div></div></div>' +
       '<div data-tid="message-pane-footer"><div data-tid="chat-pane-compose-message-footer"><div data-tid="ckeditor" role="textbox" contenteditable="true"></div>' +
@@ -365,7 +447,16 @@ function openChat(key) {
     }, scrollDelay);
   });
 }
-(document.getElementById('chat-app') || document.querySelector('[data-synthetic="chat-app"]')).addEventListener('click', () => listDelay ? setTimeout(showList, listDelay) : showList());
+// The Chat button opens the chat list. With a start-up delay (real structure) the app bar's buttons are drawn only then.
+const wireChatApp = () => (document.getElementById('chat-app') || document.querySelector('[data-synthetic="chat-app"]'))
+  .addEventListener('click', () => listDelay ? setTimeout(showList, listDelay) : showList());
+const appBarLater = document.getElementById('synthetic-app-bar');
+if (appBarLater) setTimeout(() => {
+  appBarLater.replaceWith(appBarLater.content);
+  document.getElementById('synthetic-starting').remove();
+  wireChatApp();
+}, startupDelay);
+else wireChatApp();
 // Typing opens the suggestion popup under the search box (real structure); Enter closes it and shows the results page.
 const searchBox = document.getElementById('ms-searchux-input');
 const closePopup = () => {
@@ -403,7 +494,7 @@ searchBox.addEventListener('keydown', event => {
       '<div role="listitem" data-tid="search-result-message">' + resultInner(chat, message) + '</div>').join('') + '</div>' : noResults;
   }, searchDelay);
 });
-const matches = query => chats.flatMap(chat => chat.messages.filter(message => message.text.toLowerCase().includes(query)).map(message => ({ chat, message })));
+const matches = query => chats.flatMap(chat => chat.messages.filter(message => !message.event && message.text.toLowerCase().includes(query)).map(message => ({ chat, message })));
 // header-busy: the busy mark sits on the search header, a sibling of the results page's own [role=main].
 function headerBusy(query) {
   const list = content.querySelector('[data-tid="all-messages"]');
@@ -503,7 +594,7 @@ const slowPage = page(`<div id="loadingScreen">Loading Microsoft Teams…</div><
 
 export async function startFakeTeams(initial: Partial<FakeTeamsState> = {}) {
   const state: FakeTeamsState = { layout: 'normal', structure: 'real', language: 'en', mode: 'normal', autoApprove: false, searchDelayMs: 300, scrollDelayMs: 150, searchBoxDisabled: false,
-    searchRender: 'replace', chatListDelayMs: 0, extraChats: [], inertKeys: [], beacons: [], ...initial };
+    searchRender: 'replace', chatListDelayMs: 0, extraChats: [], inertKeys: [], beacons: [], startupDelayMs: 0, emptyListTimes: false, ...initial };
   const requests: string[] = [];
   const hanging = new Set<ServerResponse>();
   const route = (request: IncomingMessage, response: ServerResponse) => {

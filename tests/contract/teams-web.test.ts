@@ -14,7 +14,8 @@ import { teamsToolNames, teamsTools } from '../../apps/adapter/src/opencode/team
 import { teamsTriggers, toolGroups, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
 import { teamsPageScript, teamsSelectors, teamsSignedInProbe, teamsStartUrl } from '../../apps/adapter/src/runs/teams-page.ts';
 import { EdgeTeamsDriver, teamsTrustedOrigins } from '../../apps/adapter/src/runs/teams-edge.ts';
-import { layoutMessage, teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
+import { eventTimes, layoutMessage, TeamsError, teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
+import type { PageMessage } from '../../apps/adapter/src/runs/teams-page.ts';
 import { parseShownTime } from '../../apps/adapter/src/runs/teams-time.ts';
 import { localTime } from '../../apps/adapter/src/runs/outlook-dates.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -482,4 +483,184 @@ test('the page program reads the live chat tree: chat rows only, one row per cha
   const titledTop = node({ tag: 'div', role: 'tree', 'data-tid': 'simple-collab-dnd-rail' }, '', [helper(), folder('Chats', []),
     node({ tag: 'div', role: 'treeitem' }, '', [node({ tag: 'span', role: 'text', id: 'title-chat-list-item_u2' }, 'Synthetic chat')])]);
   assert.deepEqual(listed(titledTop), { items: [], content: true });
+});
+
+// Third live probe (DECISIONS "Teams start-up, system rows and empty list times").
+
+/** A stand-in Teams tab on a virtual clock: `until` polls `run` every 250 ms of virtual time until `done` or its time is up. */
+function virtualPage(answer: (op: string, args: Json, now: number) => Json, deadline = 60_000) {
+  let now = 0;
+  const page = {
+    signal: new AbortController().signal,
+    calls: [] as string[],
+    now: () => now,
+    left: () => Math.max(0, deadline - now),
+    run: async (op: string, args: Json = {}) => { page.calls.push(op); return answer(op, args, now); },
+    until: async (op: string, done: (value: Json) => boolean, ms: number, args: Json = {}) => {
+      const end = now + Math.min(ms, page.left());
+      for (;;) {
+        const value = await page.run(op, args);
+        if (done(value)) return value;
+        if (now >= end) return undefined;
+        now += 250;
+      }
+    },
+    key: async () => {},
+    disarm: async () => {},
+  };
+  return page;
+}
+const listedChat = { key: 'Recent|synthetic/OneGQL_OneOnOneChatConversation|19:synthetic-alice', title: 'Alice Synthetic', titled: true,
+  preview: '', at: '', shown: '', meeting: false, unread: false };
+const refusedWith = (missing: string) => (error: unknown) =>
+  error instanceof TeamsError && error.code === 'teams-layout-unrecognized' && error.detail?.missing === missing;
+
+test('the chat list waits for the app bar drawn after the app shell, and refuses with the same part only at the step deadline', async () => {
+  const driver = pagelessDriver();
+  // The shell shows first; the app bar has no buttons for 2.6 s, then the Chat button is pressed and the list is drawn.
+  const starting = virtualPage((op, _args, now) => now < 2_600 ? { missing: 'chat-app' } : now < 3_000 ? { navigated: true } : { items: [listedChat], content: true });
+  const listed = await driver['chatList'](starting as never) as Json[];
+  assert.deepEqual(listed.map(item => item.title), ['Alice Synthetic']);
+  assert.ok(starting.now() >= 3_000 && starting.now() < 12_000, `${starting.now()} ms`);
+  // A list that is not there yet (the Chat button pressed, the list still drawing) is waited for too.
+  const drawing = virtualPage((_op, _args, now) => now < 1_000 ? { missing: 'app-shell' } : now < 4_000 ? { navigated: true } : { items: [listedChat], content: true });
+  assert.equal((await driver['chatList'](drawing as never) as Json[]).length, 1);
+  // Never drawn: refused at the step deadline (12 s) with the part that is missing, never earlier.
+  const never = virtualPage(() => ({ missing: 'chat-app' }));
+  await assert.rejects(driver['chatList'](never as never), refusedWith('chat-app'));
+  assert.ok(never.now() >= 12_000, `${never.now()} ms`);
+});
+
+test('a read waits for a chat list being redrawn before opening the chat, and refuses an unknown row at once', async () => {
+  const driver = pagelessDriver();
+  const message = pageRow('Synthetic recent note.');
+  let paneCalls = 0;
+  const page = virtualPage((op, _args, now) => {
+    if (op === 'chats') return { items: [listedChat], content: true };
+    if (op === 'open-chat') return now < 1_500 ? { missing: 'chat-list' } : { found: true };
+    if (op === 'messages') {
+      paneCalls++;
+      // The pane is briefly redrawn (no pane) while it settles.
+      return paneCalls === 2 ? { missing: 'message-pane' } : { title: 'Alice Synthetic', messages: [message], content: true, top: 0 };
+    }
+    if (op === 'scroll-up') return { moved: false };
+    return { missing: op };
+  });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(page as never)) as never;
+  const read = await driver.read({ key: listedChat.key, title: 'Alice Synthetic' }, fakeTeamsNow - 86_400_000, signal());
+  assert.equal(read.messages.length, 1);
+  assert.ok(page.now() >= 1_500, 'the open waited for the list');
+  // A list that never comes back is refused with its own part at the step deadline.
+  const gone = virtualPage(op => op === 'chats' ? { items: [listedChat], content: true } : { missing: 'chat-list' });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(gone as never)) as never;
+  await assert.rejects(driver.read({ key: listedChat.key, title: 'Alice Synthetic' }, 0, signal()), refusedWith('chat-list'));
+  // A row OEP does not know, appearing while the pane settles, is refused at once (not waited out).
+  let settling = 0;
+  const unknown = virtualPage(op => op === 'chats' ? { items: [listedChat], content: true } : op === 'open-chat' ? { found: true } :
+    op === 'messages' ? (++settling > 1 ? { missing: 'message-row', structural: true, title: 'Alice Synthetic' } :
+      { title: 'Alice Synthetic', messages: [message], content: true, top: 0 }) : { missing: op });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(unknown as never)) as never;
+  const started = Date.now();
+  await assert.rejects(driver.read({ key: listedChat.key, title: 'Alice Synthetic' }, 0, signal()), refusedWith('message-row'));
+  assert.ok(Date.now() - started < 1_500, 'refused at the first settle step');
+});
+
+test('a search waits for the search box drawn after the app shell, and refuses with search-box only at the step deadline', async () => {
+  const driver = pagelessDriver();
+  const page = virtualPage((op, _args, now) => op === 'search' ? (now < 2_000 ? { missing: 'search-box' } : { focused: true }) :
+    op === 'arm' ? { armed: true } : op === 'results' ? { results: [pageRow('Synthetic found note.')] } : { missing: op });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(page as never)) as never;
+  const results = await driver.search('synthetic', signal());
+  assert.deepEqual(results.map(result => result.text), ['Synthetic found note.']);
+  const never = virtualPage(() => ({ missing: 'search-box' }));
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(never as never)) as never;
+  await assert.rejects(driver.search('synthetic', signal()), refusedWith('search-box'));
+  assert.ok(never.now() >= 12_000, `${never.now()} ms`);
+  assert.ok(!never.calls.includes('arm'), 'Enter is never pressed without the search box');
+});
+
+/** Rows of a read: messages keyed by their id (the live pane) and system events (no author, no time). */
+const ago = (hours: number) => new Date(fakeTeamsNow - hours * 3_600_000).toISOString();
+const keyedMessage = (hours: number, author: string, text: string, mid = String(Date.parse(ago(hours)))): PageMessage =>
+  ({ author, address: '', at: ago(hours), shown: '', text, bodied: true, keyed: true, mid });
+const systemEvent = (hours: number, text: string, mid = String(Date.parse(ago(hours)))): PageMessage =>
+  ({ kind: 'event', author: '', address: '', at: '', shown: '', text, bodied: true, keyed: true, mid });
+const readingDriver = (rows: PageMessage[]) => {
+  const driver = new FakeTeamsDriver();
+  driver.read = async () => ({ title: 'Weekly sync', messages: rows });
+  return driver;
+};
+
+test('system events in a read have no author and a time only from message ids checked against the messages\' own times', async () => {
+  // fakeTeamsNow is 2026-12-11 10:00 in Asia/Taipei: yesterday is from 34 to 10 hours ago.
+  const rows = [systemEvent(40, 'Meeting started'), systemEvent(30, 'Carol Sample joined the chat.'), keyedMessage(29, 'Carol Sample', 'Synthetic agenda.'),
+    systemEvent(28, 'Bob Example joined the chat.'), keyedMessage(27, 'Bob Example', '[image]'), systemEvent(26, 'Meeting ended: 30m')];
+  const { teams } = service(readingDriver(rows));
+  const read = await teams.invoke('read', { chat: 'Weekly sync', range: 'yesterday' }, web, signal()) as Json;
+  assert.equal(read.isError, undefined, JSON.stringify(read));
+  assert.deepEqual(read.messages, [
+    { kind: 'event', time: '2026-12-10 04:00', text: 'Carol Sample joined the chat.' },
+    { time: '2026-12-10 05:00', from: 'Carol Sample', text: 'Synthetic agenda.' },
+    { kind: 'event', time: '2026-12-10 06:00', text: 'Bob Example joined the chat.' },
+    { time: '2026-12-10 07:00', from: 'Bob Example', text: '[image]' },
+    { kind: 'event', time: '2026-12-10 08:00', text: 'Meeting ended: 30m' }]);
+  // The count is of messages; the events are counted apart and explained.
+  assert.equal(read.count, 2);
+  assert.equal(read.events, 3);
+  assert.match(read.note, /kind "event" are Teams system events/);
+  assert.match(read.note, /message ids, checked against the messages' own times/);
+  // A person's messages leave the events out (they have no author).
+  const bob = await teams.invoke('read', { chat: 'Weekly sync', range: 'yesterday', person: 'Bob' }, web, signal()) as Json;
+  assert.deepEqual(bob.messages.map((message: Json) => message.text), ['[image]']);
+  assert.equal(bob.events, undefined);
+  // The limit counts messages: the events before the first shown message go too.
+  const latest = await teams.invoke('read', { chat: 'Weekly sync', range: 'yesterday', limit: 1 }, web, signal()) as Json;
+  assert.deepEqual(latest.messages.map((message: Json) => message.text), ['[image]', 'Meeting ended: 30m']);
+  assert.equal(latest.more, true);
+});
+
+test('an event time is never guessed: ids that are not the messages\' times leave it unknown, placed between messages', async () => {
+  // Message ids that are not their times (here: one minute and a half off), so no id stands for an event's time.
+  const off = (hours: number) => String(Date.parse(ago(hours)) + 90_000);
+  const rows = [systemEvent(30, 'Meeting started', off(30)), keyedMessage(29, 'Carol Sample', 'Synthetic agenda.', off(29)),
+    systemEvent(28, 'Bob Example joined the chat.', off(28)), keyedMessage(27, 'Bob Example', 'Synthetic notes.', off(27)), systemEvent(26, 'Meeting ended', off(26))];
+  assert.deepEqual(eventTimes(rows, fakeTeamsNow).map(Number.isFinite), [false, true, false, true, false]);
+  const { teams } = service(readingDriver(rows));
+  const week = await teams.invoke('read', { chat: 'Weekly sync' }, web, signal()) as Json;
+  // No time on the events; the first one has no timed row before it, so its place in the range is unknown and it is left out.
+  assert.deepEqual(week.messages, [
+    { time: '2026-12-10 05:00', from: 'Carol Sample', text: 'Synthetic agenda.' },
+    { kind: 'event', text: 'Bob Example joined the chat.' },
+    { time: '2026-12-10 07:00', from: 'Bob Example', text: 'Synthetic notes.' },
+    { kind: 'event', text: 'Meeting ended' }]);
+  assert.match(week.note, /Teams shows no time for them: those without a time are unknown/);
+  assert.match(week.note, /1 system events without a time could not be placed in the range/);
+  // Yesterday ended before now: an event after the last message may lie after midnight, so it is not placed in it either.
+  const yesterday = await teams.invoke('read', { chat: 'Weekly sync', range: 'yesterday' }, web, signal()) as Json;
+  assert.deepEqual(yesterday.messages.map((message: Json) => message.text), ['Synthetic agenda.', 'Bob Example joined the chat.', 'Synthetic notes.']);
+  // Ids that look like times but sit outside their place (an event id after the next message) are not used either.
+  const misplaced = [keyedMessage(29, 'Carol Sample', 'Synthetic agenda.'), systemEvent(20, 'Out of place'), keyedMessage(27, 'Bob Example', 'Synthetic notes.')];
+  assert.deepEqual(eventTimes(misplaced, fakeTeamsNow).map(Number.isFinite), [true, false, true]);
+  // A future id, or an id before Teams existed, is not a time.
+  assert.deepEqual(eventTimes([keyedMessage(29, 'Carol Sample', 'x'), systemEvent(-2, 'Future')], fakeTeamsNow).map(Number.isFinite), [true, false]);
+  assert.deepEqual(eventTimes([systemEvent(0, 'Early', '1400000000000'), keyedMessage(29, 'Carol Sample', 'x')], fakeTeamsNow).map(Number.isFinite), [false, true]);
+  // Without any timed message nothing checks the ids: no event gets a time.
+  assert.deepEqual(eventTimes([systemEvent(29, 'Meeting started')], fakeTeamsNow).map(Number.isFinite), [false]);
+});
+
+test('a chat list without shown times says that the time is unknown, not that the chats had no activity', async () => {
+  const driver = new FakeTeamsDriver();
+  const base = driver.chats.bind(driver);
+  driver.chats = async () => (await base()).map(item => ({ ...item, at: '', shown: '' }));
+  const { teams } = service(driver, { meetings: async () => undefined });
+  const listed = await teams.invoke('chats', {}, web, signal()) as Json;
+  assert.ok(listed.chats.every((chat: Json) => chat.last === undefined));
+  assert.match(listed.note, /Teams shows no last-activity time in its chat list/);
+  assert.match(listed.note, /unknown/);
+  const meetings = await teams.invoke('meetings', {}, web, signal()) as Json;
+  assert.equal(meetings.source, 'teams-chats');
+  assert.match(meetings.note, /Teams shows no last-activity time/);
+  // With times the note is not there.
+  const { teams: timed } = service();
+  assert.equal((await timed.invoke('chats', {}, web, signal()) as Json).note, undefined);
 });

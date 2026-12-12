@@ -3289,8 +3289,12 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 
 ## 2026-12-12 · Release 1.0.61 (fixes from the 1.0.60 company test PC check)
 
-- [ ] Teams: `teams-layout-unrecognized` on listing chats and on reading a meeting chat. Read the `detail.missing` of
+- [x] Teams: `teams-layout-unrecognized` on listing chats and on reading a meeting chat. Read the `detail.missing` of
   those failures from OEP's logs and take a structure-only probe of the live chat list and a meeting chat (no content).
+  Done 2026-12-12 on branch `t3/1061-teams-live-fixes` (DECISIONS "Teams start-up, system rows and empty list times"):
+  the list waits for the app bar drawn after the shell; system rows are read as events (time only from checked message
+  ids); empty list times are said to be unknown; image/emoji-only messages are marked. Owner live re-check on the company
+  test PC after the 1.0.61 build is still to do.
 - [x] Gateway settings after the upgrade show 「此 Gateway 沒有原本的預設模型。請檢查並確認新的預設模型。」: the
   default model should survive an upgrade. The first catalog read after a connection change now keeps the saved default
   when the Gateway still serves it (`t3/1061-field-fixes`, DECISIONS 2026-12-12 "Release 1.0.61 field fixes").
@@ -3301,5 +3305,7 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   diagnostics, secret entry and proposal state no longer count as external content.
 - [x] The Knowledge-Base builder's tab strip is labelled 「BI 知識庫檢視」. Now 「知識庫檢視」 / "Knowledge Base views"; the
   page code of both Applications changes (version bump left to the release).
-- [ ] Note: the main agent defaults to Claude Code, which has no Teams tools; Teams needs a Gateway model. Decide whether
-  the answer should say so (owner).
+- [x] Application versions: Knowledge-Base 1.2.1, BI Knowledge 1.9.1 (`56a0ca5`; 1.2.0/1.9.0 are on the test PC).
+- [ ] The main agent defaults to Claude Code, which has no Teams tools; Teams needs a Gateway model. Owner decision
+  2026-12-12 (「好加上提示」): a Teams question in a conversation without the Teams tools gets a hint to switch to a
+  Gateway model.

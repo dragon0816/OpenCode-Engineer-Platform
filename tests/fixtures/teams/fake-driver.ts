@@ -1,5 +1,5 @@
 // A Teams driver over the synthetic fake Teams data, without a browser (contract and Settings tests). Everything is invented.
-import type { ChatItem, PageResult } from '../../../apps/adapter/src/runs/teams-page.ts';
+import type { ChatItem, PageMessage, PageResult } from '../../../apps/adapter/src/runs/teams-page.ts';
 import { TeamsError, type TeamsDriver, type TeamsErrorCode, type TeamsSignIn } from '../../../apps/adapter/src/runs/teams-web.ts';
 import { fakeAuthorAddresses, fakeChats } from './fake-teams.ts';
 
@@ -26,7 +26,8 @@ export class FakeTeamsDriver implements TeamsDriver {
     });
   }
 
-  async read(chat: { key: string; title: string }, _since?: number, _signal?: AbortSignal, deadline?: number) {
+  async read(chat: { key: string; title: string }, _since?: number, _signal?: AbortSignal, deadline?: number):
+    Promise<{ title: string; messages: PageMessage[]; partial?: boolean }> {
     this.deadlines.push(deadline);
     this.check('read');
     const found = fakeChats.find(entry => entry.key === chat.key)!;

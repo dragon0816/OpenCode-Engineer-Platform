@@ -12,6 +12,9 @@
 //   link-local addresses. Only a test start page on loopback is trusted, by its exact origin (`trustedOrigins`).
 // - One operation at a time on the one kept Teams tab, each within one deadline (teamsOperationMs) that leaves room in
 //   the broker's tool budget: a read that runs out of time while scrolling back returns what it loaded, marked partial.
+// - A landmark that is not there yet (the app bar, the chat list, a chat row, the search box) is waited for until the
+//   step's deadline, and only then refused with the same `missing` (DECISIONS "Teams start-up, system rows and empty list
+//   times": the live app bar is drawn seconds after the app shell). A row OEP does not know (structural) is refused at once.
 import { isIP } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
 import { edgeViewport, WebEdge, WebEdgeError, type EdgeLease, type EdgeTab, type WebEdgeOptions } from '../../../launcher/src/web-edge.ts';
@@ -102,8 +105,13 @@ export class EdgeTeamsDriver implements TeamsDriver {
   async read(chat: { key: string; title: string }, since: number, signal: AbortSignal, deadline?: number) {
     return this.session(signal, deadline, async page => {
       await this.chatList(page);
-      const opened = await page.run<{ found?: boolean; missing?: string }>('open-chat', chat);
-      if (opened.missing) throw unrecognized(opened.missing);
+      // The chat list may be redrawn right after it was read: a list not there yet is waited for until the step's end.
+      let lastOpen: { found?: boolean; missing?: string } | undefined;
+      const opened = await page.until<{ found?: boolean; missing?: string }>('open-chat', value => {
+        lastOpen = value;
+        return !value.missing;
+      }, this.stepMs, chat);
+      if (!opened) throw unrecognized(lastOpen?.missing ?? 'chat-list');
       if (!opened.found) throw new TeamsError('teams-chat-not-found');
       // The pane must show exactly the chat that was asked for before anything is read from it. A row OEP does not know
       // (structural) in that chat is final: it is refused at once, not waited out. Such a row under another chat's title
@@ -140,15 +148,23 @@ export class EdgeTeamsDriver implements TeamsDriver {
         view = await this.settled(page, grown);
       }
       // A pane with a known "no messages yet" placeholder is an empty chat; other content without rows is unrecognized.
-      checkRows(view.messages, 'message', view.content && !view.empty);
+      // System events (meeting started, someone joined) carry no time and are not messages: only messages are checked, and
+      // a pane that shows events alone is a chat OEP knows.
+      const posts = view.messages.filter(message => message.kind !== 'event');
+      checkRows(posts, 'message', view.content && !view.empty && posts.length === view.messages.length);
       return { title: view.title ?? chat.title, messages: view.messages, ...(partial && { partial: true }) };
     });
   }
 
   async search(query: string, signal: AbortSignal, deadline?: number): Promise<PageResult[]> {
     return this.session(signal, deadline, async page => {
-      const typed = await page.run<{ focused?: boolean; missing?: string }>('search', { query });
-      if (typed.missing) throw unrecognized(typed.missing);
+      // The search box is drawn after the app shell (like the app bar): it is waited for until the step's end.
+      let lastTyped: { focused?: boolean; missing?: string } | undefined;
+      const typed = await page.until<{ focused?: boolean; missing?: string }>('search', value => {
+        lastTyped = value;
+        return !value.missing;
+      }, this.stepMs, { query });
+      if (!typed) throw unrecognized(lastTyped?.missing ?? 'search-box');
       // Enter goes to the focused element: without the search box focused it would go somewhere else on the page.
       if (!typed.focused) throw unrecognized('search-box');
       // Right before Enter the program starts counting changes in the main area and remembers what it showed: only an
@@ -181,20 +197,25 @@ export class EdgeTeamsDriver implements TeamsDriver {
 
   async close() { await this.edge.close(); }
 
-  /** The chat list, opening the Chat app first when another view (search, calendar) is showing. */
+  /**
+   * The chat list, opening the Chat app first when another view (search, calendar) is showing. Right after Teams starts the
+   * app shell shows before its app bar has buttons and before the chat list is drawn (third probe: about 2.6 s): a missing
+   * Chat button or list is not an answer until the step's deadline, when it is refused with the same `missing`.
+   */
   private async chatList(page: TeamsPage) {
     type Listed = { items?: ChatItem[]; content?: boolean; collapsed?: boolean; navigated?: boolean; missing?: string };
-    const listed = await page.until<Listed>('chats',
-      value => Boolean(value.missing) || Array.isArray(value.items) && value.items.length > 0, this.stepMs);
+    let listed = await page.until<Listed>('chats', value => Array.isArray(value.items) && value.items.length > 0, this.stepMs);
+    const last = listed ? undefined : await page.run<Listed>('chats');
+    // Rows drawn just after the deadline are still the list: the last look answers with them.
+    if (last && Array.isArray(last.items) && last.items.length) listed = last;
     if (!listed) {
-      const last = await page.run<Listed>('chats');
+      if (!last) throw unrecognized('chat-list');
       // A list that shows something but no row OEP knows is a layout OEP does not know; only a truly empty list is empty.
       // Folders that are all collapsed hide the chats: that is said, never answered as "no chats".
       if (Array.isArray(last.items) && !last.items.length && last.collapsed && !last.content) throw unrecognized('chat-folders-collapsed');
       if (Array.isArray(last.items) && !last.items.length && !last.content) return [];
       throw unrecognized(last.missing ?? (Array.isArray(last.items) ? 'chat-item' : 'chat-list'));
     }
-    if (listed.missing) throw unrecognized(listed.missing);
     const items = listed.items!;
     // Rows without a title element are never chats: untitled rows without a time are tree headers ("Pinned", "Recent") and
     // are skipped, so a list of headers alone is an empty list. Untitled rows that carry a time look like chats OEP cannot
@@ -205,16 +226,27 @@ export class EdgeTeamsDriver implements TeamsDriver {
     return titled;
   }
 
-  /** Waits until the message list stops growing (Teams renders a chat in batches). */
+  /**
+   * Waits until the message list stops growing (Teams renders a chat in batches). A row OEP does not know is refused at
+   * once; a pane that is briefly not there (redrawn) is polled again within the same steps, and refused if it is still
+   * missing at the last one.
+   */
   private async settled(page: TeamsPage, view: MessageView) {
     let current = view;
+    let missing: string | undefined;
     for (let step = 0; step < 8; step++) {
       await pause(300, undefined, { signal: page.signal });
       const next = await page.run<MessageView>('messages');
-      if (next.missing) throw unrecognized(next.missing);
+      if (next.missing) {
+        if (next.structural) throw unrecognized(next.missing);
+        missing = next.missing;
+        continue;
+      }
+      missing = undefined;
       if (next.messages.length === current.messages.length) return next;
       current = next;
     }
+    if (missing) throw unrecognized(missing);
     return current;
   }
 
