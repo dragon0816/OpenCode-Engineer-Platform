@@ -5,8 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { strToU8, zipSync } from 'fflate';
-import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
+import { packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import { readFolder, retainedFolderGenerations, SourceError, writeEdition } from '../../apps/adapter/src/knowledge-sources/folder.ts';
 import { BiWorkspaces } from '../../apps/adapter/src/bi/workspaces.ts';
@@ -53,28 +52,18 @@ async function bind(sources: KnowledgeSources, input: Record<string, unknown>) {
 
 const expectIssue = (issue: string) => (error: unknown) => sourceFailure(error).issue === issue;
 
-function packageFixture(plugin: string) {
-  const root = resolve('plugins', plugin);
-  const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
-  const payload = Object.fromEntries(readdirSync(join(root, 'payload'), { recursive: true, withFileTypes: true })
-    .filter(entry => entry.isFile() && !entry.name.endsWith('.pyc')).map(entry => {
-      const file = join(entry.parentPath, entry.name);
-      return [file.slice(root.length + 1).replaceAll('\\', '/'), readFileSync(file)];
-    }));
-  const files = Object.entries(payload).map(([path, bytes]) => ({ path: path.slice(8), size: bytes.length, sha256: sha256(bytes) }));
-  return verifyPackage(Buffer.from(zipSync({ ...payload, 'manifest.json': strToU8(JSON.stringify({ ...manifest, files })) })));
-}
-
-test('both official packages install with separate identities and byte-identical Python payloads', context => {
+test('both official packages install with separate identities and byte-identical Python payloads', async context => {
   const { root } = fixture(context);
+  // The release packages, each with the builder page it builds for itself (scripts/plugins/bi.mjs).
+  const bi = await packBiPlugin();
+  const kb = await packKbSourcesPlugin();
   usingWebStore(root, (web) => {
-    const registry = web.pluginRegistry(root, '1.0.49');
-    const bi = packageFixture('bi-knowledge');
-    const multi = packageFixture('kb-sources');
+    const registry = web.pluginRegistry(root, '1.0.60');
     for (const [path, bytes] of bi.payload) {
-      if (!path.endsWith('.json')) assert.deepEqual(multi.payload.get(path), bytes, path);
+      // The builder page differs on purpose (one source kind or several); everything else is shared byte for byte.
+      if (!path.endsWith('.json') && !path.startsWith('payload/ui/')) assert.deepEqual(kb.payload.get(path), bytes, path);
     }
-    for (const [artifact, id] of [[bi, 'oep.bi-knowledge'], [multi, 'oep.kb-sources']] as const) {
+    for (const [artifact, id] of [[bi, 'oep.bi-knowledge'], [kb, 'oep.kb-sources']] as const) {
       const owner = 'synthetic-owner';
       const preview = registry.preview(artifact.bytes, owner);
       registry.install(preview.token, false, owner);
