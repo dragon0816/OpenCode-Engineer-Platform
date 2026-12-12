@@ -207,7 +207,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   const writer = await launch(join(root, 'writer'), local);
   context.after(() => writer.close());
   const api = await webAPI(writer.app.pairURL());
-  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp');
+  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base-legacy.oepapp');
   async function install(path: string, id: string) {
     const bytes = readFileSync(path);
     const inspected = await api.bytes('/api/plugins/preview', id + '.oepplugin', Uint8Array.from(bytes));
@@ -222,7 +222,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
     return (method: string, params = {}) => api.post(route + '/runtime', { method, params }, undefined, { 'x-oep-plugin': grant });
   }
   const multi = await install(file, 'oep.kb-sources');
-  const legacy = await install(resolve('dist/plugins/BI-Knowledge.oepapp'), 'oep.bi-knowledge');
+  const legacy = await install(resolve('dist/plugins/BI-Knowledge-legacy.oepapp'), 'oep.bi-knowledge');
   assert.equal((await multi('bi.importdraft', { folder: local, allowModel: false })).status, 403);
 
   const browser = await chromium(join(root, 'chromium'));
@@ -434,7 +434,7 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
   const password = 'synthetic-' + randomUUID();
   for (const name of Object.values(accounts)) market.account(name, password);
   const readerMember = marketplaceMemberName(accounts.reader);
-  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp');
+  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base-legacy.oepapp');
   const artifact = Uint8Array.from(readFileSync(file));
   const share = '/api/capabilities/share';
   // Synthetic attachment pages: one localizable image on a local HTTPS server, one private-address image, many in-page links.
@@ -828,7 +828,7 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
     const writer = await launch(join(root, 'writer'), local);
     context.after(() => writer.close());
     const api = await webAPI(writer.app.pairURL());
-    const bytes = readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp'));
+    const bytes = readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base-legacy.oepapp'));
     const inspected = await api.bytes('/api/plugins/preview', 'oep.kb-sources.oepplugin', Uint8Array.from(bytes));
     assert.equal(inspected.status, 200, await inspected.clone().text());
     const installed = await api.post('/api/plugins/install', { token: (await inspected.json()).token, consent: true });
@@ -973,8 +973,8 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   const writer = await launch(join(root, 'writer'), local);
   context.after(() => writer.close());
   const api = await webAPI(writer.app.pairURL());
-  for (const [path, id] of [[process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp', 'oep.kb-sources'],
-    ['dist/plugins/BI-Knowledge.oepapp', 'oep.bi-knowledge']]) {
+  for (const [path, id] of [[process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base-legacy.oepapp', 'oep.kb-sources'],
+    ['dist/plugins/BI-Knowledge-legacy.oepapp', 'oep.bi-knowledge']]) {
     const inspected = await api.bytes('/api/plugins/preview', id + '.oepplugin', Uint8Array.from(readFileSync(resolve(path))));
     assert.equal(inspected.status, 200, await inspected.clone().text());
     const installed = await api.post('/api/plugins/install', { token: (await inspected.json()).token, consent: true });
@@ -1173,7 +1173,7 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   await browser.ready('window.__resumes.length === 1');
   const sent = await browser.evaluate<{ id: string; sources: string[] }>('window.__resumes[0]');
   assert.deepEqual([...sent.sources].sort(), rows.filter(({ id }) => id !== gamma.id).map(({ id }) => id).sort());
-  const page = await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${verifyPackage(readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp'))).digest}`);
+  const page = await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${verifyPackage(readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base-legacy.oepapp'))).digest}`);
   const grant = (await page.json()).token;
   const status = async () => (await (await api.post('/api/plugins/oep.kb-sources/runtime', { method: 'bi.status', params: { id: sent.id } },
     undefined, { 'x-oep-plugin': grant })).json()) as { state: string; ingestSources?: { id: string; ref: string }[] };
@@ -1385,7 +1385,7 @@ test('Chromium keeps the Knowledge Server connection behind ⚙ and names each c
   context.after(() => connected.close());
   for (const app of [fresh, connected]) {
     const api = await webAPI(app.app.pairURL());
-    const bytes = Uint8Array.from(readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp')));
+    const bytes = Uint8Array.from(readFileSync(resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base-legacy.oepapp')));
     const inspected = await api.bytes('/api/plugins/preview', 'oep.kb-sources.oepplugin', bytes);
     assert.equal(inspected.status, 200, await inspected.clone().text());
     const installed = await api.post('/api/plugins/install', { token: (await inspected.json()).token, consent: true });

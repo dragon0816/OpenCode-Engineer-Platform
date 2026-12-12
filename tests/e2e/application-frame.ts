@@ -11,6 +11,8 @@ export type AppFrame = {
   dom<T>(expression: string): Promise<T>;
   ready(expression: string, timeout?: number): Promise<unknown>;
   detach(): Promise<unknown>;
+  /** A debugger command for the frame's own target (DOM.setFileInputFiles on a field inside the page, for example). */
+  command<T>(method: string, params?: object): Promise<T>;
 };
 
 async function attach(browser: Browser, application: string): Promise<AppFrame | undefined> {
@@ -35,6 +37,7 @@ async function attach(browser: Browser, application: string): Promise<AppFrame |
         try { return await run<boolean>(expression, executionContextId) || undefined; } catch { return undefined; }
       }, timeout).catch(cause => { throw new Error('Frame condition timed out: ' + expression, { cause }); }),
       detach: () => browser.command('Target.detachFromTarget', { sessionId }),
+      command: (method, params = {}) => browser.command(method, params, undefined, sessionId),
     };
     return frame;
   }
