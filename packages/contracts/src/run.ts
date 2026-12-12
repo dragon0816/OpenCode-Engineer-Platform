@@ -227,6 +227,11 @@ export type RunRecord = {
     /** What the helper was not given a full view of: the project index reached its limit or a folder was unreadable. */
     notice?: 'project-index-partial';
     /**
+     * The owner asked about Teams, which a helper cannot read (owner decision 2026-12-12): 'gateway' says that Teams needs a
+     * Gateway model and where to switch, 'disabled' that 「讀取 Teams」 is off. OEP's own note, shown with the turn.
+     */
+    teamsHint?: 'gateway' | 'disabled';
+    /**
      * How a Claude Code turn got its agent's plugins (phase 4): natively with --plugin-dir, or as text on a Claude Code older
      * than the plugin profile's minimum. A Codex turn (phase 5, `helper: 'codex'`) is native and says how it got the agent
      * templates: as Codex agent roles, or as Skills on an older Codex. `paused` names plugin MCP servers left out of this

@@ -3347,6 +3347,7 @@ export default {
   'chat.helper-plugin-paused-secret-missing': '無法讀取它需要的機密設定值。請到「能力 → 外掛」的外掛設定重新輸入。',
   'chat.helper-plugin-paused-unavailable': '它尚未就緒（找不到程式，或還缺少外掛設定值）。',
   'chat.helper-index-partial': "這個專案的檔案數超過 OEP 能列給外部幫手的上限。已告訴外部幫手清單不完整，它可以自己開啟資料夾查看。",
+  'chat.helper-teams-gateway': "Teams 工具只在使用 Gateway 模型的對話中提供，這個對話目前使用 {helper}。要查 Teams，請按訊息框下方的「模型」，在「公司 Gateway」選一個模型後再問一次。",
   'chat.helper-path-readable': "外部幫手要求讀取 {path}，但它本來就能讀取（在專案資料夾內，或先前已允許）。不需要再授權：請重新送出要求，並請它直接開啟這個路徑。",
   'server.external-project-confidential': "這個專案已設為機密專案，外部幫手不能處理。請改用 LLM Gateway 的模型。",
   'server.external-path-request-missing': "外部幫手的讀取要求已處理或不存在。請重新整理對話。",

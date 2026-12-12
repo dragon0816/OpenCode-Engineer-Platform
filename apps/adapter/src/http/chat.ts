@@ -9,6 +9,7 @@ import { teamsTool } from '../opencode/teams-tools.ts';
 import { salesInterviewCard, salesInterviewSkill, salesInterviewTool } from '../opencode/sales-interview-tools.ts';
 import type { WorkflowCardWrite } from '../../../../packages/knowledge/src/workflow-cards.ts';
 import { teamsTriggers } from '../opencode/tool-groups.ts';
+import { teamsHelperHint } from '../opencode/teams-hint.ts';
 import { toolGroups } from '../opencode/tool-groups.ts';
 import type { PluginCommandStamp } from '../agent-plugins/bindings.ts';
 import { appendFileSync } from 'node:fs';
@@ -68,7 +69,7 @@ import { DelegationError } from '../runs/delegation-ledger.ts';
 import { verifiedExternalOutput } from '../runs/external-copy.ts';
 import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
-import type { Provider, Snapshot } from '../runs/external-ledger.ts';
+import { helpers, type Provider, type Snapshot } from '../runs/external-ledger.ts';
 import { conversationTurns, gatewayHelperTurns, handoffText, helperHandoff, resumableTurn, type TranscriptMessage } from '../runs/helper-handoff.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { ExternalTiming } from '../runs/external-timing.ts';
@@ -419,6 +420,8 @@ export function publicRun(run: RunRecord) {
     ...(run.pathRequest && { agentPathRequest: run.pathRequest }),
     ...(run.continuation && { continuation: true }),
     ...(run.external?.notice && { externalNotice: run.external.notice }),
+    // OEP's note on a Teams question a helper cannot answer (owner decision 2026-12-12), with the helper's name.
+    ...(run.external?.teamsHint && { externalTeamsHint: { code: run.external.teamsHint, helper: helpers[run.external.provider].name } }),
     ...(run.external?.plugins && { externalPlugins: run.external.plugins }),
     ...(run.external?.readablePath && { externalReadablePath: run.external.readablePath }),
     ...(run.external?.skipped && { externalSkipped: run.external.skipped }),
@@ -1447,9 +1450,13 @@ export class ChatService {
         timing.add('totalMs', performance.now() - started);
         const asking = input.grantPath === undefined ? undefined : this.pendingPathRequest(session, input.grantPath);
         if (input.grantPath !== undefined && !asking) throw new HttpError(409, 'external-path-request-missing');
+        // A Teams question in the owner's own chat that a helper answers: OEP says that Teams needs a Gateway model, or
+        // that 「讀取 Teams」 is off (owner decision 2026-12-12). Same trigger and callers as the Teams tools on Gateway.
+        const teamsHint = teamsHelperHint({ text: input.text, source, ownerTurn: !lease?.delegation,
+          teams: this.teams ? this.ledger.teamsSettings() : undefined });
         const run = this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
           text: input.text, timings: timing.report(), includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length),
-          ...(input.grantPath && { grantedPath: input.grantPath }) }, run => {
+          ...(input.grantPath && { grantedPath: input.grantPath }), ...(teamsHint && { teamsHint }) }, run => {
           // The grant and the turn that uses it are saved together, so the card cannot be answered twice.
           if (asking) this.store.decidePathRequest(asking.id, input.grantPath!, 'allowed', true);
           onAccept?.(run);

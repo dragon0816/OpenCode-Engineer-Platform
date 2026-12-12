@@ -989,6 +989,15 @@ function render(context) {
         note.setAttribute('role', 'status');
         anchor.after(note);
       }
+      // A Teams question that a helper answered: Teams needs a Gateway model, or 「讀取 Teams」 is off (owner decision 2026-12-12).
+      if (run.externalTeamsHint) {
+        const { code, helper } = run.externalTeamsHint;
+        const note = node('p', code === 'disabled' ? message('server.teams-disabled') : message('chat.helper-teams-gateway', { helper }),
+          'helper-project-notice');
+        note.setAttribute('role', 'status');
+        note.dataset.teamsHint = code;
+        anchor.after(note);
+      }
       // How a helper turn got the agent's plugins: as text on an older Claude Code, agent templates as Skills on an older
       // Codex, and the MCP servers it left out.
       if (run.externalPlugins?.mode === 'mapped' || run.externalPlugins?.agents === 'skills' || run.externalPlugins?.paused?.length) {
