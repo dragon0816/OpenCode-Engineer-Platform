@@ -39,6 +39,7 @@ import { showBrowserHandoff } from './browser-handoff.js';
 import { bindBuilderReview } from './builder-review.js';
 import { bindBuildCards } from './build-plan.js';
 import { bindChatWorkflows } from './chat-workflow.js';
+import { ownToolKey, plainToolName, workflowToolName } from './tool-names.js';
 import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
 import { bindComposerSplitter } from './composer-splitter.js';
 import { bindCommandBlocks } from './command-block.js';
@@ -427,7 +428,7 @@ function contextSummary(manifest) {
 
 /** A Workflow run or preview keeps its card; every other tool call is a one-line row (owner request 2026-12-11). */
 function workflowToolCall(tool) {
-  return Boolean(tool.workflow) || /(?:^|_)oep_workflow_(?:run|preview)$/.test(tool.name ?? '');
+  return Boolean(tool.workflow) || workflowToolName(tool.name);
 }
 
 // OEP's own tools by their name in the chosen language. The keys are written out so the catalogue check sees them.
@@ -495,9 +496,8 @@ const ownToolLabels = {
 
 /** The tool's short name for its row: OEP's own tools by their localized name, MCP tools by their own name. */
 function toolLabel(name = '') {
-  const short = name.replace(/^(?:oep|aep)_/, '').replace(/^[\w-]+?_(?:oep|aep)_/, '');
-  const own = short !== name && Object.hasOwn(ownToolLabels, short) ? ownToolLabels[short] : undefined;
-  return own ? own() : short.replaceAll('_', ' ') || name;
+  const key = ownToolKey(name);
+  return Object.hasOwn(ownToolLabels, key) ? ownToolLabels[key]() : plainToolName(name);
 }
 
 function toolCard(tool, previous) {
