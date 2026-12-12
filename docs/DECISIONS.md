@@ -6936,3 +6936,23 @@ marks cards with a blue dashed outline (not red, which the page uses for errors)
   (bounded at 15 s) before removing the folder, with 10 retries instead of 3. Only that test's processes are matched.
 - **Rejected.** Raising the 32 MiB ceiling (it would hide a real regression of up to the measured 87 MiB); waiting a
   fixed time before reading memory (a timing guess, and the second `gc()` is exact).
+
+## 2026-12-12 · Share Platform state files: unchanged files are answered from memory (1.0.60 integration flake, branch `t3/share-transfers-flake`)
+
+- **Cause.** `tests/contract/share-package-transfers.test.ts` took 23–138 s alone and failed under `npm test` load. Each
+  Marketplace request took 10–200 ms, but 200–1000 ms passed between them. `ShareStorage.read` goes through
+  `openWorkspaceFile`, whose Windows check starts `workers/files/windows_probe.py` with `spawnSync` (about 80 ms idle,
+  much more under load) and blocks the event loop meanwhile. `ShareUploads` reads `uploads.json` on every `list()` (the
+  upload page polls it; the test every 20 ms), every auto-resume tick and several times per chunk, so process launches
+  starved the upload itself. The same happens to a person's uploads while the page polls, so this is a product fix.
+- **Decision.** `ShareStorage` keeps the text of each state file it wrote, or read through the full check, with the
+  file's version (device, file index, size, creation, modification and change times). A read whose `lstat` shows the
+  same version returns a fresh parse of that text without a new check; any other read takes the full check as before.
+  Every write renames a new file into place, so a write by another OEP process, a replacement or a new hard link gives
+  another version. Writes still check the folder. The cached text never comes from bytes that skipped the check.
+- **Result.** First upload case 22.5 s → 2.7 s; the whole file 9.1–9.5 s in 5 of 5 runs alone (was 23–138 s, 1 of 3
+  failed alone). `tests/contract/share-storage.test.ts` proves an unchanged read needs no probe and a replaced file
+  gets it again (fails without the change).
+- **Rejected.** Raising the test's timeouts (hides the stall users also see); keeping the journal only in memory in
+  `ShareUploads` (another OEP process may continue an upload, §9 restore); skipping the probe for the folder checks of
+  `folder()` and `write()` (those guard paths that are used, not data already known).

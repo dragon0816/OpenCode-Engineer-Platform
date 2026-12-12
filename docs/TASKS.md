@@ -3136,8 +3136,9 @@ into local main with `git merge --no-ff`, in this order (not pushed):
   (2 skipped, 0 failed); `kb-sources` 7/7, `bi-plugin` 15/15, `assistant-project-browser` 1/1 (HTML previews);
   `web-browser.test.ts` still stops at "body summary contains English UI text: workbook", the same without this branch's
   preview change (known main failure, fixed on `t3/green-gates`).
-- [ ] Seen once under heavy load: `tests/contract/share-package-transfers.test.ts` timed out waiting for the submission
-  (46 s) during `npm test` while a browser test loop ran; 3 of 3 alone and the next full `npm test` passed. Watch it.
+- [x] Seen once under heavy load: `tests/contract/share-package-transfers.test.ts` timed out waiting for the submission
+  (46 s) during `npm test` while a browser test loop ran; 3 of 3 alone and the next full `npm test` passed. Fixed on
+  branch `t3/share-transfers-flake` (section below).
 - [ ] Already failing on main before the merges: `test:telegram` 8/9 (conversation handoff text in the specialist
   session; same result on `12f0a2e`). Known browser failures (composer-assistant-settings, web-browser line 423,
   doctor-self-service, busy-notice) are being fixed on `t3/green-gates`; the full `test:e2e:browser` was not run.
@@ -3179,3 +3180,19 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   folder to exist first). `npm test` 1429: 1424 pass, 2 skipped, 3 fail: the two known agent-ledger / plugin-events
   cases (owner decision above) and `agent-terminal` "a folder terminal releases the writer only after its detached child
   is gone" (EPERM removing its temp folder under full-suite load; 5 of 5 alone).
+
+## 2026-12-12 · `share-package-transfers` slow and flaky under load (branch `t3/share-transfers-flake`)
+
+- [x] Cause (product): every read of the upload journal `uploads.json` started the Windows file probe (Python, via
+  `spawnSync`), blocking the event loop. Listing uploads, the auto-resume tick and each chunk read it, so the upload
+  spent most of its time waiting on process launches (requests took 10–200 ms, the gaps between them 200–1000 ms).
+- [x] Fix: `ShareStorage` answers a read of an unchanged state file (same device, file index, size and times as when
+  this process wrote or fully checked it) from memory; a changed or replaced file gets the full check.
+  [Decision](DECISIONS.md#2026-12-12--share-platform-state-files-unchanged-files-are-answered-from-memory-1060-integration-flake-branch-t3share-transfers-flake)
+  New `tests/contract/share-storage.test.ts` (fails without the fix). Test timeouts and assertions unchanged.
+- [x] Verified (fresh `OEP_DATA_DIR` under `%TEMP%` per run): the file alone 5 of 5 passed in 9.1, 9.4, 9.5, 9.5 and
+  9.1 s (before: 23–138 s, 1 of 3 failed alone); `npm test` twice, 1431 tests each: 1429 pass, 2 skipped, 0 failed
+  (447 s and 448 s; inside them the upload case took 12.3 s and 14.6 s, the file 33 s and 39 s; no agent-terminal
+  EPERM seen); lint (1277 files), typecheck, scan 0 hits (2289 files).
+- [ ] Still a probe per journal write and two per `folder()` call (each chunk); left on purpose (they check paths that are
+  used). Remaining cost under full-suite load is about 1 s per chunk.
