@@ -7213,3 +7213,57 @@ before it.
   builder).
 - **Rejected.** Distributing 1.0.60 now (Teams, its main fix, still half fails); rebuilding as 1.0.60 (same version,
   different bytes is refused by the installer and breaks the installed test PC).
+
+## 2026-12-12 · Teams start-up, system rows and empty list times (third live probe, branch `t3/1061-teams-live-fixes`, release 1.0.61)
+
+**Problem.** On the company test PC with OEP 1.0.60, the first `oep_teams_chats` after OEP's Teams Edge started answered
+`teams-layout-unrecognized` (`missing: chat-app`) after 14–19 s, while an immediate retry worked; reading a meeting chat
+answered `missing: message-row` at once, and so did a group chat as soon as an older batch was loaded. A third
+structure-only probe (no content, names, titles or ids recorded; nothing copied) found the causes:
+- The app shell is visible about 0.3 s before the app bar has any button and about 2.6 s before the chat list is drawn.
+  `chatList()` took the first `missing` answer as final instead of waiting out its step.
+- Meeting chats (and older group chat history) hold system rows `[data-tid=control-message-renderer]` at the runway's top
+  level: `data-mid` (13 digits, ascending in page order), heading `#control-message-<mid>` (a screen-reader sentence),
+  body `#content-control-message-<mid>`, no `<time>`, no author. Kinds seen: meeting started/ended, joined, added, invited N
+  others (expandable), named the meeting. The reader refused every such row as an unknown row.
+- Every chat list row's `<time>` is empty (no text, no attributes). Image-only and emoji-only messages have no text in
+  `[data-ask-copilot-content]` (an `img`, inside `[data-tid=emoticon-renderer]` for emoji). A meeting chat's header title is
+  `h2 > div > span#custom-chat-topic-renderer[title]`.
+
+**Decisions.**
+- Waiting (`teams-edge.ts`): a landmark that is not there yet is not an answer until the step's existing deadline
+  (`stepMs`, 12 s); only then is it refused with the same `missing`. This applies to the chat list (`chat-app`,
+  `app-shell`, `page-script`, a list still drawing), opening a chat (`chat-list`), the search box (`search-box`) and a pane
+  briefly missing while a read settles (within the existing 8 settle steps). A row OEP does not know (`structural`) is
+  still refused at once. No new time limit was added.
+- System rows (`teams-page.ts`): a top-level row with a `control-message-renderer` is an event: text from its body
+  (`content-control-message-<mid>`), else its heading; no author; `missing: message-id` when its `data-mid` is not an id,
+  `event-text` when it shows no text. Any other unknown top-level row is still refused with `message-row`.
+- Event times (`teams-web.ts` `eventTimes`): never invented. An event gets its message id as its time only when every timed
+  message of the same read has a 13-digit id within 60 s of its own `datetime` (so ids are times in that chat), and the
+  event's id lies between the timed rows around it (±60 s), after November 2016 and not in the future. Otherwise the time
+  is unknown: the event is listed without `time`, kept only when the timed rows around it place it inside the asked range,
+  and the result says how many could not be placed. Results mark events `kind: "event"`, count them apart (`events`), say
+  what they are in `note`, and leave them out of a read filtered by `person`. `limit` counts messages; events among the
+  shown messages come with them (at most 100).
+- Images and emoji: a body without text is shown as `[image]` per picture and the emoji's own short alt text (else
+  `[emoji]`), from the body's structure only. Attachments keep `[attachment] <file>`.
+- Empty list times: the chat stays listed without `last`; the result's `note` says the time is unknown (not "no
+  activity"), also in the meetings fallback. Times shown elsewhere are still read by `teams-time.ts`.
+- Meeting chat title: `h2[data-tid=chat-title] [id=custom-chat-topic-renderer]` is the first pane title candidate, its
+  text or else its `title` attribute; the older candidates stay. (The probe's `h2` text already matched, so this is for
+  robustness.)
+- Fake page (`tests/fixtures/teams/fake-teams.ts`): `startupDelayMs` (app bar drawn after the shell), `emptyListTimes`,
+  system rows of the six kinds in en and zh-TW, a meeting chat with an image-only and an emoji-only message and the
+  topic-span title (with a header Join button that must never be pressed), and a group chat whose older history holds
+  system rows. All names, ids and texts are synthetic. The new e2e tests fail on the 1.0.60 code with exactly the live
+  answers (`chat-app`, `message-row`, `message-row`).
+
+**Still unverified on the live page.** Whether Teams' message ids equal the messages' `datetime` (if not, events are listed
+without times, which the check makes safe); the zh-TW texts of system rows; system rows of other kinds (recording,
+transcript, call cards were not seen); the exact text of an expandable "invited" row once expanded (OEP never expands it).
+
+**Rejected.** Skipping system rows silently (the owner asked what happened in a meeting chat; events are part of it);
+taking `data-mid` as the time without a check (a guess if Teams changes its ids); a fixed extra wait after start-up (a new
+time limit; the step deadline already bounds the wait); retrying the whole tool call (doubles the time on a real layout
+change); reading the expandable group's hidden names by clicking it (changes the page; read-only rule).

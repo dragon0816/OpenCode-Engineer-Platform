@@ -3289,8 +3289,12 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 
 ## 2026-12-12 · Release 1.0.61 (fixes from the 1.0.60 company test PC check)
 
-- [ ] Teams: `teams-layout-unrecognized` on listing chats and on reading a meeting chat. Read the `detail.missing` of
+- [x] Teams: `teams-layout-unrecognized` on listing chats and on reading a meeting chat. Read the `detail.missing` of
   those failures from OEP's logs and take a structure-only probe of the live chat list and a meeting chat (no content).
+  Done 2026-12-12 on branch `t3/1061-teams-live-fixes` (DECISIONS "Teams start-up, system rows and empty list times"):
+  the list waits for the app bar drawn after the shell; system rows are read as events (time only from checked message
+  ids); empty list times are said to be unknown; image/emoji-only messages are marked. Owner live re-check on the company
+  test PC after the 1.0.61 build is still to do.
 - [ ] Gateway settings after the upgrade show 「此 Gateway 沒有原本的預設模型。請檢查並確認新的預設模型。」: the
   default model should survive an upgrade.
 - [ ] The running bar says 「主智能體執行中…」 while another agent (業務訪談) answers.
