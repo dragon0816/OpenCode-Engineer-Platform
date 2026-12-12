@@ -17,6 +17,8 @@ const builderOnly = new Set(['reviews.action', 'knowledge.cardpreview', 'knowled
   'bi.originalpdf', 'secrets.status', 'secrets.request']);
 const reviewActions = new Set(['progress', 'publish', 'use-locally']);
 const serviceActions = new Set(['connection', 'connect', 'repositories', 'branches', 'create-branch']);
+// OEP's own pdf.js data (apps/adapter/src/http/pdf-assets.ts): a page that bundles pdf.js cannot fetch it from the frame.
+const pdfAsset = /^(?:cmaps\/[\w-]+\.bcmap|standard_fonts\/Foxit\w+\.pfb|wasm\/(?:jbig2|openjpeg|qcms_bg)\.wasm)$/;
 const navTargets = new Set(['knowledge', 'review', 'project', 'export', 'reader', 'marketplace', 'applications']);
 // Workbench localStorage keys the builder pages used before they moved into their Applications (§4.2). They are copied
 // into viewer.* once, on the first open of a page with its own code; the old keys stay for a rollback.
@@ -220,6 +222,12 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
     },
     'jobs.unwatch': ({ id }, context) => { context.unsubscribe('job:' + plainText(id, 36)); return null; },
     'panels.get': ({ id }) => api.panel(plainText(id, 200)),
+    'assets.pdf': async ({ path }) => {
+      if (typeof path !== 'string' || !pdfAsset.test(path)) throw new BridgeError('bridge-invalid', 'Unknown pdf.js file.');
+      const response = await fetch('/pdfjs/' + path, { signal });
+      if (!response.ok) throw new BridgeError('bridge-failed', 'The pdf.js file is unavailable.');
+      return { bytes: await response.arrayBuffer() };
+    },
     'bi.originalpdf': async ({ id }) => {
       const response = await api.pdf(plainText(id, 36), signal);
       return { bytes: await response.arrayBuffer(), type: response.headers.get('Content-Type') ?? 'application/pdf' };

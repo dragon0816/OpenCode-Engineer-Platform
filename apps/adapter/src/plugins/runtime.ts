@@ -530,9 +530,7 @@ export class PluginRuntime {
         this.active(grant);
         if (!grant.ui || !path) return { path };
         // A page with its own code gets a handle and the display name, never the absolute path (§2.5 Sources).
-        requirePlugin(grant.ui.paths.size < 64, 'runtime-busy');
-        const handle = pickPrefix + randomUUID();
-        grant.ui.paths.set(handle, path);
+        const handle = this.pickHandle(grant, path);
         return { path: handle, handle, name: path.split(/[\\/]/).filter(Boolean).at(-1) ?? path };
       }
       case 'bi.gitcredential': {
@@ -601,7 +599,8 @@ export class PluginRuntime {
         requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');
         const purpose = params.purpose ?? 'bi-export';
         requirePlugin(purpose === 'bi-export' || purpose === 'bi-schema', 'runtime-input');
-        return { folder: (await picker('folder', params.locale, signal, purpose))[0] };
+        const [folder] = await picker('folder', params.locale, signal, purpose);
+        return { folder: grant.ui && folder ? this.pickHandle(grant, folder) : folder };
       }
       case 'bi.picksources': {
         // The page keeps the selection handle and names, including for a folder path the owner supplied.
@@ -662,7 +661,7 @@ export class PluginRuntime {
         return { ...view, ...(entry.batch.active() ? {} : { build: await entry.build }) };
       }
       case 'bi.schemas': {
-        try { return await extraction.importSchemas(params.folder, signal, run); }
+        try { return await extraction.importSchemas(this.pickedFolder(grant, params.folder), signal, run); }
         catch {
           signal.throwIfAborted();
           throw new HttpError(422, 'bi-document-import');
@@ -687,7 +686,7 @@ export class PluginRuntime {
           } catch (error) { return reportSourceFailure(error); }
         }
         const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
-          await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
+          await extraction.importWorkspace(text(this.pickedFolder(grant, params.folder), 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
       case 'bi.attachsources':
@@ -853,11 +852,24 @@ export class PluginRuntime {
    * at most 4 KiB. OEP has one owner, so the store is not split further.
    */
   /** Source input with a pick handle replaced by the path the host's dialog returned for this grant. */
-  private picked(grant: Grant, input: Record<string, unknown>) {
-    if (typeof input.path !== 'string' || !input.path.startsWith(pickPrefix)) return input;
-    const path = grant.ui?.paths.get(input.path);
+  private pickHandle(grant: Grant, path: string) {
+    requirePlugin(grant.ui && grant.ui.paths.size < 64, 'runtime-busy');
+    const handle = pickPrefix + randomUUID();
+    grant.ui!.paths.set(handle, path);
+    return handle;
+  }
+
+  /** A picker handle given back by a page with its own code, as the path it stands for; other values unchanged. */
+  private pickedFolder(grant: Grant, value: unknown) {
+    if (typeof value !== 'string' || !value.startsWith(pickPrefix)) return value;
+    const path = grant.ui?.paths.get(value);
     requirePlugin(path, 'runtime-input');
-    return { ...input, path };
+    return path;
+  }
+
+  private picked(grant: Grant, input: Record<string, unknown>) {
+    const path = this.pickedFolder(grant, input.path);
+    return path === input.path ? input : { ...input, path };
   }
 
   private viewer(grant: Grant, method: string, params: Record<string, unknown>) {
