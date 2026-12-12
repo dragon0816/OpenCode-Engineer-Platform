@@ -749,7 +749,10 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     const candidates = wanted.kinds.map((kind) => ({ kind, id: wanted.ids?.[kind] ?? wanted.id }));
     const found = candidates.find((candidate) => view.sources.some(({ kind, id }) => kind === candidate.kind && id === candidate.id));
     if (found) selectSource(found);
-    else setText(find('publish-status'), message('share.source-not-publishable'));
+    // An older Marketplace (no contract v2 for this kind) says so plainly instead of hinting at sign-in.
+    else if (wanted.kinds.every((kind) => [...itemKinds, ...packageKinds].includes(localKind(kind)) && !features[localKind(kind)]?.submit)) {
+      setText(find('publish-status'), message('share.kind-not-supported-yet', { kind: resolveText(kindLabel(wanted.kinds[0])) }));
+    } else setText(find('publish-status'), message('share.source-not-publishable'));
   }
 
   function selectSource(staged) {

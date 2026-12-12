@@ -178,4 +178,26 @@ test('paired Chromium uploads a plugin to the Marketplace and installs it back, 
       })()`, 20_000);
     });
   }
+
+  // An older Marketplace without contract v2 (features answers 404): 上傳到市集 says the Marketplace does not take this
+  // kind yet instead of hinting at sign-in, and the plugin installed from it stays installed.
+  await t.test('older Marketplace', async () => {
+    const say = texts.en;
+    const name = 'synthetic-browser-en';
+    market.state.features = undefined;
+    const view = await post('catalog');
+    assert.equal(view.features.agent_plugin?.submit ?? false, false);
+    await click('#capability-agent-plugins');
+    const share = `document.querySelector('[data-share-agent-plugin=${JSON.stringify(name)}]')`;
+    await page.ready(`Boolean(${share})`, 20_000);
+    await evaluate(`${share}.click()`);
+    const expected = fill(say['share.kind-not-supported-yet'], { kind: say['share.kind.agent-plugin'] });
+    await page.ready(`document.querySelector('#share-publish-pane').checkVisibility() &&
+      document.querySelector('#share-publish-status').innerText === ${JSON.stringify(expected)}`, 20_000)
+      .catch(async (error) => {
+        throw new Error(error.message + ' · ' + JSON.stringify(await text('#share-publish-status')));
+      });
+    assert.equal(await evaluate(`document.querySelector('#share-publish-availability').hidden`), false);
+    assert.equal(await text('#share-publish-availability'), say['share.publish-availability']);
+  });
 });
