@@ -6873,3 +6873,66 @@ The owner accepted all five running bar details as built: the keyboard hint is t
 Stop stops without a second question; the sub-agent Stop asks first and stops only the listed sub-agents (permission
 waits are answered on their cards); delegations to other agents and external helpers are all called 子智能體; Details
 marks cards with a blue dashed outline (not red, which the page uses for errors). The bar ships in the combined 1.0.60.
+
+## 2026-12-12 · The Gateway default Workflow grant also covers reinstalls and Application event starts (owner decision, branch `t3/integration-test-fixes`)
+
+- **Question (1.0.60 integration).** After "Gateway assistants get every installed Workflow by default" (2026-12-11, Workflow
+  run panel), two `npm test` cases still expected the old opt-in grant: a Share Workflow removed and installed again was
+  expected to stay off for Main (`tests/contract/agent-ledger.test.ts`), and a Workflow started by an Application event on
+  Main without an explicit grant was expected to be refused with `handler-unavailable`
+  (`tests/contract/plugin-events.test.ts`).
+- **Owner decision (2026-12-12).** Installed Workflows are granted to Gateway assistants by default, and the default also
+  applies when an Application event starts a Workflow; no separate explicit check is needed. A Workflow that changes
+  something (a `write` or `stage` step) still waits for the owner's approval as before. An explicit "off" (`enabled=0`)
+  still refuses it.
+- **Product.** No code change: `WorkflowStore.grants` already applies the default, `AgentTaskRunner.options` (used by the
+  event dispatch) reads `grants`, removing a Share installation deletes its grant rows so a reinstall follows the default
+  again, and `runAgentTask` still asks for the owner's approval of a Workflow's write effect before it starts.
+- **Tests.** Both cases now expect the default. `agent-ledger` also checks that an explicit off after the reinstall
+  removes the grant; `plugin-events` also checks that `enabled=0` refuses the event-started run and that a write Workflow
+  does not start until the owner approves it (and does not start when the owner refuses).
+- **Rejected alternative.** Keep requiring an explicit grant for Workflows started by Application events (opt-in only for
+  event starts). The owner wants one rule for Gateway assistants; the per-effect approval and the explicit off already
+  cover the risk of an event running something unattended.
+
+## 2026-12-12 · HTML previews get their content after the frame has its size (1.0.60 integration flake, branch `t3/integration-test-fixes`)
+
+- **Symptom.** `tests/e2e/kb-sources.test.ts` "signs in with the Marketplace account, pushes a managed KB …", `en` half,
+  failed with a bare "Probe deadline expired" (2 of 5 runs after the 1.0.60 merges). The sign-in and ⚙ connection were
+  not involved: the unlabelled 10 s wait for the attached page's `<picture>` ("Wide chart") to choose its stored source
+  timed out.
+- **Cause (product).** `renderHTML` set the sandboxed preview frame's `srcdoc` before putting the frame in the page. The
+  frame runs in its own process, so its document could be parsed before the frame had a size; the stored
+  `<source media="(min-width: 1px)">` was then evaluated against a 0-wide view and Edge never chose again. Evidence from
+  the failing runs: the frame was 1111 px wide and fully loaded, `matchMedia('(min-width: 1px)')` was true, the markup
+  was intact, and a fresh copy of the same `<picture>` inserted next to it chose the image at once; only the original
+  stayed empty. Under load (a parallel large-plugin test) it failed 4 of 4 runs.
+- **Decision.** The frame is put in the page first; a `ResizeObserver` sets its `srcdoc` (and the `load` listener that
+  marks `data-loaded`) once the page has laid it out. `renderHTML` still returns at once, so a caller that renders into
+  a section it attaches later does not wait. A preview in a hidden container gets its document when it is shown.
+- **Rejected.** Dropping `media` from stored `<source>` elements (a picture whose first source is, say, a dark-mode
+  variant would show the wrong image); waiting a fixed time before reading the picture in the test (hides a real
+  display fault from the person viewing the attachment); a longer wait in the test (the choice is never redone).
+- **Test.** The wait now names what it waited for ("Picture source in the builder: none chosen"). No timeout changed.
+
+## 2026-12-12 · Large plugin memory check: measure after the background ArrayBuffer sweep (1.0.60 integration flake)
+
+- **Symptom.** `npm run test:e2e:agent-plugins-large`: "nothing of the archive stays in memory" failed with
+  `keptAfterCollection` 87 MiB against the 32 MiB ceiling (2 of 3 runs after the merge). The reports the integration
+  runs left under `%TEMP%` show the pattern: in all 5 failing runs out of 16 the value was exactly 87 MiB and
+  `rssAfter` equalled `rssPeak` (no collection had run during the install); in every passing run it was 0 MiB and the
+  working set had already fallen.
+- **Cause (measurement, not a leak).** `kept()` called `gc()` once and read `heapUsed + arrayBuffers`. V8 frees the
+  memory of dead ArrayBuffers on a background thread after a collection, so the reading right after one `gc()` still
+  counts the 1 MiB read/inflate buffers the install dropped. Shown in isolation with Node v24.14.1: 90 dropped 1 MiB
+  Buffers read 88–89 MiB right after `gc()`, 86 MiB after `setImmediate`, 1 MiB after 50 ms; with
+  `--no-concurrent-array-buffer-sweeping`, or with a second `gc()`, 1 MiB at once (10 of 10 rounds each).
+- **Decision.** `kept()` collects twice; the next collection waits for the previous sweep, so the reading is exact and
+  live buffers still count. The 32 MiB and 256 MiB ceilings are unchanged. Ten runs after the fix read 0 MiB, including one
+  in the old failing state (`rssAfter` = `rssPeak` = 247 MiB).
+- **Also fixed.** Edge leaves its crashpad handler, GPU and utility processes running for 20 s or more after the
+  browser closes, holding files of the test's Chromium profile, so removing the test folder failed with EPERM (3 of 3
+  runs while another browser test ran). The test now ends the processes whose command line names its own profile folder
+  (bounded at 15 s) before removing the folder, with 10 retries instead of 3. Only that test's processes are matched.
+- **Rejected.** Raising the 32 MiB ceiling (it would hide a real regression of up to the measured 87 MiB); waiting a
+  fixed time before reading memory (a timing guess, and the second `gc()` is exact).

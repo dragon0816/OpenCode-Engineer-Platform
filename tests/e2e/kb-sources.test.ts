@@ -615,7 +615,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       assert.ok((await browser.evaluate<string>(`document.querySelector('${dashboardSection}').innerText`)).includes(failedImages));
       const pictures = await until(async () => attachedFrame(browser, 'Boolean(document.getElementById("topic-119"))'), 15_000).catch(error => { throw new Error('Attached frame in the builder', { cause: error }); });
       // The <picture> chooses its source when the image loads; wait for that before reading which one it used.
-      await until(async () => await pictures.evaluate<boolean>(`document.querySelector('img[alt="Wide chart"]')?.currentSrc !== ''`) || undefined, 10_000);
+      await until(async () => await pictures.evaluate<boolean>(`document.querySelector('img[alt="Wide chart"]')?.currentSrc !== ''`) || undefined, 10_000)
+        .catch(error => { throw new Error('Picture source in the builder: none chosen', { cause: error }); });
       const stored = await pictures.evaluate<Record<string, unknown>>(`({
         chart: document.querySelector('img[alt="Synthetic chart"]')?.getAttribute('src')?.slice(0, 22) ?? null,
         placeholder: document.querySelector('img[alt="[secret.png]"]')?.hasAttribute('src') ?? null,
