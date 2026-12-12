@@ -3159,3 +3159,23 @@ Fixes the failures listed under "Rebuild from main `0c94e6d`". Each case was che
 - [x] `opencode-recovery-browser` busy notice: the ready check after reload also matched the old page. The old page is now marked first. Before: 2 of 8 runs failed with the same error; after: 8 of 8 passed.
 - [x] `test:e2e:prompt-budget`: owner chose (A) on 2026-12-11; baseline re-measured (system 3,491, tools 2,087, total 5,714), 1/1. Gemini review of this branch: ready; its LOW note (the 390 px sign-in check ran at 1440 px) fixed, `web-browser` 1/1.
 - [x] Verified on `t3/green-gates`, each suite with a fresh `OEP_DATA_DIR` under `%TEMP%`: lint (1238 files), typecheck, scan 0 hits (2186 files), `npm test` 1372/1374 (2 skipped, 0 failed), `test:telegram` 9/9, all 27 `test:e2e:browser` files run alone (all pass).
+
+## 2026-12-12 · `web-browser` after the 1.0.60 integration (branch `t3/web-browser-after-integration`)
+
+On main `8df80fe`, `tests/e2e/web-browser.test.ts` stopped at "body summary contains English UI text: workbook". Each case
+checked against DECISIONS; product text fixed, the checker widened only for one product name.
+
+- [x] Cause 1 (from `t3/chat-message-cards`, DECISIONS 2026-12-11 "Chat message cards" §1): the one-line tool row showed
+  the tool name minus `oep_` with spaces ("workbook write"), English in zh-TW. Product: OEP's 59 broker tools
+  (`brokerToolNames`) now have catalogue names in en and zh-TW (`chat.tool-label-*`, written out in `app.js`); MCP and
+  other tools keep their own names. A Workflow card without a Workflow offer shows that name instead of "Workflow
+  workflow run". `chat-cards-browser` expectations updated (they asserted the English "knowledge ask" in zh-TW).
+- [x] Cause 2 (from `t3/sales-interview-bot`): zh-TW `agents.template-sales-interview-help` said "Gateway 助理"; now
+  閘道智能體 (the zh-TW term in `outlook.help`). The checker accepts 「Sales 筆記」 in that line only: it is the name of
+  the knowledge base the assistant saves to (`chat.ts` `vault: 'Sales 筆記'`).
+- [x] `web-browser.test.ts` then ran to its end with no further drift.
+- [x] Verified (fresh `OEP_DATA_DIR` under `%TEMP%` per file): lint (1276 files), typecheck, scan 0 hits (2288 files);
+  all 32 `test:e2e:browser` files run alone pass (`agent-path-card-browser` and `context-manifest-browser` need the data
+  folder to exist first). `npm test` 1429: 1424 pass, 2 skipped, 3 fail: the two known agent-ledger / plugin-events
+  cases (owner decision above) and `agent-terminal` "a folder terminal releases the writer only after its detached child
+  is gone" (EPERM removing its temp folder under full-suite load; 5 of 5 alone).

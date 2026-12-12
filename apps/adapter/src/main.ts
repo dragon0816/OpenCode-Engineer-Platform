@@ -213,6 +213,7 @@ const assets = new Map([
   ['/command-block.js', ['src/command-block.js', 'text/javascript; charset=utf-8']],
   ['/code-card.js', ['src/code-card.js', 'text/javascript; charset=utf-8']],
   ['/chat-media.js', ['src/chat-media.js', 'text/javascript; charset=utf-8']],
+  ['/tool-names.js', ['src/tool-names.js', 'text/javascript; charset=utf-8']],
   ['/external-turns.js', ['src/external-turns.js', 'text/javascript; charset=utf-8']],
   ['/routed-messages.js', ['src/routed-messages.js', 'text/javascript; charset=utf-8']],
   ['/turn-submit.js', ['src/turn-submit.js', 'text/javascript; charset=utf-8']],

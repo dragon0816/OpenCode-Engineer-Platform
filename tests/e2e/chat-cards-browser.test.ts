@@ -146,8 +146,9 @@ test('chat cards: Workflow card and tool rows, terminal runs, code cards, media 
             workflow: ${get('#messages .tool-card.workflow-card > summary')}.textContent,
             row: ${get(row + ' > summary')}.textContent, open: ${get(row)}.open,
             rowHeight: ${get(row + ' > summary')}.getBoundingClientRect().height })`);
-          assert.match(tools.workflow, /^Workflow workflow run · /);
-          assert.match(tools.row, en ? /^knowledge ask · Done · 1\.5 s$/ : /^knowledge ask · 完成 · 1\.5 秒$/);
+          // OEP's own tools show their localized name; a Workflow card without a Workflow offer names the tool.
+          assert.match(tools.workflow, en ? /^Run a Workflow · Done · / : /^執行 Workflow · 完成 · /);
+          assert.match(tools.row, en ? /^Ask the knowledge base · Done · 1\.5 s$/ : /^查詢知識庫 · 完成 · 1\.5 秒$/);
           assert.equal(tools.open, false);
           // One line: 40 px touch targets at narrow widths, smaller at desktop widths.
           assert.ok(tools.rowHeight <= (width < 520 ? 48 : 32), JSON.stringify(tools));
