@@ -131,6 +131,8 @@ export function bindRunningBar({ bar, messages, stopTurn, showError, showStopErr
     key = next;
     if (bar.hidden) { closeList(); return; }
     if (items.length) {
+      // The count is OEP's own localized text, not an agent's name.
+      text.removeAttribute('data-ui-content');
       const count = formatNumber(items.length);
       setText(text, items.length === 1 ? message('runningBar.count-one', { count }) : message('runningBar.count-other', { count }));
       const labels = formatList(items.map(label));

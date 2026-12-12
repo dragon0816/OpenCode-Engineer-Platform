@@ -200,6 +200,8 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');
   await frame.ready(`document.documentElement.lang === 'en' && document.querySelector('#bi-builder-top-choices label span').innerText.trim() === 'Knowledge source type'`);
+  // The view tabs' name follows the language switch while the page stays open.
+  await frame.ready(`document.querySelector('#bi-builder-views').getAttribute('aria-label') === 'Knowledge Base views'`);
   await browser.evaluate(`document.documentElement.dataset.theme = 'dark'`);
   await frame.ready(`document.documentElement.dataset.theme === 'dark' && getComputedStyle(document.documentElement).colorScheme === 'dark'`);
   await screenshot('kb-sources-en-dark');
