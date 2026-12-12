@@ -6914,3 +6914,25 @@ marks cards with a blue dashed outline (not red, which the page uses for errors)
   variant would show the wrong image); waiting a fixed time before reading the picture in the test (hides a real
   display fault from the person viewing the attachment); a longer wait in the test (the choice is never redone).
 - **Test.** The wait now names what it waited for ("Picture source in the builder: none chosen"). No timeout changed.
+
+## 2026-12-12 · Large plugin memory check: measure after the background ArrayBuffer sweep (1.0.60 integration flake)
+
+- **Symptom.** `npm run test:e2e:agent-plugins-large`: "nothing of the archive stays in memory" failed with
+  `keptAfterCollection` 87 MiB against the 32 MiB ceiling (2 of 3 runs after the merge). The reports the integration
+  runs left under `%TEMP%` show the pattern: in all 5 failing runs out of 16 the value was exactly 87 MiB and
+  `rssAfter` equalled `rssPeak` (no collection had run during the install); in every passing run it was 0 MiB and the
+  working set had already fallen.
+- **Cause (measurement, not a leak).** `kept()` called `gc()` once and read `heapUsed + arrayBuffers`. V8 frees the
+  memory of dead ArrayBuffers on a background thread after a collection, so the reading right after one `gc()` still
+  counts the 1 MiB read/inflate buffers the install dropped. Shown in isolation with Node v24.14.1: 90 dropped 1 MiB
+  Buffers read 88–89 MiB right after `gc()`, 86 MiB after `setImmediate`, 1 MiB after 50 ms; with
+  `--no-concurrent-array-buffer-sweeping`, or with a second `gc()`, 1 MiB at once (10 of 10 rounds each).
+- **Decision.** `kept()` collects twice; the next collection waits for the previous sweep, so the reading is exact and
+  live buffers still count. The 32 MiB and 256 MiB ceilings are unchanged. Ten runs after the fix read 0 MiB, including one
+  in the old failing state (`rssAfter` = `rssPeak` = 247 MiB).
+- **Also fixed.** Edge leaves its crashpad handler, GPU and utility processes running for 20 s or more after the
+  browser closes, holding files of the test's Chromium profile, so removing the test folder failed with EPERM (3 of 3
+  runs while another browser test ran). The test now ends the processes whose command line names its own profile folder
+  (bounded at 15 s) before removing the folder, with 10 retries instead of 3. Only that test's processes are matched.
+- **Rejected.** Raising the 32 MiB ceiling (it would hide a real regression of up to the measured 87 MiB); waiting a
+  fixed time before reading memory (a timing guess, and the second `gc()` is exact).

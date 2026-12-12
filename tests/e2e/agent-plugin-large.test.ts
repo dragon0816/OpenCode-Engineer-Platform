@@ -156,9 +156,17 @@ async function session(pairURL: string) {
 }
 
 // A forced collection separates memory the adapter keeps from buffers it has finished with and V8 has not yet collected.
+// V8 frees the memory of dead ArrayBuffers on a background thread after a collection, so `arrayBuffers` read right after
+// one gc() can still count every 1 MiB buffer the install dropped (87 MiB when no collection ran during the install).
+// The next collection first waits for that sweep, so the second gc() makes the reading exact; live buffers survive both.
 setFlagsFromString('--expose-gc');
 const collect = runInNewContext('gc') as () => void;
-const kept = () => { collect(); const { heapUsed, arrayBuffers } = process.memoryUsage(); return heapUsed + arrayBuffers; };
+const kept = () => {
+  collect();
+  collect();
+  const { heapUsed, arrayBuffers } = process.memoryUsage();
+  return heapUsed + arrayBuffers;
+};
 
 /** Samples the process's resident memory (working set) every 10 ms until stopped. */
 function memoryProbe() {
@@ -175,6 +183,22 @@ function memoryProbe() {
 }
 
 const execAsync = promisify(execFile);
+
+/**
+ * Ends the browser processes still using a test's Chromium profile. Edge leaves its crashpad handler, GPU and utility
+ * processes running after the browser closes; they keep files of the profile open, so removing the test folder failed
+ * with EPERM. Only processes whose command line names this profile folder are matched.
+ */
+async function endBrowserProcesses(profile: string) {
+  const script = '$dir = $env:OEP_TEST_BROWSER_PROFILE; $deadline = (Get-Date).AddSeconds(15); ' +
+    'do { $ids = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ' +
+    '$_.CommandLine.Contains($dir) } | ForEach-Object { $_.ProcessId }); ' +
+    'if ($ids.Count) { Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue; Wait-Process -Id $ids -Timeout 5 -ErrorAction SilentlyContinue } ' +
+    '} while ($ids.Count -and (Get-Date) -lt $deadline); exit 0';
+  await execAsync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, OEP_TEST_BROWSER_PROFILE: profile }, windowsHide: true });
+}
+
 const toMiB = (bytes: number) => Math.round(bytes / mebibyte);
 
 test('a 130 MB MCP plugin installs from one ZIP, its server reads its data on a Gateway agent, and 匯出 installs it on another OEP', { timeout: 900_000 }, async () => {
@@ -425,6 +449,7 @@ test('a 130 MB MCP plugin installs from one ZIP, its server reads its data on a 
   } finally {
     console.log('Large plugin measurements:', JSON.stringify(report));
     writeFileSync(join(dataDirectory(), 'agent-plugin-large-report.json'), JSON.stringify(report, null, 2));
-    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    await endBrowserProcesses(join(root, 'chromium'));
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
