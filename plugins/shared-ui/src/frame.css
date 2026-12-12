@@ -1,0 +1,16 @@
+/* Layout of the builder page inside its Application frame. The workbench's own style sheet (oep.css) styles the builder;
+   this file only places the builder and its side panels in the frame. */
+html, body { margin: 0; min-block-size: 100%; background: var(--surface, Canvas); }
+body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3, 1rem); padding: var(--space-3, 1rem); box-sizing: border-box; }
+body:has(#frame-panels:not([hidden])) { grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr); }
+#frame-panels { position: sticky; inset-block-start: 0; align-self: start; max-block-size: calc(100dvh - 2rem); overflow: auto;
+  border-inline-start: 1px solid var(--border, GrayText); padding-inline-start: var(--space-3, 1rem); }
+#frame-panel-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1, .25rem); }
+#frame-panel-tabs [role="tab"] { display: inline-flex; align-items: center; gap: var(--space-1, .25rem); max-inline-size: 16rem; }
+#frame-panel-tabs [role="tab"] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#frame-panel-tabs [aria-selected="true"] { font-weight: 600; }
+@media (max-width: 52rem) {
+  body:has(#frame-panels:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  #frame-panels { position: static; max-block-size: none; border-inline-start: 0; padding-inline-start: 0;
+    border-block-start: 1px solid var(--border, GrayText); padding-block-start: var(--space-3, 1rem); }
+}

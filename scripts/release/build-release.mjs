@@ -190,12 +190,12 @@ async function main() {
     // The Application SDK, its templates and the oep-app command (DECISIONS 2026-12-09). Its templates and command ship
     // only under sdk/, not a second time under apps/app-sdk/.
     Object.assign(files, await appSdkFiles(version));
-    const bi = packBiPlugin();
+    const bi = await packBiPlugin();
     for (const [path, bytes] of bi.payload) {
       if (path.startsWith('payload/')) files['plugins/bi-knowledge/' + path] = bytes;
     }
     files[biArtifact] = bi.bytes;
-    const multiSource = packKbSourcesPlugin();
+    const multiSource = await packKbSourcesPlugin();
     for (const [path, bytes] of multiSource.payload) {
       if (path.startsWith('payload/')) files['plugins/kb-sources/' + path] = bytes;
     }
