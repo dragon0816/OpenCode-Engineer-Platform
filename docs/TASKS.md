@@ -3281,4 +3281,20 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   checks (Teams with the desktop app open, group and meeting chats, search with and without results; Knowledge-Base and
   BI Knowledge builder pages; Knowledge Server ⚙ settings; the sales interview assistant; chat cards 「執行」; the
   running bar).
-- [ ] Owner: publish the public setup and both `.oepapp` files with `SHA256SUMS`; keep the company setup internal.
+- [x] Company test PC (2026-12-12, by a remote agent at the owner's request; files copied over SSH, sizes and SHA-256
+  verified): upgrade 1.0.59 → 1.0.60 OK (about 10 min, backup 303 s, backup check 149 s); 知識庫 1.1.1 → 1.2.0 and
+  BI 知識庫 1.6.5 → 1.9.0; builder pages, ⚙ panel, sales interview assistant, chat card 「執行」 and the running bar pass;
+  Teams search (results and none) and a group chat read pass.
+- [ ] ~~Owner: publish 1.0.60~~ Held: ships together with 1.0.61 (owner decision 2026-12-12, DECISIONS).
+
+## 2026-12-12 · Release 1.0.61 (fixes from the 1.0.60 company test PC check)
+
+- [ ] Teams: `teams-layout-unrecognized` on listing chats and on reading a meeting chat. Read the `detail.missing` of
+  those failures from OEP's logs and take a structure-only probe of the live chat list and a meeting chat (no content).
+- [ ] Gateway settings after the upgrade show 「此 Gateway 沒有原本的預設模型。請檢查並確認新的預設模型。」: the
+  default model should survive an upgrade.
+- [ ] The running bar says 「主智能體執行中…」 while another agent (業務訪談) answers.
+- [ ] A PowerShell block gets 「這段指令出自讀取外部內容的回覆」 in a turn that read nothing external.
+- [ ] The Knowledge-Base builder's tab strip is labelled 「BI 知識庫檢視」.
+- [ ] Note: the main agent defaults to Claude Code, which has no Teams tools; Teams needs a Gateway model. Decide whether
+  the answer should say so (owner).

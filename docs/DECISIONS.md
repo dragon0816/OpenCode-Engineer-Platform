@@ -7199,3 +7199,17 @@ before it.
   secret entry is not blocked by an Application. Tested both ways in `application-builders-browser.test.ts`.
 - **Rejected.** A global dialog queue (a page could then line up dialogs behind the person's back).
 - **Review.** Independent re-check: ready.
+
+## 2026-12-12 · OEP 1.0.60 is held and ships together with 1.0.61 (owner decision after the company test PC check)
+
+- **Context.** 1.0.60 was installed on the company test PC over 1.0.59 and checked there (install, both Applications,
+  builder pages, the sales interview assistant, chat card 「執行」, running bar: pass). Teams still answers
+  `teams-layout-unrecognized` when listing chats and when reading a meeting chat (a group chat read and both searches
+  work).
+- **Decision.** 1.0.60 is not distributed. The fixes ship as 1.0.61 (1.0.60 is already installed on the test PC, so its
+  number is never reused), and the owner receives 1.0.60's content and the fixes together in 1.0.61.
+- **Found to be by design, not changed:** the version shows `1.0.x-preview` (every 1.0.x build is the colleague-preview
+  channel, as since 1.0.0); the BI Knowledge builder has no Knowledge Server ⚙ (the ⚙ belongs to the Knowledge-Base
+  builder).
+- **Rejected.** Distributing 1.0.60 now (Teams, its main fix, still half fails); rebuilding as 1.0.60 (same version,
+  different bytes is refused by the installer and breaks the installed test PC).
