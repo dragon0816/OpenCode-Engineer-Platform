@@ -49,9 +49,14 @@ test('terminal cards warn on replies whose turn read external content, and are u
     { id: 'a7', role: 'assistant', createdAt: 70 },
     { id: 'u8', role: 'user', runId: 'custom', createdAt: 80 },
     { id: 'a8', role: 'assistant', runId: 'custom', createdAt: 81, tools: [{ name: 'oep_custom_' + '0'.repeat(32) + '_oep_file_write' }] },
+    // OEP's own content only: its bundled help, its redacted diagnostics, the owner's masked secret entry and a proposal's
+    // state (company test PC, 1.0.60: a Gateway reply that only searched the help got the note).
+    { id: 'u9', role: 'user', runId: 'own', createdAt: 90 },
+    { id: 'a9', role: 'assistant', runId: 'own', createdAt: 91, tools: [{ name: 'oep_docs_search' }, { name: 'oep_doctor_status' },
+      { name: 'oep_request_secret' }, { name: 'oep_proposal_status' }] },
   ];
   const runs = [{ id: 'plain' }, { id: 'web' }, { id: 'local' }, { id: 'mail' }, { id: 'attached' }, { id: 'helper', external: true },
-    { id: 'custom' }];
+    { id: 'custom' }, { id: 'own' }];
   const turns = externalTurns({ runs, transcript, attachments: [{ createdAt: 45, kind: 'reference' }] });
   const warned = transcript.filter(item => item.role === 'assistant' && fromExternalContent(item, turns)).map(item => item.id);
   assert.deepEqual(warned, ['a2', 'a4', 'a5', 'helper-external-reply', 'a7', 'a8']);
