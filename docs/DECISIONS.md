@@ -7213,3 +7213,40 @@ before it.
   builder).
 - **Rejected.** Distributing 1.0.60 now (Teams, its main fix, still half fails); rebuilding as 1.0.60 (same version,
   different bytes is refused by the installer and breaks the installed test PC).
+
+## 2026-12-12 · Release 1.0.61 field fixes: Gateway default, running bar, external-content note, Knowledge-Base view tabs (branch `t3/1061-field-fixes`)
+
+Four problems from the 1.0.60 company test PC check (entry above). Each has a check that fails on e682e7c.
+
+- **Gateway default after a reconnect.** `WebStore.saveModelCatalog` judges the first catalog read after a connection
+  change ("pending": the latest of `gateway-connection` / `gateway-catalog-refreshed` is the connection) against the
+  previous default. It took that default from `modelSelection()`, which without a saved model list derives the list
+  from the built-ins while the old catalog is gone (a connection saved without a catalog deletes it). The owner's saved
+  default (for example a company model that is not a built-in) was then "missing", replaced by the catalog's first model,
+  and 「此 Gateway 沒有原本的預設模型…」 shown. It now uses the saved default (`defaultAlias()`) first, so a default the
+  Gateway still serves is kept and no review is asked; a default the Gateway no longer serves still raises the notice.
+  Test: `tests/contract/gateway-models.test.ts` "a reconnected Gateway keeps the saved default…".
+  - Not verified on the test PC (no log of its settings history): the exact step that left a pending connection there.
+    Also found, not changed: the company setup re-applies its embedded `oep-gateway.json` models and default to an
+    existing Built-in Gateway on every upgrade (`prepareBuiltinGateway` → `init --force --settings-only`), by design
+    (`tests/contract/llm-gateway.test.ts` "upgrading with a sidecar…"). A model the owner added to the Built-in Gateway
+    outside the company file disappears on upgrade, and then the notice is correct. Whether an upgrade should keep the
+    owner's Built-in Gateway model list is an owner decision.
+  - Rejected: hiding the notice whenever the current default is served (the replacement default always is, so the
+    notice would never show).
+- **Running bar names the conversation's agent.** With only the turn running, the bar always said 「主智能體執行中…」. It
+  now reads 「{name}執行中…」 / "{name} running…" (`runningBar.agent`, with `details-agent-label` / `stop-agent-label`)
+  in another agent's conversation, the agent being the composer's (`sessionAgent`). Main, and a conversation whose
+  agent is not loaded yet, keep the owner-confirmed Main texts. Test: `tests/e2e/running-bar-browser.test.ts` step 7.
+- **External-content note: OEP's own tools.** The note's rule counts every tool except a few OEP writers. A Main Gateway
+  turn is offered `oep_docs_search` (bundled OEP help), `oep_doctor_status` (redacted diagnostics) and
+  `oep_request_secret` (masked owner entry); a reply that only searched the help got the note (reproduced with the real
+  runtime and a synthetic model). Those three and `oep_proposal_status` now count as OEP's own content. Every other tool,
+  files, helpers and unplaceable replies still count; the note is unchanged. Test:
+  `tests/contract/chat-cards-web.test.ts` "terminal cards warn on replies…". Not verified: that the field turn called
+  one of these tools (its transcript was not available); in the same probe a `skill` call left no tool row, so it
+  does not set the note.
+- **Knowledge-Base view tabs.** The shared builder labelled its tab strip with `biBuilder.views` on both pages. The
+  Knowledge-Base page (`multiSource`) uses `kbSources.views`: 「知識庫檢視」 / "Knowledge Base views". This changes the
+  page code bundled into both Applications (`scripts/plugins/application-ui.mjs` embeds the `kbSources` catalogue in
+  both); their versions are not bumped here. Test: `tests/e2e/application-builders-browser.test.ts` (zh-TW and en).

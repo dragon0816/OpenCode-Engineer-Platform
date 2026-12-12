@@ -3291,10 +3291,15 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 
 - [ ] Teams: `teams-layout-unrecognized` on listing chats and on reading a meeting chat. Read the `detail.missing` of
   those failures from OEP's logs and take a structure-only probe of the live chat list and a meeting chat (no content).
-- [ ] Gateway settings after the upgrade show 「此 Gateway 沒有原本的預設模型。請檢查並確認新的預設模型。」: the
-  default model should survive an upgrade.
-- [ ] The running bar says 「主智能體執行中…」 while another agent (業務訪談) answers.
-- [ ] A PowerShell block gets 「這段指令出自讀取外部內容的回覆」 in a turn that read nothing external.
-- [ ] The Knowledge-Base builder's tab strip is labelled 「BI 知識庫檢視」.
+- [x] Gateway settings after the upgrade show 「此 Gateway 沒有原本的預設模型。請檢查並確認新的預設模型。」: the
+  default model should survive an upgrade. The first catalog read after a connection change now keeps the saved default
+  when the Gateway still serves it (`t3/1061-field-fixes`, DECISIONS 2026-12-12 "Release 1.0.61 field fixes").
+  Open (owner): an upgrade re-applies the company `oep-gateway.json` models to the Built-in Gateway.
+- [x] The running bar says 「主智能體執行中…」 while another agent (業務訪談) answers. It now names that agent
+  (「{name}執行中…」); Main keeps its texts.
+- [x] A PowerShell block gets 「這段指令出自讀取外部內容的回覆」 in a turn that read nothing external. OEP's own help,
+  diagnostics, secret entry and proposal state no longer count as external content.
+- [x] The Knowledge-Base builder's tab strip is labelled 「BI 知識庫檢視」. Now 「知識庫檢視」 / "Knowledge Base views"; the
+  page code of both Applications changes (version bump left to the release).
 - [ ] Note: the main agent defaults to Claude Code, which has no Teams tools; Teams needs a Gateway model. Decide whether
   the answer should say so (owner).
