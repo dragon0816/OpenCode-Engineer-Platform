@@ -430,9 +430,74 @@ function workflowToolCall(tool) {
   return Boolean(tool.workflow) || /(?:^|_)oep_workflow_(?:run|preview)$/.test(tool.name ?? '');
 }
 
-/** The tool's short name for its row: OEP's own tools without their prefix, MCP tools by their own name. */
+// OEP's own tools by their name in the chosen language. The keys are written out so the catalogue check sees them.
+const ownToolLabels = {
+  status: () => message('chat.tool-label-status'),
+  file_read: () => message('chat.tool-label-file-read'),
+  file_write: () => message('chat.tool-label-file-write'),
+  workbook_write: () => message('chat.tool-label-workbook-write'),
+  knowledge_ask: () => message('chat.tool-label-knowledge-ask'),
+  bi_query: () => message('chat.tool-label-bi-query'),
+  workflow_run: () => message('chat.tool-label-workflow-run'),
+  workflow_preview: () => message('chat.tool-label-workflow-preview'),
+  list_specialists: () => message('chat.tool-label-list-specialists'),
+  delegate_to_specialist: () => message('chat.tool-label-delegate-to-specialist'),
+  delegation_result: () => message('chat.tool-label-delegation-result'),
+  web_read: () => message('chat.tool-label-web-read'),
+  web_search: () => message('chat.tool-label-web-search'),
+  browser: () => message('chat.tool-label-browser'),
+  web_test: () => message('chat.tool-label-web-test'),
+  searxng_search: () => message('chat.tool-label-searxng-search'),
+  capability_catalog: () => message('chat.tool-label-capability-catalog'),
+  capability_format: () => message('chat.tool-label-capability-format'),
+  build_write: () => message('chat.tool-label-build-write'),
+  build_check: () => message('chat.tool-label-build-check'),
+  build_trial: () => message('chat.tool-label-build-trial'),
+  build_submit: () => message('chat.tool-label-build-submit'),
+  build_status: () => message('chat.tool-label-build-status'),
+  build_from_template: () => message('chat.tool-label-build-from-template'),
+  build_patch: () => message('chat.tool-label-build-patch'),
+  build_plan: () => message('chat.tool-label-build-plan'),
+  build_assemble: () => message('chat.tool-label-build-assemble'),
+  python: () => message('chat.tool-label-python'),
+  docs_search: () => message('chat.tool-label-docs-search'),
+  doctor_status: () => message('chat.tool-label-doctor-status'),
+  prepare_project: () => message('chat.tool-label-prepare-project'),
+  prepare_skill_install: () => message('chat.tool-label-prepare-skill-install'),
+  prepare_application_install: () => message('chat.tool-label-prepare-application-install'),
+  prepare_workflow_install: () => message('chat.tool-label-prepare-workflow-install'),
+  prepare_knowledge_install: () => message('chat.tool-label-prepare-knowledge-install'),
+  prepare_mcp_install: () => message('chat.tool-label-prepare-mcp-install'),
+  proposal_status: () => message('chat.tool-label-proposal-status'),
+  request_secret: () => message('chat.tool-label-request-secret'),
+  office_excel_read: () => message('chat.tool-label-office-excel-read'),
+  office_excel_write: () => message('chat.tool-label-office-excel-write'),
+  office_word_fill: () => message('chat.tool-label-office-word-fill'),
+  office_outlook_draft: () => message('chat.tool-label-office-outlook-draft'),
+  outlook_search: () => message('chat.tool-label-outlook-search'),
+  outlook_threads: () => message('chat.tool-label-outlook-threads'),
+  outlook_draft: () => message('chat.tool-label-outlook-draft'),
+  outlook_read: () => message('chat.tool-label-outlook-read'),
+  outlook_calendar: () => message('chat.tool-label-outlook-calendar'),
+  outlook_reply_draft: () => message('chat.tool-label-outlook-reply-draft'),
+  outlook_send: () => message('chat.tool-label-outlook-send'),
+  teams_chats: () => message('chat.tool-label-teams-chats'),
+  teams_read: () => message('chat.tool-label-teams-read'),
+  teams_search: () => message('chat.tool-label-teams-search'),
+  teams_meetings: () => message('chat.tool-label-teams-meetings'),
+  sales_interview_save: () => message('chat.tool-label-sales-interview-save'),
+  terminal: () => message('chat.tool-label-terminal'),
+  help_search: () => message('chat.tool-label-help-search'),
+  help_read: () => message('chat.tool-label-help-read'),
+  project_docs_update: () => message('chat.tool-label-project-docs-update'),
+  run_plugin_agent: () => message('chat.tool-label-run-plugin-agent'),
+};
+
+/** The tool's short name for its row: OEP's own tools by their localized name, MCP tools by their own name. */
 function toolLabel(name = '') {
-  return name.replace(/^(?:oep|aep)_/, '').replace(/^[\w-]+?_(?:oep|aep)_/, '').replaceAll('_', ' ') || name;
+  const short = name.replace(/^(?:oep|aep)_/, '').replace(/^[\w-]+?_(?:oep|aep)_/, '');
+  const own = short !== name && Object.hasOwn(ownToolLabels, short) ? ownToolLabels[short] : undefined;
+  return own ? own() : short.replaceAll('_', ' ') || name;
 }
 
 function toolCard(tool, previous) {
@@ -448,8 +513,9 @@ function toolCard(tool, previous) {
   const status = { running: message('chat.running'), done: message('chat.done'), failed: message('chat.failed'), cancelled: message('chat.stopped') }[tool.status];
   card.dataset.status = tool.status;
   const seconds = (duration / 1000).toFixed(1);
-  const summary = workflow
-    ? message('chat.workflow-card-summary', { name: tool.workflow?.id ?? toolLabel(tool.name), status, seconds })
+  // A Workflow card names its Workflow; without one (a run before the offer arrives) it shows the tool's own name.
+  const summary = tool.workflow?.id
+    ? message('chat.workflow-card-summary', { name: tool.workflow.id, status, seconds })
     : message('chat.tool-row-summary', { name: toolLabel(tool.name), status, seconds });
   // A knowledge answer from an edition only this OEP has says so next to the citation (「本機・未發布」).
   setText(card.firstElementChild, tool.knowledgeEdition ? joinText([summary, message('knowledge.edition-label')]) : summary);
