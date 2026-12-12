@@ -62,7 +62,7 @@ export const teamsSelectors = {
   // The open conversation: its header title and the message list. The live page has no `[role="main"]`; its main area is
   // `app-layout-area--main` (`mainArea`).
   // A meeting chat's (and a named chat's) header holds the topic in `h2 > div > span#custom-chat-topic-renderer[title]`.
-  paneTitle: ['h2[data-tid="chat-title"] [id="custom-chat-topic-renderer"]', 'h2[data-tid="chat-title"]', '[data-tid="chat-header-title"]', '[data-tid="chat-title"]', '[role="main"] h2'],
+  paneTitle: ['h2[data-tid="chat-title"] [id^="custom-chat-topic-renderer"]', 'h2[data-tid="chat-title"]', '[data-tid="chat-header-title"]', '[data-tid="chat-title"]', '[role="main"] h2'],
   mainArea: ['[role="main"]', '[data-tid="app-layout-area--main"]'],
   messagePane: ['[data-tid="message-pane-list-viewport"]', '[role="main"] [role="list"][aria-label*="message" i]',
     '[role="main"] [role="list"][aria-label*="訊息"]'],

@@ -204,9 +204,12 @@ export class EdgeTeamsDriver implements TeamsDriver {
    */
   private async chatList(page: TeamsPage) {
     type Listed = { items?: ChatItem[]; content?: boolean; collapsed?: boolean; navigated?: boolean; missing?: string };
-    const listed = await page.until<Listed>('chats', value => Array.isArray(value.items) && value.items.length > 0, this.stepMs);
+    let listed = await page.until<Listed>('chats', value => Array.isArray(value.items) && value.items.length > 0, this.stepMs);
+    const last = listed ? undefined : await page.run<Listed>('chats');
+    // Rows drawn just after the deadline are still the list: the last look answers with them.
+    if (last && Array.isArray(last.items) && last.items.length) listed = last;
     if (!listed) {
-      const last = await page.run<Listed>('chats');
+      if (!last) throw unrecognized('chat-list');
       // A list that shows something but no row OEP knows is a layout OEP does not know; only a truly empty list is empty.
       // Folders that are all collapsed hide the chats: that is said, never answered as "no chats".
       if (Array.isArray(last.items) && !last.items.length && last.collapsed && !last.content) throw unrecognized('chat-folders-collapsed');
