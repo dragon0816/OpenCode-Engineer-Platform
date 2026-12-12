@@ -3185,9 +3185,16 @@ into local main with `git merge --no-ff`, in this order (not pushed):
 - [ ] Already failing on main before the merges: `test:telegram` 8/9 (conversation handoff text in the specialist
   session; same result on `12f0a2e`). Known browser failures (composer-assistant-settings, web-browser line 423,
   doctor-self-service, busy-notice) are being fixed on `t3/green-gates`; the full `test:e2e:browser` was not run.
-- [ ] Not merged on purpose: `t3/conversation-running-bar*` (owner confirmations pending), `t3/green-gates` (in review).
-- [ ] Next: self-contained Applications (section above), then the 1.0.60 release notes (the draft
-  `docs/releases/1.0.60.md` covers Teams only and is not committed), install/upgrade gates.
+- [x] Merged since: the running bar (`255892a`), `t3/green-gates` (`33d0fe6`), self-contained Applications (`359193f`,
+  after an independent re-check: ready). Full `npm test` on main after the Applications merge: 1451 of 1454 passed,
+  2 skipped, 1 failed only because the test data folder path was too long for Windows (`kb-server` Git refs past
+  260 characters); with a short `OEP_DATA_DIR` that file passes 10/10.
+- [x] Older Marketplace (no contract v2, features 404): 上傳到市集 now says the Marketplace does not take that kind yet
+  (was a sign-in hint); Skill install and installed items unaffected. Tests: `share-platform-items.test.ts`,
+  `share-packages-browser.test.ts` ("older Marketplace").
+- [x] Release notes `docs/releases/1.0.60.md` cover the whole combined release.
+- [ ] Next: `test:telegram` and the full `test:e2e:browser` again, then build 1.0.60 and the install/upgrade gates
+  (including an upgrade from 1.0.59).
 
 ## 2026-12-11 · Green gates after the 1.0.59 rebuild (branch `t3/green-gates`)
 
