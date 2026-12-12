@@ -158,6 +158,10 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frameClick(frame, '#kb-source-token');
   await browser.ready('document.querySelector("#secret-entry")?.open');
   assert.match(await browser.evaluate<string>('document.querySelector("#secret-entry-details").innerText'), /git\.example\.invalid/);
+  // One host dialog at a time: no Application confirmation opens over the secret dialog.
+  assert.equal(await browser.evaluate<string>(`import('/app-confirm.js').then(m => m.confirmForApplication({
+    title: 't', intro: 'i', rows: [], confirmLabel: 'ok' })).then(() => 'opened', error => error.code)`), 'bridge-busy');
+  assert.equal(await browser.evaluate('Boolean(document.querySelector("#application-confirm")?.open)'), false);
   await browser.evaluate(`(() => {
     const field = document.querySelector('#secret-entry-value');
     field.value = 'synthetic-token-value';
@@ -168,6 +172,17 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frame.ready(`document.querySelector('#kb-source-token').parentElement.querySelector('[role=status]').textContent === '這個遠端與使用者已儲存權杖。'`);
   assert.deepEqual([...credentials.map.values()], ['synthetic-token-value']);
   assert.equal(await frame.evaluate(`document.documentElement.outerHTML.includes('synthetic-token-value')`), false);
+
+  // ...and no secret dialog opens over an open Application confirmation; the page gets bridge-busy instead.
+  await browser.evaluate(`import('/app-confirm.js').then(m => { window.__heldConfirm = m.confirmForApplication({
+    title: 't', intro: 'i', rows: [], confirmLabel: 'ok' }); })`);
+  await browser.ready('document.querySelector("#application-confirm")?.open');
+  await new Promise(resolve => setTimeout(resolve, 2_100)); // past the per-frame secret dialog cooldown (2 s)
+  await frameClick(frame, '#kb-source-token');
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  assert.equal(await browser.evaluate('Boolean(document.querySelector("#secret-entry")?.open)'), false);
+  await browser.evaluate('document.querySelector("#application-confirm-cancel").click()');
+  assert.equal(await browser.evaluate('window.__heldConfirm'), false);
 
   // A local folder is picked by OEP: the page shows the folder's name and sends a handle, never the path.
   await frameFill(frame, sourceKind, 'local');

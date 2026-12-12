@@ -281,7 +281,11 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
     'secrets.status': async params => api.call('bi.gitcredential', { action: 'status', ...gitSecret(params) }),
     'secrets.request': params => {
       const target = gitSecret(params);
-      return secretDialog(() => new Promise(resolve => {
+      return secretDialog(() => new Promise((resolve, reject) => {
+        // One host dialog at a time: never open the secret dialog over another frame's open confirmation.
+        if (document.getElementById('application-confirm')?.open || document.getElementById('secret-entry')?.open) {
+          return reject(new BridgeError('bridge-busy', 'OEP is already asking about another request.'));
+        }
         // OEP's own masked dialog, outside the frame (§6.2 UI spoofing). The value goes to the adapter and never to the page.
         services.openSecretEntry({
           title: message('applications.secret-title', { name: applicationName() }),

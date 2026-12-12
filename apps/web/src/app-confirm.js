@@ -53,11 +53,14 @@ function build() {
 /**
  * Asks the person in OEP's own modal dialog. `rows` are [label, value] pairs shown as text. Resolves true only when the
  * person pressed the confirm button; closing, Cancel, Esc or `signal` aborting resolve false. One dialog at a time: a
- * second request while one is open is refused with bridge-busy.
+ * second request while one is open, or while OEP's secret dialog is open, is refused with bridge-busy.
  */
 export function confirmForApplication({ title, intro, rows, confirmLabel, opener, signal }) {
   if (!dialog?.isConnected) build();
-  if (current) return Promise.reject(new BridgeError('bridge-busy', 'OEP is already asking about another request.'));
+  // OEP's masked secret dialog counts too: one host dialog at a time across all frames.
+  if (current || document.getElementById('secret-entry')?.open) {
+    return Promise.reject(new BridgeError('bridge-busy', 'OEP is already asking about another request.'));
+  }
   if (signal?.aborted) return Promise.resolve(false);
   const { promise, resolve } = Promise.withResolvers();
   const abort = () => { if (current?.resolve === resolve) dialog.close(); };

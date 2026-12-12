@@ -305,7 +305,7 @@ const withUser = (address: string) => Object.assign(new URL(address), { username
 test('the adapter opens no loopback address in the browser, by the same rule as the desktop shell', () => {
   for (const url of ['http://127.0.0.1:48123/pair?ticket=x', 'http://localhost:8776/', 'http://[::1]:3000/', 'http://0.0.0.0/',
     'http://app.localhost/', 'http://127.1.2.3/', 'http://[::ffff:127.0.0.1]/', withUser('https://example.com/'), 'file:///C:/x',
-    'javascript:alert(1)']) {
+    'javascript:alert(1)', 'http://localhost./', 'http://app.localhost./', 'http://[::ffff:0.0.0.0]/', 'http://127.0.0.1./']) {
     assert.equal(browserURL(url), undefined, url);
     assert.equal(desktopExternalURL(url), undefined, url);
   }

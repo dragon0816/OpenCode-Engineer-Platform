@@ -21,14 +21,14 @@ export function sameOrigin(url: string, origin: string | undefined) {
   return Boolean(origin) && parse(url)?.origin === origin;
 }
 
-const loopbackHost = /^(?:localhost|.*\.localhost|0\.0\.0\.0|127(?:\.\d{1,3}){3}|\[::1?\]|\[::ffff:127(?:\.\d{1,3}){3}\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])$/i;
+const loopbackHost = /^(?:localhost|.*\.localhost|0\.0\.0\.0|127(?:\.\d{1,3}){3}|\[::1?\]|\[::ffff:127(?:\.\d{1,3}){3}\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|\[::ffff:0:0\]|\[::ffff:0(?:\.0){3}\])$/i;
 
 // Links the default browser may open: plain web addresses, without embedded credentials,
 // and never a local address, so a pairing ticket or local service cannot be forwarded.
 export function externalURL(url: string) {
   const parsed = parse(url);
   if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return;
-  if (!parsed.hostname || loopbackHost.test(parsed.hostname)) return;
+  if (!parsed.hostname || loopbackHost.test(parsed.hostname.replace(/\.$/, ''))) return;
   return parsed.href;
 }
 
