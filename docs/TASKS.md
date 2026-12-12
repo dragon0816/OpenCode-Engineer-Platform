@@ -3260,3 +3260,25 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   typecheck, scan 0 hits (2290 files).
 - [ ] The remaining 91 probes (writes and `folder()` checks, ~7 s of the 9 s file) still block the event loop; an
   asynchronous probe is a possible follow-up.
+
+## 2026-12-12 · Release 1.0.60 (combined: Teams fixes, the former 1.0.60/1.0.61 batch, self-contained Applications)
+
+- [x] Built from main `10af5d1` with `npm run build:desktop -- 1.0.60 --company-config <company gateway file outside the
+  repository>` ("company config: present/valid"; 128 binaries, all allowlisted; secret scan passed). Release note:
+  [1.0.60](releases/1.0.60.md).
+- [x] Gates on main (fresh short `OEP_DATA_DIR` under `%TEMP%` per run, `ELECTRON_RUN_AS_NODE` unset): lint, typecheck,
+  scan 0 hits; `npm test` 1451/1454 (2 skipped; 1 failed only from a data folder path past 260 characters, the file
+  passes 10/10 with a short path); `test:telegram` 9/9; the full `test:e2e:browser` 35/35 files (build-plan reload race
+  fixed in `10af5d1`); `test:install` 1/1, `test:upgrade` 9/9 against `dist/OEP-1.0.60-windows-x64-desktop.zip`;
+  `test:plugins` 32/32 with `OEP_PREVIOUS_REF=aa80e76` (the installed 1.0.59 → 1.0.60 and rollback).
+- [x] Artifacts in `dist/` (unsigned; 8237 installed files):
+  - `OEP-1.0.60-windows-x64-desktop-setup.exe` — 476,582,099 bytes, SHA-256 `cec95f97bc5d81e5bea66058875aa12a772e991d0dadc95b375251b39da4b09a`;
+  - `OEP-1.0.60-windows-x64-desktop-company-setup.exe` — 476,582,302 bytes, SHA-256 `2c84ab7a1e89ad2aeb5cdb00a59b08f1c9de5dacc32afde6c0cc003c06424b68` (internal distribution only);
+  - `OEP-1.0.60-windows-x64-desktop.zip` — 930,612,016 bytes, SHA-256 `13896879d7d972856bef975cad313992dcc307f3b69c2b0f237d91f2efe20ab4`;
+  - `plugins/Knowledge-Base.oepapp` (1.2.0) — 3,531,677 bytes, SHA-256 `6b5896bcdf7962a62d477293d676569c3982bb008422ca2e2b4ceb010f2ebbcd`;
+  - `plugins/BI-Knowledge.oepapp` (1.9.0) — 3,530,422 bytes, SHA-256 `4a4574ea8861c8b781810fc6ef4523100c20ca86fd1bf372b27aee83a4799231`.
+- [ ] Owner: install on the company test PC over 1.0.59, update both Applications 「從檔案更新」, and run the live
+  checks (Teams with the desktop app open, group and meeting chats, search with and without results; Knowledge-Base and
+  BI Knowledge builder pages; Knowledge Server ⚙ settings; the sales interview assistant; chat cards 「執行」; the
+  running bar).
+- [ ] Owner: publish the public setup and both `.oepapp` files with `SHA256SUMS`; keep the company setup internal.
