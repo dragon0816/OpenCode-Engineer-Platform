@@ -19,6 +19,10 @@ the Windows system library directly through ctypes. Nothing is compiled and noth
 <line> is a command line as UTF-8 in Base64. "-" stands for an argument that is not given. `probe`, `members` and `end`
 answer with exit code 0 and their output, or with exit code 1 for "cannot tell". A helper run answers 251 when the CLI
 could not be started and 250 when processes it left could not be ended.
+
+OEP_HELPER_HIDDEN_CONSOLE=1 in the environment of `helper-console` is for OEP's own tests only: the sign-in console is
+created without a window, so a test run leaves nothing on the desktop. The adapter sets it only when a test asks for it,
+and this wrapper removes it before the CLI starts.
 """
 import binascii
 import ctypes
@@ -340,6 +344,11 @@ class Job:
         started.
         """
         handles = () if console else standard_handles()
+        # Tests only: a separate console without a window. The CLI must not see the request.
+        hidden = console and os.environ.get('OEP_HELPER_HIDDEN_CONSOLE') == '1'
+        if 'OEP_HELPER_HIDDEN_CONSOLE' in os.environ:
+            os.environ.pop('OEP_HELPER_HIDDEN_CONSOLE', None)
+            SetEnvironmentVariable('OEP_HELPER_HIDDEN_CONSOLE', None)
         if os.environ.get('OEP_HELPER_RELEASE_BYTE') == '1':
             # The adapter releases the CLI with one byte once it knows this wrapper. The CLI must not see the request.
             os.environ.pop('OEP_HELPER_RELEASE_BYTE', None)
@@ -353,7 +362,8 @@ class Job:
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
         attributes = self.attributes()
         try:
-            window = CREATE_NEW_CONSOLE if console else CREATE_NO_WINDOW
+            # CREATE_NO_WINDOW alone still gives a console app a console of its own, but no window and no terminal tab.
+            window = CREATE_NEW_CONSOLE if console and not hidden else CREATE_NO_WINDOW
             process = create_process(executable, command_line, directory, attributes, CREATE_SUSPENDED | window,
                                      not console, None if console else handles)
         finally:
@@ -363,7 +373,7 @@ class Job:
                 error = ctypes.get_last_error()
                 TerminateProcess(process.Process, 1)
                 raise failure(error)
-            if console:
+            if console and not hidden:
                 activate_sign_in_console(process.ProcessId)
             WaitForSingleObject(process.Process, INFINITE)
             code = DWORD(0)

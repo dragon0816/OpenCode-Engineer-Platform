@@ -48,7 +48,8 @@ export function directCliFixture(root: string, geminiCredentials?: CredentialEnv
     environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH = system;
     writeFileSync(join(profile, '.gemini', 'settings.json'), '{"security":{"auth":{"selectedType":"oauth-personal"}}}');
   };
-  const direct = directExternalHelpers({ root, environment, search: false, geminiCredentials, ...options });
+  // The sign-in console runs without a window, so tests leave nothing open on the desktop.
+  const direct = directExternalHelpers({ root, environment, search: false, geminiCredentials, hiddenSignInConsole: true, ...options });
   const receipts: CliReceipt[] = [];
   const probes: { provider: Provider; args: string[] }[] = [];
   let launches = 0;

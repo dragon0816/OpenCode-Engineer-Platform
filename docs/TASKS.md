@@ -3312,3 +3312,7 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   helper gets OEP's "needs a Gateway model" note"): OEP's own note under the helper's reply in desktop chat and a line
   under the Telegram reply; 「讀取 Teams」 off keeps the existing off text. Owner check on the company test PC after the
   1.0.61 build is still to do.
+- [x] `npm test` left about three visible console windows (Antigravity sign-in tests under Windows Terminal). Owner
+  decision 2026-12-13 (option 1): tests create the sign-in console without a window; real sign-in unchanged. Done
+  2026-12-13 on branch `t3/1061-hidden-signin-console` (DECISIONS "Tests create the Antigravity sign-in console without
+  a window"); verified 0 new windows after the Antigravity tests.
