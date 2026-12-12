@@ -190,9 +190,10 @@ const execAsync = promisify(execFile);
  * with EPERM. Only processes whose command line names this profile folder are matched.
  */
 async function endBrowserProcesses(profile: string) {
-  const script = '$dir = $env:OEP_TEST_BROWSER_PROFILE; $deadline = (Get-Date).AddSeconds(15); ' +
+  // Windows paths are case-insensitive, so the profile folder is matched ignoring case; an empty name matches nothing.
+  const script = '$dir = $env:OEP_TEST_BROWSER_PROFILE; if (!$dir) { exit 0 }; $deadline = (Get-Date).AddSeconds(15); ' +
     'do { $ids = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ' +
-    '$_.CommandLine.Contains($dir) } | ForEach-Object { $_.ProcessId }); ' +
+    '$_.CommandLine.IndexOf($dir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { $_.ProcessId }); ' +
     'if ($ids.Count) { Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue; Wait-Process -Id $ids -Timeout 5 -ErrorAction SilentlyContinue } ' +
     '} while ($ids.Count -and (Get-Date) -lt $deadline); exit 0';
   await execAsync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),

@@ -180,7 +180,9 @@ export async function renderHTML(body, response, title, signal, { quote, locator
   // The document is created only once the page has laid the frame out. The sandboxed frame runs in its own process, and a
   // document parsed before the frame had its size chose each <picture> source against a 0-wide view and never chose
   // again, so a source with a width media query showed its fallback (DECISIONS 2026-12-12).
-  const sized = new ResizeObserver(() => {
+  // A frame in a hidden or collapsed container reports width 0 first; it waits until it is shown with a real width.
+  const sized = new ResizeObserver((entries) => {
+    if (!entries.some((entry) => entry.contentRect.width > 0)) return;
     sized.disconnect();
     if (signal.aborted) return;
     frame.addEventListener('load', () => { frame.dataset.loaded = 'true'; }, { once: true });
