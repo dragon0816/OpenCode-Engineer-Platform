@@ -6956,3 +6956,35 @@ marks cards with a blue dashed outline (not red, which the page uses for errors)
 - **Rejected.** Raising the test's timeouts (hides the stall users also see); keeping the journal only in memory in
   `ShareUploads` (another OEP process may continue an upload, §9 restore); skipping the probe for the folder checks of
   `folder()` and `write()` (those guard paths that are used, not data already known).
+
+## 2026-12-12 · Correction: Share Platform state is held by this process, not cached by file version (branch `t3/share-transfers-flake`)
+
+- **Corrects** the entry above ("unchanged files are answered from memory"). An independent review rejected the
+  file-version cache, with evidence on Windows: a new hard link made within one NTFS timestamp tick (~15.6 ms) leaves
+  size and times unchanged, and the key had no link count; a parent folder replaced with a junction (`mklink /J`) to the
+  moved folder keeps the same device, file index, size and times, so a cache hit skipped the ancestry check
+  `openWorkspaceFile` would fail; a same-size overwrite within one tick returned stale text; and the key came from
+  separate `lstat` calls, not the identity the check verified. A stat key cannot give the check's guarantee, so the
+  cache was removed (commit `7cfadc0`).
+- **Writers.** Only `ShareStorage` writes `<data>/web/share-platform/*.json` (`settings`, `catalog`, `submissions`,
+  `items`, `uploads`). Only one launcher process runs OEP on a data folder: `acquireBrowserLauncher` holds the named
+  pipe `OEP.Web.<hash of the canonical data folder>` and a second launcher only asks the first to reopen its window; the
+  desktop shell also holds Electron's single-instance lock. In that process adapters run one after another (the restart
+  loop closes the old one first), but an old upload worker can still write after `close()`. The OpenCode runtime, Job
+  helper, CLIs and Python workers never write these files; backup only reads and leaves the folder out
+  (`data-snapshot.mjs`); restore, upgrade and rollback run only while OEP is stopped (`Stopped-OEP`), and the next start
+  loads each file through the full check.
+- **Decision.** This process's copy is the state. Each `ShareStorage` loads a file once through the full check
+  (`openWorkspaceFile`); after that reads parse the copy and never read the disk. Every write still runs the folder check
+  and then replaces the copy; a failed write or a refused load forgets the copy, so the next read is a full load. All
+  `ShareStorage` objects of one folder in the process share the copy (keyed by the folder path), so a late write from
+  a closed adapter's worker stays in step with the new adapter. Bytes put there by anything else are never used
+  unchecked: a running adapter ignores them, the next adapter's full load checks them.
+- **Result.** Probes in `share-package-transfers.test.ts`: 91 (same as the rejected cache; 237–240 before either), the
+  file 9.2–9.6 s alone, measured back to back with both other versions. New `share-storage.test.ts` cases for the hard
+  link and the parent junction pass here (neither skipped); they fail on both earlier versions.
+- **Rejected.** Patching the stat key (link count, ctime) — still not the check's guarantee; an explicit change signal
+  from another writer — there is no other writer; reading once per operation only — still a probe per list and tick;
+  an asynchronous probe — it changes the shared `workspace.ts` check and every synchronous caller, and alone it does not
+  cut the number of process launches. The remaining 91 probes (writes and `folder()` checks, ~7 s of the 9 s file) are
+  left; making them asynchronous is a possible follow-up.

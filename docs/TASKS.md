@@ -3186,8 +3186,9 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 - [x] Cause (product): every read of the upload journal `uploads.json` started the Windows file probe (Python, via
   `spawnSync`), blocking the event loop. Listing uploads, the auto-resume tick and each chunk read it, so the upload
   spent most of its time waiting on process launches (requests took 10–200 ms, the gaps between them 200–1000 ms).
-- [x] Fix: `ShareStorage` answers a read of an unchanged state file (same device, file index, size and times as when
-  this process wrote or fully checked it) from memory; a changed or replaced file gets the full check.
+- [x] ~~Fix: `ShareStorage` answers a read of an unchanged state file (same device, file index, size and times as when
+  this process wrote or fully checked it) from memory; a changed or replaced file gets the full check.~~ Replaced (next
+  items): a review showed a hard link or a parent junction made within one timestamp tick skipped the check.
   [Decision](DECISIONS.md#2026-12-12--share-platform-state-files-unchanged-files-are-answered-from-memory-1060-integration-flake-branch-t3share-transfers-flake)
   New `tests/contract/share-storage.test.ts` (fails without the fix). Test timeouts and assertions unchanged.
 - [x] Verified (fresh `OEP_DATA_DIR` under `%TEMP%` per run): the file alone 5 of 5 passed in 9.1, 9.4, 9.5, 9.5 and
@@ -3196,3 +3197,16 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   EPERM seen); lint (1277 files), typecheck, scan 0 hits (2289 files).
 - [ ] Still a probe per journal write and two per `folder()` call (each chunk); left on purpose (they check paths that are
   used). Their share of the 12–15 s upload case under full-suite load was not measured separately.
+- [x] Redesign after review (commit `7cfadc0`): this process's copy of each state file is the state. One load through
+  the full check per `ShareStorage`, reads never touch the disk, every write still checks the folder; adapters of one
+  folder share the copy. Only the launcher holding the data folder's pipe lock writes these files (writer analysis in
+  [the correction](DECISIONS.md#2026-12-12--correction-share-platform-state-is-held-by-this-process-not-cached-by-file-version-branch-t3share-transfers-flake)).
+  `share-storage.test.ts` now covers the review's hard-link and parent-junction cases (both run here, none skipped; all
+  3 cases fail on ed95d30 and on the code before it).
+- [x] Verified (fresh `OEP_DATA_DIR` under `%TEMP%` per run; host busy with other agents, 37 node / 27 Python
+  processes): the file alone 5 of 5 passed in 41.0, 36.0, 23.9, 13.7 and 12.7 s; back to back on the same load, probes
+  91 / 91 / 237–240 and 9.2–9.6 s / 9.3–9.5 s / 21.1–22.4 s (new / rejected cache / original). `npm test` twice, 1433
+  tests each: 1431 pass, 2 skipped, 0 failed (479 s and 466 s; the file 45 s and 37 s inside them). Lint (1278 files),
+  typecheck, scan 0 hits (2290 files).
+- [ ] The remaining 91 probes (writes and `folder()` checks, ~7 s of the 9 s file) still block the event loop; an
+  asynchronous probe is a possible follow-up.
