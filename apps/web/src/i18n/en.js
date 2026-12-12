@@ -302,6 +302,7 @@ export default {
   'kbSources.top-expand-label': "Expand knowledge source type, knowledge base and domain",
   'kbSources.manage-domains': "Manage domains…",
   'kbSources.raw-data': "View raw data",
+  'kbSources.views': "Knowledge Base views",
   'kbSources.raw-files': "Imported files",
   'kbSources.raw-hint': "Choose an imported file to see its original content (read-only).",
   'kbSources.raw-empty': "No files have been imported yet. Choose files or a folder in Data input and convert them first.",

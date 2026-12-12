@@ -302,6 +302,7 @@ export default {
   'kbSources.top-expand-label': "展開知識庫來源類型、知識庫與知識庫領域",
   'kbSources.manage-domains': "管理領域…",
   'kbSources.raw-data': "檢視原始資料",
+  'kbSources.views': "知識庫檢視",
   'kbSources.raw-files': "已匯入的檔案",
   'kbSources.raw-hint': "選一個已匯入的檔案，查看它的原始內容（唯讀）。",
   'kbSources.raw-empty': "尚未匯入任何檔案。請先在「輸入與轉檔」選擇檔案或資料夾並轉檔。",
