@@ -5,7 +5,7 @@ import { teamsTriggers } from './tool-groups.ts';
 /**
  * OEP's own note on an owner's Teams question that an external helper answers (owner decision 2026-12-12). The Teams tools
  * are offered only to Gateway turns of the main and Gateway assistants (DECISIONS 2026-12-11), so a helper (Claude Code,
- * Codex, Cursor, Gemini) can only refuse; the note says why and where to switch.
+ * Codex, Cursor, Gemini, Antigravity) can only refuse; the note says why and where to switch.
  * - `gateway`: Teams reading is on; switching the conversation to a Gateway model would bring the tools.
  * - `disabled`: 「讀取 Teams」 is off, so a Gateway model would not help either; the note is the existing teams-disabled text.
  */
