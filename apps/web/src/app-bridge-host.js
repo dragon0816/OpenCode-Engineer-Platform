@@ -81,7 +81,9 @@ export function parseRequest(data) {
   try { message = cleanValue(data); }
   catch (error) { throw known === undefined ? error : Object.assign(error, { id: known }); }
   const keys = Object.keys(message);
-  if (keys.some(key => !['id', 'method', 'params'].includes(key))) throw new BridgeError('bridge-invalid', 'Unknown request field.');
+  if (keys.some(key => !['id', 'method', 'params'].includes(key))) {
+    throw Object.assign(new BridgeError('bridge-invalid', 'Unknown request field.'), known === undefined ? {} : { id: known });
+  }
   const { id, method } = message;
   if (!Number.isSafeInteger(id) || id < 1) throw new BridgeError('bridge-invalid', 'A request needs a positive integer id.');
   if (typeof method !== 'string' || method.length > 64 || !methodPattern.test(method)) {
