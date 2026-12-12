@@ -113,9 +113,13 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
   const allowed = method => !builderOnly.has(method) || builder;
   const applicationName = () => plugin.name?.[getLocale()] ?? plugin.name?.en ?? plugin.id;
   // OEP's own dialog, outside the frame, names the Application and the exact address before OEP acts (§2.5).
+  const addressTexts = {
+    external: () => [message('applications.confirm-external-title', { name: applicationName() }), message('applications.confirm-external-intro')],
+    reader: () => [message('applications.confirm-reader-title', { name: applicationName() }), message('applications.confirm-reader-intro')],
+  };
   const confirmAddress = (kind, url) => confirmForApplication({
-    title: message(`applications.confirm-${kind}-title`, { name: applicationName() }),
-    intro: message(`applications.confirm-${kind}-intro`),
+    title: addressTexts[kind]()[0],
+    intro: addressTexts[kind]()[1],
     rows: [[message('applications.confirm-application'), applicationName()], [message('applications.confirm-address'), url]],
     confirmLabel: message('applications.confirm-open'), opener: frame, signal,
   });
@@ -265,8 +269,8 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
         send: data => request('/api/knowledge/sources', { data: { ...data, kind: 'service' }, signal }),
         confirm: offer => confirmForApplication({
           title: message('applications.confirm-trust-title'),
-          intro: message(offer.issue === 'service-use-system-trust' ? 'applications.confirm-system-trust-intro' :
-            'applications.confirm-trust-intro', { name: applicationName() }),
+          intro: offer.issue === 'service-use-system-trust' ? message('applications.confirm-system-trust-intro', { name: applicationName() }) :
+            message('applications.confirm-trust-intro', { name: applicationName() }),
           rows: [[message('applications.confirm-application'), applicationName()], [message('applications.confirm-server'), offer.origin],
             [message('applications.confirm-fingerprint'), offer.fingerprint],
             ...(offer.issuer ? [[message('applications.confirm-issuer'), offer.issuer]] : [])],
