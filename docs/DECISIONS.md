@@ -7304,3 +7304,44 @@ transcript, call cards were not seen); the exact text of an expandable "invited"
 taking `data-mid` as the time without a check (a guess if Teams changes its ids); a fixed extra wait after start-up (a new
 time limit; the step deadline already bounds the wait); retrying the whole tool call (doubles the time on a real layout
 change); reading the expandable group's hidden names by clicking it (changes the page; read-only rule).
+
+## 2026-12-12 · A Teams question on an external helper gets OEP's "needs a Gateway model" note (owner decision, branch `t3/1061-teams-helper-hint`, release 1.0.61)
+
+**Problem.** On the company test PC the main assistant's model was Claude Code. 「Teams 最近有誰找我」 got only the helper's
+refusal: the Teams tools go to Gateway turns of the main and Gateway assistants only (DECISIONS 2026-12-11), and nothing
+told the owner why or what to change. Owner decision 2026-12-12 (「好加上提示」): show a hint.
+
+**Decisions.**
+- When the owner's own chat turn (desktop chat or the owner's private Telegram chat; not delegated runs, schedules,
+  Workflows or sub-agents) runs on an external helper (Claude Code, Codex, Cursor, Gemini, Antigravity) and its message
+  matches `teamsTriggers` (the same trigger that offers the Teams tools on Gateway), the turn records
+  `external.teamsHint` when it is accepted (`teamsHelperHint`, `apps/adapter/src/opencode/teams-hint.ts`), and only
+  where this OEP has Teams set up. `publicRun` sends it as `externalTeamsHint { code, helper }`. Ordinary messages and
+  Gateway turns never get it.
+- Desktop/web chat: one `helper-project-notice` line (role=status, `data-teams-hint`) under the helper's reply, the same
+  pattern as the helper's other OEP notes (path already readable, edits left out, plugins). It is OEP's text, not the
+  helper's, and is shown also when the helper fails. zh-TW 「Teams 工具只在使用 Gateway 模型的對話中提供，這個對話目前使用
+  {helper}。要查 Teams，請按訊息框下方的「模型」，在「公司 Gateway」選一個模型後再問一次。」; en "Teams tools are offered only
+  in conversations that use a Gateway model; this conversation uses {helper}. To ask about Teams, press Model under the
+  message box, choose a model under Company Gateway, and ask again." The labels are the composer's model button
+  (`ui.model`) and the picker's Gateway provider (`providers.gateway`).
+- Telegram: the reply ends with one line. Telegram has no per-conversation model (it uses the assistant's default
+  model), so the line points at assistant settings → 「模型」 tab → 「預設模型」 / Model tab → Default model.
+- 「讀取 Teams」 off: the note is the existing `teams-disabled` text (「「讀取 Teams」已在「設定 → 本機工作台」關閉。」 /
+  "Reading Teams is turned off in Settings → Local workbench."), never the Gateway note, because a Gateway model would not
+  help. Gateway turns with Teams off keep their existing behaviour (no tools; a stale call answers `teams-disabled`).
+- Unchanged: who gets the Teams tools, the helper's prompt (no Teams words are added to it), the Gateway prompt (the
+  prompt budget is unaffected), no new gate, card, approval or time limit.
+
+**Rejected.** (a) A note appended to the helper's prompt asking it to explain (as `externalDelegationNote` does for
+delegation): the answer would be the model's words, could be dropped or reworded, and the owner asked for OEP's own
+text. (b) A dismissable banner above the composer: it is not tied to the turn that asked, and stays after the owner
+moved on. (c) Blocking the turn or switching the model automatically: the helper may still help with the rest of the
+message, and changing the conversation's model is the owner's choice.
+
+**Tests.** `tests/contract/teams-helper-hint.test.ts` (helper + Teams message → note; Gateway → none; ordinary message →
+none; Teams off → the existing text; not the owner's turn or no Teams → none; texts and labels in both languages;
+`publicRun`). `tests/e2e/teams-helper-hint-browser.test.ts` (in `test:e2e:teams`): the main assistant on a synthetic
+Claude Code; the note in zh-TW and en under the reply, none for an ordinary message, the off text after switching
+「讀取 Teams」 off, and the Telegram line in the owner's private chat. Help topic `teams` says that reading Teams needs a
+Gateway model.

@@ -3306,6 +3306,9 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 - [x] The Knowledge-Base builder's tab strip is labelled 「BI 知識庫檢視」. Now 「知識庫檢視」 / "Knowledge Base views"; the
   page code of both Applications changes (version bump left to the release).
 - [x] Application versions: Knowledge-Base 1.2.1, BI Knowledge 1.9.1 (`56a0ca5`; 1.2.0/1.9.0 are on the test PC).
-- [ ] The main agent defaults to Claude Code, which has no Teams tools; Teams needs a Gateway model. Owner decision
+- [x] The main agent defaults to Claude Code, which has no Teams tools; Teams needs a Gateway model. Owner decision
   2026-12-12 (「好加上提示」): a Teams question in a conversation without the Teams tools gets a hint to switch to a
-  Gateway model.
+  Gateway model. Done 2026-12-12 on branch `t3/1061-teams-helper-hint` (DECISIONS "A Teams question on an external
+  helper gets OEP's "needs a Gateway model" note"): OEP's own note under the helper's reply in desktop chat and a line
+  under the Telegram reply; 「讀取 Teams」 off keeps the existing off text. Owner check on the company test PC after the
+  1.0.61 build is still to do.
