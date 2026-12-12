@@ -11,7 +11,8 @@ import { close, listen, operator, reservePorts, tunnelHop } from './kb-server.ts
 
 export function memoryCredentials() {
   const map = new Map<string, string>();
-  return { map, read: (key: string) => map.get(key), write: (key: string, value: string) => { map.set(key, value); } };
+  return { map, read: (key: string) => map.get(key), write: (key: string, value: string) => { map.set(key, value); },
+    delete: (key: string) => { map.delete(key); } };
 }
 
 export async function member(config: Config, name: string, action = '/add') {

@@ -2242,12 +2242,12 @@ li[data-important] .attention-flag:last-child { background: var(--danger); color
 }
 
 /* Secure secret entry: masked dialog and the facts on its chat card. */
-#secret-entry { width: min(560px, calc(100vw - 32px)); }
+#secret-entry, #application-confirm { width: min(560px, calc(100vw - 32px)); }
 .secret-entry-field { display: flex; gap: 8px; align-items: center; }
 .secret-entry-field input { flex: 1; min-width: 0; }
-#secret-entry-details, .secret-card { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
-#secret-entry-details dt, .secret-card dt { font-weight: 600; }
-#secret-entry-details dd, .secret-card dd { margin: 0; overflow-wrap: anywhere; }
+#secret-entry-details, #application-confirm-details, .secret-card { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
+#secret-entry-details dt, #application-confirm-details dt, .secret-card dt { font-weight: 600; }
+#secret-entry-details dd, #application-confirm-details dd, .secret-card dd { margin: 0; overflow-wrap: anywhere; }
 .project-secrets ul { padding-left: 0; list-style: none; }
 .project-secrets li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
 .bi-convert-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }

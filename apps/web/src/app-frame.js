@@ -2,7 +2,8 @@
 // code runs in a sandboxed frame with an opaque origin, loaded from the UI route with its page grant. The frame reaches
 // OEP only through the bridge served here; runtime methods are checked against the manifest by the adapter.
 import { errorText, request } from './api.js';
-import { bridgeMethods, bridgeVersion, BridgeError, serveBridge } from './app-bridge-host.js';
+import { bridgeMethods, bridgeVersion, BridgeError, exclusive, requiredText, serveBridge, serviceCall } from './app-bridge-host.js';
+import { confirmForApplication } from './app-confirm.js';
 import { externalURL, openReader } from './document-preview.js';
 import { getLocale, message, resolveText, setText } from './i18n.js';
 import { openKnowledgeExport } from './knowledge-export.js';
@@ -14,9 +15,8 @@ const runtimeMethods = ['jobs.start', 'jobs.status', 'jobs.cancel', 'sources.lis
   'viewer.get', 'viewer.set', 'viewer.delete', 'viewer.list'];
 // Host methods only the first-party builder pages may use (the builder ID gate stays, owner answer 1).
 const builderOnly = new Set(['reviews.action', 'knowledge.cardpreview', 'knowledge.passage', 'sources.service',
-  'bi.originalpdf', 'secrets.status', 'secrets.request']);
+  'bi.originalpdf', 'secrets.status', 'secrets.request', 'secrets.clear']);
 const reviewActions = new Set(['progress', 'publish', 'use-locally']);
-const serviceActions = new Set(['connection', 'connect', 'repositories', 'branches', 'create-branch']);
 // OEP's own pdf.js data (apps/adapter/src/http/pdf-assets.ts): a page that bundles pdf.js cannot fetch it from the frame.
 const pdfAsset = /^(?:cmaps\/[\w-]+\.bcmap|standard_fonts\/Foxit\w+\.pfb|wasm\/(?:jbig2|openjpeg|qcms_bg)\.wasm)$/;
 const navTargets = new Set(['knowledge', 'review', 'project', 'export', 'reader', 'marketplace', 'applications']);
@@ -89,6 +89,8 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
   const fail = (text) => {
     if (closed) return;
     close(true);
+    // The frame's document is no longer this page's: take it out of the workbench, not only its bridge.
+    frame.remove();
     fallback.hidden = false;
     setText(status, text ?? message('server.plugin-page-unavailable'));
   };
@@ -109,6 +111,16 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
 
   const builder = view.builder === true;
   const allowed = method => !builderOnly.has(method) || builder;
+  const applicationName = () => plugin.name?.[getLocale()] ?? plugin.name?.en ?? plugin.id;
+  // OEP's own dialog, outside the frame, names the Application and the exact address before OEP acts (§2.5).
+  const confirmAddress = (kind, url) => confirmForApplication({
+    title: message(`applications.confirm-${kind}-title`, { name: applicationName() }),
+    intro: message(`applications.confirm-${kind}-intro`),
+    rows: [[message('applications.confirm-application'), applicationName()], [message('applications.confirm-address'), url]],
+    confirmLabel: message('applications.confirm-open'), opener: frame, signal,
+  });
+  // One host secret dialog at a time, with a short pause after it closes (§6.2 per-method limits).
+  const secretDialog = exclusive();
   const handlers = {
     'host.info': () => ({ bridge: bridgeVersion, locale: getLocale(), theme: hostTheme(),
       application: { id: plugin.id, version: plugin.version, name: plugin.name },
@@ -147,6 +159,7 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
     },
     'ui.download': ({ name, bytes, type }) => {
       if (!(bytes instanceof ArrayBuffer)) throw new BridgeError('bridge-invalid', 'A download needs bytes.');
+      // Rate-limited per frame by the bridge (bridgeRates['ui.download']).
       const link = document.createElement('a');
       link.href = URL.createObjectURL(new Blob([bytes], { type: plainText(type, 100) ?? 'application/octet-stream' }));
       link.download = safeName(name);
@@ -173,8 +186,10 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
     'nav.external': async ({ url }) => {
       const target = externalURL(url);
       if (!target) throw new BridgeError('bridge-invalid', 'Only http and https links open in the browser.');
+      // The page never opens the browser by itself: the person confirms the address in OEP's dialog first.
+      if (!await confirmAddress('external', target)) return { opened: false };
       await request('/api/preview/open', { data: { url: target }, signal });
-      return null;
+      return { opened: true };
     },
     'nav.open': async params => {
       const target = params.target;
@@ -184,8 +199,12 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
       else if (target === 'marketplace') document.dispatchEvent(new CustomEvent('oep:open-marketplace', { detail: { returnTo: 'knowledge' } }));
       else if (target === 'applications') document.getElementById('open-capabilities')?.click();
       else if (target === 'reader') {
-        if (!externalURL(params.url)) throw new BridgeError('bridge-invalid', 'Only http and https pages open in the reader.');
-        openReader(services.openPanel, params.url, frame);
+        // The reader makes OEP fetch the page: only the builder pages use it, and only after the person confirms.
+        if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not open the reader.');
+        const url = externalURL(params.url);
+        if (!url) throw new BridgeError('bridge-invalid', 'Only http and https pages open in the reader.');
+        if (!await confirmAddress('reader', url)) return { handle: null, opened: false };
+        openReader(services.openPanel, url, frame);
       } else if (target === 'export') {
         if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not export knowledge.');
         const edition = params.id !== undefined ? { id: plainText(params.id, 64) } :
@@ -211,7 +230,7 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
       return api.source(new File([bytes], name, { type: plainText(mime, 150) ?? '' }), Boolean(mime));
     },
     'jobs.watch': ({ id }, context) => {
-      const key = 'job:' + plainText(id, 36);
+      const key = 'job:' + requiredText(id, 36, 'A job id');
       const stop = new AbortController();
       context.subscribe(key, () => stop.abort());
       watchers.set(key, stop);
@@ -220,8 +239,8 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
         .finally(() => { watchers.delete(key); });
       return null;
     },
-    'jobs.unwatch': ({ id }, context) => { context.unsubscribe('job:' + plainText(id, 36)); return null; },
-    'panels.get': ({ id }) => api.panel(plainText(id, 200)),
+    'jobs.unwatch': ({ id }, context) => { context.unsubscribe('job:' + requiredText(id, 36, 'A job id')); return null; },
+    'panels.get': ({ id }) => api.panel(requiredText(id, 200, 'A panel id')),
     'assets.pdf': async ({ path }) => {
       if (typeof path !== 'string' || !pdfAsset.test(path)) throw new BridgeError('bridge-invalid', 'Unknown pdf.js file.');
       const response = await fetch('/pdfjs/' + path, { signal });
@@ -229,33 +248,61 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
       return { bytes: await response.arrayBuffer() };
     },
     'bi.originalpdf': async ({ id }) => {
-      const response = await api.pdf(plainText(id, 36), signal);
+      const response = await api.pdf(requiredText(id, 36, 'A source id'), signal);
       return { bytes: await response.arrayBuffer(), type: response.headers.get('Content-Type') ?? 'application/pdf' };
     },
     'reviews.action': ({ action, id, edit }) => {
       if (!reviewActions.has(action)) throw new BridgeError('bridge-invalid', 'Unknown review action.');
-      return request('/api/knowledge/reviews', { data: { action, id: plainText(id, 64), ...(action === 'progress' && edit !== undefined && { edit }) }, signal });
+      return request('/api/knowledge/reviews', { data: { action, id: requiredText(id, 64, 'A review id'), ...(action === 'progress' && edit !== undefined && { edit }) }, signal });
     },
     'knowledge.cardpreview': ({ markdown }) => request('/api/knowledge/card-markdown/preview', { data: { markdown: String(markdown ?? '') }, signal }),
-    'knowledge.passage': ({ locator }) => request('/api/knowledge/conversion-passage', { data: { locator: plainText(locator, 2048) }, signal }),
+    'knowledge.passage': ({ locator }) => request('/api/knowledge/conversion-passage', { data: { locator: requiredText(locator, 2048, 'A locator') }, signal }),
+    // Only the listed fields of each action reach the broker; certificate trust is added by OEP after the person
+    // confirmed the server and fingerprint in OEP's own dialog (app-bridge-host.js serviceCall).
     'sources.service': params => {
-      if (!view.knowledgeSources || !serviceActions.has(params.action)) throw new BridgeError('bridge-forbidden', 'Unknown Knowledge Server action.');
-      return request('/api/knowledge/sources', { data: { ...params, kind: 'service' }, signal });
+      if (!view.knowledgeSources) throw new BridgeError('bridge-forbidden', 'Unknown Knowledge Server action.');
+      return serviceCall(params, {
+        send: data => request('/api/knowledge/sources', { data: { ...data, kind: 'service' }, signal }),
+        confirm: offer => confirmForApplication({
+          title: message('applications.confirm-trust-title'),
+          intro: message(offer.issue === 'service-use-system-trust' ? 'applications.confirm-system-trust-intro' :
+            'applications.confirm-trust-intro', { name: applicationName() }),
+          rows: [[message('applications.confirm-application'), applicationName()], [message('applications.confirm-server'), offer.origin],
+            [message('applications.confirm-fingerprint'), offer.fingerprint],
+            ...(offer.issuer ? [[message('applications.confirm-issuer'), offer.issuer]] : [])],
+          confirmLabel: message('applications.confirm-trust'), opener: frame, signal,
+        }),
+      });
     },
     'secrets.status': async params => api.call('bi.gitcredential', { action: 'status', ...gitSecret(params) }),
-    'secrets.request': async (params) => {
+    'secrets.request': params => {
       const target = gitSecret(params);
-      const done = Promise.withResolvers();
-      // OEP's own masked dialog, outside the frame (§6.2 UI spoofing). The value goes to the adapter and never to the page.
-      services.openSecretEntry({
-        title: message('applications.secret-title', { name: plugin.name?.[getLocale()] ?? plugin.id }),
-        rows: [[message('kbSources.remote'), target.remote], [message('kbSources.username'), target.username]],
-        save: value => api.call('bi.gitcredential', { action: 'store', ...target, token: value }),
-        done: () => done.resolve({ set: true }),
-        cancel: () => done.resolve({ set: false }),
-        opener: frame,
+      return secretDialog(() => new Promise(resolve => {
+        // OEP's own masked dialog, outside the frame (§6.2 UI spoofing). The value goes to the adapter and never to the page.
+        services.openSecretEntry({
+          title: message('applications.secret-title', { name: applicationName() }),
+          rows: [[message('kbSources.remote'), target.remote], [message('kbSources.username'), target.username]],
+          save: value => api.call('bi.gitcredential', { action: 'store', ...target, token: value }),
+          done: () => resolve({ set: true }),
+          cancel: () => resolve({ set: false }),
+          opener: frame,
+        });
+      }));
+    },
+    'secrets.clear': params => {
+      const target = gitSecret(params);
+      return secretDialog(async () => {
+        const confirmed = await confirmForApplication({
+          title: message('applications.confirm-clear-title'),
+          intro: message('applications.confirm-clear-intro', { name: applicationName() }),
+          rows: [[message('applications.confirm-application'), applicationName()], [message('kbSources.remote'), target.remote],
+            [message('kbSources.username'), target.username]],
+          confirmLabel: message('applications.confirm-remove'), opener: frame, signal,
+        });
+        if (!confirmed) return { cleared: false };
+        await api.call('bi.gitcredential', { action: 'clear', ...target });
+        return { cleared: true, set: false };
       });
-      return done.promise;
     },
   };
 

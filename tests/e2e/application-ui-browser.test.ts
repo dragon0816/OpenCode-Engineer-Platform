@@ -37,8 +37,9 @@ test('an Application page runs its own code in an isolated frame and updates by 
   const runtime = { root, version: '1.0.60', alias: 'synthetic-ui', aliases: ['synthetic-ui'], builtInAliases: ['synthetic-ui'],
     aliasHealth: () => [], redact: (value: string) => value, knowledge: { reviewStore, propose: async () => ({ content: '' }) },
     endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
+  const launches: string[] = [];
   const app = await startAdapter(web, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-    { dataRoot: root, version: '1.0.60' });
+    { dataRoot: root, version: '1.0.60', openPreviewBrowser: async (url: string) => { launches.push(url); } });
   context.after(() => app.close());
   const api = await webAPI(app.pairURL());
   const install = async (bytes: Buffer) => {
@@ -192,11 +193,62 @@ test('an Application page runs its own code in an isolated frame and updates by 
   await screenshot('synthetic-en-390');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 
+  // A link from the page opens in the browser only after the person confirms it in OEP's own dialog (§2.5 host confirm):
+  // workbench DOM outside the frame, naming the Application and the full address. Cancel opens nothing.
+  const link = 'https://example.com/synthetic-docs?topic=sources#part-2';
+  const external = () => frame.evaluate<string>(`oep.call('nav.external', { url: ${JSON.stringify(link)} })
+    .then(result => JSON.stringify(result), error => 'error:' + error.code)`);
+  let asked = external();
+  await browser.ready('document.querySelector("#application-confirm")?.open');
+  const dialog = await browser.evaluate<{ text: string; inFrameArea: boolean; focused: string }>(`(() => {
+    const dialog = document.querySelector('#application-confirm');
+    return { text: dialog.innerText, inFrameArea: Boolean(dialog.closest('#plugin-page-view')), focused: document.activeElement?.id };
+  })()`);
+  assert.match(dialog.text, /Synthetic|合成/);
+  assert.ok(dialog.text.includes(link), dialog.text);
+  assert.equal(dialog.inFrameArea, false);
+  assert.equal(dialog.focused, 'application-confirm-cancel');
+  await screenshot('synthetic-confirm-external');
+  // A second request while OEP is asking is refused, not stacked over the first.
+  assert.equal(await external(), 'error:bridge-busy');
+  assert.deepEqual(launches, []);
+  await browser.evaluate(`document.querySelector('#application-confirm-cancel').click()`);
+  assert.equal(await asked, JSON.stringify({ opened: false }));
+  assert.deepEqual(launches, []);
+  asked = external();
+  await browser.ready('document.querySelector("#application-confirm")?.open');
+  await browser.evaluate(`document.querySelector('#application-confirm-accept').click()`);
+  assert.equal(await asked, JSON.stringify({ opened: true }));
+  assert.deepEqual(launches, [link]);
+  // The adapter itself never hands a loopback address to the browser.
+  assert.equal((await api.post('/api/preview/open', { url: 'http://127.0.0.1:9/pair' })).status, 400);
+  assert.equal((await api.post('/api/preview/open', { url: 'http://localhost:8776/' })).status, 400);
+  assert.deepEqual(launches, [link]);
+  // The reader makes OEP fetch a page: a page that is not a builder may not ask for it, nor for the builder's secrets.
+  const call = (method: string, params: object) => frame.evaluate<string>(`oep.call(${JSON.stringify(method)}, ${JSON.stringify(params)})
+    .then(result => JSON.stringify(result), error => 'error:' + error.code)`);
+  assert.equal(await call('nav.open', { target: 'reader', url: link }), 'error:bridge-forbidden');
+  assert.equal(await call('secrets.clear', { kind: 'git', remote: 'https://git.example.invalid/x.git', username: 'synthetic-user' }), 'error:bridge-forbidden');
+  assert.equal(await browser.evaluate('document.querySelector("#application-confirm").open'), false);
+  // Host methods refuse a missing id instead of passing undefined on.
+  assert.equal(await call('panels.get', {}), 'error:bridge-invalid');
+  assert.equal(await call('jobs.watch', {}), 'error:bridge-invalid');
+  assert.equal(await call('jobs.unwatch', {}), 'error:bridge-invalid');
+  // Downloads are rate-limited per frame. The browser saves none of them (the bridge result is what is checked).
+  await browser.command('Browser.setDownloadBehavior', { behavior: 'deny' });
+  const downloads = await frame.evaluate<string[]>(`Promise.all(Array.from({ length: 12 }, (_, index) =>
+    oep.call('ui.download', { name: 'synthetic-' + index + '.txt', bytes: new TextEncoder().encode('x').buffer, type: 'text/plain' })
+      .then(() => 'ok', error => error.code)))`);
+  assert.equal(downloads.filter(outcome => outcome === 'ok').length, 10);
+  assert.deepEqual(downloads.filter(outcome => outcome !== 'ok'), ['bridge-busy', 'bridge-busy']);
+
   // A second document in the frame ends its grant: OEP shows the fallback and the UI route refuses the old token.
   const grant = await browser.evaluate<string>(`new URL(document.querySelector('iframe.application-frame').src).pathname.split('/')[5]`);
   await frame.evaluate(`setTimeout(() => location.reload(), 10), true`);
   await frame.detach().catch(() => {});
   await browser.ready(`!document.querySelector('#plugin-page-content').hidden && /Could not show the Application page/.test(document.querySelector('.application-frame-status')?.textContent)`, 20_000);
+  // The frame that navigated is taken out of the workbench, not only cut off from the bridge.
+  assert.equal(await browser.evaluate('document.querySelector("iframe.application-frame")'), null);
   await until(async () => (await fetch(`${api.origin}/api/applications/${sampleID}/ui/${grant}/main.js`)).status === 404 || undefined, 10_000);
 
   // Importing a new version is the whole update: a new label and stage order, the same OEP and no restart.

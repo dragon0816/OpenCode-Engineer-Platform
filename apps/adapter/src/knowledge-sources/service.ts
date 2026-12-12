@@ -46,11 +46,12 @@ const credentialName = (remote: string, account: string) => 'OEP_KB_GIT_' + sha2
 const credentialManager: CredentialStore = {
   read: (name) => windowsCredentials({ git: name }, false).readCredentials(['git']).git,
   write: (name, value) => windowsCredentials({ git: name }, false).writeCredential('git', value),
+  delete: (name) => windowsCredentials({ git: name }, false).writeCredential('git', null),
 };
 
 export function sourceFailure(error: unknown) {
   if (error instanceof CertificateOffer) return { issue: error.issue, fingerprint: error.fingerprint,
-    ...(error.issuer !== undefined && { issuer: error.issuer }) };
+    ...(error.issuer !== undefined && { issuer: error.issuer }), ...(error.origin !== undefined && { origin: error.origin }) };
   if (error instanceof SourceDivergence) return { issue: error.issue, comparison: error.comparison };
   if (error instanceof AttachmentSecretError) return { issue: error.issue, attachment: error.attachment };
   // The address and port the person typed, the step and the server's own safe error text, so the message can name
@@ -203,13 +204,18 @@ export class KnowledgeSources {
    * The Git token of a source, kept under the credential name gitSource() uses. A page with its own code never sees the
    * value: OEP's secret entry stores it here and the page learns only whether one is set (§3.2).
    */
-  gitCredential(action: 'status' | 'store', input: Record<string, unknown>) {
+  gitCredential(action: 'status' | 'store' | 'clear', input: Record<string, unknown>) {
     const remote = sourceRemote(input.remote);
     if (!remote?.startsWith('https://')) throw new SourceError('git-credentials');
     const account = inputString(input.username, 200);
     if (account.includes(':')) throw new SourceError('git-credentials');
     const name = credentialName(remote, account);
     if (action === 'status') return Boolean(this.credentials.read(name));
+    if (action === 'clear') {
+      if (!this.credentials.delete) throw new SourceError('git-credentials');
+      this.credentials.delete(name);
+      return false;
+    }
     const credential = projectCredential(account, input.token);
     if (!credential || Buffer.byteLength(credential.token) > 2560) throw new SourceError('git-credentials');
     this.credentials.write(name, credential.token);

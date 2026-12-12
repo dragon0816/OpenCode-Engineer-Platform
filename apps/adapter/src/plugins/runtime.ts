@@ -73,7 +73,8 @@ const biPage = biPlugin + '.build';
 /** The first versions of the two builder Applications that ship the builder page themselves (§4.1, owner answer 2). */
 export const builderPageVersions: Readonly<Record<string, string>> = { [biPlugin]: '1.9.0', [kbSourcesPlugin]: '1.2.0' };
 const viewerKey = /^[a-z\d][a-z\d._:-]{0,127}$/i;
-const viewerLimit = { keys: 64, bytes: 4096 };
+const viewerLimit = { keys: 64, bytes: 4096, file: 512 * 1024 };
+const viewerReserved = new Set(['__proto__', 'constructor', 'prototype']);
 const pickPrefix = 'oep-pick:';
 
 function text(input: unknown, max: number) {
@@ -94,11 +95,11 @@ function directory(path: string) {
   return path;
 }
 
-function safeWrite(root: string, name: string, bytes: Uint8Array) {
+function safeWrite(root: string, name: string, bytes: Uint8Array, maximum = dataLimit) {
   const target = scopedPath(root, name);
   let folder = root;
   for (const part of name.split('/').slice(0, -1)) folder = directory(join(folder, part));
-  if (existsSync(target)) openWorkspaceFile(root, name, dataLimit);
+  if (existsSync(target)) openWorkspaceFile(root, name, maximum);
   const temporary = join(folder, randomUUID() + '.tmp');
   try {
     writeFileSync(temporary, bytes, { flag: 'wx' });
@@ -536,7 +537,7 @@ export class PluginRuntime {
       case 'bi.gitcredential': {
         // Only the host calls this, with a value from OEP's own secret entry; the frame asks with secrets.request and
         // gets { set } back (§3.2). The credential name is the one the Git source uses.
-        requirePlugin(sources && (params.action === 'status' || params.action === 'store'), 'runtime-input');
+        requirePlugin(sources && (params.action === 'status' || params.action === 'store' || params.action === 'clear'), 'runtime-input');
         return { set: sources.gitCredential(params.action, params) };
       }
       case 'bi.source': {
@@ -876,17 +877,20 @@ export class PluginRuntime {
     const root = this.metadata(grant);
     const name = 'viewer.json';
     const values: Record<string, string> = existsSync(join(root, name)) ?
-      Object.assign(Object.create(null), strictJSON(openWorkspaceFile(root, name, 512 * 1024).data)) : Object.create(null);
+      Object.assign(Object.create(null), strictJSON(openWorkspaceFile(root, name, viewerLimit.file).data)) : Object.create(null);
     if (method === 'viewer.list') return { values: { ...values } };
     const key = text(params.key, 128);
-    requirePlugin(viewerKey.test(key), 'runtime-input');
+    requirePlugin(viewerKey.test(key) && !viewerReserved.has(key), 'runtime-input');
     if (method === 'viewer.get') return { value: Object.hasOwn(values, key) ? values[key] : null };
     if (method === 'viewer.set') {
       requirePlugin(typeof params.value === 'string' && Buffer.byteLength(params.value) <= viewerLimit.bytes, 'runtime-input');
       requirePlugin(Object.hasOwn(values, key) || Object.keys(values).length < viewerLimit.keys, 'runtime-busy');
       values[key] = params.value;
     } else delete values[key];
-    safeWrite(root, name, Buffer.from(JSON.stringify(values)));
+    const bytes = Buffer.from(JSON.stringify(values));
+    // Escaped characters make the file larger than the values: a write that the next read could not load is refused.
+    requirePlugin(bytes.length <= viewerLimit.file, 'runtime-busy');
+    safeWrite(root, name, bytes, viewerLimit.file);
     return { ok: true };
   }
 

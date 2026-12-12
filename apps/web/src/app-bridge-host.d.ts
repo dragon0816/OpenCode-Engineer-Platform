@@ -1,6 +1,16 @@
 // Types of the host bridge core (app-bridge-host.js), for the contract tests.
 export declare const bridgeVersion: string;
 export declare const bridgeLimits: Readonly<{ json: number; bytes: number; inFlight: number; subscriptions: number; depth: number }>;
+export type RateRule = Readonly<{ count: number; windowMs: number }>;
+export declare const bridgeRates: Readonly<Record<string, RateRule>>;
+export declare const secretCooldownMs: number;
+export declare function requiredText(value: unknown, limit: number, what?: string): string;
+export declare function exclusive(cooldownMs?: number, clock?: () => number): <T>(run: () => Promise<T> | T) => Promise<T>;
+export type CertificateOfferInfo = { issue: string; origin: string; fingerprint: string; issuer?: string };
+export declare function serviceCall(params: Record<string, unknown>, options: {
+  send: (data: Record<string, unknown>) => Promise<any>;
+  confirm: (offer: CertificateOfferInfo) => Promise<boolean> | boolean;
+}): Promise<any>;
 export declare class BridgeError extends Error {
   constructor(code: string, message?: string, detail?: unknown);
   readonly code: string;
@@ -16,5 +26,7 @@ export declare function serveBridge(port: MessagePort, options: {
   forward?: (method: string, params: any) => Promise<unknown>;
   allowed?: (method: string) => boolean;
   onError?: (error: unknown) => void;
+  rates?: Readonly<Record<string, RateRule>>;
+  clock?: () => number;
 }): { emit(event: string, data?: unknown): void; close(): void; readonly closed: boolean; readonly pending: number };
 export declare function bridgeMethods(handlers: Record<string, unknown>, runtimeMethods: string[]): string[];

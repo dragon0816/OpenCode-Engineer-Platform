@@ -47,6 +47,8 @@ const hostname = (url: URL) => url.hostname.replace(/^\[|\]$/g, '');
 export class CertificateOffer extends SourceError {
   readonly fingerprint: string;
   readonly issuer?: string;
+  /** The server origin the offer is for, so OEP's own trust dialog shows what the broker connected to. */
+  origin?: string;
   /** `service-pin-changed` offers the new leaf of a server this OEP already trusted, for an explicit re-trust. */
   constructor(fingerprint: string, issuer?: string, issue?: 'service-pin-changed') {
     super(issue ?? (issuer === undefined ? 'service-trust' : 'service-use-system-trust'));

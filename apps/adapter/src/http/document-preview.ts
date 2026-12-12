@@ -1,11 +1,16 @@
 import type { ServerResponse } from 'node:http';
 import { WebReadError, webReadIssue, type webReader } from '../opencode/web-read.ts';
 
+// The same loopback rule as the desktop shell's externalURL (apps/desktop/src/policy.ts): the default browser never
+// gets a local address, so a page cannot hand OEP's own service, a pairing ticket or another local service to it.
+const loopbackHost = /^(?:localhost|.*\.localhost|0\.0\.0\.0|127(?:\.\d{1,3}){3}|\[::1?\]|\[::ffff:127(?:\.\d{1,3}){3}\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])$/i;
+
 export function browserURL(value: unknown) {
   if (typeof value !== 'string' || value.length > 2048) return;
   try {
     const url = new URL(value);
-    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) return url;
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && url.hostname &&
+      !loopbackHost.test(url.hostname)) return url;
   } catch { /* Only absolute HTTP(S) links are supported. */ }
 }
 

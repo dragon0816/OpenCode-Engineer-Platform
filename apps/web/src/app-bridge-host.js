@@ -11,6 +11,17 @@ const methodPattern = /^[a-z]+\.[a-z]+(?:\.[a-z]+)?$/i;
 const reserved = new Set(['bi.gitcredential', 'network.request', 'event.post', 'progress.emit', 'models.complete',
   'reviews.propose', 'drafts.create', 'sources.read']);
 
+// Per-method rate limits (§6.2 "Bridge abuse"): at most `count` calls in any `windowMs`, per frame. models.complete is
+// reserved (above), so a page cannot call it at all yet. secrets.request also runs one dialog at a time (exclusive).
+export const bridgeRates = Object.freeze({
+  'jobs.start': Object.freeze({ count: 20, windowMs: 60_000 }),
+  'ui.download': Object.freeze({ count: 10, windowMs: 60_000 }),
+  'secrets.request': Object.freeze({ count: 6, windowMs: 60_000 }),
+  'secrets.clear': Object.freeze({ count: 6, windowMs: 60_000 }),
+});
+/** The quiet time after a host secret dialog closes before a page may open the next one. */
+export const secretCooldownMs = 2_000;
+
 export class BridgeError extends Error {
   constructor(code, message = code, detail) {
     super(message);
@@ -63,6 +74,62 @@ function check(budget, value) {
   return value;
 }
 
+/** A text a method needs: non-blank, at most `limit` characters, no control characters. Else bridge-invalid. */
+export function requiredText(value, limit, what = 'This value') {
+  if (typeof value === 'string' && value.trim() && value.length <= limit && !/[\p{Cc}]/u.test(value)) return value;
+  throw new BridgeError('bridge-invalid', what + ' must be a short text.');
+}
+
+/**
+ * Runs one host dialog at a time for a frame (secrets.request, secrets.clear): a second call while one is open, or within
+ * `cooldownMs` after it closed, is refused with bridge-busy instead of replacing the dialog the person is looking at.
+ */
+export function exclusive(cooldownMs = secretCooldownMs, clock = Date.now) {
+  let busy = false;
+  let until = 0;
+  return async run => {
+    if (busy || clock() < until) throw new BridgeError('bridge-busy', 'OEP is already asking about this. Try again in a moment.');
+    busy = true;
+    try { return await run(); }
+    finally {
+      busy = false;
+      until = clock() + cooldownMs;
+    }
+  };
+}
+
+// Knowledge Server actions a page may ask for, each with the only fields it may send. Certificate trust
+// (fingerprint, useSystemTrust) and operator tokens never come from the frame: the host adds them after the person
+// confirmed in OEP's own dialog (serviceCall).
+const serviceFields = Object.freeze({
+  connection: [], connect: ['url'], repositories: ['serviceId'], branches: ['serviceId', 'repositoryId'],
+  'create-branch': ['serviceId', 'repositoryId', 'branch', 'from'],
+});
+const certificateIssues = new Set(['service-trust', 'service-pin-changed', 'service-use-system-trust']);
+
+/**
+ * sources.service for a builder page. `send(data)` posts to the Knowledge Server broker; `confirm(offer)` shows OEP's
+ * own trust dialog with the server origin, fingerprint and issuer the adapter reported, and resolves true only when
+ * the person trusts it there. Only then is the connect sent again with that fingerprint.
+ */
+export async function serviceCall(params, { send, confirm }) {
+  const action = typeof params.action === 'string' && Object.hasOwn(serviceFields, params.action) ? params.action : undefined;
+  if (!action) throw new BridgeError('bridge-forbidden', 'Unknown Knowledge Server action.');
+  const data = { action };
+  for (const key of serviceFields[action]) {
+    if (params[key] === undefined) continue;
+    if (typeof params[key] !== 'string') throw new BridgeError('bridge-invalid', key + ' must be a text.');
+    data[key] = params[key];
+  }
+  const result = await send(data);
+  if (action !== 'connect' || !result || !certificateIssues.has(result.issue) || typeof result.fingerprint !== 'string' ||
+    typeof result.origin !== 'string') return result;
+  const offer = { issue: result.issue, origin: result.origin, fingerprint: result.fingerprint,
+    ...(typeof result.issuer === 'string' && { issuer: result.issuer }) };
+  if (!await confirm(offer)) return { ...result, declined: true };
+  return send({ ...data, fingerprint: offer.fingerprint, useSystemTrust: offer.issue === 'service-use-system-trust' });
+}
+
 /** A plain JSON copy of a null-prototype value, for the runtime request body. */
 export function plain(value) {
   if (Array.isArray(value)) return value.map(plain);
@@ -102,8 +169,18 @@ export function parseRequest(data) {
  * manifest permissions are checked. `allowed(method)` lets the host refuse a host method the page grant does not
  * carry (for example builder-only methods). Returns { emit, close, closed }.
  */
-export function serveBridge(port, { handlers, forward, allowed = () => true, onError = () => {} }) {
+export function serveBridge(port, { handlers, forward, allowed = () => true, onError = () => {}, rates = bridgeRates, clock = Date.now }) {
   const inFlight = new Set();
+  const recent = new Map();
+  const rateCheck = method => {
+    const rule = Object.hasOwn(rates, method) ? rates[method] : undefined;
+    if (!rule) return;
+    const now = clock();
+    const calls = (recent.get(method) ?? []).filter(time => now - time < rule.windowMs);
+    if (calls.length >= rule.count) throw new BridgeError('bridge-busy', 'Too many ' + method + ' calls. Try again in a moment.');
+    calls.push(now);
+    recent.set(method, calls);
+  };
   const subscriptions = new Map();
   let closed = false;
   const post = (message, transfer = []) => {
@@ -154,10 +231,14 @@ export function serveBridge(port, { handlers, forward, allowed = () => true, onE
       let result;
       if (Object.hasOwn(handlers, method)) {
         if (!allowed(method)) throw new BridgeError('bridge-forbidden', 'This page may not use ' + method + '.');
+        rateCheck(method);
         result = await handlers[method](params, context);
       } else if (reserved.has(method) || !forward) {
         throw new BridgeError(reserved.has(method) ? 'bridge-forbidden' : 'bridge-unknown-method', 'Unknown or reserved method ' + method + '.');
-      } else result = await forward(method, plain(params));
+      } else {
+        rateCheck(method);
+        result = await forward(method, plain(params));
+      }
       result = result === undefined ? null : result;
       post({ id, result }, transferables(result));
     } catch (error) {

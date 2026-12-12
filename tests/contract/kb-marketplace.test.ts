@@ -363,9 +363,9 @@ test('a changed certificate is refused until the person trusts the new fingerpri
   service.server.setSecureContext(secondTls);
   await assert.rejects(repositories(), issue('service-pin-changed'));
   await assert.rejects(connect(), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint, origin: service.origin }) ?? true);
   await assert.rejects(openLab.handle({ action: 'reconnect', serviceId: service.serviceId }, signal()), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint, origin: service.origin }) ?? true);
   await assert.rejects(connect({ fingerprint: fingerprintSample }));
   assert.equal(service.credentialed.length, sent, 'no token or session reaches a changed certificate');
   assert.equal(service.market.calls, calls, 'no Marketplace session is requested for a changed certificate');
@@ -379,11 +379,11 @@ test('a changed certificate is refused until the person trusts the new fingerpri
   service.server.setSecureContext(firstTls);
   await assert.rejects(repositories(), issue('service-pin-changed'));
   await assert.rejects(connect(), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint, origin: service.origin }) ?? true);
   // The subscription row's sign-in offers the same trust step for the saved connection.
   const reconnect = (input: object = {}) => openLab.handle({ action: 'reconnect', serviceId: service.serviceId, ...input }, signal());
   await assert.rejects(reconnect(), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint, origin: service.origin }) ?? true);
   const again = await reconnect({ fingerprint: firstPrint }) as Connected;
   assert.equal(again.connection.fingerprint, firstPrint);
   assert.deepEqual(await repositories(), { repositories: [] });
@@ -538,7 +538,7 @@ test('a system-trusted leaf pinned by an earlier connect code stays pinned for M
   await assert.rejects(repositories(), issue('service-pin-changed'));
   // OEP shows the other leaf and its issuer, and offers to rely on system trust instead of the pin.
   await assert.rejects(connect(), (error: unknown) => assert.deepEqual(sourceFailure(error),
-    { issue: 'service-use-system-trust', fingerprint: otherPrint, issuer: 'CN=Synthetic KB Test CA' }) ?? true);
+    { issue: 'service-use-system-trust', fingerprint: otherPrint, issuer: 'CN=Synthetic KB Test CA', origin: service.origin }) ?? true);
   assert.equal(service.credentialed.length, sent, 'no token or session reaches the other leaf');
   assert.equal(service.market.calls, 0);
 

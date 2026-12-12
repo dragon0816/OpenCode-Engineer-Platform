@@ -191,6 +191,7 @@ const assets = new Map([
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/app-frame.js', ['src/app-frame.js', 'text/javascript; charset=utf-8']],
   ['/app-bridge-host.js', ['src/app-bridge-host.js', 'text/javascript; charset=utf-8']],
+  ['/app-confirm.js', ['src/app-confirm.js', 'text/javascript; charset=utf-8']],
   ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
   ['/capabilities.js', ['src/capabilities.js', 'text/javascript; charset=utf-8']],
   ['/host-grants.js', ['src/host-grants.js', 'text/javascript; charset=utf-8']],

@@ -6,8 +6,10 @@ import { test } from 'node:test';
 import { unzipSync, zipSync } from 'fflate';
 import { bridgeVersion, sha256, uiMinimumOep, verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { applicationUiPolicy } from '../../apps/adapter/src/plugins/http.ts';
-import { applicationUiPrefix, frameNavigationAllowed } from '../../apps/desktop/src/policy.ts';
-import { bridgeLimits, bridgeMajor, cleanValue, parseRequest, serveBridge, bridgeVersion as hostBridgeVersion } from '../../apps/web/src/app-bridge-host.js';
+import { applicationUiPrefix, externalURL as desktopExternalURL, frameNavigationAllowed } from '../../apps/desktop/src/policy.ts';
+import { browserURL } from '../../apps/adapter/src/http/document-preview.ts';
+import { bridgeLimits, bridgeMajor, bridgeRates, cleanValue, exclusive, parseRequest, requiredText, serveBridge, serviceCall,
+  bridgeVersion as hostBridgeVersion } from '../../apps/web/src/app-bridge-host.js';
 import { bridgeCompatible, bridgeOverPort, cleanResult, clientVersion, jsonParams } from '../../apps/app-sdk/lib/app-bridge.js';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 
@@ -202,4 +204,112 @@ test('the host limits calls in flight and closes pending calls with bridge-close
   await assert.rejects(client.call('ui.wait'), (error: { code: string }) => error.code === 'bridge-closed');
   release.resolve();
   client.close();
+});
+
+const code = (expected: string) => (error: { code: string }) => error.code === expected;
+
+test('the host rate-limits jobs.start, ui.download and the secret dialogs per frame (§6.2)', async () => {
+  let now = 1_000;
+  const forwarded: string[] = [];
+  const { client, close } = connectPair({
+    handlers: { 'ui.download': () => null, 'secrets.request': () => ({ set: false }) },
+    forward: async method => { forwarded.push(method); return { ok: true }; },
+    clock: () => now,
+  });
+  try {
+    for (const method of ['jobs.start', 'ui.download', 'secrets.request'] as const) {
+      const { count, windowMs } = bridgeRates[method];
+      for (let index = 0; index < count; index++) await client.call(method, {});
+      await assert.rejects(client.call(method, {}), code('bridge-busy'), method);
+      // The window moves on: calls are accepted again.
+      now += windowMs;
+      await client.call(method, {});
+    }
+    assert.equal(forwarded.filter(method => method === 'jobs.start').length, bridgeRates['jobs.start'].count + 1);
+    // Other methods are not limited.
+    for (let index = 0; index < 40; index++) await client.call('viewer.get', { key: 'a' });
+  } finally { close(); }
+});
+
+test('one host secret dialog at a time, with a quiet time after it closes', async () => {
+  let now = 0;
+  const run = exclusive(2_000, () => now);
+  const open = Promise.withResolvers<{ set: boolean }>();
+  const first = run(() => open.promise);
+  await assert.rejects(run(() => ({ set: true })), code('bridge-busy'));
+  open.resolve({ set: false });
+  assert.deepEqual(await first, { set: false });
+  await assert.rejects(run(() => ({ set: true })), code('bridge-busy'));
+  now += 2_000;
+  assert.deepEqual(await run(() => ({ set: true })), { set: true });
+});
+
+test('host methods refuse a missing or unusable text instead of passing undefined on', () => {
+  assert.equal(requiredText('job-1', 36), 'job-1');
+  for (const value of [undefined, null, '', '   ', 'x'.repeat(37), 'a\u0000b', 12, {}]) {
+    assert.throws(() => requiredText(value, 36, 'A job id'), code('bridge-invalid'), String(value));
+  }
+});
+
+test('sources.service sends only each action\'s fields and trusts a certificate only after OEP\'s own confirmation', async () => {
+  const sent: unknown[] = [];
+  const offers: unknown[] = [];
+  const offer = { issue: 'service-pin-changed', fingerprint: 'AA:BB', origin: 'https://kb.example.invalid' };
+  let answer = false;
+  const options = {
+    send: async (data: Record<string, unknown>) => {
+      sent.push(data);
+      return data.action === 'connect' && data.fingerprint === undefined ? offer : { connection: { serviceId: 's' } };
+    },
+    confirm: async (value: unknown) => { offers.push(value); return answer; },
+  };
+  // The frame's own fingerprint, system trust choice and operator token never reach the broker.
+  const declined = await serviceCall({ action: 'connect', url: 'https://kb.example.invalid', fingerprint: 'EVIL',
+    useSystemTrust: true, token: 'x', kind: 'git' }, options);
+  assert.deepEqual([...sent], [{ action: 'connect', url: 'https://kb.example.invalid' }]);
+  assert.deepEqual([...offers], [offer]);
+  assert.deepEqual(declined, { ...offer, declined: true });
+  // Confirmed in OEP's dialog: sent again with the adapter's fingerprint only.
+  answer = true;
+  sent.length = 0;
+  assert.deepEqual(await serviceCall({ action: 'connect', url: 'https://kb.example.invalid' }, options), { connection: { serviceId: 's' } });
+  assert.deepEqual([...sent], [{ action: 'connect', url: 'https://kb.example.invalid' },
+    { action: 'connect', url: 'https://kb.example.invalid', fingerprint: 'AA:BB', useSystemTrust: false }]);
+  // A system-trusted other leaf asks for system trust, with its issuer.
+  const system = { issue: 'service-use-system-trust', fingerprint: 'CC:DD', issuer: 'CN=Synthetic CA', origin: 'https://kb.example.invalid' };
+  sent.length = 0;
+  offers.length = 0;
+  await serviceCall({ action: 'connect', url: 'https://kb.example.invalid' }, {
+    send: async data => { sent.push(data); return data.fingerprint ? {} : system; }, confirm: async value => { offers.push(value); return true; } });
+  assert.deepEqual([...offers], [system]);
+  assert.deepEqual([...sent].at(-1), { action: 'connect', url: 'https://kb.example.invalid', fingerprint: 'CC:DD', useSystemTrust: true });
+  // Other actions keep their own fields only; unknown actions and non-text values are refused.
+  sent.length = 0;
+  await serviceCall({ action: 'create-branch', serviceId: 's', repositoryId: 'r', branch: 'b', from: 'main', fingerprint: 'x' }, options);
+  assert.deepEqual([...sent], [{ action: 'create-branch', serviceId: 's', repositoryId: 'r', branch: 'b', from: 'main' }]);
+  for (const action of ['reconnect', 'subscribe', 'live-stop', undefined, '__proto__']) {
+    await assert.rejects(serviceCall({ action }, options), code('bridge-forbidden'), String(action));
+  }
+  await assert.rejects(serviceCall({ action: 'repositories', serviceId: { nested: true } }, options), code('bridge-invalid'));
+  // A trust result without the adapter's origin is passed on, never confirmed with values from the page.
+  offers.length = 0;
+  assert.deepEqual(await serviceCall({ action: 'connect', url: 'https://kb.example.invalid' }, {
+    send: async () => ({ issue: 'service-pin-changed', fingerprint: 'AA' }), confirm: async value => { offers.push(value); return true; } }),
+  { issue: 'service-pin-changed', fingerprint: 'AA' });
+  assert.deepEqual([...offers], []);
+});
+
+// An address with a user name in it, built here so the source holds no credential-shaped literal.
+const withUser = (address: string) => Object.assign(new URL(address), { username: 'synthetic' }).href;
+
+test('the adapter opens no loopback address in the browser, by the same rule as the desktop shell', () => {
+  for (const url of ['http://127.0.0.1:48123/pair?ticket=x', 'http://localhost:8776/', 'http://[::1]:3000/', 'http://0.0.0.0/',
+    'http://app.localhost/', 'http://127.1.2.3/', 'http://[::ffff:127.0.0.1]/', withUser('https://example.com/'), 'file:///C:/x',
+    'javascript:alert(1)']) {
+    assert.equal(browserURL(url), undefined, url);
+    assert.equal(desktopExternalURL(url), undefined, url);
+  }
+  for (const url of ['https://example.com/docs', 'http://kb.example.invalid:8443/a?b=c']) {
+    assert.equal(browserURL(url)?.href, desktopExternalURL(url), url);
+  }
 });

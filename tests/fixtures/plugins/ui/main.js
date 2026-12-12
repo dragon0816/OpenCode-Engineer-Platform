@@ -2,6 +2,8 @@ import { connect } from './app-bridge.js';
 import { strings } from './strings.js';
 
 const oep = await connect();
+// The browser tests call the bridge from the page's own world, as page code would.
+globalThis.oep = oep;
 const find = id => document.getElementById(id);
 const text = (key, values = {}) => strings[oep.host.locale][key].replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 let remembered = (await oep.call('viewer.get', { key: 'note' })).value;

@@ -17,6 +17,7 @@ import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { writePortable } from '../../packages/knowledge/src/portable.ts';
 import { sha256, type Snapshot } from '../../packages/knowledge/src/snapshot.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
+import { memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 
 const portable = { domains: () => [], secret: () => false };
 function fixture(context: TestContext) {
@@ -342,4 +343,29 @@ test('Git push scans intermediate commits even when the credential file was remo
   await run('commit', '-m', 'Remove synthetic fixture');
   await assert.rejects(sources.author(author.vault, 'push', {}), expectIssue('git-secret'));
   assert.equal(await git.text(['ls-remote', remote], { localTransport: true }), '');
+});
+
+test('a Git token stored for a builder page can be removed from the credential store, never touching the real one', context => {
+  const parent = resolve('.phase0');
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'kb-'));
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  context.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  // In-memory store only: this test must not reach Windows Credential Manager.
+  const credentials = memoryCredentials();
+  const sources = new KnowledgeSources(root, store, portable, credentials);
+  const target = { remote: 'https://git.example.invalid/synthetic/knowledge.git', username: 'synthetic-user' };
+  assert.equal(sources.gitCredential('status', target), false);
+  assert.equal(sources.gitCredential('store', { ...target, token: 'synthetic-token-value' }), true);
+  assert.equal(sources.gitCredential('status', target), true);
+  assert.equal(credentials.map.size, 1);
+  assert.equal(sources.gitCredential('clear', target), false);
+  assert.equal(sources.gitCredential('status', target), false);
+  assert.equal(credentials.map.size, 0);
+  // A store without delete cannot pretend it removed the token.
+  const readOnly = new KnowledgeSources(root, store, portable, { read: () => 'x', write: () => {} });
+  assert.throws(() => readOnly.gitCredential('clear', target), (error: unknown) => error instanceof SourceError && error.issue === 'git-credentials');
 });
