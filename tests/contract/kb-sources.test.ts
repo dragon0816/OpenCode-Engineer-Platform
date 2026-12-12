@@ -5,8 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { strToU8, zipSync } from 'fflate';
-import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
+import { packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import { readFolder, retainedFolderGenerations, SourceError, writeEdition } from '../../apps/adapter/src/knowledge-sources/folder.ts';
 import { BiWorkspaces } from '../../apps/adapter/src/bi/workspaces.ts';
@@ -18,6 +17,7 @@ import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { writePortable } from '../../packages/knowledge/src/portable.ts';
 import { sha256, type Snapshot } from '../../packages/knowledge/src/snapshot.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
+import { memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 
 const portable = { domains: () => [], secret: () => false };
 function fixture(context: TestContext) {
@@ -53,28 +53,18 @@ async function bind(sources: KnowledgeSources, input: Record<string, unknown>) {
 
 const expectIssue = (issue: string) => (error: unknown) => sourceFailure(error).issue === issue;
 
-function packageFixture(plugin: string) {
-  const root = resolve('plugins', plugin);
-  const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
-  const payload = Object.fromEntries(readdirSync(join(root, 'payload'), { recursive: true, withFileTypes: true })
-    .filter(entry => entry.isFile() && !entry.name.endsWith('.pyc')).map(entry => {
-      const file = join(entry.parentPath, entry.name);
-      return [file.slice(root.length + 1).replaceAll('\\', '/'), readFileSync(file)];
-    }));
-  const files = Object.entries(payload).map(([path, bytes]) => ({ path: path.slice(8), size: bytes.length, sha256: sha256(bytes) }));
-  return verifyPackage(Buffer.from(zipSync({ ...payload, 'manifest.json': strToU8(JSON.stringify({ ...manifest, files })) })));
-}
-
-test('both official packages install with separate identities and byte-identical Python payloads', context => {
+test('both official packages install with separate identities and byte-identical Python payloads', async context => {
   const { root } = fixture(context);
+  // The release packages, each with the builder page it builds for itself (scripts/plugins/bi.mjs).
+  const bi = await packBiPlugin();
+  const kb = await packKbSourcesPlugin();
   usingWebStore(root, (web) => {
-    const registry = web.pluginRegistry(root, '1.0.49');
-    const bi = packageFixture('bi-knowledge');
-    const multi = packageFixture('kb-sources');
+    const registry = web.pluginRegistry(root, '1.0.60');
     for (const [path, bytes] of bi.payload) {
-      if (!path.endsWith('.json')) assert.deepEqual(multi.payload.get(path), bytes, path);
+      // The builder page differs on purpose (one source kind or several); everything else is shared byte for byte.
+      if (!path.endsWith('.json') && !path.startsWith('payload/ui/')) assert.deepEqual(kb.payload.get(path), bytes, path);
     }
-    for (const [artifact, id] of [[bi, 'oep.bi-knowledge'], [multi, 'oep.kb-sources']] as const) {
+    for (const [artifact, id] of [[bi, 'oep.bi-knowledge'], [kb, 'oep.kb-sources']] as const) {
       const owner = 'synthetic-owner';
       const preview = registry.preview(artifact.bytes, owner);
       registry.install(preview.token, false, owner);
@@ -353,4 +343,29 @@ test('Git push scans intermediate commits even when the credential file was remo
   await run('commit', '-m', 'Remove synthetic fixture');
   await assert.rejects(sources.author(author.vault, 'push', {}), expectIssue('git-secret'));
   assert.equal(await git.text(['ls-remote', remote], { localTransport: true }), '');
+});
+
+test('a Git token stored for a builder page can be removed from the credential store, never touching the real one', context => {
+  const parent = resolve('.phase0');
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'kb-'));
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  context.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  // In-memory store only: this test must not reach Windows Credential Manager.
+  const credentials = memoryCredentials();
+  const sources = new KnowledgeSources(root, store, portable, credentials);
+  const target = { remote: 'https://git.example.invalid/synthetic/knowledge.git', username: 'synthetic-user' };
+  assert.equal(sources.gitCredential('status', target), false);
+  assert.equal(sources.gitCredential('store', { ...target, token: 'synthetic-token-value' }), true);
+  assert.equal(sources.gitCredential('status', target), true);
+  assert.equal(credentials.map.size, 1);
+  assert.equal(sources.gitCredential('clear', target), false);
+  assert.equal(sources.gitCredential('status', target), false);
+  assert.equal(credentials.map.size, 0);
+  // A store without delete cannot pretend it removed the token.
+  const readOnly = new KnowledgeSources(root, store, portable, { read: () => 'x', write: () => {} });
+  assert.throws(() => readOnly.gitCredential('clear', target), (error: unknown) => error instanceof SourceError && error.issue === 'git-credentials');
 });

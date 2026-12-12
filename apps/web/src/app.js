@@ -4543,7 +4543,7 @@ const plugins = bindPlugins((view, title, entry) => {
 }, () => knowledge?.open(), async id => {
   await refreshAgents();
   await openProjectChat(id);
-});
+}, options => openSecretEntry(options));
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
 // The OEP Knowledge Service signs in with the Marketplace account: show the Marketplace sign-in, then return.
 let marketplaceReturn;

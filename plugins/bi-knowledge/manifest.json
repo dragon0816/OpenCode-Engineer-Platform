@@ -1,14 +1,14 @@
 {
-  "format": "oep.plugin/v1",
+  "format": "oep.app/v1",
   "id": "oep.bi-knowledge",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "name": {
     "en": "BI Knowledge",
     "zh-TW": "BI 知識庫"
   },
   "publisher": "OEP",
   "category": "knowledge-building",
-  "oepCompatibility": "0.0.0 || >=1.0.2 <2.0.0",
+  "oepCompatibility": "0.0.0 || >=1.0.60 <2.0.0",
   "permissions": {
     "operations": [
       "worker.run",
@@ -48,13 +48,14 @@
     "pages": [
       {
         "id": "oep.bi-knowledge.build",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "entry": "page.json",
         "titleKey": "page.title",
         "strings": {
           "en": "en.json",
           "zh-TW": "zh-TW.json"
-        }
+        },
+        "ui": { "entry": "ui/index.html", "bridge": "^1.0", "minHeight": 640 }
       }
     ],
     "panels": [],
@@ -62,7 +63,7 @@
     "collections": [],
     "intake": [
       {
-        "format": "oep.plugin.intake/v1",
+        "format": "oep.app.intake/v1",
         "id": "oep.bi-knowledge.inbox",
         "description": {
           "en": "Collect links, files and text for BI review",

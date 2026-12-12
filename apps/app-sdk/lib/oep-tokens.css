@@ -1,0 +1,65 @@
+/* OEP design tokens, generated from apps/web/src/style.css by scripts/plugins/sdk-styles.mjs. Do not edit. */
+:root {
+  color-scheme: light;
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-9: 36px;
+  --space-12: 48px;
+  --text-xs: .8rem;
+  --text-sm: .875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --line-height: 1.55;
+  --radius-control: var(--space-2);
+  --page-gutter: clamp(var(--space-3), 2vw, var(--space-6));
+  font: 15px/var(--line-height) system-ui, sans-serif;
+  --text: light-dark(#162832, #e0edf3);
+  --canvas: light-dark(#f4f7f8, #101b22);
+  --surface: light-dark(#fff, #182a34);
+  --assistant: light-dark(#f2f7fa, #203744);
+  --user: light-dark(#e9f3eb, #213a30);
+  --user-border: light-dark(#9fc7aa, #4d7d63);
+  --terminal-surface: light-dark(#14232b, #0a141a);
+  --terminal-text: #e0edf3;
+  --terminal-error: #ffb4ad;
+  --drop: light-dark(#f5fafc, #1b323e);
+  --selected: light-dark(#e9f2f6, #294957);
+  --code-surface: light-dark(#e8f0f4, #101f28);
+  --muted: light-dark(#4c606c, #b9cdd8);
+  --line: light-dark(#c7d5dc, #526c7a);
+  --control-border: light-dark(#657a86, #8ca7b6);
+  --link: light-dark(#07567d, #9cdbff);
+  --focus: light-dark(#07567d, #9cdbff);
+  --primary: light-dark(#184960, #9cdbff);
+  --primary-text: light-dark(#fff, #102b39);
+  --disabled-surface: light-dark(#e7edf1, #243842);
+  --disabled-text: light-dark(#50616a, #b9cdd8);
+  --error-surface: light-dark(#fff0eb, #482b2b);
+  --error-text: light-dark(#842c23, #ffc0b8);
+  --danger: light-dark(#852f2b, #ffb4ad);
+  --danger-text: light-dark(#fff, #3e1614);
+  --addition-surface: light-dark(#e2f2e7, #203d30);
+  --addition-text: light-dark(#20583b, #a9e8bc);
+  --highlight-surface: light-dark(#ffecb3, #5c461c);
+  --highlight-text: light-dark(#4a3408, #ffecb3);
+  --top-surface: #122e3c;
+  --top-text: #fff;
+  --top-muted: #c7d9e2;
+  --top-border: #a3bfce;
+  --shadow: #0004;
+  --backdrop: #101b22a6;
+  color: var(--text);
+  background: var(--canvas);
+}
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :root:is([data-theme="system"], :not([data-theme])) { color-scheme: dark; }
+}

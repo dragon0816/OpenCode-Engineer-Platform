@@ -45,12 +45,16 @@ const usage = `Usage:
   oep-app new <template> <folder>
   oep-app validate <folder>
   oep-app pack <folder> [output.oepapp]
+  oep-app preview <folder> [--port <number>] [--page <page id>]
 
 info      shows the SDK version, the manifest formats this OEP accepts, the templates and where the SDK is.
-new       copies a template (for example hello) into a new folder under the current folder.
+new       copies a template (hello, or page-ui for a page with its own code) into a new folder under the current folder.
 validate  checks the folder with the OEP Application parser and builds the package in memory.
 pack      writes an unsigned development package. Default: dist/<id>-<version>-unsigned-dev.oepapp under the
           current folder. An existing file is never overwritten.
+preview   serves a page with its own code (a ui entry) on http://127.0.0.1 inside a fake OEP host: OEP's page rules,
+          answers from preview/fixtures/<method>.json, language and theme switches. Reload the browser page to see
+          changes; Ctrl+C stops it. To try it in OEP itself, pack the folder and install the package.
 Folders are relative to the current folder (your project). Nothing is written into the OEP installation.`;
 
 function within(path: string, root: string) {
@@ -93,7 +97,7 @@ export async function run(args: readonly string[], io: CliIO = { out: console.lo
     io.out('Package file: .oepapp (unsigned development package)');
     io.out(`SDK folder (read-only): ${location.sdk}`);
     io.out(`Templates: ${names.length ? names.map(name => name + ' (' + join(location.templates, name) + ')').join(', ') : 'none'}`);
-    io.out('Next: oep-app new hello <folder>, then oep-app validate <folder> and oep-app pack <folder>.');
+    io.out('Next: oep-app new hello <folder> (or page-ui), then oep-app validate <folder> and oep-app pack <folder>.');
     return 0;
   }
   if (command === 'new' && first && second && !extra.length) {
@@ -121,6 +125,31 @@ export async function run(args: readonly string[], io: CliIO = { out: console.lo
     io.out('Edit manifest.json (id, name, version) and payload/, then run oep-app validate and oep-app pack on the folder.');
     return 0;
   }
+  if (command === 'preview' && first) {
+    const options = args.slice(2);
+    let port = 0;
+    let pageId: string | undefined;
+    for (let index = 0; index < options.length; index += 2) {
+      const [flag, value] = [options[index], options[index + 1]];
+      if (flag === '--port' && value && /^\d{1,5}$/.test(value) && Number(value) <= 65535) port = Number(value);
+      else if (flag === '--page' && value) pageId = value;
+      else { io.err(usage); return 2; }
+    }
+    const { startPreview } = await import('./preview.ts');
+    let preview: Awaited<ReturnType<typeof startPreview>>;
+    try { preview = await startPreview(resolve(cwd, first), location, { port, pageId }); } catch (error) {
+      io.err(`${first}: ${describe(error)}`);
+      return 1;
+    }
+    io.out(`Preview: ${preview.url}`);
+    io.out('Open it in a browser. Reload it after a change; Ctrl+C stops the preview.');
+    await new Promise<void>(done => {
+      const stop = () => { void preview.close().then(done); };
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    });
+    return 0;
+  }
   const packing = command === 'pack';
   if ((command !== 'validate' && !packing) || !first || extra.length || (!packing && second !== undefined) ||
     (second !== undefined && !/\.oep(?:app|plugin)$/i.test(second))) {
@@ -141,6 +170,10 @@ export async function run(args: readonly string[], io: CliIO = { out: console.lo
     const { operations, dataScope, modelBroker, sourceBroker } = manifest.permissions;
     io.out(`Permissions: operations [${operations.join(', ')}], data ${dataScope}, model ${modelBroker}, sources ${sourceBroker}`);
     for (const { type, importance, handler } of manifest.events) io.out(`Event ${type} (${importance}) -> ${handler.kind}`);
+    if (verified.ui) {
+      io.out(`Page UI: ${verified.ui.pages} page(s), ${verified.ui.files} files, ${verified.ui.bytes} bytes, bridge ${verified.ui.bridge}`);
+      for (const warning of verified.ui.warnings) io.out('Warning: ' + warning);
+    }
     return 0;
   }
   const target = resolve(cwd, second ?? join('dist', `${manifest.id}-${manifest.version}-unsigned-dev.oepapp`));

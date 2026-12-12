@@ -5,7 +5,7 @@ import { sendDocumentPreview } from '../http/document-preview.ts';
 import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import { readAs } from '../share-platform/package-formats.ts';
-import { pluginID } from './package.ts';
+import { applicationUiHeaders, pluginID } from './package.ts';
 import type { PluginRegistry } from './registry.ts';
 import type { PluginEvents } from './events.ts';
 import { sourceLimit, type PluginRuntime } from './runtime.ts';
@@ -13,6 +13,7 @@ import { archiveLimit, PluginError } from './zip.ts';
 
 export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'invalid-package': [400, 'plugin-invalid-package'],
+  'bridge-unsupported': [409, 'plugin-bridge-unsupported'],
   'digest-mismatch': [400, 'plugin-digest-mismatch'],
   'compatibility-consent': [409, 'plugin-compatibility-consent'],
   'preview-expired': [409, 'plugin-preview-expired'],
@@ -47,6 +48,40 @@ export function applicationRoute(path: string) {
   for (const prefix of [applicationsRoute, legacyApplicationsRoute]) {
     if (path === prefix || path.startsWith(prefix + '/')) return applicationsRoute + path.slice(prefix.length);
   }
+}
+
+const uiRoute = /^\/api\/applications\/([a-z][a-z\d.-]{0,127})\/ui\/([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\/((?:[a-z\d_][a-z\d._-]*\/){0,8}[a-z\d_][a-z\d._-]*)$/i;
+
+// The page CSP lives with the package rules, so the SDK preview serves the same policy (apps/app-sdk/src/preview.ts).
+export { applicationUiHeaders, applicationUiPermissions, applicationUiPolicy } from './package.ts';
+
+/**
+ * GET /api/applications/<id>/ui/<grant>/<path>: a file of a page's own code. It is answered before the workbench's
+ * cookie check: the frame has an opaque origin, so its script and style requests carry no cookies and count as
+ * cross-site. The page grant in the path is the capability (bound to the Application, its package and expiry). Returns
+ * false when the path is not a UI route.
+ */
+export function serveApplicationUi(runtime: PluginRuntime, path: string, request: IncomingMessage, response: ServerResponse,
+  workbenchOrigin: string) {
+  if (!path.startsWith(applicationsRoute + '/') || !path.includes('/ui/')) return false;
+  const match = uiRoute.exec(path);
+  if (!match) return false;
+  if (request.method !== 'GET') throw new HttpError(405, 'method-not-allowed');
+  if (header(request, 'host') !== new URL(workbenchOrigin).host) throw new HttpError(403, 'unexpected-host');
+  const [, id, token, file] = match;
+  let asset: ReturnType<PluginRuntime['uiAsset']>;
+  try { asset = runtime.uiAsset(id, token, file); }
+  catch (error) {
+    if (error instanceof PluginError) throw new HttpError(404, 'plugin-page-unavailable');
+    throw error;
+  }
+  // A page document only in a frame, never as a top-level page or an object.
+  const destination = header(request, 'sec-fetch-dest');
+  if (asset.html && destination && destination !== 'iframe') throw new HttpError(404, 'plugin-page-unavailable');
+  response.removeHeader('X-Frame-Options');
+  for (const [name, value] of Object.entries(applicationUiHeaders(workbenchOrigin))) response.setHeader(name, value);
+  response.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.bytes.length }).end(asset.bytes);
+  return true;
 }
 
 /** The request body as bytes. `minimum` is 22 (an empty ZIP) unless the caller also explains files of other kinds. */
@@ -113,6 +148,12 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
     }
     if (action === 'runtime') {
       runtimeRoute = true;
+      if (!get && page === 'revoke' && digest === undefined) {
+        // The host ends a frame's grant after a second document load or when the page closes (§2.2 navigation lock).
+        runtime.revoke(id, owner, header(request, 'x-oep-plugin') ?? '');
+        send(response, 200, {});
+        return;
+      }
       const grant = runtime.authorize(id, owner, header(request, 'x-oep-plugin'));
       if (get && page === 'events' && digest) runtime.stream(grant, digest, response);
       else if (get && page === 'panels' && digest) send(response, 200, runtime.panel(grant, digest));

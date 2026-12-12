@@ -5,7 +5,7 @@
   "name": { "en": "Glossary Knowledge", "zh-TW": "詞彙知識範例" },
   "publisher": "Example Publisher",
   "category": "knowledge-building",
-  "oepCompatibility": ">=1.0.55 <2.0.0",
+  "oepCompatibility": ">=1.0.60 <2.0.0",
   "events": [{
     "type": "example.glossary.proposed",
     "description": { "en": "Glossary cards are waiting for review", "zh-TW": "詞彙卡片等待審核" },

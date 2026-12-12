@@ -333,6 +333,8 @@ const messages = {
   'bi-document-busy': "請等候目前的擷取工作完成。",
   'bi-document-not-found': "找不到此擷取工作。",
   'plugin-invalid-package': '應用程式套件格式無效或超出大小限制。',
+  'plugin-bridge-unsupported': '此應用程式的頁面需要較新版本的 OEP。請先更新 OEP 再安裝。',
+  'plugin-page-unavailable': '無法顯示應用程式頁面。請重新開啟頁面；若仍失敗，請重新匯入應用程式。',
   'plugin-digest-mismatch': '應用程式檔案與清單的雜湊不符。',
   'plugin-compatibility-consent': '請先確認要繼續使用相容範圍以外的應用程式。',
   'plugin-preview-expired': '應用程式預覽已過期或狀態已變更。請重新選檔。',

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -20,6 +19,7 @@ import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
+import { packBiPlugin } from '../../scripts/plugins/bi.mjs';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
@@ -155,9 +155,9 @@ test('Telegram Main and BI route durable notices to the original bot and topic',
       assert.equal(response.status, status);
       return response.json();
     };
-    const archive = join(root, 'BI-Knowledge.oepplugin');
-    execFileSync(process.execPath, ['scripts/plugins/package.mjs', 'plugins/bi-knowledge', archive], { windowsHide: true });
-    const { token } = await json(await api.bytes('/api/plugins/preview', 'BI-Knowledge.oepplugin', Uint8Array.from(readFileSync(archive))));
+    // BI Knowledge carries its own page code, so it is packed with the first-party build (scripts/plugins/bi.mjs).
+    const { bytes } = await packBiPlugin();
+    const { token } = await json(await api.bytes('/api/plugins/preview', 'BI-Knowledge.oepapp', Uint8Array.from(bytes)));
     await json(await api.post('/api/plugins/install', { token, consent: true }));
     const sent = (bot: number, topic: number, text: string) => deliveries.filter((row) =>
       row.bot === bot && row.topic === topic && row.text.includes(text));

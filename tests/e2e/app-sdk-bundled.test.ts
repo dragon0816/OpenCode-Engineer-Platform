@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, parse } from 'node:path';
 import { test } from 'node:test';
@@ -93,6 +93,40 @@ test('the bundled Application SDK runs hello, validate and pack from a packaged 
   const bytes = readFileSync(file);
   const { digest } = verifyPackage(bytes);
   assert.ok(packed.includes(digest) && validation.includes(digest));
+
+  // A page with its own code: the page-ui template validates and packs, and `preview` serves it with OEP's page rules
+  // from the packaged layout (its fake host and OEP's bridge host come from sdk/preview).
+  assert.match(ok('new', 'page-ui', 'my-page'), /Copied template page-ui/);
+  assert.match(ok('validate', 'my-page'), /Page UI: 1 page\(s\), 7 files, \d+ bytes, bridge \^1\.0/);
+  assert.match(ok('pack', 'my-page'), /Packed example\.pageui 1\.0\.0/);
+  {
+    const line = '"' + ['"' + command + '"', '"preview"', '"my-page"'].join(' ') + '"';
+    const child = spawn(env.ComSpec ?? join(system, 'cmd.exe'), ['/d', '/s', '/c', line],
+      { cwd: project, env, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    try {
+      let output = '';
+      const url = await new Promise<string>((done, fail) => {
+        const timer = setTimeout(() => fail(new Error('preview did not start: ' + output)), 60_000);
+        const read = (chunk: Buffer) => {
+          output += chunk;
+          const found = /Preview: (http:\/\/127\.0\.0\.1:\d+\/)/.exec(output);
+          if (found) { clearTimeout(timer); done(found[1]); }
+        };
+        child.stdout.on('data', read);
+        child.stderr.on('data', read);
+        child.once('exit', () => fail(new Error('preview exited: ' + output)));
+      });
+      const config = await (await fetch(url + 'config')).json() as { application: { id: string }; methods: string[] };
+      assert.equal(config.application.id, 'example.pageui');
+      assert.ok(config.methods.includes('jobs.start') && !config.methods.includes('data.read'));
+      const page = await fetch(url + 'ui/index.html');
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get('content-security-policy') ?? '', /connect-src 'none'/);
+      for (const path of ['host.js', 'app-bridge-host.js', 'oep-tokens.css']) assert.equal((await fetch(url + path)).status, 200, path);
+    } finally {
+      spawnSync(join(system, 'taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
+    }
+  }
 
   // Nothing is written into the installation, and an existing package is never overwritten.
   assert.equal(oepApp('pack', 'my-app').status, 1);

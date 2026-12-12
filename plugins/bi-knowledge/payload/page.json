@@ -1,4 +1,4 @@
 {
-  "format": "oep.plugin.page/v1",
+  "format": "oep.app.page/v1",
   "paragraphs": []
 }

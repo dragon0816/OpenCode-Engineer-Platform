@@ -15,8 +15,9 @@ import { assertTarFriendly, assertTarFriendlyNames } from './zip-check.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
 import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
-import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
+import { upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
+import { pdfVendorFiles } from '../plugins/application-ui.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
 import { buildHelp } from '../help/build-help.mjs';
@@ -135,7 +136,7 @@ function vendoredSkillComponents(files, skillRoot) {
   });
 }
 
-function scan(files) {
+function scan(files, pdfDigests) {
   const names = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY', 'OEP_LITELLM_TEST_API_KEY',
     'OEP_TELEGRAM_MAIN_BOT_TOKEN', 'OEP_TELEGRAM_BI_BOT_TOKEN', 'OEP_TELEGRAM_ALLOWED_USER_ID'];
   const known = new Set();
@@ -157,12 +158,21 @@ function scan(files) {
       }
     } else if (detect(path, secrets).length) {
       throw new Error('發行路徑未通過敏感資料掃描。');
-    } else {
-      const hits = detect(decodeText(bytes), secrets);
-      const blocked = upstreamReleaseText(path) ? hits.filter((hit) => upstreamBlockingHits.includes(hit)) : hits;
-      if (blocked.length) throw new Error('發行內容未通過敏感資料掃描：' + path + ' (' + blocked.join(', ') + ')');
-    }
+    } else if (path === biArtifact || path === kbSourcesArtifact) {
+      // The first-party Applications are read entry by entry: their own files with the full rules, the pdf.js they
+      // carry unchanged under payload/ui/vendor/ with the upstream policy (release-scan.mjs).
+      for (const [entry, data] of Object.entries(unzipSync(bytes))) {
+        if (detect(entry, secrets).length) throw new Error('發行路徑未通過敏感資料掃描。');
+        scanText(path + ' → ' + entry, data, secrets, upstreamPackageEntry(entry, data, pdfDigests));
+      }
+    } else scanText(path, bytes, secrets, upstreamReleaseText(path, bytes, pdfDigests));
   }
+}
+
+function scanText(label, bytes, secrets, upstream) {
+  const hits = detect(decodeText(bytes), secrets);
+  const blocked = upstream ? hits.filter((hit) => upstreamBlockingHits.includes(hit)) : hits;
+  if (blocked.length) throw new Error('發行內容未通過敏感資料掃描：' + label + ' (' + blocked.join(', ') + ')');
 }
 
 async function main() {
@@ -190,12 +200,12 @@ async function main() {
     // The Application SDK, its templates and the oep-app command (DECISIONS 2026-12-09). Its templates and command ship
     // only under sdk/, not a second time under apps/app-sdk/.
     Object.assign(files, await appSdkFiles(version));
-    const bi = packBiPlugin();
+    const bi = await packBiPlugin();
     for (const [path, bytes] of bi.payload) {
       if (path.startsWith('payload/')) files['plugins/bi-knowledge/' + path] = bytes;
     }
     files[biArtifact] = bi.bytes;
-    const multiSource = packKbSourcesPlugin();
+    const multiSource = await packKbSourcesPlugin();
     for (const [path, bytes] of multiSource.payload) {
       if (path.startsWith('payload/')) files['plugins/kb-sources/' + path] = bytes;
     }
@@ -266,7 +276,10 @@ async function main() {
     const zip = zipSync(Object.fromEntries(Object.keys(files).sort().map((path) =>
       [path, files[path]])), { level: 0, mtime: new Date(2000, 0, 1) });
     const shipped = unzipSync(zip);
-    scan(shipped);
+    // pdf.js in the Application packages is read with the upstream policy only if it is byte for byte the copy built
+    // from node_modules/pdfjs-dist.
+    const pdfDigests = Object.fromEntries(Object.entries(await pdfVendorFiles()).map(([name, bytes]) => [name, sha256(bytes)]));
+    scan(shipped, pdfDigests);
     // Every program and library in the archive must be a third party's, from a pinned download. OEP ships none of its own.
     const binaries = checkReleaseBinaries(shipped, { ptyBinary });
     mkdirSync(resolve(output), { recursive: true });

@@ -25,8 +25,10 @@ function describe(plugin: VerifiedPlugin) {
     digest: plugin.manifest.files.find(({ path }) => entry === path)!.sha256 }));
   const byID = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id, 'en');
   const dataContract = JSON.stringify([schemas.sort(byID), [...components.collections].sort(byID), [...components.reviewTypes].sort(byID)]);
+  // Page code is shown at consent (§6.3): 「此應用程式包含自己的頁面程式（在隔離框中執行）」 with its file count and size.
+  const ui = plugin.ui && { pages: plugin.ui.pages, files: plugin.ui.files, bytes: plugin.ui.bytes, bridge: plugin.ui.bridge };
   return { id, version, digest: plugin.digest, name, category, publisher, oepCompatibility, permissions, pages,
-    ...(components.intake.length && { intake: components.intake }), ...(events.length && { events }), dataContract };
+    ...(components.intake.length && { intake: components.intake }), ...(events.length && { events }), ...(ui && { ui }), dataContract };
 }
 
 type Description = ReturnType<typeof describe>;

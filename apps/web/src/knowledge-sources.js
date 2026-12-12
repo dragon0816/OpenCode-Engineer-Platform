@@ -2,6 +2,11 @@ import { errorText, request } from './api.js';
 import { formatDate, getLocale, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
 
 const endpoint = '/api/knowledge/sources';
+// An Application page with its own code (docs/design/APPLICATION_SELF_CONTAINED_UI.md §6.2) never sees a Git token: it
+// sets this hook, and the token field becomes a button that opens OEP's own secret entry. The workbench builder keeps
+// the field. `request` and `status` get {kind, remote, username} and resolve {set}: whether a token is stored now.
+let hostSecrets;
+export function useHostSecrets(entry) { hostSecrets = entry; }
 const kinds = {
   local: message('kbSources.kind-local'),
   sharepoint: message('kbSources.sharepoint'),
@@ -473,12 +478,16 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   const actions = node('div');
   actions.className = 'knowledge-pager';
   const feedback = status();
+  // In an Application frame the picker returns a handle and the folder's name, never its path (design §2.5): the field
+  // shows the name and the handle is sent while the name is unchanged.
+  let picked;
   async function pick(value) {
     setText(feedback, message('kbSources.working'));
     try {
       const result = await choose(value, getLocale());
       if (result.path) {
-        path.value = result.path;
+        picked = result.handle ? { handle: result.handle, name: result.name } : undefined;
+        path.value = picked ? picked.name : result.path;
         changed();
       }
       setText(feedback, '');
@@ -489,7 +498,9 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   pathFields.append(label(message('kbSources.path'), path), libraryField, actions);
   const git = node('div');
   const credentials = node('details');
-  credentials.append(node('summary', message('kbSources.credentials')), label(message('kbSources.username'), user), label(message('kbSources.token'), secret));
+  credentials.append(node('summary', message('kbSources.credentials')), label(message('kbSources.username'), user));
+  if (hostSecrets) credentials.append(hostTokenControl(remote, user));
+  else credentials.append(label(message('kbSources.token'), secret));
   const sshHelp = node('details');
   sshHelp.append(node('summary', message('kbSources.ssh-help-title')), node('p', message('kbSources.ssh-help')));
   if (!importing) git.append(label(message('kbSources.git-mode'), mode));
@@ -511,7 +522,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   const usable = () => kind.value === 'service' ? service.usable() : kind.value === 'git' ? (importing || mode.value === 'clone' ? Boolean(remote.value.trim()) : true) :
     kind.value === 'local' ? Boolean(path.value.trim()) : kind.value === 'sharepoint' && Boolean(path.value.trim() && library.value.trim());
   const read = title => kind.value === 'service' ? service.read(title) : kind.value === 'git' ? { kind: kind.value, mode: mode.value, remote: remote.value.trim(), branch: branch.value.trim(),
-    username: user.value.trim(), token: secret.value } : { kind: kind.value, path: path.value.trim(),
+    username: user.value.trim(), ...(!hostSecrets && { token: secret.value }) } : { kind: kind.value,
+    path: picked && path.value === picked.name ? picked.handle : path.value.trim(),
     ...(kind.value === 'sharepoint' && { library: library.value.trim() }) };
   pathFields.hidden = false;
   libraryField.hidden = true;
@@ -525,6 +537,32 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   return { container, usable, read, created: service.created, kind: () => kind.value, serverSettings: service.settings, loadServer: service.load,
     setKind(value) { if (kind.value !== value) { kind.value = value; draw(); } }, clearSecret: () => { secret.value = ''; service.clearSecret(); },
     needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
+}
+
+/** The 「設定權杖」 button of an Application page: OEP asks for the token in its own dialog and stores it. */
+function hostTokenControl(remote, user) {
+  const field = node('div');
+  field.className = 'kb-source-token';
+  const state = status();
+  const target = () => ({ kind: 'git', remote: remote.value.trim(), username: user.value.trim() });
+  const ready = () => Boolean(target().remote && target().username);
+  const set = button(message('kbSources.token-set'), async () => {
+    if (!ready()) { setText(state, message('kbSources.token-needs-remote')); return; }
+    try {
+      const result = await hostSecrets.request(target());
+      setText(state, result?.set ? message('kbSources.token-stored') : '');
+    } catch (error) { setText(state, errorText(error)); }
+  });
+  set.id = 'kb-source-token';
+  const refresh = async () => {
+    if (!ready()) { setText(state, ''); return; }
+    try { setText(state, (await hostSecrets.status(target()))?.set ? message('kbSources.token-stored') : ''); }
+    catch { setText(state, ''); }
+  };
+  remote.addEventListener('change', refresh);
+  user.addEventListener('change', refresh);
+  field.append(node('span', message('kbSources.token')), set, state);
+  return field;
 }
 
 export function bindSourceAuthor(api, signal) {

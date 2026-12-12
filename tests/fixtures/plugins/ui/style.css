@@ -1,0 +1,4 @@
+:root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; }
+:root[data-theme="dark"] { color-scheme: dark; }
+body { margin: 0; padding: var(--space-4, 16px); color: var(--text, CanvasText); background: var(--canvas, Canvas); }
+button { font: inherit; }

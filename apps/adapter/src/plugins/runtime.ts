@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
-import { gte } from 'semver';
+import semver, { gte } from 'semver';
 import { zipSync } from 'fflate';
 import { redactFields, redactJson } from '../../../../scripts/phase0/probe-redaction.ts';
 import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
@@ -26,7 +26,7 @@ import { kbSourcesPlugin, reportSourceFailure, type KnowledgeSources } from '../
 import { AttachmentError } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import { ImageRefused } from '../knowledge-attachments/images.ts';
 import { AttachmentSecretFound } from '../knowledge-attachments/scan.ts';
-import { digestPattern, sha256, strictJSON, type IntakeRule, type VerifiedPlugin } from './package.ts';
+import { bridgeVersion, digestPattern, sha256, strictJSON, uiExtension, uiTypes, type IntakeRule, type VerifiedPlugin } from './package.ts';
 import type { IntakeInput } from './intake-store.ts';
 import type { IntakeDispatcher } from './intake.ts';
 import type { PluginEvents } from './events.ts';
@@ -37,7 +37,10 @@ import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
-  sources: Map<string, Source>; stop: AbortController; picks?: Map<string, PickedRoot[]> };
+  sources: Map<string, Source>; stop: AbortController; picks?: Map<string, PickedRoot[]>;
+  // A page with its own code (§2.2): its UI folder, and the folders and files the host's pick dialog returned, which
+  // the frame knows only by handle.
+  ui?: { root: string; paths: Map<string, string> } };
 type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes'];
   sources?: KnowledgeSources;
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown;
@@ -67,6 +70,12 @@ const describeSource = ({ bytes, ...source }: Source) => ({ ...source, size: byt
 const failure = (error: unknown) => error instanceof PluginError ? error.code : 'operation-failed';
 export const biPlugin = 'oep.bi-knowledge';
 const biPage = biPlugin + '.build';
+/** The first versions of the two builder Applications that ship the builder page themselves (§4.1, owner answer 2). */
+export const builderPageVersions: Readonly<Record<string, string>> = { [biPlugin]: '1.9.0', [kbSourcesPlugin]: '1.2.0' };
+const viewerKey = /^[a-z\d][a-z\d._:-]{0,127}$/i;
+const viewerLimit = { keys: 64, bytes: 4096, file: 512 * 1024 };
+const viewerReserved = new Set(['__proto__', 'constructor', 'prototype']);
+const pickPrefix = 'oep-pick:';
 
 function text(input: unknown, max: number) {
   requirePlugin(typeof input === 'string' && input.trim() && input.length <= max, 'runtime-input');
@@ -86,11 +95,11 @@ function directory(path: string) {
   return path;
 }
 
-function safeWrite(root: string, name: string, bytes: Uint8Array) {
+function safeWrite(root: string, name: string, bytes: Uint8Array, maximum = dataLimit) {
   const target = scopedPath(root, name);
   let folder = root;
   for (const part of name.split('/').slice(0, -1)) folder = directory(join(folder, part));
-  if (existsSync(target)) openWorkspaceFile(root, name, dataLimit);
+  if (existsSync(target)) openWorkspaceFile(root, name, maximum);
   const temporary = join(folder, randomUUID() + '.tmp');
   try {
     writeFileSync(temporary, bytes, { flag: 'wx' });
@@ -187,9 +196,26 @@ export class PluginRuntime {
     const verified = [...this.grants.values()].find((grant) => grant.id === pluginId && grant.generation === generation)?.plugin ?? plugin;
     if (this.grants.size >= 16) this.retire(this.grants.keys().next().value!);
     const token = randomUUID();
+    const pageUi = view.ui;
     this.grants.set(token, { id: pluginId, page: component, owner, generation, plugin: verified, expires: now + expiresAfter,
-      sources: new Map(), stop: new AbortController() });
+      sources: new Map(), stop: new AbortController(),
+      ...(pageUi && { ui: { root: pageUi.entry.slice(0, pageUi.entry.lastIndexOf('/') + 1), paths: new Map() } }) });
+    const builder = Boolean(this.bi && pluginId === biPlugin && component === biPage ||
+      this.multiSource && pluginId === kbSourcesPlugin && component === kbSourcesPlugin + '.build');
+    if (pageUi) {
+      // The page brings its own code. The host loads it in a sandboxed frame from the UI route and answers its bridge;
+      // `builder` tells the host this grant passed the first-party builder ID gate (owner answer 1).
+      return { id: view.id, title: view.title, paragraphs: view.paragraphs, token,
+        approvedSources: plugin.manifest.permissions.sourceBroker === 'approved-sources',
+        ui: { entry: pageUi.entry.slice(pageUi.entry.lastIndexOf('/') + 1), bridge: bridgeVersion, range: pageUi.bridge,
+          minHeight: pageUi.minHeight },
+        ...(builder && { builder: true, knowledgeSources: pluginId === kbSourcesPlugin }) };
+    }
+    // An older builder package without page code keeps the frozen legacy builder in 1.0.60 and 1.0.61, with a notice
+    // that a newer Application brings the newest page (owner answer 2).
+    const updateNotice = builder && semver.lt(plugin.manifest.version, builderPageVersions[pluginId]);
     return { ...view, token, approvedSources: plugin.manifest.permissions.sourceBroker === 'approved-sources',
+      ...(updateNotice && { updateNotice: true }),
       ...(this.intake && plugin.manifest.components.intake.some(rule => !rule.handler.pipeline) && {
         intake: true, intakeKinds: [...new Set(plugin.manifest.components.intake.filter(rule => rule.sources
           .some(selector => selector.type === 'web' && selector.page === component)).flatMap(rule => rule.match.kinds))],
@@ -197,6 +223,30 @@ export class PluginRuntime {
       ...(this.bi && pluginId === biPlugin && component === biPage && { biBuilder: true }),
       ...(this.multiSource && pluginId === kbSourcesPlugin && component === kbSourcesPlugin + '.build' &&
         { biBuilder: true, knowledgeSources: true }) };
+  }
+
+  /**
+   * A file of a page's own code for the UI route (§2.2). The grant token in the path is the capability: the sandboxed
+   * frame has an opaque origin and sends no cookies. Only files under the page's UI folder of the verified package
+   * that grant was minted for, while the grant is live and its package is still the active one.
+   */
+  uiAsset(plugin: string, token: string, path: string) {
+    const grant = this.grants.get(token);
+    requirePlugin(grant && grant.id === plugin && grant.ui && grant.expires > Date.now(), 'runtime-forbidden');
+    this.active(grant);
+    const name = grant.ui.root + path;
+    const type = uiTypes[uiExtension(path)];
+    const listed = grant.plugin.manifest.files.find(file => file.path === name);
+    requirePlugin(type && listed && !path.split('/').some(part => part === '' || part === '.' || part === '..'), 'page-not-found');
+    const html = type.startsWith('text/html');
+    requirePlugin(!html || grant.plugin.views.some(view => view.id === grant.page && view.ui?.entry === name), 'page-not-found');
+    return { bytes: grant.plugin.payload.get('payload/' + name)!, type, html };
+  }
+
+  /** Ends a page grant the host no longer trusts, such as a frame that loaded a second document (§2.2). */
+  revoke(plugin: string, owner: string, token: string) {
+    const grant = this.grants.get(token);
+    if (grant && grant.id === plugin && grant.owner === owner) this.retire(token);
   }
 
   authorize(plugin: string, owner: string, token: string) {
@@ -479,11 +529,20 @@ export class PluginRuntime {
         requirePlugin(sources && (params.kind === 'file' || params.kind === 'folder'), 'runtime-input');
         const [path] = await picker(params.kind, params.locale === 'en' ? 'en' : 'zh-TW', signal, 'bi-sources');
         this.active(grant);
-        return { path };
+        if (!grant.ui || !path) return { path };
+        // A page with its own code gets a handle and the display name, never the absolute path (§2.5 Sources).
+        const handle = this.pickHandle(grant, path);
+        return { path: handle, handle, name: path.split(/[\\/]/).filter(Boolean).at(-1) ?? path };
+      }
+      case 'bi.gitcredential': {
+        // Only the host calls this, with a value from OEP's own secret entry; the frame asks with secrets.request and
+        // gets { set } back (§3.2). The credential name is the one the Git source uses.
+        requirePlugin(sources && (params.action === 'status' || params.action === 'store' || params.action === 'clear'), 'runtime-input');
+        return { set: sources.gitCredential(params.action, params) };
       }
       case 'bi.source': {
         requirePlugin(sources, 'runtime-forbidden');
-        try { return await sources.author(text(params.vault, 192), text(params.action, 30), params, requestSignal); }
+        try { return await sources.author(text(params.vault, 192), text(params.action, 30), this.picked(grant, params), requestSignal); }
         catch (error) { return reportSourceFailure(error); }
       }
       case 'bi.catalog': {
@@ -541,7 +600,8 @@ export class PluginRuntime {
         requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');
         const purpose = params.purpose ?? 'bi-export';
         requirePlugin(purpose === 'bi-export' || purpose === 'bi-schema', 'runtime-input');
-        return { folder: (await picker('folder', params.locale, signal, purpose))[0] };
+        const [folder] = await picker('folder', params.locale, signal, purpose);
+        return { folder: grant.ui && folder ? this.pickHandle(grant, folder) : folder };
       }
       case 'bi.picksources': {
         // The page keeps the selection handle and names, including for a folder path the owner supplied.
@@ -602,7 +662,7 @@ export class PluginRuntime {
         return { ...view, ...(entry.batch.active() ? {} : { build: await entry.build }) };
       }
       case 'bi.schemas': {
-        try { return await extraction.importSchemas(params.folder, signal, run); }
+        try { return await extraction.importSchemas(this.pickedFolder(grant, params.folder), signal, run); }
         catch {
           signal.throwIfAborted();
           throw new HttpError(422, 'bi-document-import');
@@ -617,8 +677,9 @@ export class PluginRuntime {
         const title = params.title === undefined ? undefined : text(params.title, 100);
         if (method === 'bi.create' && sources) {
           requirePlugin(params.source && typeof params.source === 'object' && !Array.isArray(params.source), 'runtime-input');
+          const source = this.picked(grant, params.source as Record<string, unknown>);
           try {
-            const created = await sources.create(params.source as Record<string, unknown>, (id, snapshot, sourceTitle) => {
+            const created = await sources.create(source, (id, snapshot, sourceTitle) => {
               this.active(grant);
               return extraction.createWorkspace(title ?? snapshot?.vault.title ?? sourceTitle, params.schema, params.allowModel as boolean, params.domains, id, snapshot);
             }, requestSignal, title);
@@ -626,7 +687,7 @@ export class PluginRuntime {
           } catch (error) { return reportSourceFailure(error); }
         }
         const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
-          await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
+          await extraction.importWorkspace(text(this.pickedFolder(grant, params.folder), 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
       }
       case 'bi.attachsources':
@@ -784,6 +845,53 @@ export class PluginRuntime {
   private metadata(grant: Grant) {
     const registry = directory(join(this.root, 'plugins'));
     return directory(join(directory(join(registry, 'runtime')), grant.id));
+  }
+
+  /**
+   * Per-viewer page state (§2.5 `viewer.*`): replaces localStorage, which an opaque-origin frame does not have. One small
+   * store per Application in OEP's own runtime folder (not the Application's data folder its workers read), 64 keys of
+   * at most 4 KiB. OEP has one owner, so the store is not split further.
+   */
+  /** Source input with a pick handle replaced by the path the host's dialog returned for this grant. */
+  private pickHandle(grant: Grant, path: string) {
+    requirePlugin(grant.ui && grant.ui.paths.size < 64, 'runtime-busy');
+    const handle = pickPrefix + randomUUID();
+    grant.ui!.paths.set(handle, path);
+    return handle;
+  }
+
+  /** A picker handle given back by a page with its own code, as the path it stands for; other values unchanged. */
+  private pickedFolder(grant: Grant, value: unknown) {
+    if (typeof value !== 'string' || !value.startsWith(pickPrefix)) return value;
+    const path = grant.ui?.paths.get(value);
+    requirePlugin(path, 'runtime-input');
+    return path;
+  }
+
+  private picked(grant: Grant, input: Record<string, unknown>) {
+    const path = this.pickedFolder(grant, input.path);
+    return path === input.path ? input : { ...input, path };
+  }
+
+  private viewer(grant: Grant, method: string, params: Record<string, unknown>) {
+    const root = this.metadata(grant);
+    const name = 'viewer.json';
+    const values: Record<string, string> = existsSync(join(root, name)) ?
+      Object.assign(Object.create(null), strictJSON(openWorkspaceFile(root, name, viewerLimit.file).data)) : Object.create(null);
+    if (method === 'viewer.list') return { values: { ...values } };
+    const key = text(params.key, 128);
+    requirePlugin(viewerKey.test(key) && !viewerReserved.has(key), 'runtime-input');
+    if (method === 'viewer.get') return { value: Object.hasOwn(values, key) ? values[key] : null };
+    if (method === 'viewer.set') {
+      requirePlugin(typeof params.value === 'string' && Buffer.byteLength(params.value) <= viewerLimit.bytes, 'runtime-input');
+      requirePlugin(Object.hasOwn(values, key) || Object.keys(values).length < viewerLimit.keys, 'runtime-busy');
+      values[key] = params.value;
+    } else delete values[key];
+    const bytes = Buffer.from(JSON.stringify(values));
+    // Escaped characters make the file larger than the values: a write that the next read could not load is refused.
+    requirePlugin(bytes.length <= viewerLimit.file, 'runtime-busy');
+    safeWrite(root, name, bytes, viewerLimit.file);
+    return { ok: true };
   }
 
   private dataRoot(grant: Grant) {
@@ -978,6 +1086,10 @@ export class PluginRuntime {
       }
     }
     switch (method) {
+      case 'viewer.get':
+      case 'viewer.set':
+      case 'viewer.delete':
+      case 'viewer.list': return this.viewer(grant, method, params);
       case 'settings.read':
       case 'settings.write': return this.settings(grant, method, params);
       case 'components.list':

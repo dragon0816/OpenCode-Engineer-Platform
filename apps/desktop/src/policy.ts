@@ -21,20 +21,40 @@ export function sameOrigin(url: string, origin: string | undefined) {
   return Boolean(origin) && parse(url)?.origin === origin;
 }
 
-const loopbackHost = /^(?:localhost|.*\.localhost|0\.0\.0\.0|127(?:\.\d{1,3}){3}|\[::1?\]|\[::ffff:127(?:\.\d{1,3}){3}\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])$/i;
+const loopbackHost = /^(?:localhost|.*\.localhost|0\.0\.0\.0|127(?:\.\d{1,3}){3}|\[::1?\]|\[::ffff:127(?:\.\d{1,3}){3}\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|\[::ffff:0:0\]|\[::ffff:0(?:\.0){3}\])$/i;
 
 // Links the default browser may open: plain web addresses, without embedded credentials,
 // and never a local address, so a pairing ticket or local service cannot be forwarded.
 export function externalURL(url: string) {
   const parsed = parse(url);
   if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return;
-  if (!parsed.hostname || loopbackHost.test(parsed.hostname)) return;
+  if (!parsed.hostname || loopbackHost.test(parsed.hostname.replace(/\.$/, ''))) return;
   return parsed.href;
 }
 
 export function navigationDecision(url: string, origin: string | undefined): NavigationDecision {
   if (sameOrigin(url, origin)) return 'allow';
   return externalURL(url) ? 'external' : 'deny';
+}
+
+// The UI route of an Application page grant: /api/applications/<id>/ui/<grant>/ (docs/design/APPLICATION_SELF_CONTAINED_UI.md).
+const applicationUi = /^\/api\/applications\/[a-z][a-z\d.-]{0,127}\/ui\/[a-f\d-]{36}\//i;
+
+/** The UI-route prefix of a URL on the OEP origin, or undefined when the URL is not a page frame of an Application. */
+export function applicationUiPrefix(url: string | undefined, origin: string | undefined) {
+  const parsed = url ? parse(url) : undefined;
+  if (!parsed || !sameOrigin(parsed.href, origin)) return;
+  return applicationUi.exec(parsed.pathname)?.[0];
+}
+
+/**
+ * Sub-frame navigation (§2.2 navigation lock): OEP-origin pages and about:blank/srcdoc as before, except that an
+ * Application's page frame may only move within its own UI route, and nothing else may be loaded into a UI route.
+ */
+export function frameNavigationAllowed(url: string, frameUrl: string | undefined, origin: string | undefined) {
+  const current = applicationUiPrefix(frameUrl, origin);
+  if (current) return Boolean(parse(url)?.pathname.startsWith(current)) && sameOrigin(url, origin);
+  return sameOrigin(url, origin) || /^about:(?:blank|srcdoc)$/.test(url);
 }
 
 export type PermissionRequest = {

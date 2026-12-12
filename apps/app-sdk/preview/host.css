@@ -1,0 +1,7 @@
+/* The SDK preview's host page: a small stand-in for the OEP workbench around the Application frame. */
+body { display: grid; gap: var(--space-3); background: var(--canvas); }
+header { padding-block-end: var(--space-2); border-block-end: 1px solid var(--line); }
+label.inline { display: flex; align-items: center; gap: var(--space-1); }
+#frame-area iframe { inline-size: 100%; min-block-size: 480px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface); }
+#calls { margin: 0; font: var(--text-sm)/1.4 ui-monospace, monospace; max-block-size: 16rem; overflow: auto; }
+#calls .refused { color: var(--error-text); }

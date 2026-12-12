@@ -1,0 +1,5 @@
+{
+  "format": "oep.app.page/v1",
+  "paragraphs": ["page.instructions"],
+  "actions": [{ "worker": "example.pageui.greet", "labelKey": "action.run" }]
+}

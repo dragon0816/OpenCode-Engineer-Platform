@@ -14,7 +14,7 @@ import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { CertificateOffer, currentFingerprint, discover, memberToken, type LeafPin, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin,
   type Branch, isTimeout, type Repository, ServiceFailure, type ServiceInfo, unreachableIssues } from './openlab-client.ts';
 
-export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
+export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void; delete?(name: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
 /**
  * Issues a single-use Marketplace identity ticket for a KB origin (the audience) from OEP's own Marketplace sign-in. It throws when the
@@ -320,10 +320,11 @@ export class OpenLab {
   private async connect(input: Record<string, unknown>, signal: AbortSignal) {
     try { return await this.connectOnce(input, signal); }
     catch (error) {
-      // Someone pressed Stop: that is not a failure of the server.
-      if (error instanceof SourceError || error instanceof GitError || signal.aborted && !isTimeout(signal.reason) || this.#closed) throw error;
       const origin = input.action === 'reconnect' ? this.#state.connections[String(input.serviceId)]?.origin :
         knowledgeServerOrigin(input.url);
+      if (error instanceof CertificateOffer) error.origin ??= origin;
+      // Someone pressed Stop: that is not a failure of the server.
+      if (error instanceof SourceError || error instanceof GitError || signal.aborted && !isTimeout(signal.reason) || this.#closed) throw error;
       if (!origin) throw error;
       // A time limit that ran out anywhere in the steps is a timeout of this address.
       if (isTimeout(error)) throw new ServiceFailure('service-timeout', origin, 'request');

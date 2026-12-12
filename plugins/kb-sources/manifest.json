@@ -1,14 +1,14 @@
 {
-  "format": "oep.plugin/v1",
+  "format": "oep.app/v1",
   "id": "oep.kb-sources",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "name": {
     "en": "Knowledge Base (multi-source)",
     "zh-TW": "知識庫（多來源）"
   },
   "publisher": "OEP",
   "category": "knowledge-building",
-  "oepCompatibility": "0.0.0 || >=1.0.49 <2.0.0",
+  "oepCompatibility": "0.0.0 || >=1.0.60 <2.0.0",
   "permissions": {
     "operations": [
       "worker.run",
@@ -47,12 +47,17 @@
     "pages": [
       {
         "id": "oep.kb-sources.build",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "entry": "page.json",
         "titleKey": "page.title",
         "strings": {
           "en": "en.json",
           "zh-TW": "zh-TW.json"
+        },
+        "ui": {
+          "entry": "ui/index.html",
+          "bridge": "^1.0",
+          "minHeight": 640
         }
       }
     ],

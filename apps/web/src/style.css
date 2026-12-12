@@ -458,6 +458,14 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   padding: var(--space-2) var(--space-3);
 }
 #plugin-page-view p { overflow-wrap: anywhere; }
+/* An Application page with its own code (docs/design/APPLICATION_SELF_CONTAINED_UI.md §2.2): the frame fills the page area. */
+#plugin-page-actions:has(> .application-frame) { display: flex; flex-direction: column; flex: 1; min-block-size: 0; padding: 0; }
+.application-frame {
+  display: block; inline-size: 100%; flex: 1; border: 0; background: var(--canvas);
+  min-block-size: var(--application-frame-min, 480px); block-size: calc(100dvh - 8rem);
+}
+.application-frame-status:empty, .application-frame-toast:empty { display: none; }
+.application-update-notice { padding: var(--space-2) var(--space-3); border-inline-start: 4px solid var(--link); background: var(--selected); }
 .knowledge-body { padding: var(--space-4) var(--page-gutter); }
 .knowledge label { display: block; font-weight: 650; margin-bottom: var(--space-1); }
 .knowledge textarea { display: block; width: 100%; resize: vertical; margin-bottom: var(--space-2); }
@@ -2234,12 +2242,12 @@ li[data-important] .attention-flag:last-child { background: var(--danger); color
 }
 
 /* Secure secret entry: masked dialog and the facts on its chat card. */
-#secret-entry { width: min(560px, calc(100vw - 32px)); }
+#secret-entry, #application-confirm { width: min(560px, calc(100vw - 32px)); }
 .secret-entry-field { display: flex; gap: 8px; align-items: center; }
 .secret-entry-field input { flex: 1; min-width: 0; }
-#secret-entry-details, .secret-card { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
-#secret-entry-details dt, .secret-card dt { font-weight: 600; }
-#secret-entry-details dd, .secret-card dd { margin: 0; overflow-wrap: anywhere; }
+#secret-entry-details, #application-confirm-details, .secret-card { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; }
+#secret-entry-details dt, #application-confirm-details dt, .secret-card dt { font-weight: 600; }
+#secret-entry-details dd, #application-confirm-details dd, .secret-card dd { margin: 0; overflow-wrap: anywhere; }
 .project-secrets ul { padding-left: 0; list-style: none; }
 .project-secrets li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
 .bi-convert-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }

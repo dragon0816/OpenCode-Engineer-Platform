@@ -3,8 +3,8 @@
   "$id": "https://example.invalid/oep-plugin-sdk/manifest.schema.json",
   "title": "OEP Application manifest (oep.app/v1)",
   "description": "Structure of manifest.json for an OEP Application. oep.plugin/v1 is the name from before the rename; it has the same rules and targets older OEP. Kept equal to the OEP host parser (apps/adapter/src/plugins/package.ts). The source manifest omits files; the packer generates it. Rules that JSON Schema cannot express are listed in x-oep-rules and enforced by `oep-app validate`.",
-  "x-oep-contract-version": "1.2.0",
-  "x-oep-host-compatibility": ">=1.0.55 <2.0.0",
+  "x-oep-contract-version": "1.3.0",
+  "x-oep-host-compatibility": ">=1.0.60 <2.0.0",
   "x-oep-rules": [
     "All JSON keys are unique at every level, and the file is UTF-8 without a byte order mark.",
     "Versions are valid SemVer 2.0 (no leading zeros). oepCompatibility is a valid SemVer range.",
@@ -21,6 +21,7 @@
     "Intake rules need sourceBroker \"approved-sources\", worker.run, each source type in permissions.intakeSources, a handler worker in permissions.workers, and a declared page for web sources. schemes and hosts need the url kind; extensions and mimeTypes need the file kind.",
     "The intake assistant \"bi\" and the pipeline \"bi\" are reserved for oep.bi-knowledge.",
     "Page and panel entries are oep.app.page/v1 JSON for an oep.app/v1 manifest and oep.plugin.page/v1 JSON for an oep.plugin/v1 manifest. Intake rules use oep.app.intake/v1 or oep.plugin.intake/v1 in the same way; a package never mixes the two families. Both locale catalogs contain exactly the view's title key, paragraph keys and action label keys. Only pages have actions; each action names a listed worker and optionally a declared panel and review type. Only pages may declare settings: true, which requires data.read and data.write.",
+    "An oep.app/v1 page may declare ui {entry, bridge, minHeight?}: entry is a listed ui/<name>.html file, bridge is a semver range that 1.0.0 satisfies, minHeight is 200-4000 (default 480), and oepCompatibility must exclude releases before 1.0.60. Files under ui/ need such a page and use only .html .js .mjs .css .json .svg .png .webp .woff2 .wasm, 8 MiB in total; HTML has no inline scripts, event attributes, styles, base or meta http-equiv, and no file loads anything remote.",
     "Skill, workflow and data schema entries are JSON objects.",
     "Packages with Python workers ship no native, compiled or archive files (.pyd .dll .exe .com .sys .ocx .so .dylib .whl .pyc .pth .zip, or PE images)."
   ],

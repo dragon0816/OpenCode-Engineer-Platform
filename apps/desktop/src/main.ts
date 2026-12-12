@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DesktopAttention } from './attention.ts';
 import { badgePng } from './badge.ts';
 import { desktopOptions } from './options.ts';
-import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin, zoomShortcut } from './policy.ts';
+import { downloadAllowed, externalURL, frameNavigationAllowed, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin, zoomShortcut } from './policy.ts';
 import { ServiceProcess } from './service.ts';
 import { DesktopShell } from './shell.ts';
 import { desktopText, folderDialogTitle } from './text.ts';
@@ -95,9 +95,11 @@ function start() {
       if (!sameOrigin(url, origin)) event.preventDefault();
     });
     contents.on('will-frame-navigate', (event) => {
-      if (event.isMainFrame || sameOrigin(event.url, origin) || /^about:(?:blank|srcdoc)$/.test(event.url)) return;
+      if (event.isMainFrame || frameNavigationAllowed(event.url, event.frame?.url, origin)) return;
       event.preventDefault();
     });
+    // CSP does not cover WebRTC; an Application page frame must not reach the network through it (§6.2).
+    contents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp');
     contents.on('will-attach-webview', (event) => event.preventDefault());
     // Page zoom from the keyboard, within Chromium's usual range of zoom levels.
     contents.on('before-input-event', (event, input) => {

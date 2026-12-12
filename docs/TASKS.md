@@ -3078,22 +3078,65 @@ Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md)
 - [x] Design document, DECISIONS entry and this task list (branch `t3/application-self-contained-ui-design`).
 - [x] Owner: answer the six questions in §8 of the design. 2026-12-11: all six recommendations accepted, every release
   number one earlier (design §8.1; DECISIONS 2026-12-11 「Self-contained Applications: owner answers…」).
-- [ ] Phase 0 · Spike (1.5 / 0.5): opaque iframe in the desktop and browser workbench, asset route with the page grant
+- [x] Phase 0 · Spike (1.5 / 0.5): opaque iframe in the desktop and browser workbench, asset route with the page grant
   in the path, CSP, `will-frame-navigate` lock, WebRTC measurement, pdf.js with a `blob:` worker, CDP access to the
   frame in `tests/e2e/chromium.ts`. Record results in DECISIONS.
-- [ ] Phase 1 · Bridge core (3 / 2): manifest `ui` entry and contract 1.3.0; UI asset route; `apps/web/src/app-frame.js`;
+- [x] Phase 1 · Bridge core (3 / 2): manifest `ui` entry and contract 1.3.0; UI asset route; `apps/web/src/app-frame.js`;
   `@oep/app-bridge`; forwarding to `runtime.call`; byte transfer; `viewer.*`, `session.*`, theme, locale, `nav.*`,
   `notify.*`, `secrets.status/request`; only the methods the KB page needs.
-- [ ] Phase 2 · KB builder into `oep.kb-sources` 1.2.0, first value (5 / 4): `plugins/shared-ui`, strings, Git token
+  Done 2026-12-12 (branch `t3/application-self-contained-ui`): results and choices in DECISIONS 2026-12-12
+  「Self-contained Applications phases 0–1」; tests `tests/contract/app-bridge.test.ts` and
+  `npm run test:e2e:application-ui` (zh-TW/en, dark, 390 px, isolation probes, import update, version mismatch).
+- [x] Phase 2 · KB builder into `oep.kb-sources` 1.2.0, first value (5 / 4): `plugins/shared-ui`, strings, Git token
   through `secrets.request`, `localStorage` seeding, legacy fallback and update notice for ≤ 1.1.x, port
   `tests/e2e/kb-sources.test.ts` into the frame, import-only update test (design §4.4).
-- [ ] Phase 3 · BI Knowledge into `oep.bi-knowledge` 1.9.0 (3 / 3): same for BI; port the builder parts of
-  `tests/e2e/bi-plugin.test.ts`. May slip to 1.0.61 (design Q3).
-- [ ] Phase 4 · App SDK (2 / 1.5): `page-ui` template, UI asset validation, `build`, `preview` with a fake host, help
-  topic `application-development`, bundled-SDK e2e.
+  Done 2026-12-12. The builder page is built from the workbench modules (DECISIONS 2026-12-12 「Self-contained
+  Applications phases 2–5」). Frame tests are in `npm run test:e2e:application-builders`. The large suite stays on the
+  test-only legacy package until 1.0.62 (`npm run build:plugin:legacy`).
+- [x] Phase 3 · BI Knowledge into `oep.bi-knowledge` 1.9.0 (3 / 3): same for BI, including PDF rendering in the frame.
+  Done 2026-12-12; nothing slipped. `bi-plugin` and `bi-ocr` use the legacy BI package (1.8.0) until 1.0.62.
+- [x] Phase 4 · App SDK (2 / 1.5): `page-ui` template, UI asset validation, `preview` with a fake host, help topic
+  `application-development`, bundled-SDK e2e. Done 2026-12-12. `oep-app build` was not added (DECISIONS). Tests:
+  `tests/contract/app-sdk-page-ui.test.ts`, `npm run test:e2e:application-sdk` (template → preview → pack → install →
+  run in OEP), `tests/e2e/app-sdk-bundled.test.ts` (page-ui and preview from the packaged layout).
 - [ ] Phase 5 · Security hardening (1.5 / 2): bridge fuzzing, permission matrix, exfiltration tests, Marketplace v2
   inspection report field `components.ui`, independent security review.
+  - [x] Bridge fuzzing: `tests/contract/app-bridge-fuzz.test.ts`. It found that a request with an unknown field got no
+    answer; fixed.
+  - [x] Permission matrix: `tests/e2e/application-permissions.test.ts` in `test:plugins`. OEP and the SDK preview
+    must agree for every page method.
+  - [x] Exfiltration probes: already in `application-ui-browser` (phase 1).
+  - [ ] Marketplace v2 inspection field `components.ui = { pages, files, bytes, bridge }`, on the marketplace contract
+    branch.
+  - [x] Independent security review of the branch, by someone other than the implementer. Done 2026-12-12: 2 high,
+    2 medium, 2 low findings.
+  - [x] Fix the security review findings (2026-12-12, DECISIONS 「Self-contained Applications: security review
+    fixes」): OEP's own confirmation before `nav.external` and the reader (reader builder-only) and no loopback address
+    in the browser; Knowledge Server certificate trust only through OEP's dialog (per-action field allowlist,
+    fingerprint and origin from the adapter); pdf.js upstream scan bound to the two files and their pdfjs-dist SHA-256;
+    rate limits on `jobs.start`, `ui.download`, `secrets.*` and one secret dialog at a time; `secrets.clear`;
+    `viewer.set` prototype keys and file size; required ids in host methods; a failed frame is removed. Tests:
+    `tests/contract/app-bridge.test.ts`, `release-scan.test.ts`, `kb-sources.test.ts`, `kb-marketplace.test.ts`,
+    `tests/e2e/application-ui-browser.test.ts`, `application-permissions.test.ts`.
+  - [ ] Follow-up: decide whether a page may open `blob:` child frames on the desktop (CSP allows `frame-src blob:`, the
+    desktop navigation lock refuses them; no first-party page uses one). See the same DECISIONS entry.
 - [ ] Release integration (1 / 1): release notes, upgrade and rollback e2e, screenshots.
+  - [x] Release-note text, below, to merge into `docs/releases/1.0.60.md` (that draft is not in this branch).
+  - [x] Screenshots from the e2e runs (`OEP_APPLICATION_UI_SCREENSHOTS`).
+  - [x] Release scan and determinism: pdf.js ships as vendor files, and the first-party packages are scanned entry by
+    entry (DECISIONS 2026-12-12 「Builder page: reproducible build…」).
+  - [ ] Full release gates with install and upgrade, on the integrated main.
+- [ ] Before 1.0.62: move the builder modules into `plugins/shared-ui`, remove the legacy builder, and port the
+  kb-sources, bi-plugin and bi-ocr suites to the frame (the legacy test packages go away).
+
+Release-note text (zh-TW) for 1.0.60:
+
+> **知識庫與 BI 知識建置頁改由應用程式自己提供。** 「知識庫」應用程式 1.2.0 與「BI 知識」1.9.0 自帶建置頁，
+> OEP 會在與工作台隔離的框中顯示它，畫面與操作和之前相同（含 ⚙ 連線設定、Git 權杖改由 OEP 的密鑰輸入視窗設定）。
+> 之後建置頁的修正只要匯入新版應用程式即可，不必等 OEP 更新。仍安裝舊版（知識庫 1.1.x、BI 1.8.x 以前）時，
+> OEP 1.0.60 與 1.0.61 會繼續顯示原本的建置頁，並提示可以更新；1.0.62 起只支援新版。
+> **開發者：** `oep-app new page-ui` 建立含自己頁面的應用程式範本，`oep-app preview` 可在瀏覽器中以模擬的
+> OEP 預覽頁面，說明文件主題：`application-development`。
 - [ ] Phase 6 · After 1.0.60: remove the legacy builder in 1.0.62 (kept in 1.0.60 and 1.0.61, Q2); Application source kinds
   (Q5); pipeline steps as Application flow (Q4).
 

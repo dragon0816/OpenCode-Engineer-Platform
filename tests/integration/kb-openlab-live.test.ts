@@ -317,7 +317,7 @@ test('OpenLab client activates verified editions across two OEP data directories
 
   async function signIn(sources: KnowledgeSources, url: string, token: string) {
     const result = await sources.openLab.handle({ action: 'connect', url, token }, signal).catch(sourceFailure);
-    assert.deepEqual(result, { issue: 'service-trust', fingerprint: host.fingerprint });
+    assert.deepEqual(result, { issue: 'service-trust', fingerprint: host.fingerprint, origin: new URL(url).origin });
     await assert.rejects(sources.openLab.handle({ action: 'connect', url, token, fingerprint: 'unverified' }, signal), { issue: 'service-trust' });
     const connected = await sources.openLab.handle({ action: 'connect', url, token, fingerprint: host.fingerprint }, signal);
     assert(connected.connection);
@@ -598,7 +598,8 @@ test('OpenLab client activates verified editions across two OEP data directories
       const replacement = await member(host.config, 'synthetic-system-trust');
       const input = { action: 'connect', url: host.proxyOrigin, token: replacement.token };
       const certificate = new X509Certificate(publicRoot);
-      const offer = { issue: 'service-use-system-trust', issuer: certificate.issuer, fingerprint: certificate.fingerprint256 };
+      const offer = { issue: 'service-use-system-trust', issuer: certificate.issuer, fingerprint: certificate.fingerprint256,
+        origin: new URL(host.proxyOrigin).origin };
       assert.deepEqual(await b.openLab.handle(input, signal).catch(sourceFailure), offer);
       assert.deepEqual(await b.openLab.handle({ ...input, useSystemTrust: true, fingerprint: 'unverified' }, signal).catch(sourceFailure), offer);
       const { connection } = await b.openLab.handle({ ...input, useSystemTrust: true, fingerprint: offer.fingerprint }, signal);

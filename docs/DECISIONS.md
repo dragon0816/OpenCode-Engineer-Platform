@@ -6874,6 +6874,156 @@ Stop stops without a second question; the sub-agent Stop asks first and stops on
 waits are answered on their cards); delegations to other agents and external helpers are all called 子智能體; Details
 marks cards with a blue dashed outline (not red, which the page uses for errors). The bar ships in the combined 1.0.60.
 
+## 2026-12-12 · Self-contained Applications phases 0–1: spike results and bridge core choices (branch `t3/application-self-contained-ui`, release 1.0.60)
+
+Design: [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md). These are choices made within the
+design's room while building the spike and the bridge core.
+
+- **The UI route sends `Cross-Origin-Resource-Policy: cross-origin`, not `same-site`.** The sandboxed frame has an opaque
+  origin, so Chromium treats the frame's own requests for `ui/style.css` and `ui/main.js` as cross-site and refused them
+  under `same-site` (the page rendered without its stylesheet; the e2e caught `color-scheme` staying `normal`). The
+  grant token in the path stays the capability, CSP `frame-ancestors` still limits who may frame the HTML, and HTML is
+  only served to `Sec-Fetch-Dest: iframe` when the browser sends that header. Rejected: `same-site` (breaks every
+  opaque-origin page); `allow-same-origin` in the sandbox (would give the page the workbench origin).
+- **`viewer.*` is stored per Application, not per pairing.** OEP has one owner, and the pairing token changes on every
+  pairing, so keying by it would lose the remembered state. The store is `viewer.json` in the Application's runtime
+  metadata folder, 64 keys × 4 KiB as designed. On first open the host seeds it from the old `localStorage` keys
+  (`oep.kb-sources.*`, `oep.bi.domainScope.*`) and leaves them in place for a rollback.
+- **Builder-only host methods proxy existing core endpoints.** `reviews.action` (progress, publish, use locally),
+  `knowledge.cardpreview`, `knowledge.passage`, `sources.service` (service connection, repositories, branches) and
+  `bi.originalpdf` call the existing `/api/...` routes from the host page and are offered only when the page passes the
+  builder ID gate (`view.builder`). No new server endpoints or approval gates.
+- **Downloads go through the host (`ui.download`).** The desktop `downloadAllowed` refuses `blob:null` URLs that an
+  opaque frame would create, and widening it would let any page start downloads; the host names the file and saves it
+  with the workbench's own download path.
+- **Catalogues ship as JavaScript modules, not JSON fetched at run time,** so the page needs no `connect-src` beyond
+  `'none'` for its own files.
+- **Host pickers return handles.** `bi.sourcepick` from a UI page returns `oep-pick:<uuid>` and the display name; `bi.source`
+  and `bi.create` resolve the handle in the runtime. `bi.status` still returns the bound folders for display, as the
+  legacy page did.
+- **The Git token goes through OEP's secret entry.** `secrets.request` opens the workbench's secret dialog and stores the
+  value with the host-only `bi.gitcredential` method (same Credential Manager naming as the legacy field); the frame only
+  learns whether a token is stored. `secrets.clear` is not offered for Git because the credential store has no delete
+  today; follow-up.
+- **TLS trust confirmation for a Knowledge Server stays in the page** (it shows the fingerprint and calls the existing
+  runtime method under the ID gate); moving it to a host dialog is a follow-up.
+- **The desktop sets `setWebRTCIPHandlingPolicy('disable_non_proxied_udp')`** and locks frame navigation to the frame's
+  own `/api/applications/<id>/ui/<grant>/` prefix (`frameNavigationAllowed` in `apps/desktop/src/policy.ts`). In the
+  browser workbench the CSP (`connect-src 'none'`, no `webrtc` allowance is possible in CSP) is the limit; recorded as a
+  residual risk for phase 5.
+- **SDK contract 1.3.0** (MINOR): the host accepts a page `ui` entry and the `viewer.get/set/delete/list` methods; old
+  packages still pass. `hostCompatibility` is `>=1.0.60 <2.0.0`, SDK target 0.4.0. The fixtures in
+  `tests/fixtures/plugin-sdk/` record the new rule (`x-oep-rules`), the regenerated template digests and the host rule
+  fingerprint. OEP-plugin adopts it after 1.0.60.
+- Tests: `tests/contract/app-bridge.test.ts` (in `npm test`) and `tests/e2e/application-ui-browser.test.ts`
+  (`npm run test:e2e:application-ui`, also in `test:e2e:browser`).
+
+## 2026-12-12 · Self-contained Applications phases 2–5: builder pages, SDK page UI and hardening (branch `t3/application-self-contained-ui`, release 1.0.60)
+
+Choices made within the room of [APPLICATION_SELF_CONTAINED_UI](design/APPLICATION_SELF_CONTAINED_UI.md) while moving the
+KB and BI builder pages into their Applications and building the SDK path. Owner answers (design §8.1) unchanged.
+
+- **One source for the builder page until 1.0.62.** `scripts/plugins/application-ui.mjs` bundles
+  `plugins/shared-ui/src` with the workbench's own builder modules (`apps/web/src/bi-*.js`, `knowledge-sources.js`, …)
+  into `ui/main.js` with esbuild. An alias plugin replaces the workbench services those modules import with bridge
+  stand-ins in `plugins/shared-ui/src/shims/` (api, document-preview, knowledge-export, browser-handoff, agents,
+  external-helpers, pdf.js). `__OEP_MULTI_SOURCE__` is the only difference between the KB and BI pages. The legacy
+  workbench builder (kept in 1.0.60 and 1.0.61, owner answer 2) and the frame run the same code. Rejected: copying the
+  modules into `plugins/shared-ui` now. The two copies would drift during the legacy period. The files move physically
+  when the legacy builder is removed in 1.0.62.
+- **Four helpers are copied, not imported**: `agentName`, `gatewayModelOption`, `serverText` and `errorText`. Their
+  modules pull in workbench state. `tests/contract/application-builder-ui.test.ts` fails if a copy differs from its
+  original. The same test checks that the build is reproducible, is one self-contained module, has no remote imports,
+  and carries only the catalogue namespaces its code names. Each package is about 3.7 MB: the builder, pdf.js and the
+  filtered catalogues.
+- **pdf.js in the frame.** The worker becomes a classic IIFE script started from a `blob:` URL. Chromium refuses module
+  workers from `blob:` in an opaque-origin frame (measured: module failed, classic worked). CMaps, standard fonts and
+  wasm come from OEP's existing `/pdfjs/` assets through a new host method, `assets.pdf`. It only allows a fixed path
+  pattern and is not builder-only. Rejected: bundling the CMaps, fonts and wasm (about 3.7 MB more per
+  package), and allowing `connect-src` (that would break the network isolation).
+- **Pick handles everywhere a UI grant picks.** `bi.pick` and `bi.sourcepick` return `oep-pick:<uuid>` with a display
+  name to a UI grant. `bi.schemas`, `bi.importdraft`, `bi.source` and `bi.create` resolve the handle in the runtime, so
+  the frame never sees a host path. The legacy page still gets paths.
+- **Bridge parameters as JSON would send them.** `@oep/app-bridge` `jsonParams` drops `undefined` members and turns
+  `undefined` array items into `null` before posting. The builder code passes objects such as `{ title: undefined }`, as
+  it did with `fetch`. The host now answers every request that has a usable id, including ones it refuses for a bad
+  value or an unknown field. Before, such a request got no answer and the page waited forever: the BI `bi.start` hang,
+  and an unknown-field case the fuzz test found.
+- **The update notice sits in the page content**, above the legacy builder. The legacy builder redraws the page action
+  row, which removed the notice when it was there. Opening a page now also shows the fallback content again after a
+  frame page hid it.
+- **The large suites stay on test-only legacy packages until 1.0.62.** These are `tests/e2e/kb-sources.test.ts`,
+  `bi-plugin.test.ts` and `bi-ocr.test.ts` (about 5,000 lines of workbench-DOM checks). They now use
+  `dist/plugins/Knowledge-Base-legacy.oepapp` and `BI-Knowledge-legacy.oepapp`. `npm run build:plugin:legacy` builds
+  them from the same sources: KB 1.1.1 and BI 1.8.0, with their old OEP ranges, no `ui` and page 1.0.0. They test the
+  builder code itself, which is the same in the frame. `tests/e2e/application-builders-browser.test.ts` covers the
+  frame parts: both builders in zh-TW, en, dark and 390 px; the ⚙ panel; the Git token through OEP's secret entry;
+  folder picks; PDF rendering; the legacy notice; rollback; and a UI-only 1.2.1 import. Rejected: porting the large
+  suites into the frame now. That would mean two ports of the same checks, because the legacy builder is removed in
+  1.0.62 anyway.
+- **SDK page UI.**
+  - `oep-app new page-ui` copies a template with a `ui` page, a worker, `viewer.*`, `jobs.start` with `jobs.watch`,
+    en and zh-TW strings as a JavaScript module, and copies of `lib/app-bridge.js`, `oep-tokens.css` and
+    `oep-base.css`. `tests/contract/app-sdk-page-ui.test.ts` keeps those copies equal to the library files.
+  - `oep-tokens.css` is generated from the `:root` tokens of `apps/web/src/style.css` by
+    `scripts/plugins/sdk-styles.mjs` and committed; the same test fails when it is out of date.
+  - `validate` prints the page-UI summary and the parser's warnings.
+  - `oep-app build` is not added: the template needs no build step, and first-party pages use
+    `scripts/plugins/application-ui.mjs`. Adding it would bundle esbuild into the release `sdk/` folder, which nothing
+    requires.
+- **`oep-app preview` is a loopback server.** It rebuilds the package on every host-page load, so a browser reload shows
+  edits. It serves `ui/` with OEP's exact page headers: the CSP and the other headers moved into
+  `applicationUiHeaders` in `apps/adapter/src/plugins/package.ts`, which OEP's UI route and the preview both use. The
+  fake host is OEP's own `app-bridge-host.js` (shipped as `sdk/preview/app-bridge-host.js`) and takes its answers from
+  `preview/fixtures/<method>.json` (not packed). Its permission rules (`previewAllows`) mirror `runtime.call`.
+  `tests/e2e/application-permissions.test.ts` runs every page method, for three manifests, through OEP's bridge host
+  against the real adapter runtime and requires the same allow or refuse outcome as the preview. That test found that
+  `settings.*` needs a page declared with `"settings": true`, and the preview now applies that rule. No live link into
+  OEP (owner answer 6).
+- **SDK contract fingerprint refreshed only.** Moving the page CSP into `package.ts` changed the host-rule sources but
+  nothing a package can observe. The headers are byte-identical, as `application-ui-browser` checks. Contract stays
+  1.3.0.
+- **Hardening done here:**
+  - the seeded bridge fuzz test (`tests/contract/app-bridge-fuzz.test.ts`, 600 messages);
+  - the permission matrix above;
+  - the existing frame isolation probes (fetch, external fetch, storage, `window.open`, top navigation, beacon, image,
+    form).
+- **Not done here (follow-ups):**
+  - the Marketplace v2 inspection field `components.ui`, which lives on the marketplace contract branch;
+  - an independent security review. It must come from someone other than the implementer.
+
+## 2026-12-12 · Builder page: reproducible build, pdf.js as vendor files, release scan per package entry
+
+Context: `npm run test:release:determinism` and `npm test` showed three problems with the builder pages that ship in
+Knowledge-Base 1.2.0 and BI Knowledge 1.9.0.
+
+- The bundle named modules by absolute path, so it held the build machine's user path.
+- esbuild sometimes wrote a `"use strict"` line, so two builds could differ.
+- The release sensitive-data scan blocked BI Knowledge for an "internal hostname". That text comes from pdf.js, which
+  was bundled into `main.js`.
+
+Decisions:
+
+- **Modules are named by their repository path, and the stray `"use strict"` lines are removed** in
+  `scripts/plugins/application-ui.mjs`. `tests/contract/application-builder-ui.test.ts` builds the KB page four times,
+  requires identical bytes, and checks that no build-machine path is in the bundle.
+- **pdf.js ships unchanged as `payload/ui/vendor/pdf.mjs` and `payload/ui/vendor/pdf-worker.js`.** `main.js` imports
+  only these two files. The test checks that `pdf.mjs` equals `node_modules/pdfjs-dist/build/pdf.min.mjs` and that the
+  page's own files pass the full scan rules.
+- **The release scan reads the two first-party `.oepapp` files entry by entry.** In `build-release.mjs`, only
+  `payload/ui/vendor/<file>` entries get the upstream policy (`upstreamPackageEntry`). The unpacked copies under
+  `plugins/bi-knowledge/` and `plugins/kb-sources/` get the same policy through `upstreamReleaseText`. Every other entry
+  keeps the full rules.
+
+Rejected alternatives:
+
+- Allow-listing the whole `.oepapp` as upstream text. This would stop scanning first-party page code.
+- Patching the hostname text out of pdf.js. That changes an upstream file, and the next pdf.js update would bring the
+  text back.
+
+The kb-sources contract test now packs the official packages through `scripts/plugins/bi.mjs`. Before, it packed
+copies of the source folders that had no page code.
+
 ## 2026-12-12 · The Gateway default Workflow grant also covers reinstalls and Application event starts (owner decision, branch `t3/integration-test-fixes`)
 
 - **Question (1.0.60 integration).** After "Gateway assistants get every installed Workflow by default" (2026-12-11, Workflow
@@ -6988,3 +7138,64 @@ marks cards with a blue dashed outline (not red, which the page uses for errors)
   an asynchronous probe — it changes the shared `workspace.ts` check and every synchronous caller, and alone it does not
   cut the number of process launches. The remaining 91 probes (writes and `folder()` checks, ~7 s of the 9 s file) are
   left; making them asynchronous is a possible follow-up.
+
+## 2026-12-12 · Self-contained Applications: security review fixes (branch `t3/application-self-contained-ui`, release 1.0.60)
+
+An independent review of the branch found two high, two medium and two low issues. Each fix has a test that failed
+before it.
+
+- **Links and the reader need OEP's own confirmation (high).** `nav.external` opened the browser, and
+  `nav.open({ target: 'reader' })` made the adapter fetch any address, with no action by the person. Now both show
+  OEP's dialog first (`apps/web/src/app-confirm.js`): workbench DOM outside the frame, naming the Application and the
+  full address, with Cancel focused. Only one such dialog is open at a time; a second request gets `bridge-busy`. The
+  reader is also limited to the first-party builder pages, the only pages that use it. `/api/preview/open` now
+  refuses loopback addresses with the same rule as the desktop shell (`apps/desktop/src/policy.ts`), so a page cannot
+  hand OEP's own service or a pairing link to the browser.
+  Rejected: a button inside the reader panel that starts the fetch (two code paths for the workbench and the frame);
+  no gate for links, as before (the design says host confirm).
+- **Certificate trust only through OEP's dialog (high).** `sources.service` passed every frame field to the broker, so
+  a page could send `fingerprint` / `useSystemTrust` and pin a certificate of its choice. Now each action sends only
+  its own fields (`serviceCall` in `apps/web/src/app-bridge-host.js`); a page never sends a fingerprint, system trust
+  choice or operator token. When the broker answers a connect with `service-trust`, `service-pin-changed` or
+  `service-use-system-trust`, OEP shows its own dialog with the server origin, fingerprint and issuer that the
+  adapter reported (`CertificateOffer.origin` is new in the result) and sends the connect again with that fingerprint
+  only after the person presses Trust. The Trust button inside the frame now just asks again, which shows OEP's
+  dialog. The workbench's own (legacy) builder keeps its in-page trust button, which is OEP's own UI.
+- **pdf.js upstream scan bound to two files and their bytes (medium).** The relaxed scan rule matched any file under
+  `payload/ui/vendor/`. It now matches only `pdf.mjs` and `pdf-worker.js` (in the packages and in the unpacked
+  copies), and only when their SHA-256 equals the copy built from `node_modules/pdfjs-dist` (`pdfVendorFiles()` in
+  `scripts/plugins/application-ui.mjs`, computed in `build-release.mjs` before the scan). Anything else is scanned
+  with the full rules.
+- **Per-method limits (medium, design §6.2).** Per frame: `jobs.start` 20 per minute, `ui.download` 10 per minute,
+  `secrets.request` and `secrets.clear` 6 per minute and one secret dialog at a time, with 2 s after it closes before
+  the next (`bridge-busy`). `models.complete` stays reserved: a page cannot call it yet, so it needs no limit now; add
+  one when the page-side model call lands. The adapter's existing job limits (3 active jobs, one per Application)
+  stay.
+- **`secrets.clear` (low).** Builder pages may ask OEP to remove the stored Git token; OEP asks in its own dialog and
+  then deletes it (`CredentialStore.delete`, Windows Credential Manager in production). The test uses an in-memory
+  store.
+- **Smaller fixes (low).** `viewer.set` refuses `constructor` / `prototype` / `__proto__` keys and any write whose file
+  would pass the 512 KiB read limit (escaped characters grow the file). The viewer file was also checked against the
+  128 KiB plugin data limit before each write, so ordinary state above 128 KiB could no longer be written; the write
+  now uses the viewer limit. Host methods that need an id (`jobs.watch`, `jobs.unwatch`, `panels.get`,
+  `bi.originalpdf`, `reviews.action`, `knowledge.passage`) refuse a missing one with `bridge-invalid` instead of
+  passing `undefined` on. A frame that fails (second load, version mismatch, ready timeout) is removed from the
+  workbench, not only cut off.
+- **Known mismatch, not changed: `frame-src blob:` and the desktop navigation lock.** The UI CSP allows a page to open
+  `blob:` child frames (design §2.2). The desktop's `will-frame-navigate` rule (`frameNavigationAllowed`) refuses any
+  sub-frame navigation that is not on the OEP origin, so such a child frame works in the browser workbench and not on
+  the desktop. No first-party page uses one. Allowing it would need the parent frame's URL in the rule; tightening
+  the CSP would change the design. Left as a follow-up in TASKS.
+
+
+## 2026-12-12 · Self-contained Applications: re-check fixes (commit `03c5a8c`, release 1.0.60)
+
+- **Loopback with a trailing dot (medium).** `new URL()` keeps a trailing dot on names, so `localhost.` and
+  `app.localhost.` passed the loopback rule of `browserURL` and `externalURL`. Both now strip one trailing dot before
+  the test, and `[::ffff:0.0.0.0]` (normalized to `[::ffff:0:0]`) counts as loopback. Numeric IPv4 spellings
+  (`127.1`, `2130706433`, `0x7f000001`) are already normalized to dotted form by `new URL()`.
+- **One host dialog at a time across frames (low).** An Application confirmation is refused with `bridge-busy` while
+  OEP's secret dialog is open, and `secrets.request` is refused while a confirmation is open. OEP's own (non-Application)
+  secret entry is not blocked by an Application. Tested both ways in `application-builders-browser.test.ts`.
+- **Rejected.** A global dialog queue (a page could then line up dialogs behind the person's back).
+- **Review.** Independent re-check: ready.

@@ -4,6 +4,8 @@
 //   sdk/bin/oep-app.cmd       the command the agent terminal and the 終端機 tab put on PATH
 //   sdk/bin/oep-app           the same command for Git Bash, which does not use PATHEXT (a POSIX sh shim)
 //   sdk/templates/<name>/...  read-only starting points; `oep-app new` copies them into a project folder
+//   sdk/lib/...               @oep/app-bridge (app-bridge.js and its types), oep-tokens.css and oep-base.css for page UIs
+//   sdk/preview/...           the fake OEP host of `oep-app preview`, with OEP's own bridge host (app-bridge-host.js)
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -32,8 +34,12 @@ export async function appSdkFiles(version) {
   if (result.outputFiles.length !== 1) throw new Error('Application SDK bundle produced an unexpected output');
   const files = { [appSdkRoot + 'oep-app.mjs']: Buffer.from(result.outputFiles[0].contents) };
   for (const path of trackedFiles(appSdkSource + 'bin/')) files[appSdkRoot + path.slice(appSdkSource.length)] = readFileSync(join(root, path));
-  for (const path of trackedFiles(appSdkSource + 'templates/')) files[appSdkRoot + path.slice(appSdkSource.length)] = readFileSync(join(root, path));
-  if (!files[appSdkRoot + 'bin/oep-app.cmd'] || !files[appSdkRoot + 'bin/oep-app'] || !files[appSdkRoot + 'templates/hello/manifest.json']) {
+  for (const folder of ['templates/', 'lib/', 'preview/']) {
+    for (const path of trackedFiles(appSdkSource + folder)) files[appSdkRoot + path.slice(appSdkSource.length)] = readFileSync(join(root, path));
+  }
+  files[appSdkRoot + 'preview/app-bridge-host.js'] = readFileSync(join(root, 'apps/web/src/app-bridge-host.js'));
+  if (!files[appSdkRoot + 'bin/oep-app.cmd'] || !files[appSdkRoot + 'bin/oep-app'] || !files[appSdkRoot + 'templates/hello/manifest.json'] ||
+    !files[appSdkRoot + 'templates/page-ui/manifest.json'] || !files[appSdkRoot + 'preview/host.js'] || !files[appSdkRoot + 'lib/app-bridge.js']) {
     throw new Error('Application SDK files are missing');
   }
   return files;
