@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { join } from 'node:path';
 import { HttpError } from '../http/errors.ts';
 import { dpapiStorage } from '../opencode/mcp-oauth-storage.ts';
@@ -18,9 +19,19 @@ export type Settings = {
   device?: Binding & { id: string };
 };
 
+/** The identity of one version of a state file: every write renames a new file into place, so a new write changes it. */
+const version = (file: Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'birthtimeNs' | 'mtimeNs' | 'ctimeNs'>) =>
+  [file.dev, file.ino, file.size, file.birthtimeNs, file.mtimeNs, file.ctimeNs].join(':');
+
 export class ShareStorage {
   private readonly directory: string;
   private readonly credentials: ReturnType<typeof dpapiStorage>;
+  /**
+   * The text of each state file as this process last wrote or read it through the full check, by file version. The
+   * Windows check of a read starts a separate process; the upload journal is read on every list and every chunk, so an
+   * unchanged file is answered from here and only a file that changed since (another OEP process) is read again.
+   */
+  private readonly known = new Map<StateFile, { version: string; text: string }>();
 
   constructor(root: string, credentials = dpapiStorage(join(root, sharePlatformFolder), 'credentials')) {
     this.directory = join(root, sharePlatformFolder);
@@ -36,9 +47,20 @@ export class ShareStorage {
   }
 
   read<T>(file: StateFile, limit: number): T | undefined {
+    const path = join(this.directory, file);
     try {
-      if (!lstatSync(join(this.directory, file), { throwIfNoEntry: false })) return;
-      return JSON.parse(openWorkspaceFile(this.directory, file, limit).data.toString('utf8')) as T;
+      const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!before) { this.known.delete(file); return; }
+      const known = this.known.get(file);
+      if (before.isFile() && known?.version === version(before) && Buffer.byteLength(known.text) <= limit) {
+        return JSON.parse(known.text) as T;
+      }
+      this.known.delete(file);
+      const text = openWorkspaceFile(this.directory, file, limit).data.toString('utf8');
+      const value = JSON.parse(text) as T;
+      const after = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (after && version(after) === version(before)) this.known.set(file, { version: version(after), text });
+      return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw new HttpError(500, 'share-storage');
@@ -51,9 +73,17 @@ export class ShareStorage {
     try {
       mkdirSync(this.directory, { recursive: true });
       checkDirectory(this.directory);
+      this.known.delete(file);
       if (value === undefined) { rmSync(target, { force: true }); return; }
-      writeFileSync(temporary, JSON.stringify(value), { flag: 'wx' });
+      const text = JSON.stringify(value);
+      writeFileSync(temporary, text, { flag: 'wx' });
+      const written = lstatSync(temporary, { bigint: true });
       renameSync(temporary, target);
+      // A rename keeps the file (only its change time moves); anything else that replaced it in between is another file.
+      const placed = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+      if (placed && version({ ...placed, ctimeNs: 0n }) === version({ ...written, ctimeNs: 0n })) {
+        this.known.set(file, { version: version(placed), text });
+      }
     } catch { throw new HttpError(500, 'share-storage'); }
     finally { rmSync(temporary, { force: true }); }
   }
