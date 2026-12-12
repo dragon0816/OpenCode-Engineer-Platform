@@ -14,7 +14,7 @@ import { teamsToolNames, teamsTools } from '../../apps/adapter/src/opencode/team
 import { teamsTriggers, toolGroups, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
 import { teamsPageScript, teamsSelectors, teamsSignedInProbe, teamsStartUrl } from '../../apps/adapter/src/runs/teams-page.ts';
 import { EdgeTeamsDriver, teamsTrustedOrigins } from '../../apps/adapter/src/runs/teams-edge.ts';
-import { layoutMessage, teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
+import { layoutMessage, TeamsError, teamsErrorCodes, teamsMessages, TeamsWeb, type TeamsTurn } from '../../apps/adapter/src/runs/teams-web.ts';
 import { parseShownTime } from '../../apps/adapter/src/runs/teams-time.ts';
 import { localTime } from '../../apps/adapter/src/runs/outlook-dates.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -482,4 +482,98 @@ test('the page program reads the live chat tree: chat rows only, one row per cha
   const titledTop = node({ tag: 'div', role: 'tree', 'data-tid': 'simple-collab-dnd-rail' }, '', [helper(), folder('Chats', []),
     node({ tag: 'div', role: 'treeitem' }, '', [node({ tag: 'span', role: 'text', id: 'title-chat-list-item_u2' }, 'Synthetic chat')])]);
   assert.deepEqual(listed(titledTop), { items: [], content: true });
+});
+
+// Third live probe (DECISIONS "Teams start-up, system rows and empty list times").
+
+/** A stand-in Teams tab on a virtual clock: `until` polls `run` every 250 ms of virtual time until `done` or its time is up. */
+function virtualPage(answer: (op: string, args: Json, now: number) => Json, deadline = 60_000) {
+  let now = 0;
+  const page = {
+    signal: new AbortController().signal,
+    calls: [] as string[],
+    now: () => now,
+    left: () => Math.max(0, deadline - now),
+    run: async (op: string, args: Json = {}) => { page.calls.push(op); return answer(op, args, now); },
+    until: async (op: string, done: (value: Json) => boolean, ms: number, args: Json = {}) => {
+      const end = now + Math.min(ms, page.left());
+      for (;;) {
+        const value = await page.run(op, args);
+        if (done(value)) return value;
+        if (now >= end) return undefined;
+        now += 250;
+      }
+    },
+    key: async () => {},
+    disarm: async () => {},
+  };
+  return page;
+}
+const listedChat = { key: 'Recent|synthetic/OneGQL_OneOnOneChatConversation|19:synthetic-alice', title: 'Alice Synthetic', titled: true,
+  preview: '', at: '', shown: '', meeting: false, unread: false };
+const refusedWith = (missing: string) => (error: unknown) =>
+  error instanceof TeamsError && error.code === 'teams-layout-unrecognized' && error.detail?.missing === missing;
+
+test('the chat list waits for the app bar drawn after the app shell, and refuses with the same part only at the step deadline', async () => {
+  const driver = pagelessDriver();
+  // The shell shows first; the app bar has no buttons for 2.6 s, then the Chat button is pressed and the list is drawn.
+  const starting = virtualPage((op, _args, now) => now < 2_600 ? { missing: 'chat-app' } : now < 3_000 ? { navigated: true } : { items: [listedChat], content: true });
+  const listed = await driver['chatList'](starting as never) as Json[];
+  assert.deepEqual(listed.map(item => item.title), ['Alice Synthetic']);
+  assert.ok(starting.now() >= 3_000 && starting.now() < 12_000, `${starting.now()} ms`);
+  // A list that is not there yet (the Chat button pressed, the list still drawing) is waited for too.
+  const drawing = virtualPage((_op, _args, now) => now < 1_000 ? { missing: 'app-shell' } : now < 4_000 ? { navigated: true } : { items: [listedChat], content: true });
+  assert.equal((await driver['chatList'](drawing as never) as Json[]).length, 1);
+  // Never drawn: refused at the step deadline (12 s) with the part that is missing, never earlier.
+  const never = virtualPage(() => ({ missing: 'chat-app' }));
+  await assert.rejects(driver['chatList'](never as never), refusedWith('chat-app'));
+  assert.ok(never.now() >= 12_000, `${never.now()} ms`);
+});
+
+test('a read waits for a chat list being redrawn before opening the chat, and refuses an unknown row at once', async () => {
+  const driver = pagelessDriver();
+  const message = pageRow('Synthetic recent note.');
+  let paneCalls = 0;
+  const page = virtualPage((op, _args, now) => {
+    if (op === 'chats') return { items: [listedChat], content: true };
+    if (op === 'open-chat') return now < 1_500 ? { missing: 'chat-list' } : { found: true };
+    if (op === 'messages') {
+      paneCalls++;
+      // The pane is briefly redrawn (no pane) while it settles.
+      return paneCalls === 2 ? { missing: 'message-pane' } : { title: 'Alice Synthetic', messages: [message], content: true, top: 0 };
+    }
+    if (op === 'scroll-up') return { moved: false };
+    return { missing: op };
+  });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(page as never)) as never;
+  const read = await driver.read({ key: listedChat.key, title: 'Alice Synthetic' }, fakeTeamsNow - 86_400_000, signal());
+  assert.equal(read.messages.length, 1);
+  assert.ok(page.now() >= 1_500, 'the open waited for the list');
+  // A list that never comes back is refused with its own part at the step deadline.
+  const gone = virtualPage(op => op === 'chats' ? { items: [listedChat], content: true } : { missing: 'chat-list' });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(gone as never)) as never;
+  await assert.rejects(driver.read({ key: listedChat.key, title: 'Alice Synthetic' }, 0, signal()), refusedWith('chat-list'));
+  // A row OEP does not know, appearing while the pane settles, is refused at once (not waited out).
+  let settling = 0;
+  const unknown = virtualPage(op => op === 'chats' ? { items: [listedChat], content: true } : op === 'open-chat' ? { found: true } :
+    op === 'messages' ? (++settling > 1 ? { missing: 'message-row', structural: true, title: 'Alice Synthetic' } :
+      { title: 'Alice Synthetic', messages: [message], content: true, top: 0 }) : { missing: op });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(unknown as never)) as never;
+  const started = Date.now();
+  await assert.rejects(driver.read({ key: listedChat.key, title: 'Alice Synthetic' }, 0, signal()), refusedWith('message-row'));
+  assert.ok(Date.now() - started < 1_500, 'refused at the first settle step');
+});
+
+test('a search waits for the search box drawn after the app shell, and refuses with search-box only at the step deadline', async () => {
+  const driver = pagelessDriver();
+  const page = virtualPage((op, _args, now) => op === 'search' ? (now < 2_000 ? { missing: 'search-box' } : { focused: true }) :
+    op === 'arm' ? { armed: true } : op === 'results' ? { results: [pageRow('Synthetic found note.')] } : { missing: op });
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(page as never)) as never;
+  const results = await driver.search('synthetic', signal());
+  assert.deepEqual(results.map(result => result.text), ['Synthetic found note.']);
+  const never = virtualPage(() => ({ missing: 'search-box' }));
+  driver['session'] = (async (_signal: AbortSignal, _until: number | undefined, work: (value: never) => Promise<unknown>) => work(never as never)) as never;
+  await assert.rejects(driver.search('synthetic', signal()), refusedWith('search-box'));
+  assert.ok(never.now() >= 12_000, `${never.now()} ms`);
+  assert.ok(!never.calls.includes('arm'), 'Enter is never pressed without the search box');
 });

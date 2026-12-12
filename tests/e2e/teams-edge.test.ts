@@ -552,3 +552,22 @@ test('a Teams search sees the busy mark and the changes beside the results page\
   const again = await teams().invoke('search', { query: 'Meeting notes' }, turn, signal()) as Json;
   assert.deepEqual(again.results?.map((result: Json) => result.text), expected, JSON.stringify(again));
 });
+
+// Third live probe (DECISIONS "Teams start-up, system rows and empty list times").
+
+test('Teams third probe: the first list call after Edge starts waits for the app bar drawn after the shell', { timeout: 240_000 }, async t => {
+  // The app shell shows at once; its app bar's buttons (and so the chat list) only 3 s later.
+  const { teams, signIn, restart } = await setup(t, { startupDelayMs: 3_000 });
+  await signIn();
+  await restart();
+  // The first list call after Edge starts waits for the app bar instead of refusing at its first look (missing chat-app).
+  const started = Date.now();
+  const chats = await teams().invoke('chats', {}, turn, signal()) as Json;
+  assert.equal(chats.isError, undefined, JSON.stringify(chats));
+  assert.ok(Date.now() - started >= 3_000, 'the list came after the app bar');
+  assert.deepEqual(chats.chats.map((chat: Json) => chat.name), fakeChats.map(chat => chat.title));
+  // A search right after a fresh start works too (the search box is waited for like the app bar).
+  await restart();
+  const found = await teams().invoke('search', { query: 'Project Falcon' }, turn, signal()) as Json;
+  assert.equal(found.count, 3, JSON.stringify(found));
+});

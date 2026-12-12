@@ -18,6 +18,8 @@
 //   `attachments-<mid>`), the body text in `[data-ask-copilot-content]`, a date divider row per day and an
 //   attachment-only message; the chat title's name sits in `ul[data-tid=chat-topic-menu]` inside the h2. Only structure
 //   comes from the probes: every id, key, mri, name and text is invented.
+//   The third probe (DECISIONS "Teams start-up, system rows and empty list times") added an app bar drawn after the app
+//   shell (`startupDelayMs`).
 // - legacy: the synthetic structure the tools were first written against (kept as the fallback candidates' test).
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -111,6 +113,8 @@ export type FakeTeamsState = {
   chatListDelayMs: number;
   /** Addresses an opened chat shows as images (synthetic stand-ins for images, link previews and cards in a chat). */
   beacons: string[];
+  /** Real structure: the app shell shows at once, its app bar buttons (and so the chat list) only after this delay (default 0). */
+  startupDelayMs: number;
 };
 
 const page = (body: string, title = 'Microsoft Teams', lang = 'en') =>
@@ -129,7 +133,7 @@ function realFrame(state: FakeTeamsState) {
       data-tid="AUTOSUGGEST_INPUT" placeholder="${zh ? '搜尋' : 'Search'}" autocomplete="off"${state.searchBoxDisabled ? ' disabled' : ''}></div></form></div></div>
   </div></div></div>
   <div data-tid="app-layout-area--nav"><div data-tid="slot-measurer"><div data-tid="app-bar-wrapper"><div><div role="navigation" aria-label="${zh ? '應用程式' : 'Apps'}">
-    ${app('a001', zh ? '活動' : 'Activity')}${app('a002', zh ? '聊天 (Ctrl+Shift+2)' : 'Chat (Ctrl+Shift+2)', ' data-synthetic="chat-app"')}${app('a003', zh ? '行事曆' : 'Calendar')}
+    ${state.startupDelayMs ? '<template id="synthetic-app-bar">' : ''}${app('a001', zh ? '活動' : 'Activity')}${app('a002', zh ? '聊天 (Ctrl+Shift+2)' : 'Chat (Ctrl+Shift+2)', ' data-synthetic="chat-app"')}${app('a003', zh ? '行事曆' : 'Calendar')}${state.startupDelayMs ? '</template><div role="progressbar" id="synthetic-starting">…</div>' : ''}
   </div></div></div></div></div>
   <div data-tid="app-layout-area--mid-nav"><div data-tid="slot-measurer"><div id="side"><p>Activity feed (synthetic)</p></div></div></div>
   <div data-tid="app-layout-area--header" id="header"></div>
@@ -142,7 +146,7 @@ function appPage(state: FakeTeamsState) {
   const data = JSON.stringify({ chats: state.onlyKeys ? all.filter(chat => state.onlyKeys!.includes(chat.key)) : all, layout: state.layout,
     searchDelay: state.searchDelayMs, scrollDelay: state.scrollDelayMs, inert: state.inertKeys, beacons: state.beacons,
     searchRender: state.searchRender, listDelay: state.chatListDelayMs, addresses: fakeAuthorAddresses, structure: state.structure,
-    language: state.language, now: fakeTeamsNow }).replace(/</g, '\\u003c');
+    language: state.language, now: fakeTeamsNow, startupDelay: state.startupDelayMs }).replace(/</g, '\\u003c');
   const decoy = state.layout === 'decoy';
   const real = state.structure === 'real';
   return page(`<style>
@@ -165,7 +169,7 @@ ${real ? realFrame(state) : `${decoy ? '<header><button aria-label="Chat setting
   </main>
 </div>`}
 <script>
-const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, listDelay, addresses, structure, language, now } = ${data};
+const { chats, layout, searchDelay, scrollDelay, inert, beacons, searchRender, listDelay, addresses, structure, language, now, startupDelay } = ${data};
 const real = structure === 'real';
 const zh = language === 'zh-TW';
 const header = document.getElementById('header');
@@ -365,7 +369,16 @@ function openChat(key) {
     }, scrollDelay);
   });
 }
-(document.getElementById('chat-app') || document.querySelector('[data-synthetic="chat-app"]')).addEventListener('click', () => listDelay ? setTimeout(showList, listDelay) : showList());
+// The Chat button opens the chat list. With a start-up delay (real structure) the app bar's buttons are drawn only then.
+const wireChatApp = () => (document.getElementById('chat-app') || document.querySelector('[data-synthetic="chat-app"]'))
+  .addEventListener('click', () => listDelay ? setTimeout(showList, listDelay) : showList());
+const appBarLater = document.getElementById('synthetic-app-bar');
+if (appBarLater) setTimeout(() => {
+  appBarLater.replaceWith(appBarLater.content);
+  document.getElementById('synthetic-starting').remove();
+  wireChatApp();
+}, startupDelay);
+else wireChatApp();
 // Typing opens the suggestion popup under the search box (real structure); Enter closes it and shows the results page.
 const searchBox = document.getElementById('ms-searchux-input');
 const closePopup = () => {
@@ -503,7 +516,7 @@ const slowPage = page(`<div id="loadingScreen">Loading Microsoft Teams…</div><
 
 export async function startFakeTeams(initial: Partial<FakeTeamsState> = {}) {
   const state: FakeTeamsState = { layout: 'normal', structure: 'real', language: 'en', mode: 'normal', autoApprove: false, searchDelayMs: 300, scrollDelayMs: 150, searchBoxDisabled: false,
-    searchRender: 'replace', chatListDelayMs: 0, extraChats: [], inertKeys: [], beacons: [], ...initial };
+    searchRender: 'replace', chatListDelayMs: 0, extraChats: [], inertKeys: [], beacons: [], startupDelayMs: 0, ...initial };
   const requests: string[] = [];
   const hanging = new Set<ServerResponse>();
   const route = (request: IncomingMessage, response: ServerResponse) => {
