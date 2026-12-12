@@ -5,7 +5,7 @@ import { sendDocumentPreview } from '../http/document-preview.ts';
 import { HttpError } from '../http/errors.ts';
 import type { WebMessageCode } from '../http/messages.ts';
 import { readAs } from '../share-platform/package-formats.ts';
-import { pluginID } from './package.ts';
+import { applicationUiHeaders, pluginID } from './package.ts';
 import type { PluginRegistry } from './registry.ts';
 import type { PluginEvents } from './events.ts';
 import { sourceLimit, type PluginRuntime } from './runtime.ts';
@@ -52,14 +52,8 @@ export function applicationRoute(path: string) {
 
 const uiRoute = /^\/api\/applications\/([a-z][a-z\d.-]{0,127})\/ui\/([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})\/((?:[a-z\d_][a-z\d._-]*\/){0,8}[a-z\d_][a-z\d._-]*)$/i;
 
-/** The Content-Security-Policy of every file of a page's own code (§2.2). `'self'` is the UI route of that grant. */
-export function applicationUiPolicy(workbenchOrigin: string) {
-  return ["default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob: data:", "font-src 'self'",
-    'worker-src blob:', "connect-src 'none'", 'frame-src blob:', "form-action 'none'", "base-uri 'none'", "object-src 'none'",
-    'frame-ancestors ' + workbenchOrigin, 'sandbox allow-scripts allow-forms allow-downloads'].join('; ');
-}
-
-export const applicationUiPermissions = 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=(), clipboard-read=(), payment=()';
+// The page CSP lives with the package rules, so the SDK preview serves the same policy (apps/app-sdk/src/preview.ts).
+export { applicationUiHeaders, applicationUiPermissions, applicationUiPolicy } from './package.ts';
 
 /**
  * GET /api/applications/<id>/ui/<grant>/<path>: a file of a page's own code. It is answered before the workbench's
@@ -85,17 +79,7 @@ export function serveApplicationUi(runtime: PluginRuntime, path: string, request
   const destination = header(request, 'sec-fetch-dest');
   if (asset.html && destination && destination !== 'iframe') throw new HttpError(404, 'plugin-page-unavailable');
   response.removeHeader('X-Frame-Options');
-  response.setHeader('Content-Security-Policy', applicationUiPolicy(workbenchOrigin));
-  // Not same-site as first designed: the frame's opaque origin makes its own no-cors requests (stylesheets, images)
-  // cross-site, and same-site would block them (phase 0 spike, DECISIONS 2026-12-12). The grant in the path still
-  // limits who can read the files.
-  response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-  response.setHeader('Referrer-Policy', 'no-referrer');
-  response.setHeader('Permissions-Policy', applicationUiPermissions);
-  response.setHeader('X-Content-Type-Options', 'nosniff');
-  response.setHeader('Cache-Control', 'no-store');
-  // Module scripts and fonts are CORS requests from the frame's opaque origin. They carry no credentials.
-  response.setHeader('Access-Control-Allow-Origin', '*');
+  for (const [name, value] of Object.entries(applicationUiHeaders(workbenchOrigin))) response.setHeader(name, value);
   response.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.bytes.length }).end(asset.bytes);
   return true;
 }

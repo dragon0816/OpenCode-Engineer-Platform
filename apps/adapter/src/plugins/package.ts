@@ -22,6 +22,33 @@ export const uiTypes: Readonly<Record<string, string>> = {
   '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.wasm': 'application/wasm',
 };
 export const uiByteLimit = 8 * 1024 * 1024;
+
+/** The Content-Security-Policy of every file of a page's own code (§2.2). `'self'` is the UI route of that grant. */
+export function applicationUiPolicy(workbenchOrigin: string) {
+  return ["default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob: data:", "font-src 'self'",
+    'worker-src blob:', "connect-src 'none'", 'frame-src blob:', "form-action 'none'", "base-uri 'none'", "object-src 'none'",
+    'frame-ancestors ' + workbenchOrigin, 'sandbox allow-scripts allow-forms allow-downloads'].join('; ');
+}
+
+export const applicationUiPermissions = 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=(), clipboard-read=(), payment=()';
+
+/** The headers of every file of a page's own code, in OEP and in the SDK preview (apps/app-sdk/src/preview.ts). */
+export function applicationUiHeaders(workbenchOrigin: string): Record<string, string> {
+  return {
+    'Content-Security-Policy': applicationUiPolicy(workbenchOrigin),
+    // Not same-site as first designed: the frame's opaque origin makes its own no-cors requests (stylesheets, images)
+    // cross-site, and same-site would block them (phase 0 spike, DECISIONS 2026-12-12). The grant in the path still
+    // limits who can read the files.
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': applicationUiPermissions,
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+    // Module scripts and fonts are CORS requests from the frame's opaque origin. They carry no credentials.
+    'Access-Control-Allow-Origin': '*',
+  };
+}
+
 export const uiFolder = 'ui/';
 const uiEntryPattern = /^ui\/(?:[a-z\d_-]+\/)*[a-z\d_-][a-z\d_.-]*\.html$/i;
 export const uiExtension = (path: string) => /\.[a-z\d]+$/i.exec(path)?.[0].toLowerCase() ?? '';
