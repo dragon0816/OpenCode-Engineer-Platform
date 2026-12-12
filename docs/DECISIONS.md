@@ -7345,3 +7345,33 @@ none; Teams off → the existing text; not the owner's turn or no Teams → none
 Claude Code; the note in zh-TW and en under the reply, none for an ordinary message, the off text after switching
 「讀取 Teams」 off, and the Telegram line in the owner's private chat. Help topic `teams` says that reading Teams needs a
 Gateway model.
+
+## 2026-12-13 · Tests create the Antigravity sign-in console without a window (owner decision, option 1, branch `t3/1061-hidden-signin-console`, release 1.0.61)
+
+**Problem.** Every `npm test` left about three visible console windows on the developer's desktop. They came from the
+Antigravity sign-in tests in `tests/contract/external-antigravity.test.ts` (and the e2e ones that use the same fixture):
+`authenticate` starts the CLI through the Job helper in `helper-console` mode, which uses `CREATE_NEW_CONSOLE`. With
+Windows Terminal as the default terminal (Windows 11), the fake CLI ends at once, Terminal shows
+`[error 2147942632 (0x800700e8) when launching ...]` and keeps the tab open until someone closes it.
+
+**Decision.** A test-only switch. `DirectHelperOptions.hiddenSignInConsole` (set only by the test fixture
+`tests/fixtures/external-helpers/direct-cli.ts`) makes the adapter add `OEP_HELPER_HIDDEN_CONSOLE=1` to the environment
+of the `helper-console` Job helper. `scripts/windows/oep_job.py` then creates the CLI with `CREATE_NO_WINDOW` (a native
+console of its own, without a window or Terminal tab) instead of `CREATE_NEW_CONSOLE`, and skips
+`activate_sign_in_console`. The wrapper removes the variable from its own environment before the CLI starts, so the CLI
+never sees it. Everything else is unchanged in tests: the Job, a separate native console (the fake still checks it has a
+TTY), the polling, and the closed / nonzero / slow cases. OEP itself never passes the option, and the adapter does not
+read the switch from its own environment, so a packaged install cannot turn it on by an inherited variable. Verified on
+Windows 11 with Windows Terminal as default terminal: visible top-level Terminal/console windows 78 before and 78 after
+the Antigravity tests; a control run with the switch off added one window.
+
+**Rejected.** (a) Changing the developer's Windows Terminal default-terminal setting to the console host: a per-machine
+setting outside the repo, every developer would need it, and it would still flash windows. (b) `CREATE_NEW_CONSOLE` with
+`STARTUPINFO` `SW_HIDE`: whether Windows Terminal's default-terminal handoff honours the hide request is not assured,
+while `CREATE_NO_WINDOW` never involves a terminal. (c)
+Stubbing the console path in tests: it would stop exercising the Job helper and console the real sign-in uses. (d)
+Reading a `OEP_TEST_*` variable from the adapter's own process environment: a stray variable on an owner's PC could hide
+the real sign-in.
+
+**Tests.** `tests/contract/windows-job-helper.test.ts` "the test-only hidden sign-in console…": `helper-console` with the
+switch returns the CLI's exit code, the CLI has a console (TTY) and sees no `OEP_` variable.

@@ -191,16 +191,19 @@ type Launch = {
   onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
   dialogue?: Pick<ReturnType<typeof antigravityExchange>, 'start' | 'receive'>;
   console?: boolean;
+  // Tests only: the sign-in console gets no window (OEP_HELPER_HIDDEN_CONSOLE in oep_job.py).
+  hiddenConsole?: boolean;
 };
 
 // The Job wrapper exits 250 when processes the CLI started could not be ended, and 251 when it could not start the CLI.
 const jobLeftovers = 250;
 const jobFailure = 251;
 
-function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, writerJob, console }: Launch): ChildProcessWithoutNullStreams {
+function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, writerJob, console, hiddenConsole }: Launch): ChildProcessWithoutNullStreams {
   const command = helperCommand(file, args, environment);
   if ((job || writerJob) && process.platform === 'win32') {
     if (onJob) environment = { ...environment, OEP_HELPER_RELEASE_BYTE: '1' };
+    if (console && hiddenConsole) environment = { ...environment, OEP_HELPER_HIDDEN_CONSOLE: '1' };
     const encoded = Buffer.from(command.line, 'utf8').toString('base64');
     const options = { cwd, env: environment, stdio: 'pipe', windowsHide: true } as const;
     // Never without the Job: it is what ends the CLI's whole tree, and in a writer Job what consumes the launch permit.
@@ -411,6 +414,9 @@ export type DirectHelperOptions = {
   // One status budget shared by the initial ACP check and its compatibility retry.
   antigravityProbeMs?: number;
   geminiCredentials?: CredentialEnvironment;
+  // Tests only: the Antigravity sign-in console runs without a window, so a test run leaves no window on the desktop.
+  // Every other step of the console path (the Job, a separate console, polling) is unchanged. OEP itself never sets it.
+  hiddenSignInConsole?: boolean;
 };
 
 export function directExternalHelpers(options: DirectHelperOptions = {}): ExternalLauncher {
@@ -527,7 +533,8 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             const consoleStop = new AbortController();
             const jobRunner = await prepareJob();
             const login = runHelperProcess({ file, args: [...args, ...selectors], cwd, environment,
-              signal: AbortSignal.any([stop, consoleStop.signal]), job, jobRunner, console: true });
+              signal: AbortSignal.any([stop, consoleStop.signal]), job, jobRunner, console: true,
+              hiddenConsole: options.hiddenSignInConsole });
             const consoleClosed = new AbortController();
             const pollSignal = AbortSignal.any([stop, consoleClosed.signal]);
             const ended = login.finally(() => consoleClosed.abort());

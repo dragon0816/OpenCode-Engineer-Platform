@@ -66,6 +66,28 @@ test('the Job helper answers on the Python OEP carries and compiles nothing', wi
   }
 });
 
+test('the test-only hidden sign-in console still gives the CLI a console of its own and keeps the switch from it', windows, async t => {
+  const root = scratch('jh-hidden-');
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const script = join(root, 'cli.mjs');
+  const report = join(root, 'report.json');
+  writeFileSync(script, 'import { writeFileSync } from "node:fs";\n' +
+    'writeFileSync(process.argv[2], JSON.stringify({ tty: Boolean(process.stdout.isTTY && process.stdin.isTTY), ' +
+    'oep: Object.keys(process.env).filter(key => key.toUpperCase().startsWith("OEP_")) }));\nprocess.exitCode = 5;\n');
+  const line = Buffer.from(`"${process.execPath}" "${script}" "${report}"`, 'utf8').toString('base64');
+  const env = { SystemRoot: process.env.SystemRoot, OEP_HELPER_HIDDEN_CONSOLE: '1' };
+  const child = spawn(helper.file, [...helper.args, 'helper-console', process.execPath, line, root], { windowsHide: true, env });
+  child.stdin.end();
+  const [code] = await once(child, 'close') as [number];
+  assert.equal(code, 5);
+  // A native console as in a real sign-in, and the request never reaches the CLI.
+  assert.deepEqual(JSON.parse(readFileSync(report, 'utf8')), { tty: true, oep: [] });
+  const source = readFileSync(helper.args[3], 'utf8');
+  assert.match(source, /hidden = console and os\.environ\.get\('OEP_HELPER_HIDDEN_CONSOLE'\) == '1'/);
+  assert.match(source, /window = CREATE_NEW_CONSOLE if console and not hidden else CREATE_NO_WINDOW/);
+  assert.match(source, /if console and not hidden:\s*activate_sign_in_console/);
+});
+
 test('a command through the Job helper runs in the folder, returns its exit code and costs well under a second', windows, async t => {
   const root = scratch('jh-run-');
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
