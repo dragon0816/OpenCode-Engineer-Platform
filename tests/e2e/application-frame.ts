@@ -15,10 +15,9 @@ export type AppFrame = {
   command<T>(method: string, params?: object): Promise<T>;
 };
 
-async function attach(browser: Browser, application: string): Promise<AppFrame | undefined> {
+async function attach(browser: Browser, marker: string): Promise<AppFrame | undefined> {
   await browser.command('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   const { targetInfos } = await browser.command<{ targetInfos: { targetId: string; type: string; url: string }[] }>('Target.getTargets');
-  const marker = `/api/applications/${application}/ui/`;
   for (const { targetId, url } of targetInfos.filter(({ type, url }) => type === 'iframe' && url.includes(marker))) {
     void url;
     const { sessionId } = await browser.command<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
@@ -44,14 +43,19 @@ async function attach(browser: Browser, application: string): Promise<AppFrame |
 }
 
 /** The live page frame of `application`, once its document is up. Attach again after the frame reloads. */
-export async function applicationFrame(browser: Browser, application: string, timeout = 30_000) {
+export function applicationFrame(browser: Browser, application: string, timeout = 30_000) {
+  return frameAt(browser, `/api/applications/${application}/ui/`, timeout, application);
+}
+
+/** The live frame whose URL contains `marker` (the SDK preview serves pages under /ui/). */
+export async function frameAt(browser: Browser, marker: string, timeout = 30_000, label = marker) {
   return until(async () => {
-    const frame = await attach(browser, application);
+    const frame = await attach(browser, marker);
     if (!frame) return undefined;
     try {
       if (await frame.dom<boolean>('document.readyState === "complete"')) return frame;
     } catch { /* The frame was replaced while attaching. */ }
     await frame.detach().catch(() => {});
     return undefined;
-  }, timeout).catch(cause => { throw new Error('Application frame for ' + application + ' not found', { cause }); });
+  }, timeout).catch(cause => { throw new Error('Application frame for ' + label + ' not found', { cause }); });
 }
