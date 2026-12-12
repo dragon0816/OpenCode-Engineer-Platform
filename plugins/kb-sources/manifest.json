@@ -1,7 +1,7 @@
 {
   "format": "oep.app/v1",
   "id": "oep.kb-sources",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "name": {
     "en": "Knowledge Base (multi-source)",
     "zh-TW": "知識庫（多來源）"

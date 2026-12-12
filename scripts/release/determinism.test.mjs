@@ -51,7 +51,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     }
     const multiSource = verifyPackage(Buffer.from(files[kbSourcesArtifact]));
     assert.equal(multiSource.manifest.id, 'oep.kb-sources');
-    // Knowledge-Base 1.2.0 carries its own builder page and needs the 1.0.60 frame host (design §8.1).
+    // Knowledge-Base 1.2.x carries its own builder page and needs the 1.0.60 frame host (design §8.1).
     assert.equal(compatibleWith('1.0.60', multiSource.manifest.oepCompatibility), true);
     assert.equal(compatibleWith('1.0.59', multiSource.manifest.oepCompatibility), false);
     for (const [path, data] of multiSource.payload) {

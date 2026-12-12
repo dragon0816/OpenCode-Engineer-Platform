@@ -1,7 +1,7 @@
 {
   "format": "oep.app/v1",
   "id": "oep.bi-knowledge",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "name": {
     "en": "BI Knowledge",
     "zh-TW": "BI 知識庫"
