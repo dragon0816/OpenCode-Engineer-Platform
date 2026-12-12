@@ -5,6 +5,7 @@
 // cancellable item with the cards' own cancel route after one confirmation. A helper waiting for a path permission is
 // listed too but never stopped here: answering it stays the owner's decision on its card. It reads only the state the
 // page already refreshes on the conversation's events: no poll of its own.
+import { agentName } from './agents.js';
 import { cancelDelegation, delegationName, delegationPending, delegationStatusText } from './delegations.js';
 import { formatList, formatNumber, message, setAttribute, setText, t } from './i18n.js';
 
@@ -31,6 +32,12 @@ function waiting(item) {
 function shortName(item) {
   return item.subagent ? item.specialistName : delegationName(item);
 }
+
+/**
+ * The conversation's own agent when it is not Main (company test PC, 1.0.60: a 業務訪談 reply read 「主智能體執行中…」).
+ * Main, and a conversation whose agent is not known yet, keep the owner-confirmed Main texts.
+ */
+const ownAgent = (agent) => agent && agent.id !== 'main' && agent.builtin !== 'main' ? agent : undefined;
 
 function label(item) {
   const name = shortName(item);
@@ -106,10 +113,11 @@ export function bindRunningBar({ bar, messages, stopTurn, showError, showStopErr
     }));
   }
 
-  function update(context, { main = false, hidden = false, cancelling = false } = {}) {
+  function update(context, { main = false, agent, hidden = false, cancelling = false } = {}) {
     const items = hidden || !context?.state ? []
       : (context.state.delegations ?? []).filter((item) => delegationPending(item.status) || waitsForPermission(item));
     const mainRunning = !hidden && Boolean(context) && main;
+    const named = ownAgent(agent);
     shown = { context, items, cancellable: items.filter((item) => delegationPending(item.status)), main: mainRunning,
       cancelling: Boolean(cancelling) };
     bar.hidden = !items.length && !mainRunning;
@@ -117,8 +125,8 @@ export function bindRunningBar({ bar, messages, stopTurn, showError, showStopErr
     // Before the unchanged-list check: a turn being stopped or a cancel accepted changes Stop, not the announced text.
     syncStop();
     // Only a change rewrites the text: the count is announced politely, and an unchanged refresh must not repeat it.
-    const next = JSON.stringify([bar.dataset.mode, items.map((item) => [item.delegationId, item.status, item.pathRequest?.decision ?? null,
-      item.specialistName])]);
+    const next = JSON.stringify([bar.dataset.mode, named ? named.id : null, named ? named.name ?? null : null,
+      items.map((item) => [item.delegationId, item.status, item.pathRequest?.decision ?? null, item.specialistName])]);
     if (next === key) return;
     key = next;
     if (bar.hidden) { closeList(); return; }
@@ -135,13 +143,15 @@ export function bindRunningBar({ bar, messages, stopTurn, showError, showStopErr
       setAttribute(stop, 'aria-label', shown.cancellable.length === 1 ? message('runningBar.stop-label-one', { count: stopCount })
         : message('runningBar.stop-label-other', { count: stopCount }));
     } else {
-      setText(text, message('runningBar.main'));
+      const name = named && agentName(named);
+      setText(text, named ? message('runningBar.agent', { name }) : message('runningBar.main'));
+      text.toggleAttribute('data-ui-content', Boolean(named) && typeof name === 'string');
       setText(names, '');
       setAttribute(names, 'title', '');
       names.removeAttribute('title');
       names.hidden = true;
-      setAttribute(details, 'aria-label', message('runningBar.details-main-label'));
-      setAttribute(stop, 'aria-label', message('runningBar.stop-main-label'));
+      setAttribute(details, 'aria-label', named ? message('runningBar.details-agent-label', { name }) : message('runningBar.details-main-label'));
+      setAttribute(stop, 'aria-label', named ? message('runningBar.stop-agent-label', { name }) : message('runningBar.stop-main-label'));
     }
     if (!list.hidden) {
       if (items.length) renderList();

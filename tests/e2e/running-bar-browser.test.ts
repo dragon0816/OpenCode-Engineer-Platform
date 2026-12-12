@@ -1,10 +1,11 @@
 // The running bar above the composer (owner request 2026-12-11), in Chromium and in both languages: with two plugin
 // sub-agents running it shows the count and their names, Details scrolls to and marks their cards, Stop asks first and then
 // stops both, the bar hides once they finish, and with only the conversation's own turn running it says 「主智能體執行中…」
-// and Stop ends that turn. Also: a cancel accepted while the item still runs keeps Stop disabled, a partly refused Stop
-// shows the error and keeps the refused item listed, queued and path-permission waits are labelled (a permission wait is
-// never stopped here and Details leads to its question), the short list stands in when no card is on the page, a double
-// click on the main turn's Stop stops it once without an error, and the bar and its Stop follow the conversation shown.
+// and Stop ends that turn (in another agent's conversation it names that agent instead). Also: a cancel accepted while
+// the item still runs keeps Stop disabled, a partly refused Stop shows the error and keeps the refused item listed, queued
+// and path-permission waits are labelled (a permission wait is never stopped here and Details leads to its question), the
+// short list stands in when no card is on the page, a double click on the main turn's Stop stops it once without an error,
+// and the bar and its Stop follow the conversation shown.
 // Set OEP_CAPTURE_RUNNING_BAR=1 to save the screenshots to docs/validation/running-bar.
 //
 // The conversation, its turns and the held main turn are real (OEP with OpenCode and a synthetic model). The sub-agent
@@ -135,6 +136,17 @@ test('Chromium shows the running bar above the composer in both languages', { ti
         await page.command('Page.addScriptToEvaluateOnNewDocument', { source: fixtureScript });
         await page.command('Page.navigate', { url: web.pairURL() });
         await page.ready("document.querySelector('#new-session')?.disabled === false && location.hash === ''", 30_000);
+        // A second agent with its own conversations (company test PC, 1.0.60: a 業務訪談 reply read 「主智能體執行中…」).
+        const interviewer = '合成訪談';
+        const agentId = await page.evaluate<string>(`(async () => {
+          const { csrf } = await (await fetch('/api/bootstrap')).json();
+          const headers = { 'content-type': 'application/json', 'x-oep-csrf': csrf };
+          const { revision } = await (await fetch('/api/agents', { headers })).json();
+          const response = await fetch('/api/agents', { method: 'POST', headers,
+            body: JSON.stringify({ revision, name: ${JSON.stringify(interviewer)} }) });
+          if (response.status !== 201) throw new Error('agent not created: ' + response.status);
+          return (await response.json()).agent.id;
+        })()`);
 
         for (const locale of ['zh-TW', 'en'] as const) {
           const en = locale === 'en';
@@ -406,6 +418,41 @@ test('Chromium shows the running bar above the composer in both languages', { ti
           await page.ready('window.__fixture.cancelled.length === 1', 15_000);
           await page.evaluate("window.__fixture.delegations = []; window.__replay()");
           await page.ready(`${bar}.hidden`, 15_000);
+
+          // 7. Another agent's conversation: the bar names that agent, not Main.
+          const before7 = await page.evaluate<string>(currentSession);
+          const start = `document.querySelector('[data-agent="${agentId}"] .agent-row-start')`;
+          await page.ready(`Boolean(${start}) && !${start}.disabled`, 15_000);
+          await page.evaluate(`${start}.click()`);
+          await page.ready(`${currentSession} && ${currentSession} !== ${JSON.stringify(before7)} && !document.querySelector('#prompt').disabled`, 30_000);
+          await send('SYNTHETIC_HOLD');
+          await reachedModel.promise;
+          await page.ready(`!${bar}.hidden && ${bar}.dataset.mode === 'main'`, 15_000);
+          const named = await page.evaluate<{ count: string; details: string | null; stop: string | null }>(`(() => ({
+            count: ${bar}.querySelector('.running-bar-count').textContent,
+            details: ${bar}.querySelector('.running-bar-details').getAttribute('aria-label'),
+            stop: ${bar}.querySelector('.running-bar-stop').getAttribute('aria-label') }))()`);
+          assert.deepEqual(named, en
+            ? { count: interviewer + ' running…', details: `Details: scroll to ${interviewer}'s latest reply`, stop: `Stop ${interviewer}'s current work` }
+            : { count: interviewer + '執行中…', details: `詳細：捲到${interviewer}最新的回覆`, stop: `停止${interviewer}目前的工作` });
+          await screenshot(`after-${locale}-agent`);
+          await mouse('#running-bar .running-bar-stop');
+          await page.ready(`${bar}.hidden && document.querySelector('#cancel-turn').hidden`, 30_000);
+          release.resolve();
+          release = Promise.withResolvers<void>();
+          reachedModel = Promise.withResolvers<void>();
+          await idle();
+          // Back in a Main conversation the owner-confirmed Main text returns.
+          await open(first);
+          await send('SYNTHETIC_HOLD');
+          await reachedModel.promise;
+          await page.ready(`!${bar}.hidden && ${bar}.querySelector('.running-bar-count').textContent === ${JSON.stringify(en ? 'Main agent running…' : '主智能體執行中…')}`, 15_000);
+          await mouse('#running-bar .running-bar-stop');
+          await page.ready(`${bar}.hidden && document.querySelector('#cancel-turn').hidden`, 30_000);
+          release.resolve();
+          release = Promise.withResolvers<void>();
+          reachedModel = Promise.withResolvers<void>();
+          await idle();
         }
       } finally {
         await page.close();
