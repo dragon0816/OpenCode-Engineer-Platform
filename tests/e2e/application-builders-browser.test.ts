@@ -150,6 +150,11 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     document.querySelector('#frame-panels').contains(document.querySelector('${serverFields}'))`), true);
   assert.equal(await frame.dom(`document.querySelector('${serverGear}').getAttribute('aria-expanded')`), 'true');
   await screenshot('kb-sources-server-settings');
+  // A connection attempt that saves nothing (no server here) still leaves its address for the next visit.
+  await frameFill(frame, `${serverFields} [name=service-url]`, '127.0.0.1:1');
+  await frameClick(frame, `${serverFields} [data-service-action=connect]`);
+  await frame.ready(`!document.querySelector('${serverFields} [data-service-action=connect]').disabled &&
+    document.querySelector('${serverFields} [role=status]').textContent.trim() !== ''`, 60_000);
   await frameClick(frame, '#frame-panel-tabs .close-tab');
   await frame.ready(`document.querySelector('#frame-panels').hidden && document.querySelector('${serverGear}').getAttribute('aria-expanded') === 'false'`);
 
@@ -229,6 +234,10 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   const reopened = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await reopened.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   assert.equal(await reopened.dom(`document.querySelector('#bi-builder-title').value`), 'Unsent synthetic name');
+  // ⚙ shows the address used last, not an empty field (company test PC, 1.0.62).
+  await frameClick(reopened, serverGear);
+  await reopened.ready(`document.querySelector('${serverFields} [name=service-url]')?.value === '127.0.0.1:1'`);
+  await frameClick(reopened, '#frame-panel-tabs .close-tab');
   // Opened in English: the view tabs' English name.
   assert.equal(await reopened.dom(`document.querySelector('#bi-builder-views').getAttribute('aria-label')`), 'Knowledge Base views');
   await reopened.dom(`document.querySelector('#bi-builder-top-toggle').click()`);

@@ -312,6 +312,18 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     panel.append(notConnected, stageFeedback, picker);
   } else panel.append(connectFields, operation.button, feedback, identity, picker);
 
+  // The builder (behind ⚙) remembers per viewer the address used last, so the field is not empty when the page opens
+  // again after a connection attempt that saved nothing.
+  const addressStorage = 'oep.kb-sources.serverAddress.' + id;
+  function rememberAddress(value) {
+    if (!separate || !value) return;
+    try { localStorage.setItem(addressStorage, value); } catch { /* Storage can be unavailable; the field then starts empty. */ }
+  }
+  function rememberedAddress() {
+    if (!separate) return '';
+    try { return localStorage.getItem(addressStorage) ?? ''; } catch { return ''; }
+  }
+
   const needsRepository = () => importing || mode.value === 'clone';
   function draw() {
     picker.hidden = !connection;
@@ -334,12 +346,14 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     connection = value;
     if (!connection) return;
     url.value = connection.origin;
+    rememberAddress(connection.origin);
     setText(identity, joinText([message('kbSources.service-identity', { ...connection, account: connection.actor ?? connection.username,
       fingerprint: connection.fingerprint ?? 'HTTPS' }), trustedNow && connection.fingerprint &&
       message('kbSources.trusted-now', { fingerprint: connection.fingerprint })].filter(Boolean)));
   }
 
   async function signIn(signal, fingerprint, useSystemTrust) {
+    rememberAddress(url.value.trim());
     const result = await serviceRequest('connect', { url: url.value.trim(), fingerprint, useSystemTrust }, signal);
     systemTrust = result.issue === 'service-use-system-trust' ? result.fingerprint : undefined;
     offer = undefined;
@@ -406,7 +420,11 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     }
     void run(async signal => {
       try { show(sourceResult(await serviceRequest('connection', {}, signal)).connection); }
-      finally { checked = true; }
+      finally {
+        checked = true;
+        // Without a saved connection (a sign-in that did not finish, say), the field shows the address used last.
+        if (!connection && !url.value) url.value = rememberedAddress();
+      }
       if (connection && needsRepository()) await loadRepositories(signal);
     });
   }
