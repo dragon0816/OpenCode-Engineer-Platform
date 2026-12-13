@@ -1665,6 +1665,7 @@ export default {
   'biConvert.sourceChoices': '這個來源的轉換設定',
   'biConvert.openProject': '在 OEP 專案中開啟',
   'biConvert.applyProject': '套用專案變更',
+  'biConvert.projectMenu': '專案',
   'biConvert.syncProject': '以目前 BI 設定重新同步專案',
   'biConvert.projectBefore': '專案檔案',
   'biConvert.projectAfter': '目前 BI 設定',

@@ -79,6 +79,82 @@ function element(tag, text, id) {
   return node;
 }
 
+/**
+ * A menu button with its items, in the pattern of the workbench's attach menu: Enter, Space or ↓ opens it on the first
+ * item, ↑/↓/Home/End move, Escape closes it and returns to the button, and leaving it closes it. Choosing an item
+ * closes the menu after the item's own action has started.
+ */
+function actionMenu(id, label, items) {
+  const container = element('div', undefined, id + '-menu-wrap');
+  container.className = 'bi-menu';
+  const trigger = element('button', undefined, id + '-menu');
+  trigger.type = 'button';
+  const caption = element('span', label);
+  const arrow = element('span', '▾');
+  arrow.setAttribute('aria-hidden', 'true');
+  trigger.append(caption, arrow);
+  const list = element('div', undefined, id + '-actions');
+  list.className = 'menu-actions';
+  list.setAttribute('role', 'menu');
+  list.setAttribute('aria-labelledby', trigger.id);
+  list.hidden = true;
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-controls', list.id);
+  trigger.setAttribute('aria-expanded', 'false');
+  for (const item of items) {
+    item.setAttribute('role', 'menuitem');
+    item.tabIndex = -1;
+    item.addEventListener('click', () => setOpen(false, true));
+    list.append(item);
+  }
+  container.append(trigger, list);
+  // Hidden until the page knows whether the actions apply.
+  container.hidden = true;
+  const usable = () => items.filter(item => !item.hidden && !item.disabled);
+  function setOpen(open, focusTrigger = false) {
+    list.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+    if (!open && focusTrigger && !trigger.disabled) trigger.focus();
+  }
+  function move(step, from) {
+    const choices = usable();
+    if (!choices.length) return;
+    setOpen(true);
+    const index = choices.indexOf(document.activeElement);
+    const next = from ?? (index < 0 ? (step < 0 ? choices.length - 1 : 0) : (index + step + choices.length) % choices.length);
+    choices[next].focus();
+  }
+  trigger.addEventListener('click', () => {
+    if (list.hidden) move(1, 0);
+    else setOpen(false);
+  });
+  container.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !list.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false, true);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      move(event.key === 'ArrowUp' ? -1 : 1);
+    } else if ((event.key === 'Home' || event.key === 'End') && !list.hidden) {
+      event.preventDefault();
+      move(1, event.key === 'Home' ? 0 : usable().length - 1);
+    } else if (event.key === 'Tab' && !list.hidden) setOpen(false);
+  });
+  container.addEventListener('focusout', event => {
+    if (!container.contains(event.relatedTarget)) setOpen(false);
+  });
+  return { container, trigger, draw({ hidden, disabled }) {
+    for (const item of items) {
+      item.hidden = hidden;
+      item.disabled = disabled;
+    }
+    container.hidden = hidden;
+    trigger.disabled = disabled;
+    if (hidden || disabled) setOpen(false);
+  } };
+}
+
 function field(label, input) {
   const wrapper = element('label');
   wrapper.append(element('span', label), input);
@@ -866,8 +942,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     await refreshBenchmark();
     refreshInspection();
   }));
-  const syncProject = button(message('biConvert.syncProject'), 'sync-domain-project', event => {
-    const panel = openPanel('bi-domain-sync-' + schema.value + ':' + packDomain, message('biConvert.syncProject'), event.currentTarget);
+  const syncProject = button(message('biConvert.syncProject'), 'sync-domain-project', () => {
+    // The menu item hides when the menu closes, so the panel returns focus to the 「專案」 menu button.
+    const panel = openPanel('bi-domain-sync-' + schema.value + ':' + packDomain, message('biConvert.syncProject'), projectMenu.trigger);
     const { body, signal } = panel;
     if (body.childElementCount) return;
     const status = element('p', message('biBuilder.working'));
@@ -1280,19 +1357,21 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     topSummary.hidden = true;
     topToggle.setAttribute('aria-controls', choiceFields.map(({ id }) => id).join(' ') + ' ' + topSummary.id);
     // The summary follows the selects in the page, so a language switch updates their option text before it.
-    choiceRow.append(...choiceFields, topSummary, topToggle);
+    choiceRow.append(...choiceFields, topSummary);
     for (const choice of [topKind, schema, domainScope]) choice.addEventListener('change', drawTopSummary);
     let collapsed = false;
     try { collapsed = localStorage.getItem(topRowStorage) === 'true'; } catch { /* Storage can be unavailable; start expanded. */ }
     setTopCollapsed(collapsed, false);
     // 審核 and 發布 are stages 4 and 5; 管理領域 is the last item of the domain list.
-    domainRow.append(projectOpen, applyProject, syncProject);
     topRow.hidden = true;
   } else {
     topRow.append(field(message('biBuilder.knowledgeBase'), schema), stageButtons[0], sharing);
-    domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject, syncProject);
+    domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains);
   }
-  // Knowledge-Base Application: ⚙ and the connection state sit at the top right, above the top row.
+  // 「專案 ▾」 holds the three domain-project actions at the end of the view tab row (owner request 2026-12-13).
+  const projectMenu = actionMenu('project', message('biConvert.projectMenu'), [projectOpen, applyProject, syncProject]);
+  // Knowledge-Base Application: one header line with the choices (or their one-line summary) on the left and the
+  // connection state, ⚙ and 展開/收合 on the right (owner request 2026-12-13).
   const pageTools = location && element('div', undefined, 'page-tools');
   if (pageTools) {
     pageTools.className = 'bi-page-tools';
@@ -1308,7 +1387,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     dot.setAttribute('aria-hidden', 'true');
     const caption = element('span');
     indicator.append(dot, caption);
-    pageTools.append(indicator, gear);
+    pageTools.append(indicator, gear, ...(topToggle ? [topToggle] : []));
     const group = element('div', undefined, 'server-configuration');
     group.className = 'bi-settings';
     group.append(location.serverSettings);
@@ -1324,15 +1403,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   buildBar.append(stageNav, auto);
   const commandBar = element('div');
   commandBar.className = 'bi-command-bar';
-  let actionRows = [topRow, domainRow];
-  if (choiceRow) {
-    // The domain-project buttons share one line under the choices.
-    const actionRow = element('div');
-    actionRow.className = 'bi-action-row';
-    actionRow.append(topRow, domainRow);
-    actionRows = [actionRow];
-  }
-  commandBar.append(...(pageTools ? [pageTools] : []), ...(choiceRow ? [choiceRow] : []), ...actionRows, viewTabs, buildBar, statusRow);
+  const header = element('div', undefined, 'header');
+  header.className = 'bi-header';
+  // BI Knowledge: its knowledge base row and domain row share the header line and wrap when narrow.
+  header.append(...(choiceRow ? [choiceRow] : [topRow, domainRow]), ...(pageTools ? [pageTools] : []));
+  const tabRow = element('div');
+  tabRow.className = 'bi-tab-row';
+  tabRow.append(viewTabs, projectMenu.container);
+  commandBar.append(header, tabRow, buildBar, statusRow);
   const historySection = element('details', undefined, 'history-section');
   historySection.className = 'bi-history';
   historySection.append(element('summary', message('biBuilder.history')), history);
@@ -2041,8 +2119,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       control.disabled = busy;
     }
     const projectAvailable = conversionAvailable && selectedTarget() && !selectedTarget().vault.startsWith('bi-document-');
-    projectOpen.hidden = applyProject.hidden = syncProject.hidden = !projectAvailable;
-    projectOpen.disabled = applyProject.disabled = syncProject.disabled = busy;
+    projectMenu.draw({ hidden: !projectAvailable, disabled: busy });
     converterSettings.hidden = conversionOverride.hidden = !conversionAvailable;
     drawIngestFiles();
   }

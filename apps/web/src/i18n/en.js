@@ -1665,6 +1665,7 @@ export default {
   'biConvert.sourceChoices': 'Conversion choices for this source',
   'biConvert.openProject': 'Open in OEP project',
   'biConvert.applyProject': 'Apply project changes',
+  'biConvert.projectMenu': 'Project',
   'biConvert.syncProject': 'Resync project from current BI settings',
   'biConvert.projectBefore': 'Project file',
   'biConvert.projectAfter': 'Current BI settings',
