@@ -3353,7 +3353,11 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   (company Wi-Fi is unreliable): move it to the wired address. No product change: an administrator runs a script that
   stops the service, edits `OEP_KB_LAN_HOST`/`OEP_KB_LAN_ORIGIN` in the service settings (backup kept), runs
   `kb-server cert renew`, lets the firewall rule accept the Public profile on that address only (remote ranges stay
-  private), starts the service and checks `/v1/info`. Waiting for the administrator; then reconnect from the test PC.
+  private), starts the service and checks `/v1/info`. Done 2026-12-13 by the owner: the first script stopped at the
+  firewall address step (it piped the rule, not its address filter, into `Set-NetFirewallAddressFilter`; fixed), leaving
+  the service stopped; a finishing script set the address filter and started it: listening on the wired address,
+  `/v1/info` 200, rule profiles Domain/Private/Public. Certificate renewed (fingerprint given to the owner). Test PC
+  end-to-end check running.
   Ask IT for a fixed wired address. Serving Wi-Fi and wired at once would need several addresses, certificate names and
   ticket audiences (a product change, not wanted now).
 - [x] Release 1.0.61 to colleagues: owner approved 2026-12-13. Internal folder (outside the repo) holds the company setup,
