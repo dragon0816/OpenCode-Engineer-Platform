@@ -3336,5 +3336,12 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   of handing it over; the model once sent a Teams `range` value that is not allowed and retried with a start date.
 - [ ] Knowledge server from the company test PC (2026-12-13): connection timed out. The development PC's knowledge server
   serves only on its Wi-Fi address and its firewall rule allows Domain/Private only, while the wired company network is
-  Public; the test PC reaches neither address. Not an OEP fault (the message named the cause). Needs the owner's choice:
-  serve on the wired network (administrator + firewall change) or test against a reachable server later.
+  Public; the test PC reaches neither address. Not an OEP fault (the message named the cause). Owner decision 2026-12-13
+  (company Wi-Fi is unreliable): move it to the wired address. No product change: an administrator runs a script that
+  stops the service, edits `OEP_KB_LAN_HOST`/`OEP_KB_LAN_ORIGIN` in the service settings (backup kept), runs
+  `kb-server cert renew`, lets the firewall rule accept the Public profile on that address only (remote ranges stay
+  private), starts the service and checks `/v1/info`. Waiting for the administrator; then reconnect from the test PC.
+  Ask IT for a fixed wired address. Serving Wi-Fi and wired at once would need several addresses, certificate names and
+  ticket audiences (a product change, not wanted now).
+- [x] Release 1.0.61 to colleagues: owner approved 2026-12-13. Internal folder (outside the repo) holds the company setup,
+  the two Applications, the release notes and SHA256SUMS; the owner hands it out.
