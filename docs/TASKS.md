@@ -3439,7 +3439,14 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   - 服務上的知識庫 defaults to another knowledge base instead of the new one (risk of branching the wrong one);
   - ingest says 「1 張可送審、1 張需處理」 but review shows one card;
   - an empty benchmark should show as skipped, not pass silently.
-- [ ] Knowledge-base SOP with screenshots (internal, outside the repo), captured on the company test PC; retake changed
+  - (SOP run, 2026-12-14) a benchmark with questions always answers 「模型無法使用」 (also with another model), and a
+    failing benchmark blocks 送審; the only workaround is to remove all questions. Highest priority;
+  - 「請 AI 幫我修」 answers 「AI 找不到可以核對的修正建議」; only the manual 「從原文選取佐證」 path fixes a card;
+  - two buttons named 「建立知識庫」 (the application menu entry and the form submit); the wrong one reloads the page and
+    resets the source type;
+  - the top 知識庫 selector also defaults to another knowledge base.
+- [x] Knowledge-base SOP with 30 screenshots (internal, outside the repo), captured on the company test PC with a
+  synthetic knowledge base; all seven steps done, benchmark only with the empty-question workaround. Retake changed
   screenshots after 1.0.63.
 - [ ] Minor (1.0.63): the Knowledge Server address field in ⚙ is empty again after leaving and reopening 建立知識庫.
 - [ ] The 1.0.62 fingerprint dialog was not exercised in the field (OEP already trusted the certificate). Covered by the
