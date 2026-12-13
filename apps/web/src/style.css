@@ -632,6 +632,7 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-command-bar small[data-status="done"] { color: var(--addition-text); }
 .bi-command-bar small[data-status="attention"] { color: var(--error-text); }
 .bi-command-bar small[data-status="ready"] { color: var(--link); }
+.bi-command-bar small[data-status="skipped"] { color: var(--muted); }
 .bi-split { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(0, 2fr); gap: var(--space-3); }
 .bi-split > :last-child { border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-3); }
 .bi-split ul { padding-inline-start: var(--space-4); }

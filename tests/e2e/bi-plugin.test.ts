@@ -3627,7 +3627,11 @@ test('ingests a folder into one review, retries legacy Git publishing and cites 
   await click(browser, '#bi-builder-candidate-apply-accepted');
   await browser.ready('document.querySelector("#bi-builder-verify-run:enabled")?.checkVisibility()');
   await click(browser, '#bi-builder-verify-run');
-  await browser.ready('document.querySelector("#bi-builder-step-testing")?.textContent.includes("未設定基準題目")');
+  // No questions: the stage says 「已略過」, not 「已完成」, and the report says why (field report on 1.0.62).
+  await browser.ready('document.querySelector("#bi-builder-step-testing")?.textContent.includes("已略過")');
+  assert.doesNotMatch(await builderText(browser, 'step-testing'), /已完成/);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-step-testing small")?.dataset.status'), 'skipped');
+  assert.match(await builderText(browser, 'report'), /基準測試已略過：沒有設定基準題目/);
   const review = await stage(browser, api);
   const { reviews } = await (await api.get(endpoint)).json();
   assert.equal(reviews.length, 1);

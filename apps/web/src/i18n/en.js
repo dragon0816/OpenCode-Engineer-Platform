@@ -1716,7 +1716,7 @@ export default {
   'biBuilder.removeClutter': "Remove ads and page clutter",
   'biBuilder.benchmark-passed': "{name} passed {passed}/{total} questions at a {threshold}% threshold.",
   'biBuilder.benchmark-failed': "{name} did not pass. {passed}/{total} questions met expectations. Threshold {threshold}%.",
-  'biBuilder.benchmark-skipped': "No benchmark questions configured",
+  'biBuilder.benchmark-skipped': "Benchmark skipped: no benchmark questions are set, so no answer was checked.",
   'biBuilder.questionPassed': "Met expectations",
   'biBuilder.questionFailed': "Failed expectations",
   'biBuilder.createWorkspace': "Create knowledge base",

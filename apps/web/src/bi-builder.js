@@ -3049,11 +3049,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const waiting = message('biBuilder.stageWaiting');
     const attention = message('biBuilder.stageAttention');
     const local = message('biBuilder.stageLocal');
+    const skipped = message('biBuilder.stageSkipped');
     stageBadges.forEach((badge, index) => {
       let label = waiting;
       if (index === 0) label = selectedWorkspace() || current ? done : ready;
       else if (!current && index === sourceNextStage()) label = ready;
-      else if (index === 3 && current?.benchmark?.state === 'skipped' && current.benchmarkFresh !== false) label = benchmarkLabels.skipped();
+      // A benchmark without questions is skipped, never shown as passed or complete (field report on 1.0.62).
+      else if (index === 3 && current?.benchmark?.state === 'skipped' && current.benchmarkFresh !== false) label = skipped;
       else if (reviewId() && index >= 4) {
         // A local edition is in use on this OEP but not published: the Publish step says so instead of 已完成.
         if (state === 'published' && localEdition()) label = index === 4 ? done : local;
@@ -3068,14 +3070,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         else if (['failed', 'needs-attention', 'rejected'].includes(state)) label = attention;
         else if (['pending', 'awaiting-review', 'approved'].includes(state) || current?.repository && state === 'validated') label = ready;
         else label = done;
-      } else if (current?.repository && index === 2) label = message('biBuilder.stageSkipped');
-      else if (current?.repository && index === 3) label = message('biBuilder.stageSkipped');
+      } else if (current?.repository && (index === 2 || index === 3)) label = skipped;
       else if (index < runIndex) label = done;
       else if ((index === 2 && state === 'converted') || (index === 3 && state === 'ingested') ||
         (index === 4 && state === 'validated')) label = ready;
       const text = resolveText(label);
       if (badge.textContent !== text) setText(badge, label);
-      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : label === local ? 'local' : '';
+      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : label === local ? 'local' : label === skipped ? 'skipped' : '';
     });
   }
 
