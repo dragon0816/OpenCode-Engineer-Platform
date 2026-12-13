@@ -3326,9 +3326,14 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   - `OEP-1.0.61-windows-x64-desktop.zip` — 930,646,650 bytes, SHA-256 `748d655091f9f1049c6c4999874f887654bf6c0dd95faf68f6ffa18890a3ba14`;
   - `plugins/Knowledge-Base.oepapp` (1.2.1) — 3,532,297 bytes, SHA-256 `cd09549268215865826e741a70277bec3a84b0a99ae4413538f0edfa79d32237`;
   - `plugins/BI-Knowledge.oepapp` (1.9.1) — 3,531,042 bytes, SHA-256 `d1d90397b7eb55f7189fc31c8c2ada26b906b959d9bdf869ff699265d781c190`.
-- [ ] Company test PC check of 1.0.61: upgrade 1.0.60 → 1.0.61, Applications 1.2.1/1.9.1; Teams chat list on the first
-  call, meeting chat events and times, older group history, the Gateway note in a Claude Code conversation, Gateway
-  default kept, running bar name, no false external-content note, Knowledge-Base tab label.
+- [x] Company test PC check of 1.0.61 (2026-12-13, remote agent; files over SSH, sizes and SHA-256 matched): upgrade
+  1.0.60 → 1.0.61 exit 0, header v1.0.61, Applications 1.2.1/1.9.1. Pass: Gateway default kept; first Teams chat list
+  call after Edge start (20 chats, no `teams-layout-unrecognized`); meeting chat (17 rows, 10 events, all with times);
+  older group history (37 days back, no error); the Gateway note under a Claude Code reply; 「業務訪談執行中…」 in a
+  conversation with that agent; Knowledge-Base tab label. No false external-content note on a Gateway turn. A Claude Code
+  turn that read nothing still shows the note: by design (2026-12-11 review: OEP cannot see what a helper read, so a
+  helper's reply counts as external). Seen, not a 1.0.61 fault: the main agent answered a 業務訪談 request itself instead
+  of handing it over; the model once sent a Teams `range` value that is not allowed and retried with a start date.
 - [ ] Knowledge server from the company test PC (2026-12-13): connection timed out. The development PC's knowledge server
   serves only on its Wi-Fi address and its firewall rule allows Domain/Private only, while the wired company network is
   Public; the test PC reaches neither address. Not an OEP fault (the message named the cause). Needs the owner's choice:
