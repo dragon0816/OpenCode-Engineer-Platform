@@ -3380,3 +3380,26 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   shows both. Knowledge-Base 1.2.2 and BI Knowledge 1.9.2. Done 2026-12-13 on branch `t3/1062-kb-cert-change-trust`
   (DECISIONS "A renewed Knowledge Server certificate shows its fingerprint…"). Owner check on the company test PC after
   the 1.0.62 build and the two Application imports is still to do.
+- [x] Review of the certificate fix (Gemini): nothing blocking. Fixed: failures of a trusted leaf map as pinned (the
+  subscription Reconnect button shows again), the checked socket keeps an error listener until the request takes it,
+  TLS renegotiation is disabled after the check, and the Electron test asserts the exit code and that a different leaf
+  is refused with a synthetic token unsent. Not applied: `agent: false` next to `createConnection` (Node would then
+  ignore `createConnection` and open its own connection; confirmed in the re-check). Re-check: nothing blocking.
+  Merged 2026-12-13 (`0c5c1c8`); release notes `docs/releases/1.0.62.md` (`da43c67`).
+- [x] Build and gates 2026-12-13 (company build, main `da43c67`): lint, typecheck, scan 0 hits, full `npm test` 1473
+  pass / 0 fail / 3 skipped (on the branch at the merged content), kb-marketplace contract 17/17 with
+  `OEP_TEST_ELECTRON` set to the shipped Electron runtime (both the accepted and the refused leaf), `test:e2e:kb-sources`
+  7/7, `test:e2e:application-builders` 4/4, release determinism 1/1, `test:install` 1/1, `test:upgrade` 9/9,
+  `test:plugins` 32/32 (`OEP_PREVIOUS_REF=aa80e76`). Artifacts (SHA-256):
+  - `OEP-1.0.62-windows-x64-desktop-setup.exe` e3d6023b99aee0e73d36082ad6ef2012ac23a6236ea144f04f8d6f3dcf51a753
+  - `OEP-1.0.62-windows-x64-desktop-company-setup.exe` e103cb5e6b29bfb53dfc077644b8a507dde9cba2c236637edc67517c28b9011b
+    (internal distribution only)
+  - `OEP-1.0.62-windows-x64-desktop.zip` ba4be3a70717e92b2100782dd56bda18a3df2d0fcabe84837dd2b7cae29ff046
+  - `Knowledge-Base.oepapp` 1.2.2 ea60b0788545dee48815fb21c1c937dd638e2a9ee9b58a1b7edfe3fcb7d49a67
+  - `BI-Knowledge.oepapp` 1.9.2 4968ae862026beb6fe67cf4a383b9171a17f3008cea0913c18ec05939619cd78
+- [ ] The legacy builder removal planned for 1.0.62 (Phase 6 above) did not ship in 1.0.62: Knowledge-Base 1.1.x and
+  BI Knowledge 1.8.x builder pages still work, and the release notes say so. Owner decision on the release that removes
+  them is open.
+- [ ] Company test PC with 1.0.62: upgrade, import Knowledge-Base 1.2.2 and BI Knowledge 1.9.2, then the Knowledge Server
+  end-to-end check (connect and trust the renewed certificate, new knowledge base, convert / ingest / validate, push,
+  branch) and the 業務訪談 hand-off check (Claude Code and Gateway Main).
