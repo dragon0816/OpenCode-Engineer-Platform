@@ -273,6 +273,7 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
             message('applications.confirm-trust-intro', { name: applicationName() }),
           rows: [[message('applications.confirm-application'), applicationName()], [message('applications.confirm-server'), offer.origin],
             [message('applications.confirm-fingerprint'), offer.fingerprint],
+            ...(offer.previous ? [[message('applications.confirm-previous-fingerprint'), offer.previous]] : []),
             ...(offer.issuer ? [[message('applications.confirm-issuer'), offer.issuer]] : [])],
           confirmLabel: message('applications.confirm-trust'), opener: frame, signal,
         }),

@@ -148,6 +148,12 @@ export function failureText(result) {
   return joinText(lines, '\n');
 }
 
+/** The new certificate's fingerprint and, when OEP knew one, the fingerprint it trusted until now, one line each. */
+function fingerprintLines({ fingerprint, previous }) {
+  return [message('kbSources.fingerprint', { fingerprint }),
+    ...(typeof previous === 'string' && previous ? [message('kbSources.previous-fingerprint', { fingerprint: previous })] : [])];
+}
+
 /** The address of a saved connection as people typed it: the host, with the port only when it is not 3180. */
 export function serviceAddress(origin) {
   try {
@@ -344,7 +350,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     }
     if (result.issue === 'service-pin-changed' && result.fingerprint) {
       offer = result.fingerprint;
-      setText(feedback, joinText([failureText(result), message('kbSources.fingerprint', { fingerprint: offer })]));
+      setText(feedback, joinText([failureText(result), ...fingerprintLines(result)], '\n'));
       return;
     }
     sourceResult(result);
@@ -786,7 +792,7 @@ function liveSubscriptions(open, visible, refresh) {
           if ((result.issue === 'service-pin-changed' || result.issue === 'service-use-system-trust') && result.fingerprint) {
             offered = { fingerprint: result.fingerprint, useSystemTrust: result.issue === 'service-use-system-trust' };
             setText(failure, offered.useSystemTrust ? message('kbSources.service-use-system-trust', result) :
-              joinText([issueMessage(result.issue), message('kbSources.fingerprint', { fingerprint: offered.fingerprint })]));
+              joinText([issueMessage(result.issue), ...fingerprintLines(result)], '\n'));
             return;
           }
           sourceResult(result);

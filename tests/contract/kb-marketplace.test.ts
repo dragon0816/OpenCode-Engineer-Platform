@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
+import { connect as connectTcp, createServer as createTcpServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
-import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { createServer as createTlsServer, getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { knowledgeServerOrigin, marketplaceAudience, marketplaceAuthPath, marketplaceGrant, marketplaceTicket, marketplaceTicketRoutes,
   normalizeFingerprint }
   from '../../packages/contracts/src/kb-server.ts';
@@ -165,6 +166,20 @@ function selfSigned(root: string, name: string) {
   return { key: readFileSync(key), cert: readFileSync(cert, 'utf8') };
 }
 
+/**
+ * A leaf like the one `kb-server cert renew` writes: Gitea's `cert` command makes a self-signed, server-only leaf with
+ * key usage digitalSignature and keyEncipherment (no keyCertSign), serverAuth, CA:FALSE and no key identifiers.
+ */
+function giteaLeaf(root: string, name: string) {
+  const key = join(root, name + '.key');
+  const cert = join(root, name + '.pem');
+  openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/O=Acme Co/CN=Gitea',
+    '-addext', 'subjectAltName=IP:127.0.0.1', '-addext', 'basicConstraints=critical,CA:FALSE',
+    '-addext', 'keyUsage=critical,digitalSignature,keyEncipherment', '-addext', 'extendedKeyUsage=serverAuth',
+    '-addext', 'subjectKeyIdentifier=none', '-addext', 'authorityKeyIdentifier=none');
+  return { key: readFileSync(key), cert: readFileSync(cert, 'utf8') };
+}
+
 function caIssuedLeaves(root: string) {
   const caKey = join(root, 'ca.key');
   const caCert = join(root, 'ca.pem');
@@ -229,7 +244,8 @@ async function syntheticService(t: TestContext, tls: { key: Buffer; cert: string
     else if (req.url === '/v1/kbs') json({ kbs: [] });
     else res.writeHead(404).end();
   });
-  const origin = 'https://127.0.0.1:' + await listen(server);
+  // `front` lets a test put another listener in front of the server; tickets are then bound to that origin.
+  let origin = 'https://127.0.0.1:' + await listen(server);
   t.after(() => close(server));
 
   // The synthetic Marketplace sign-in OEP uses: each call issues a single-use ticket for the audience OEP names.
@@ -248,7 +264,7 @@ async function syntheticService(t: TestContext, tls: { key: Buffer; cert: string
     market.issued.push(ticket);
     return { ticket, actor };
   };
-  return { server, origin, serviceId, tokens, credentialed, state, market, tickets };
+  return { server, get origin() { return origin; }, front(value: string) { origin = value; }, serviceId, tokens, credentialed, state, market, tickets };
 }
 
 function client(t: TestContext, root: string) {
@@ -363,9 +379,9 @@ test('a changed certificate is refused until the person trusts the new fingerpri
   service.server.setSecureContext(secondTls);
   await assert.rejects(repositories(), issue('service-pin-changed'));
   await assert.rejects(connect(), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint, origin: service.origin }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint, previous: firstPrint, origin: service.origin }) ?? true);
   await assert.rejects(openLab.handle({ action: 'reconnect', serviceId: service.serviceId }, signal()), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint, origin: service.origin }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint, previous: firstPrint, origin: service.origin }) ?? true);
   await assert.rejects(connect({ fingerprint: fingerprintSample }));
   assert.equal(service.credentialed.length, sent, 'no token or session reaches a changed certificate');
   assert.equal(service.market.calls, calls, 'no Marketplace session is requested for a changed certificate');
@@ -379,14 +395,109 @@ test('a changed certificate is refused until the person trusts the new fingerpri
   service.server.setSecureContext(firstTls);
   await assert.rejects(repositories(), issue('service-pin-changed'));
   await assert.rejects(connect(), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint, origin: service.origin }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint, previous: secondPrint, origin: service.origin }) ?? true);
   // The subscription row's sign-in offers the same trust step for the saved connection.
   const reconnect = (input: object = {}) => openLab.handle({ action: 'reconnect', serviceId: service.serviceId, ...input }, signal());
   await assert.rejects(reconnect(), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint, origin: service.origin }) ?? true);
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: firstPrint, previous: secondPrint, origin: service.origin }) ?? true);
   const again = await reconnect({ fingerprint: firstPrint }) as Connected;
   assert.equal(again.connection.fingerprint, firstPrint);
   assert.deepEqual(await repositories(), { repositories: [] });
+});
+
+test('a renewed kb-server certificate shows the new and the previously trusted fingerprint, and trusting it reconnects', async t => {
+  // Field report 2026-12-13: after `kb-server cert renew` OEP said the certificate changed but showed no fingerprint.
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-mp-renew-'));
+  const firstTls = giteaLeaf(root, 'first');
+  const renewedTls = giteaLeaf(root, 'renewed');
+  const service = await syntheticService(t, firstTls);
+  const { openLab, saved } = client(t, root);
+  openLab.useMarketplace(service.tickets);
+  const connect = (input: object = {}) => openLab.handle({ action: 'connect', url: service.origin, ...input }, signal());
+  const firstPrint = new X509Certificate(firstTls.cert).fingerprint256;
+  const renewedPrint = new X509Certificate(renewedTls.cert).fingerprint256;
+
+  const first = await connect() as Connected;
+  assert.equal(first.connection.fingerprint, firstPrint);
+  assert.equal(first.connection.trustedNow, true, 'a new address is trusted on first use and its fingerprint is shown');
+  const sent = service.credentialed.length;
+  const calls = service.market.calls;
+
+  service.server.setSecureContext(renewedTls);
+  const offer = { issue: 'service-pin-changed', fingerprint: renewedPrint, previous: firstPrint, origin: service.origin };
+  await assert.rejects(connect(), (error: unknown) => assert.deepEqual(sourceFailure(error), offer) ?? true);
+  await assert.rejects(openLab.handle({ action: 'reconnect', serviceId: service.serviceId }, signal()),
+    (error: unknown) => assert.deepEqual(sourceFailure(error), offer) ?? true);
+  assert.equal(service.credentialed.length, sent, 'nothing that carries a credential reaches the renewed certificate before it is trusted');
+  assert.equal(service.market.calls, calls, 'no Marketplace ticket is asked for before the person trusts it');
+  assert.equal(new X509Certificate(JSON.parse(saved()).connections[service.serviceId].certificate).fingerprint256, firstPrint,
+    'the old pin stays until the person trusts the new one');
+
+  const trusted = await connect({ fingerprint: renewedPrint }) as Connected;
+  assert.equal(trusted.connection.fingerprint, renewedPrint);
+  assert.equal(trusted.connection.trustedNow, true);
+  assert.deepEqual(await openLab.handle({ action: 'repositories', serviceId: service.serviceId }, signal()), { repositories: [] });
+});
+
+test('a certificate that changes during the first connection is offered with its fingerprint, never as a bare failure', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-mp-race-'));
+  const firstTls = giteaLeaf(root, 'first');
+  const secondTls = giteaLeaf(root, 'second');
+  const service = await syntheticService(t, secondTls);
+  // A front that answers the first two TCP connections with the first leaf (OEP's system-trust attempt and its
+  // certificate probe) and every later one with the server's second leaf: the leaf changes while trust on first use
+  // pins what the probe saw. Before the fix this ended as an offer the page ignored or a bare "changed" failure.
+  const early = createTlsServer(firstTls, socket => socket.end());
+  const earlyPort = await listen(early);
+  let connections = 0;
+  const sockets = new Set<Socket>();
+  const front = createTcpServer(socket => {
+    connections += 1;
+    const upstream = connectTcp(connections <= 2 ? earlyPort : Number(new URL(serverOrigin).port), '127.0.0.1');
+    for (const end of [socket, upstream]) { sockets.add(end); end.on('error', () => {}).on('close', () => sockets.delete(end)); }
+    socket.pipe(upstream).pipe(socket);
+  });
+  const serverOrigin = service.origin;
+  service.front('https://127.0.0.1:' + await listen(front));
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise(finish => front.close(finish));
+    await new Promise(finish => early.close(finish));
+  });
+  const { openLab } = client(t, root);
+  openLab.useMarketplace(service.tickets);
+  const connect = (input: object = {}) => openLab.handle({ action: 'connect', url: service.origin, ...input }, signal());
+  const secondPrint = new X509Certificate(secondTls.cert).fingerprint256;
+
+  await assert.rejects(connect(), (error: unknown) =>
+    assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed', fingerprint: secondPrint, origin: service.origin }) ?? true);
+  assert.equal(connections >= 3, true);
+  assert.deepEqual(service.credentialed, [], 'no ticket or token is sent to a certificate nobody trusted');
+  assert.equal(service.market.calls, 0);
+  const trusted = await connect({ fingerprint: secondPrint }) as Connected;
+  assert.equal(trusted.connection.fingerprint, secondPrint);
+});
+
+test('a pinned kb-server leaf is accepted by the TLS library OEP ships (Electron), set OEP_TEST_ELECTRON to run', {
+  skip: !process.env.OEP_TEST_ELECTRON && 'OEP_TEST_ELECTRON names no electron.exe' }, async t => {
+  // Electron's BoringSSL refused Gitea's self-signed leaf as its own trust anchor (UNABLE_TO_VERIFY_LEAF_SIGNATURE),
+  // so every request to a trusted kb-server failed in the desktop app while Node's OpenSSL accepted it.
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-electron-'));
+  const tls = giteaLeaf(root, 'leaf');
+  const service = await syntheticService(t, tls);
+  const client = new URL('../../apps/adapter/src/knowledge-sources/openlab-client.ts', import.meta.url).href;
+  const script = `const { OpenLabClient } = await import(${JSON.stringify(client)});
+    const info = await new OpenLabClient(process.env.KB_ORIGIN, '', process.env.KB_CERT).info(AbortSignal.timeout(10000))
+      .catch(error => ({ issue: error.issue, step: error.step }));
+    process.stdout.write(JSON.stringify(info));`;
+  const file = join(root, 'electron-client.mjs');
+  writeFileSync(file, script);
+  const child = spawn(String(process.env.OEP_TEST_ELECTRON), [file], { stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KB_ORIGIN: service.origin, KB_CERT: tls.cert } });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  await new Promise(finish => child.once('close', finish));
+  assert.equal(JSON.parse(output).serviceId, service.serviceId, output);
 });
 
 test('renews the Marketplace token after a 401 and before it expires', async t => {
