@@ -305,6 +305,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   schema.addEventListener('change', () => {
     draft.schema = schema.value;
     settings = undefined;
+    // A choice made while the page is busy (a type switch right after another) loads once the page is idle; before,
+    // it was dropped and every stage button stayed disabled without settings.
+    if (busy) selectionPending = true;
+    else loadSelection();
+  });
+  let selectionPending = false;
+  function loadSelection() {
+    selectionPending = false;
     void perform(async () => {
       clearDocumentSource();
       setText(sourceStatus, '');
@@ -312,7 +320,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       await restoreRun();
       refreshInspection();
     });
-  });
+  }
   const library = element('section', undefined, 'sources-panel');
   const areas = [element('section', undefined, 'convert-panel'), element('section', undefined, 'ingest-panel'),
     element('section', undefined, 'testing-panel')];
@@ -3264,6 +3272,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       controls();
       drawVerify();
       if (reviewProgress?.publication && !current?.publication) void refreshReviewedRun();
+      if (selectionPending && !signal.aborted) loadSelection();
     }
   }
 
