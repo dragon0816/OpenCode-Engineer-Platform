@@ -179,7 +179,10 @@ function Test-PreflightCompanyConfig($Config) {
     if ($Config -isnot [PSCustomObject] -or ($Config.formatVersion -isnot [long] -and $Config.formatVersion -isnot [int]) -or
         $Config.formatVersion -ne 1 -or $Config.authentication -cne 'windows-integrated') { return $false }
     $keys = $Config.PSObject.Properties.Name
-    if ($keys | Where-Object { $_ -cnotin @('formatVersion', 'authentication', 'upstreamUrl', 'models', 'defaultModel', 'port', 'allowLan', 'mode') }) { return $false }
+    if ($keys | Where-Object { $_ -cnotin @('formatVersion', 'authentication', 'upstreamUrl', 'models', 'defaultModel', 'port', 'allowLan', 'mode', 'connectors') }) { return $false }
+    # Connectors (setup-config.ts validates the values): only the Google client and the GitHub OAuth App.
+    if ('connectors' -cin $keys -and ($Config.connectors -isnot [PSCustomObject] -or
+        ($Config.connectors.PSObject.Properties.Name | Where-Object { $_ -cnotin @('google', 'github') }))) { return $false }
     if ('mode' -cin $keys -and $Config.mode -cnotin @('local', 'lan', 'remote')) { return $false }
     if ('port' -cin $keys -and ($null -eq $Config.port -or !(Get-PreflightGatewayPort $Config))) { return $false }
     if ('allowLan' -cin $keys -and $Config.allowLan -isnot [bool]) { return $false }

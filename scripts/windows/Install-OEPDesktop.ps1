@@ -272,7 +272,8 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         'builtin-firewall-removal-pending',
         'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed', 'builtin-port-busy',
         'builtin-render-failed', 'builtin-start-failed', 'builtin-models-failed',
-        'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours')
+        'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours',
+        'connectors-saved', 'connectors-absent', 'connectors-invalid')
     $result = $Fallback
     try {
         $tool = Join-Path $Root 'scripts\windows\gateway-handoff.ts'
@@ -509,6 +510,11 @@ try {
             $current = Read-SetupJson $pointer
             if ($current.version -ceq $manifest.version) {
                 $installed = Join-Path $InstallRoot $manifest.version
+                # Connectors: keep the company Google OAuth client of oep-gateway.json in the data folder.
+                if ($gatewayConfigDirectory -and [IO.File]::Exists((Join-Path $gatewayConfigDirectory 'oep-gateway.json'))) {
+                    $connectors = Invoke-GatewaySetup $installed 'save-connectors' @($gatewayConfigDirectory, $DataRoot) 'connectors-invalid'
+                    Write-SetupLog "company connectors $connectors"
+                }
                 $handoffStatus = Join-Path $DataRoot 'gateway-handoff.status'
                 $remoteSetup = Join-Path $DataRoot 'gateway-remote-setup.pending'
                 $builtinSetup = Join-Path $DataRoot 'gateway-builtin-setup.pending'

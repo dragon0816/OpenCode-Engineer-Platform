@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { parseConnectorSettings } from '../runs/connector-settings.ts';
 
 // The non-secret oep-gateway.json an administrator places next to the OEP setup file (DECISIONS 2026-11-30
 // "Port AEP's built-in LLM gateway into OEP"). It names the upstream chat service and its models, so the public
@@ -25,7 +26,10 @@ export type GatewaySetupConfig = {
 };
 
 const modelName = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const fields = new Set(['formatVersion', 'upstreamUrl', 'models', 'defaultModel', 'authentication', 'port', 'allowLan', 'mode']);
+const fields = new Set(['formatVersion', 'upstreamUrl', 'models', 'defaultModel', 'authentication', 'port', 'allowLan', 'mode',
+  'connectors']);
+// Fields a file may carry without the gateway part; such a file presets the setup choice or the connectors only.
+const presetFields = new Set(['mode', 'allowLan', 'connectors']);
 
 /** An https address without user name, query or fragment; plain http only to this computer (test doubles). */
 export function gatewayUpstreamUrl(value: unknown) {
@@ -52,6 +56,8 @@ export function parseGatewaySetupConfig(value: unknown): GatewaySetupConfig | un
   if (Object.keys(input).some(name => !fields.has(name)) || input.formatVersion !== 1 ||
       input.authentication !== 'windows-integrated') return;
   if (input.mode !== undefined && !gatewayInstallMode(input.mode)) return;
+  // 能力 → 連接器: the company Google OAuth client (DECISIONS 2026-12-13 "Connectors"), checked as strictly as the rest.
+  if (input.connectors !== undefined && !parseConnectorSettings(input.connectors)) return;
   const upstreamUrl = gatewayUpstreamUrl(input.upstreamUrl);
   if (!upstreamUrl || !Array.isArray(input.models) || !input.models.length || input.models.length > 64) return;
   const models = input.models.map(model);
@@ -73,10 +79,25 @@ export function gatewaySettingsJson(config: GatewaySetupConfig) {
     models: config.models.map(({ name, upstream }) => ({ name, upstream, note: '' })) };
 }
 
+/**
+ * The `connectors` part of oep-gateway.json, with or without the gateway part. 'absent' when the file or the field is
+ * missing; 'invalid' when the file cannot be read as the strict format allows.
+ */
+export async function readConnectorSetupConfig(setupDir: string) {
+  let value: Record<string, unknown>;
+  try { value = JSON.parse((await readFile(join(setupDir, gatewaySetupConfigFile), 'utf8')).replace(/^\uFEFF/, '')); }
+  catch (error) { return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' as const : 'invalid' as const; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'invalid' as const;
+  const gatewayless = Object.keys(value).every(name => presetFields.has(name));
+  if (!gatewayless && !parseGatewaySetupConfig(value)) return 'invalid' as const;
+  if (value.connectors === undefined) return 'absent' as const;
+  return parseConnectorSettings(value.connectors) ?? 'invalid' as const;
+}
+
 export async function readGatewaySetupConfig(setupDir: string): Promise<GatewaySetupConfig | 'absent' | 'invalid'> {
   try {
     const value = JSON.parse((await readFile(join(setupDir, gatewaySetupConfigFile), 'utf8')).replace(/^\uFEFF/, ''));
-    if (value && typeof value === 'object' && Object.keys(value).every(name => name === 'mode' || name === 'allowLan') &&
+    if (value && typeof value === 'object' && Object.keys(value).every(name => presetFields.has(name)) &&
         (value.mode === undefined || gatewayInstallMode(value.mode)) &&
         (value.allowLan === undefined || typeof value.allowLan === 'boolean')) return 'absent';
     return parseGatewaySetupConfig(value) ?? 'invalid';
