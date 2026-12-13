@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { WebMessageError } from '../http/errors.ts';
 import { oauthBinding, oauthSettings } from '../runs/custom-mcp.ts';
 import type { CustomMcp, CustomRemoteMcp } from '../runs/custom-mcp.ts';
-import { mcpOAuthCredentialName, readCustomMcpCredentials, saveCustomMcpCredential } from '../runs/custom-mcp-credentials.ts';
+import { mcpOAuthCredentialName, readCustomMcpCredentials, saveCustomMcpCredential, writeUserCredential } from '../runs/custom-mcp-credentials.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { sendRemoteMcp } from '../../../../scripts/windows/custom-mcp-remote.mjs';
 import { listenForMcpOAuth } from './mcp-oauth-callback.ts';
@@ -453,6 +453,11 @@ export class McpOAuth {
     this.#reset(entry);
     this.#write(server.id, entry);
     this.#entries.delete(server.id);
+    // A static client (for example the company Google client) is saved per server; it goes with the server.
+    if (oauthSettings(server)?.client === 'static') {
+      try { (this.#credentials?.writeCredential ?? writeUserCredential)(mcpOAuthCredentialName(server.id), null); }
+      catch { /* Nothing to remove, or the store is unavailable: the entry is unused once the server is gone. */ }
+    }
   }
 
   close() {

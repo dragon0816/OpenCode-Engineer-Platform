@@ -306,6 +306,7 @@ try {
   step = 'Not configured: the Google cards point the administrator to ';
   writeFileSync(join(root, connectorClientsFile), JSON.stringify({ connectors: { github: { clientId: fixture.github.id } } }));
   assert.equal((await act('disconnect', 'gmail')).status, 200);
+  assert.equal(values.has(mcpOAuthCredentialName(gmailServer)), false, 'The company client saved for Gmail goes with the connector');
   await browser.evaluate("document.querySelector('#capability-mcp').click()");
   await browser.evaluate("document.querySelector('#capability-connectors').click()");
   await browser.ready("document.querySelector('[data-connector=\"google-calendar\"] [data-connector-not-configured] a')");

@@ -166,12 +166,12 @@ export function bindConnectors(view, projects) {
     const focusPermissions = document.activeElement?.matches?.('details:not([data-server]) > summary');
     list.replaceChildren(...snapshot.connectors.map((connector) => card(connector, snapshot.workspaces, snapshot.helpUrl, openGrants)));
     if (focused && focusAction) {
-      const target = list.querySelector(`[data-connector="${focused}"] [data-connector-action="${focusAction}"]`) ??
-        list.querySelector(`[data-connector="${focused}"] .settings-actions button`) ?? document.getElementById('connector-' + focused);
+      const target = list.querySelector(`[data-connector="${CSS.escape(focused)}"] [data-connector-action="${focusAction}"]`) ??
+        list.querySelector(`[data-connector="${CSS.escape(focused)}"] .settings-actions button`) ?? document.getElementById('connector-' + focused);
       target?.focus();
     } else if (focused && focusId) list.querySelector('#' + CSS.escape(focusId))?.focus();
     else if (focused && focusSummary) list.querySelector(`details[data-server="${CSS.escape(focusSummary)}"] > summary`)?.focus();
-    else if (focused && focusPermissions) list.querySelector(`[data-connector="${focused}"] details:not([data-server]) > summary`)?.focus();
+    else if (focused && focusPermissions) list.querySelector(`[data-connector="${CSS.escape(focused)}"] details:not([data-server]) > summary`)?.focus();
     // A sign-in finishes in the browser; the page follows it, and a finished sign-in starts the tools without a restart.
     clearTimeout(poll);
     if (snapshot.connectors.some(({ state, needsRestart }) => state === 'pending' || needsRestart)) follow(view);

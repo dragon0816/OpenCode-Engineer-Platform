@@ -105,7 +105,7 @@ function gatewaylessPresetValid(value: Record<string, unknown>) {
 export async function readGatewaySetupConfig(setupDir: string): Promise<GatewaySetupConfig | 'absent' | 'invalid'> {
   try {
     const value = JSON.parse((await readFile(join(setupDir, gatewaySetupConfigFile), 'utf8')).replace(/^\uFEFF/, ''));
-    if (value && typeof value === 'object' && Object.keys(value).every(name => presetFields.has(name))) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(name => presetFields.has(name))) {
       return gatewaylessPresetValid(value) ? 'absent' : 'invalid';
     }
     return parseGatewaySetupConfig(value) ?? 'invalid';
