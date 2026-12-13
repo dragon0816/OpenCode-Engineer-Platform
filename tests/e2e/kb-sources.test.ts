@@ -399,7 +399,8 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await press(browser, '#kb-source-save');
   await fill(browser, '#kb-source-git [name=commit-message]', 'Publish reviewed synthetic knowledge');
   await press(browser, '#kb-git-commit');
-  const pushStatus = 'document.querySelector("#kb-source-author [role=status]")?.textContent';
+  // The panel's own status line; 在服務上建立分支 has its own status inside the Git fieldset.
+  const pushStatus = 'document.querySelector("#kb-source-author > [role=status]")?.textContent';
   await browser.ready('document.querySelector("#kb-git-push:enabled")?.checkVisibility()', 120_000).catch(async error => {
     throw new Error('Git commit status was ' + await browser.evaluate<string>(pushStatus), { cause: error });
   });
