@@ -410,7 +410,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     openSettings: opener => openServerSettings(opener),
     stateChanged: state => { server.state = state; drawServerState(); },
   }) : undefined;
-  const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
+  // The selected knowledge base's service repository is the default of 服務上的知識庫 in the 複製儲存庫 form.
+  const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
+    bound: binding => location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined),
+  }) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
   sourceActions.append(createWorkspace);
   if (sourceOperation) sourceActions.append(sourceOperation.button);
