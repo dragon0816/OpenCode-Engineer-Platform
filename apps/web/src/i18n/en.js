@@ -2083,7 +2083,7 @@ export default {
   'biBuilder.assistantMethod': "Assistant extraction",
   'biBuilder.extractionAssistant': "Extraction assistant",
   'biBuilder.droppedCandidates': "The assistant returned more than six candidates for some chunks; {count} were dropped.",
-  'biDocument.assistantDestination': "Running extraction sends the converted text, the fields and the extraction Skill to {provider}, which processes them under your account and not through the company Gateway. Each assistant run covers up to 12 chunks, and its results must pass the same verbatim quote checks as the Gateway.",
+  'biDocument.assistantDestination': "Running extraction sends the converted text, the fields and the extraction Skill to {provider}, which processes them under your account and not through the company Gateway. Each assistant run covers up to 12 chunks, and its results must pass the same verbatim quote checks as the Gateway. The benchmark and Ask AI to fix still use your configured Gateway model.",
   'biDocument.assistantMissing': "Set up a Claude Code, Codex or Cursor assistant under Agents to use assistant extraction.",
   'biDocument.assistantProgress': "Extracting chunks {completed} of {total} with {provider} ({runs} assistant runs)…",
   'biDocument.issue.assistant-output': "The assistant did not return a usable candidates.json, after one retry. Run it again; finished chunk groups are not repeated.",
