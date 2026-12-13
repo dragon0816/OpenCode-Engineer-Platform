@@ -214,6 +214,9 @@ function integer(id, min, max) {
 
 export async function openBiBuilder(area, api, signal, openReview, draft, openPanel, openKnowledge, openProject, multiSource = false) {
   const domainScopeStorage = multiSource ? 'oep.kb-sources.domainScope.' : scopeStorage;
+  // The knowledge base chosen last per source type (see rememberSelection), and whether the type switch chose a template.
+  const selectionStorage = 'oep.kb-sources.selectedKnowledge.';
+  let fallbackTemplate = false, switchingKind = false;
   const form = element('div', undefined, 'form');
   form.className = 'bi-builder';
   area.replaceChildren(form);
@@ -304,6 +307,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const schema = element('select', undefined, 'schema');
   schema.addEventListener('change', () => {
     draft.schema = schema.value;
+    rememberSelection();
+    if (!switchingKind) fallbackTemplate = false;
     settings = undefined;
     // A choice made while the page is busy (a type switch right after another) loads once the page is idle; before,
     // it was dropped and every stage button stayed disabled without settings.
@@ -1748,7 +1753,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   async function selectWorkspace(workspace, choices) {
     choose(choices);
+    // The new knowledge base is selected even when the list showed another source type.
+    const created = choices.find(({ id }) => id === workspace.choice);
+    if (topKind && created?.sourceKind && created.sourceKind !== topKind.value) {
+      choosing = true;
+      try { location.setKind(created.sourceKind); } finally { choosing = false; }
+      drawChoices(workspace.choice);
+    }
     schema.value = draft.schema = workspace.choice;
+    rememberSelection();
     // choose() drew the domains and the collapsed top row's summary for the previous choice; draw them for the new one.
     drawDomains();
     title.value = draft.title = '';
@@ -2001,9 +2014,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // knowledge bases that have no source binding, which every type can use.
   function listed(item) { return !topKind || !item.sourceKind || item.sourceKind === topKind.value; }
 
+  // The knowledge base chosen last for each source type, per viewer. Switching the type, or opening the page without a
+  // saved draft, returns to it instead of the first knowledge base listed (field report on 1.0.62: the 知識庫 list showed
+  // another knowledge base than the one just created).
+  function rememberSelection() {
+    const item = selectedTarget();
+    if (!topKind || !item?.sourceKind) return;
+    try { localStorage.setItem(selectionStorage + item.sourceKind, item.id); } catch { /* Storage can be unavailable. */ }
+  }
+  function rememberedSelection(kind) {
+    if (!topKind || !kind) return undefined;
+    try { return localStorage.getItem(selectionStorage + kind) ?? undefined; } catch { return undefined; }
+  }
+
   function choose(items) {
     choices = items;
-    const previous = schema.value || draft.schema;
+    const previous = schema.value || draft.schema || rememberedSelection(topKind?.value);
     // A remembered knowledge base bound to another type switches the top-row type to it, so it stays selected.
     const kept = topKind && items.find(({ id }) => id === previous);
     if (kept?.sourceKind && kept.sourceKind !== topKind.value) {
@@ -2026,8 +2052,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (choosing || !choices.length) return;
     const previous = schema.value;
     drawChoices(previous);
-    // The selected knowledge base belongs to another type: open the first one listed for this type instead.
-    if (previous && schema.value !== previous) schema.dispatchEvent(new Event('change'));
+    const shown = choices.filter(listed);
+    const remembered = shown.find(({ id }) => id === rememberedSelection(topKind.value));
+    // A template this function chose (below) gives way to the knowledge base chosen last for the type switched back to.
+    if (!previous || schema.value === previous && !(fallbackTemplate && remembered)) return;
+    // The selected knowledge base belongs to another type. Open the one chosen last for this type; without one, a
+    // template (a new knowledge base) rather than an unrelated knowledge base that merely comes first in the list.
+    const next = remembered ?? shown.find(item => !item.sourceKind) ?? shown[0];
+    if (next) schema.value = next.id;
+    switchingKind = true;
+    try { schema.dispatchEvent(new Event('change')); } finally { switchingKind = false; }
+    fallbackTemplate = Boolean(next && !next.sourceKind);
   }
 
   function drawDomains() {
