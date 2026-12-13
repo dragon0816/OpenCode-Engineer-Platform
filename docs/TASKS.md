@@ -3425,8 +3425,22 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   (the open ops item above). Not an OEP fault. Re-running the install script would reset the firewall rule to
   Domain/Private and undo the wired-network move, so a focused update script (outside the repo) replaces only the
   bundle and helpers, adds the two settings, keeps data, certificate and firewall, and checks the sign-in route.
-- [ ] Owner (administrator) runs the update script; then rerun the knowledge server checks (new knowledge base, convert /
-  ingest / validate, push, branch) on the company test PC.
+- [x] Owner (administrator) ran the update script; the knowledge server checks were rerun on the company test PC
+  (2026-12-14, OEP 1.0.62, GUI only, two synthetic files): connect, new knowledge base on the service, convert 2/0/0,
+  ingest (about 53 s), review → publish v1, save to source → commit → push, branch on the service: all pass.
+  Validation had no benchmark questions (「未設定基準題目」), so nothing was validated.
+- [ ] 1.0.63 knowledge-base follow-ups from that run:
+  - publishing does not update the service: after 「已發布」 the user must still press 「將已審核版本儲存至來源」,
+    「提交」 and 「推送」. For an OEP knowledge service source, publish should do this or say clearly that a push is needed;
+  - right after 送審, the build page shows 「無法完成操作。」 under 發布 and 「開啟審核」 fails (「無法開啟這筆審核。」),
+    while the main 審核 page opens the same review;
+  - 「在服務上建立分支」 only appears in the 建立新知識庫 form with Git mode 「複製儲存庫」, not with the selected
+    knowledge base; its expander is not reachable by pointer automation (keyboard works);
+  - 服務上的知識庫 defaults to another knowledge base instead of the new one (risk of branching the wrong one);
+  - ingest says 「1 張可送審、1 張需處理」 but review shows one card;
+  - an empty benchmark should show as skipped, not pass silently.
+- [ ] Knowledge-base SOP with screenshots (internal, outside the repo), captured on the company test PC; retake changed
+  screenshots after 1.0.63.
 - [ ] Minor (1.0.63): the Knowledge Server address field in ⚙ is empty again after leaving and reopening 建立知識庫.
 - [ ] The 1.0.62 fingerprint dialog was not exercised in the field (OEP already trusted the certificate). Covered by the
   Electron contract tests; a field check needs OEP without that trust and is optional.
