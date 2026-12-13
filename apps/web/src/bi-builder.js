@@ -104,7 +104,8 @@ function actionMenu(id, label, items) {
   for (const item of items) {
     item.setAttribute('role', 'menuitem');
     item.tabIndex = -1;
-    item.addEventListener('click', () => setOpen(false, true));
+    // An action that opened a panel or view keeps the focus it moved; otherwise focus returns to the button.
+    item.addEventListener('click', () => setOpen(false, container.contains(document.activeElement)));
     list.append(item);
   }
   container.append(trigger, list);
@@ -141,10 +142,17 @@ function actionMenu(id, label, items) {
       move(1, event.key === 'Home' ? 0 : usable().length - 1);
     } else if (event.key === 'Tab' && !list.hidden) setOpen(false);
   });
+  // A press on the menu's own padding must not move focus out of it and close it.
+  container.addEventListener('pointerdown', event => {
+    if (event.target === container || event.target === list) event.preventDefault();
+  });
   container.addEventListener('focusout', event => {
     if (!container.contains(event.relatedTarget)) setOpen(false);
   });
+  // Set when an item's action disabled the menu while it held focus, so the button gets focus back once usable.
+  let refocus = false;
   return { container, trigger, draw({ hidden, disabled }) {
+    if ((hidden || disabled) && container.contains(document.activeElement)) refocus = true;
     for (const item of items) {
       item.hidden = hidden;
       item.disabled = disabled;
@@ -152,6 +160,10 @@ function actionMenu(id, label, items) {
     container.hidden = hidden;
     trigger.disabled = disabled;
     if (hidden || disabled) setOpen(false);
+    else if (refocus) {
+      refocus = false;
+      if (document.activeElement === document.body || !document.activeElement) trigger.focus();
+    }
   } };
 }
 
