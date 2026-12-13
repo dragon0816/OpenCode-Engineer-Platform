@@ -125,6 +125,7 @@ export async function serviceCall(params, { send, confirm }) {
   if (action !== 'connect' || !result || !certificateIssues.has(result.issue) || typeof result.fingerprint !== 'string' ||
     typeof result.origin !== 'string') return result;
   const offer = { issue: result.issue, origin: result.origin, fingerprint: result.fingerprint,
+    ...(typeof result.previous === 'string' && { previous: result.previous }),
     ...(typeof result.issuer === 'string' && { issuer: result.issuer }) };
   if (!await confirm(offer)) return { ...result, declined: true };
   return send({ ...data, fingerprint: offer.fingerprint, useSystemTrust: offer.issue === 'service-use-system-trust' });

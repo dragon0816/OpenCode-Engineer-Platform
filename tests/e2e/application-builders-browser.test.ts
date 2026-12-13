@@ -1,13 +1,15 @@
 // The knowledge-base builders inside their Applications (docs/design/APPLICATION_SELF_CONTAINED_UI.md §4): Knowledge
-// Base 1.2.1 and BI Knowledge 1.9.1 carry the builder as their own page code and OEP shows it in the sandboxed frame.
+// Base 1.2.2 and BI Knowledge 1.9.2 carry the builder as their own page code and OEP shows it in the sandboxed frame.
 // Checks both locales, light and dark, a narrow screen, the ⚙ Knowledge Server settings, the Git token through OEP's
 // secret entry, per-viewer and per-session state, the side panels, the update notice of an older package, and that an
-// import alone replaces the page (KB 1.1.1 → 1.2.1, the rollback to 1.1.1, then 1.2.2).
+// import alone replaces the page (KB 1.1.1 → 1.2.2, the rollback to 1.1.1, then 1.2.3).
 // The builder's flows themselves are covered by tests/e2e/kb-sources.test.ts and bi-plugin.test.ts on the legacy
 // variants until 1.0.62; the builder code is the same source in both (plugins/shared-ui).
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +20,8 @@ import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { buildBuilderUi } from '../../scripts/plugins/application-ui.mjs';
 import { packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs';
 import { packPlugin } from '../../scripts/plugins/package.mjs';
+import { close, listen } from '../fixtures/knowledge/kb-server.ts';
+import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
 import { memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { applicationFrame, type AppFrame } from './application-frame.ts';
@@ -339,10 +343,10 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await browser.ready(`${notice}?.textContent === 'A newer version of this Application is available. Import it to get the newest page.'`);
   await selectLocale(browser, 'zh-TW');
 
-  // Importing 1.2.1 is the whole update: same OEP process, and the page now runs in its frame without the notice.
+  // Importing 1.2.2 is the whole update: same OEP process, and the page now runs in its frame without the notice.
   const current = await packKbSourcesPlugin();
   await importPackage(current.bytes);
-  assert.equal(await installedVersion(), '1.2.1');
+  assert.equal(await installedVersion(), '1.2.2');
   let frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   assert.equal(await browser.evaluate(`Boolean(${notice})`), false);
   assert.equal(await frame.dom(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔')`), true);
@@ -355,16 +359,192 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await openLegacy();
   await browser.ready(`${notice}?.checkVisibility()`);
 
-  // A UI-only fix (1.2.2, built here: a changed label in the page code) needs nothing but the import, also from the
-  // rolled-back 1.1.1. (The registry keeps 1.2.1 as a version already tried, so the way forward is a newer version.)
+  // A UI-only fix (1.2.3, built here: a changed label in the page code) needs nothing but the import, also from the
+  // rolled-back 1.1.1. (The registry keeps 1.2.2 as a version already tried, so the way forward is a newer version.)
   const ui = await buildBuilderUi({ multiSource: true });
   const script = ui['ui/main.js'].toString('utf8');
   assert.ok(script.includes('"輸入與轉檔"'));
   const fixed = packPlugin(join('plugins', 'kb-sources'), { ...ui, 'ui/main.js': Buffer.from(script.replaceAll('"輸入與轉檔"', '"輸入與轉檔（修正版）"')) },
-    manifest => ({ ...manifest, version: '1.2.2' }));
+    manifest => ({ ...manifest, version: '1.2.3' }));
   await importPackage(fixed.bytes);
-  assert.equal(await installedVersion(), '1.2.2');
+  assert.equal(await installedVersion(), '1.2.3');
   frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await frame.ready(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔（修正版）')`);
-  await screenshot('kb-sources-1.2.2-import');
+  await screenshot('kb-sources-1.2.3-import');
+});
+
+/** A leaf like the one `kb-server cert renew` writes with Gitea's `cert` command (see tests/contract/kb-marketplace.test.ts). */
+function giteaLeaf(root: string, name: string) {
+  const git = join(process.env.ProgramFiles ?? '', 'Git/usr/bin/openssl.exe');
+  const key = join(root, name + '.key');
+  const cert = join(root, name + '.pem');
+  execFileSync(existsSync(git) ? git : 'openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert,
+    '-days', '2', '-subj', '/O=Acme Co/CN=Gitea', '-addext', 'subjectAltName=IP:127.0.0.1', '-addext', 'basicConstraints=critical,CA:FALSE',
+    '-addext', 'keyUsage=critical,digitalSignature,keyEncipherment', '-addext', 'extendedKeyUsage=serverAuth',
+    '-addext', 'subjectKeyIdentifier=none', '-addext', 'authorityKeyIdentifier=none'], { stdio: 'ignore' });
+  return { key: readFileSync(key), cert: readFileSync(cert, 'utf8') };
+}
+
+/**
+ * A synthetic Knowledge Server on loopback: service info, the Marketplace ticket exchange (the ticket is redeemed at the
+ * synthetic Marketplace for this server's own origin, as the real server does), the member check and an empty KB list.
+ */
+async function syntheticKnowledgeServer(tls: { key: Buffer; cert: string }, market: { origin: string; cert: string }) {
+  const serviceId = randomUUID();
+  const tokens = new Map<string, string>();
+  const redeem = (body: string) => new Promise<{ status: number; actor?: string }>((resolve, reject) => {
+    const req = httpsRequest(market.origin + '/v1/member/tickets/identity/redeem', { method: 'POST', ca: market.cert, agent: false,
+      headers: { 'Content-Type': 'application/json' } }, response => {
+      const chunks: Buffer[] = [];
+      response.on('data', chunk => chunks.push(chunk)).on('end', () => resolve({ status: response.statusCode ?? 502,
+        actor: (JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { actor?: string }).actor }));
+    });
+    req.once('error', reject);
+    req.end(body);
+  });
+  const server = createHttpsServer(tls, async (req, res) => {
+    const json = (value: object, status = 200) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    if (req.url === '/v1/info') {
+      json({ serviceId, version: '0.1.3', giteaVersion: 'synthetic', features: { git: true, branches: true, events: false, maxPushBytes: 1000 } });
+    } else if (req.url === '/v1/auth/marketplace' && req.method === 'POST') {
+      const { ticket } = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { ticket?: string };
+      const redeemed = await redeem(JSON.stringify({ ticket, audience: origin }));
+      if (redeemed.status !== 200 || !redeemed.actor) { json({ error: 'The Marketplace sign-in ticket is not valid.' }, 401); return; }
+      const token = randomBytes(20).toString('hex');
+      const username = 'mp-synthetic-builder-0a1b2c3d';
+      tokens.set(token, username);
+      json({ actor: redeemed.actor, username, token, expiresAt: new Date(Date.now() + 2 * 3_600_000).toISOString() });
+    } else {
+      const username = tokens.get((req.headers.authorization ?? '').replace(/^Bearer /, ''));
+      if (!username) res.writeHead(401).end();
+      else if (req.url === '/v1/me') json({ username });
+      else if (req.url === '/v1/kbs') json({ kbs: [] });
+      else res.writeHead(404).end();
+    }
+  });
+  const origin = 'https://127.0.0.1:' + await listen(server);
+  return { server, origin, close: () => close(server) };
+}
+
+test('after kb-server renews its certificate, both pages show the new and the old fingerprint, and OEP\'s dialog trusts it', { timeout: 360_000 }, async context => {
+  // Field report 2026-12-13 (company test PC, 1.0.61): 「伺服器憑證已更換」 with no fingerprint and hidden trust buttons.
+  const root = dataDirectory();
+  const local = join(root, 'folder');
+  mkdirSync(local, { recursive: true });
+  const marketTls = giteaLeaf(root, 'market');
+  const market = await syntheticMarketplace(marketTls);
+  context.after(() => market.close());
+  const account = 'Synthetic_Builder';
+  const password = 'synthetic-' + randomUUID();
+  market.account(account, password);
+  const firstTls = giteaLeaf(root, 'kb-first');
+  const renewedTls = giteaLeaf(root, 'kb-renewed');
+  const kbServer = await syntheticKnowledgeServer(firstTls, { origin: market.origin, cert: marketTls.cert });
+  context.after(() => kbServer.close());
+  const firstPrint = new X509Certificate(firstTls.cert).fingerprint256;
+  const renewedPrint = new X509Certificate(renewedTls.cert).fingerprint256;
+  const address = new URL(kbServer.origin).host;
+
+  const oep = await launch(join(root, 'oep'), local, memoryCredentials());
+  context.after(() => oep.close());
+  const api = await webAPI(oep.app.pairURL());
+  const share = '/api/capabilities/share';
+  assert.equal((await api.post(share + '/configure', { portal: market.origin, bridge: '' })).status, 200);
+  const trusted = await api.post(share + '/trust', { endpoint: 'portal', origin: market.origin,
+    fingerprint: new X509Certificate(marketTls.cert).fingerprint256 });
+  assert.equal(trusted.status, 200, await trusted.clone().text());
+  const signedIn = await api.post(share + '/sign-in', { mode: 'password', account, password });
+  assert.equal(signedIn.status, 200, await signedIn.clone().text());
+  const kb = await packKbSourcesPlugin();
+  const preview = await api.bytes('/api/applications/preview', 'Knowledge-Base.oepapp', Uint8Array.from(kb.bytes));
+  const consent = await preview.json();
+  assert.equal(preview.status, 200, JSON.stringify(consent));
+  assert.equal((await api.post('/api/applications/install', { token: consent.token, consent: true })).status, 200);
+
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  const screenshot = screenshots(browser);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: oep.app.pairURL() });
+  await browser.ready('document.readyState === "complete"');
+  await selectLocale(browser, 'zh-TW');
+  const settingsText = `document.querySelector('${serverFields}').innerText`;
+  const action = (name: string) => `document.querySelector('${serverFields} [data-service-action=${name}]')`;
+  const idle = `!${action('connect')}.disabled`;
+
+  // First connection to this address: trust on first use pins the certificate and names its fingerprint.
+  let frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
+  await frameFill(frame, sourceKind, 'service');
+  await frameClick(frame, serverGear);
+  await frame.ready(`document.querySelector('${serverFields} [name=service-url]')?.checkVisibility()`);
+  await frameFill(frame, `${serverFields} [name=service-url]`, address);
+  await frameClick(frame, `${serverFields} [data-service-action=connect]`);
+  await frame.ready(`${idle} && ${JSON.stringify([firstPrint, 'OEP 已信任這台伺服器的憑證', account])}.every(value => ${settingsText}.includes(value))`, 60_000)
+    .catch(async error => { throw new Error('First connection: ' + await frame.dom(settingsText), { cause: error }); });
+
+  // The operator runs `kb-server cert renew`.
+  kbServer.server.setSecureContext(renewedTls);
+
+  // The Knowledge page's import form (OEP's own page) shows both fingerprints and its in-page trust action.
+  const form = '#kb-import-source';
+  const formText = `document.querySelector('${form}').innerText`;
+  const formAction = (name: string) => `document.querySelector('${form} [data-service-action=${name}]')`;
+  const click = async (selector: string) => {
+    await browser.ready(`document.querySelector(${JSON.stringify(selector)})?.checkVisibility() && !document.querySelector(${JSON.stringify(selector)}).disabled`);
+    await browser.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  };
+  const fill = (selector: string, value: string) => browser.evaluate(`(() => {
+    const field = document.querySelector(${JSON.stringify(selector)});
+    field.value = ${JSON.stringify(value)};
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await frame.detach().catch(() => {});
+  await openKnowledgeBuild(browser);
+  await click('#knowledge-tab-overview');
+  await click('#knowledge-source-import summary');
+  await browser.ready(`document.querySelector('${form} [name=kind]')?.checkVisibility()`);
+  await fill(`${form} [name=kind]`, 'service');
+  await browser.ready(`document.querySelector('${form} [name=service-url]')?.checkVisibility()`);
+  await fill(`${form} [name=service-url]`, address);
+  await click(`${form} [data-service-action=connect]`);
+  const changed = ['伺服器憑證已更換', '新憑證指紋（SHA-256）：' + renewedPrint, '先前信任的憑證指紋（SHA-256）：' + firstPrint];
+  await browser.ready(`!${formAction('connect')}.disabled && ${formAction('trust')}.checkVisibility() && ` +
+    `${JSON.stringify(changed)}.every(value => ${formText}.includes(value))`, 60_000)
+    .catch(async error => { throw new Error('Import form: ' + await browser.evaluate(formText), { cause: error }); });
+  // Removing the pin for system trust is offered only for a certificate that Windows trusts, which this one is not.
+  assert.equal(await browser.evaluate(`${formAction('unpin')}.checkVisibility()`), false);
+  await screenshot('kb-certificate-renewed-import-form');
+
+  // The builder (the Application's page): OEP's own dialog names the server and both fingerprints, Cancel first.
+  frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
+  await frameClick(frame, serverGear);
+  await frame.ready(`document.querySelector('${serverFields} [name=service-url]')?.value === ${JSON.stringify(kbServer.origin)}`);
+  await frameClick(frame, `${serverFields} [data-service-action=connect]`);
+  const dialog = 'document.querySelector("#application-confirm")';
+  await browser.ready(`${dialog}?.open`, 60_000);
+  const dialogText = await browser.evaluate<string>(`${dialog}.innerText`);
+  for (const value of [kbServer.origin, renewedPrint, firstPrint, '先前信任的指紋（SHA-256）', '知識庫（多來源）']) {
+    assert.ok(dialogText.includes(value), value + ' in ' + dialogText);
+  }
+  assert.equal(await browser.evaluate('document.activeElement?.id'), 'application-confirm-cancel');
+  await screenshot('kb-certificate-renewed-confirm');
+  await browser.evaluate('document.querySelector("#application-confirm-cancel").click()');
+  // Declined: the page itself shows both fingerprints and 「信任新憑證」.
+  await frame.ready(`${idle} && ${action('trust')}.checkVisibility() && ${JSON.stringify(changed)}.every(value => ${settingsText}.includes(value))`)
+    .catch(async error => { throw new Error('Builder after Cancel: ' + await frame.dom(settingsText), { cause: error }); });
+  assert.equal(await frame.dom(`${action('unpin')}.checkVisibility()`), false);
+  await screenshot('kb-certificate-renewed-builder');
+
+  // 「信任新憑證」 asks again in OEP's dialog; trusting there reconnects with the renewed certificate.
+  await frameClick(frame, `${serverFields} [data-service-action=trust]`);
+  await browser.ready(`${dialog}?.open`, 60_000);
+  assert.ok((await browser.evaluate<string>(`${dialog}.innerText`)).includes(renewedPrint));
+  await browser.evaluate('document.querySelector("#application-confirm-accept").click()');
+  await frame.ready(`${idle} && !${action('trust')}.checkVisibility() && ` +
+    `${JSON.stringify([renewedPrint, 'OEP 已信任這台伺服器的憑證', account])}.every(value => ${settingsText}.includes(value))`, 60_000)
+    .catch(async error => { throw new Error('Builder after Trust: ' + await frame.dom(settingsText), { cause: error }); });
+  assert.equal((await frame.dom<string>(settingsText)).includes('伺服器憑證已更換'), false);
 });

@@ -98,6 +98,25 @@ const details = (connection: Connection, trustedNow = false) => {
     ...(trustedNow && { trustedNow }) };
 };
 
+/** The fingerprint a saved connection trusts: its self-signed leaf, or the pinned leaf of a system-trusted server. */
+const trustedFingerprint = (connection: Connection) =>
+  connection.certificate ? new X509Certificate(connection.certificate).fingerprint256 : connection.pin?.fingerprint;
+
+/**
+ * A certificate failure during a Marketplace sign-in, as an offer to trust the certificate the server presents now:
+ * `service-pin-changed` with that fingerprint and, when known, the one OEP trusted until now. Nothing is trusted here;
+ * only the person's explicit trust of the shown fingerprint does that. A system trust offer is passed on as it is, and
+ * any other failure, including a server that cannot be probed, stays what it was.
+ */
+async function certificateChanged(error: unknown, origin: string, signal: AbortSignal, previous?: string): Promise<never> {
+  if (error instanceof CertificateOffer && error.issue === 'service-use-system-trust') throw error;
+  const offered = error instanceof CertificateOffer ? error.fingerprint :
+    error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue) ?
+      await currentFingerprint(origin, signal) : undefined;
+  if (offered === undefined) throw error;
+  throw new CertificateOffer(offered, undefined, 'service-pin-changed', previous);
+}
+
 export class OpenLab {
   readonly #root: string;
   readonly #store: KnowledgeStore;
@@ -359,30 +378,25 @@ export class OpenLab {
    */
   private async trustedService(origin: string, fingerprint: unknown, useSystemTrust: boolean, signal: AbortSignal) {
     const known = Object.values(this.#state.connections).find(item => item.origin === origin);
-    const changed = async (error: unknown): Promise<never> => {
-      if (error instanceof CertificateOffer && error.issue !== 'service-trust') throw error;
-      const offered = error instanceof CertificateOffer ? error.fingerprint :
-        error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue) ?
-          await currentFingerprint(origin, signal) : undefined;
-      if (offered === undefined) throw error;
-      throw new CertificateOffer(offered, undefined, 'service-pin-changed');
-    };
+    const changed = (error: unknown) => certificateChanged(error, origin, signal, known && trustedFingerprint(known));
     let discovered: Discovered & { trustedNow?: boolean };
     let confirmed: string | undefined;
     if (known?.pin && fingerprint === undefined) {
       // A leaf pin from an earlier connect code stays in force.
       discovered = await discover(origin, undefined, known.pin.fingerprint, signal, true).catch(changed);
     } else if (fingerprint !== undefined) {
-      // The person chose to trust this fingerprint after OEP showed it.
-      discovered = await discover(origin, known?.certificate, fingerprint, signal, useSystemTrust);
+      // The person chose to trust this fingerprint after OEP showed it. If the server shows another certificate by
+      // now, that one is offered instead, with its fingerprint.
+      discovered = await discover(origin, known?.certificate, fingerprint, signal, useSystemTrust).catch(changed);
       confirmed = discovered.pin?.fingerprint;
       discovered = { ...discovered, pin: undefined, trustedNow: true };
     } else {
       try { discovered = await discover(origin, known?.certificate, undefined, signal); }
       catch (error) {
         if (known || !(error instanceof CertificateOffer) || error.issue !== 'service-trust') return changed(error);
-        // Trust on first use: pin the certificate this new address presents and show its fingerprint.
-        discovered = { ...await discover(origin, undefined, error.fingerprint, signal), trustedNow: true };
+        // Trust on first use: pin the certificate this new address presents and show its fingerprint. A failure here
+        // still names the certificate the server presents, so the person can trust it explicitly.
+        discovered = { ...await discover(origin, undefined, error.fingerprint, signal).catch(changed), trustedNow: true };
       }
     }
     if (known && discovered.info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
@@ -394,13 +408,10 @@ export class OpenLab {
     const { discovered, confirmed } = await this.trustedService(origin, fingerprint, useSystemTrust, signal);
     const { ticket, audience, actor } = await this.marketplaceTicket(origin);
     signal.throwIfAborted();
-    const pinChanged = (error: unknown): never => {
-      // The leaf changed after the identity check. Neither the ticket nor a token was sent to it.
-      if (error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue)) {
-        throw new ServiceFailure('service-pin-changed', origin, error instanceof ServiceFailure ? error.step : 'request');
-      }
-      throw error;
-    };
+    // The leaf changed after the identity check. Neither the ticket nor a token was sent to it; the certificate it
+    // presents now is offered for an explicit trust, next to the one OEP checked.
+    const pinChanged = (error: unknown) =>
+      certificateChanged(error, origin, signal, confirmed ?? (discovered.cert && new X509Certificate(discovered.cert).fingerprint256));
     const grant = await new OpenLabClient(origin, '', discovered.cert, confirmed).exchangeMarketplace(ticket, audience, signal).catch(pinChanged);
     if (grant.actor !== actor) throw new ServiceFailure('service-protocol', origin, 'marketplace-exchange');
     return this.signIn(origin, grant.token, discovered, signal, grant.username, confirmed,

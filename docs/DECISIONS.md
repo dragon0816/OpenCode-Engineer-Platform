@@ -7437,3 +7437,72 @@ targets), `tests/e2e/assistant-handoff-browser.test.ts` (Chromium, synthetic mod
 listing reach Main's model, the reply link renders and opens the 業務訪談 conversation, a stale link explains itself;
 in `test:e2e:browser` and `npm run test:e2e:assistant-handoff`). The helper-path wiring in `chat.ts` is covered only by
 the note's contract tests, not end to end.
+
+## 2026-12-13 · A renewed Knowledge Server certificate shows its fingerprint and can be trusted from both pages (branch `t3/1062-kb-cert-change-trust`, release 1.0.62)
+
+**Field report (company test PC, OEP 1.0.61, Knowledge-Base 1.2.1 / BI Knowledge 1.9.1).** After the server moved and
+`kb-server cert renew` wrote a new self-signed certificate, 「以我的市集帳號連線」 in ⚙ 知識庫伺服器設定 and in 能力 → 知識庫 →
+匯入快照或訂閱 showed 「伺服器憑證已更換…」 with step 「讀取伺服器資訊（/v1/info）」, no fingerprint, and both trust buttons
+hidden. The served certificate was correct.
+
+**Root cause (reproduced with Electron 40's Node and the Gitea certificate profile).**
+
+- OEP's service runs on Electron's Node, which uses BoringSSL. A trusted self-signed leaf was passed to TLS as its own
+  trust anchor (`ca`). BoringSSL does not accept a self-signed leaf whose key usage lacks keyCertSign as its own issuer
+  and fails with `UNABLE_TO_VERIFY_LEAF_SIGNATURE`; Node's OpenSSL 3 (tests) accepts it. Gitea's `cert` command, which
+  `kb-server cert renew` uses, writes exactly such a leaf (key usage digitalSignature + keyEncipherment, serverAuth,
+  CA:FALSE). So every request with a trusted kb-server leaf failed in the desktop app, including the first one.
+- On the first connection to an address (trust on first use) the probe accepted the leaf, then the pinned `/v1/info`
+  request failed. Any TLS failure on a request with a trusted leaf was reported as `service-pin-changed`, and this one
+  left `trustedService` without passing through the code that adds the presented fingerprint. The page shows
+  「信任新憑證」 only with a fingerprint (`knowledge-sources.js` `signIn`, `trust.hidden = !offer`), and OEP's frame dialog
+  opens only with a fingerprint and origin (`app-bridge-host.js` `serviceCall`), so nothing could be trusted.
+- **Why it said "pin":** OEP had no saved pin for the new address. Saved connections are keyed by service ID and
+  looked up by exact origin; the test PC had never connected to this origin. The "pin" was the certificate OEP had
+  probed seconds earlier in the same attempt. A saved pin for another address is never used for a new one, which is
+  correct.
+- 「移除憑證釘選並使用系統信任」 is offered only when the new certificate is one Windows trusts
+  (`service-use-system-trust`); for a self-signed renewal system trust cannot work, so it stays hidden by design.
+
+**Decision.**
+
+- A trusted self-signed leaf is checked by OEP itself: OEP opens the TLS connection without a trust anchor, requires the
+  presented certificate to be byte-for-byte the trusted one, valid now and issued for the address
+  (`checkServerIdentity`), and only then hands the socket to the HTTP request (`trustedLeafSocket` in
+  `openlab-client.ts`). Nothing is written before the check. System-trusted servers and fingerprint pins of
+  system-trusted leaves keep the system's verification. Git keeps `http.sslBackend=openssl` with the leaf as CA file
+  (Git's OpenSSL accepts it).
+- Every certificate failure during a Marketplace sign-in becomes a `service-pin-changed` offer with the certificate the
+  server presents now (`certificateChanged` in `openlab.ts`): the stale-pin case as before, trust on first use, the
+  confirmed-fingerprint retry and the ticket exchange. The offer also carries `previous`, the fingerprint OEP trusted
+  for this address until now, when there is one. Nothing is trusted automatically; the person's trust of the shown
+  fingerprint is the only way on.
+- Both pages show 「新憑證指紋（SHA-256）」 and 「先前信任的憑證指紋（SHA-256）」 on their own lines. In the builder (the
+  Application's page in its frame) OEP's own dialog opens first, naming the Application, server, new fingerprint and
+  previous fingerprint, with 取消 focused; after 取消 the page shows the fingerprints and 「信任新憑證」, which asks in the
+  same dialog again. The workbench's import form keeps its in-page trust button (OEP's own UI), as decided for the
+  1.0.60 frame bridge. No new approval gate, limit or prompt was added.
+- The page code changed (message lines), so Knowledge-Base goes to 1.2.2 and BI Knowledge to 1.9.2 (both carry the
+  shared builder page; 1.2.1 and 1.9.1 are installed on the test PC). OEP's frame dialog and the adapter are core.
+
+**Rejected alternatives.**
+
+- Keeping the leaf as `ca` and adding keyCertSign to the server certificate: needs a server change and a second renew,
+  and every server already deployed would stay broken for the desktop app.
+- `rejectUnauthorized: false` on the request with a check in `checkServerIdentity`: Node skips that callback when chain
+  verification failed, so any certificate would be accepted.
+- Using the saved pin of another address (or the same service ID) for a new address: the test PC's failure was not a
+  pin problem, and trusting by service ID would let a server at another address claim an old identity.
+- Showing 「移除憑證釘選並使用系統信任」 on every change: it fails for every self-signed certificate.
+- An automatic re-trust when the server identity (service ID) is unchanged: the service ID is not secret, so a server in
+  the path could present it; the owner's rule stays "never auto-trust a changed certificate".
+
+**Tests.** `tests/contract/kb-marketplace.test.ts`: a Gitea-profile leaf is trusted on first use, a renewal offers the
+new and previous fingerprints for connect and reconnect without sending a credential, and trusting reconnects; a leaf
+that changes during the first connection is offered with its fingerprint; with `OEP_TEST_ELECTRON` set to an
+`electron.exe`, the client accepts a trusted Gitea-profile leaf under Electron's BoringSSL (fails on the previous code).
+The existing changed-certificate assertions now also require `previous`. `tests/e2e/application-builders-browser.test.ts`:
+Chromium, synthetic Marketplace and Knowledge Server with Gitea-profile certificates: first connection in the
+Knowledge-Base frame, renewal, the import form's fingerprints and button, OEP's dialog (server, both fingerprints,
+取消 focused), 取消 → the page's fingerprints and 「信任新憑證」, trust in OEP's dialog → connected with the new fingerprint.
+The browser test runs the adapter on Node, so the BoringSSL part is covered only by the Electron contract test.

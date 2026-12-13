@@ -49,11 +49,14 @@ export class CertificateOffer extends SourceError {
   readonly issuer?: string;
   /** The server origin the offer is for, so OEP's own trust dialog shows what the broker connected to. */
   origin?: string;
+  /** The fingerprint OEP trusted for this server until now, when it knows one, so the person can compare both. */
+  readonly previous?: string;
   /** `service-pin-changed` offers the new leaf of a server this OEP already trusted, for an explicit re-trust. */
-  constructor(fingerprint: string, issuer?: string, issue?: 'service-pin-changed') {
+  constructor(fingerprint: string, issuer?: string, issue?: 'service-pin-changed', previous?: string) {
     super(issue ?? (issuer === undefined ? 'service-trust' : 'service-use-system-trust'));
     this.fingerprint = fingerprint;
     this.issuer = issuer;
+    if (previous && previous !== fingerprint) this.previous = previous;
   }
 }
 
@@ -203,6 +206,51 @@ async function inspectCertificate(origin: string, signal: AbortSignal) {
   });
 }
 
+/**
+ * A TLS connection to a server whose self-signed leaf OEP trusts. The server must present exactly that certificate,
+ * valid now and issued for the address, and nothing is written before this check. The leaf is not handed to the TLS
+ * library as a trust anchor: Electron's BoringSSL, which runs OEP's service, does not accept a self-signed leaf whose
+ * key usage lacks keyCertSign as its own issuer (UNABLE_TO_VERIFY_LEAF_SIGNATURE). Gitea's `cert` command, which
+ * `kb-server cert renew` uses, generates exactly such a leaf (field report 2026-12-13).
+ */
+function trustedLeafSocket(url: URL, cert: X509Certificate, signal: AbortSignal) {
+  const host = hostname(url);
+  return new Promise<{ socket: TLSSocket; handoff: () => TLSSocket }>((resolve, reject) => {
+    signal.throwIfAborted();
+    const socket = connect({ host, port: Number(url.port || 443), ...(isIP(host) ? {} : { servername: host }),
+      rejectUnauthorized: false, minVersion: 'TLSv1.2' });
+    const abort = () => socket.destroy(signal.reason);
+    const failed = (error: Error) => { signal.removeEventListener('abort', abort); reject(error); };
+    signal.addEventListener('abort', abort, { once: true });
+    socket.once('error', failed);
+    socket.once('secureConnect', () => {
+      signal.removeEventListener('abort', abort);
+      socket.removeListener('error', failed);
+      const peer = socket.getPeerCertificate();
+      const now = Date.now();
+      const refused = !peer?.raw || !cert.raw.equals(peer.raw) ?
+        Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' }) :
+        !(cert.validFromDate.getTime() <= now && now <= cert.validToDate.getTime()) ?
+          Object.assign(new Error('Pinned certificate is not valid now'), { code: 'CERT_HAS_EXPIRED' }) : checkServerIdentity(host, peer);
+      if (refused) {
+        socket.destroy();
+        return reject(refused);
+      }
+      // Renegotiation would bring a certificate this check never saw.
+      socket.disableRenegotiation();
+      // Until the HTTP request owns the socket, an early reset must not become an unhandled 'error'.
+      let early: Error | undefined;
+      const hold = (error: Error) => { early = error; };
+      socket.on('error', hold);
+      resolve({ socket, handoff: () => {
+        socket.removeListener('error', hold);
+        if (early || socket.destroyed) throw early ?? Object.assign(new Error('socket closed'), { code: 'ECONNRESET' });
+        return socket;
+      } });
+    });
+  });
+}
+
 export type LeafPin = { fingerprint: string; publicKey: string };
 export const leafPin = (cert: X509Certificate): LeafPin => ({ fingerprint: cert.fingerprint256,
   publicKey: 'sha256//' + createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('base64') });
@@ -309,14 +357,20 @@ export class OpenLabClient {
     const cert = this.#cert;
     const pin = this.#pin;
     const check = (host: string, peer: PeerCertificate) => {
-      if (cert && !cert.raw.equals(peer.raw) || pin && peer.fingerprint256 !== pin) {
-        return Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' });
-      }
+      if (pin && peer.fingerprint256 !== pin) return Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' });
       return checkServerIdentity(host, peer);
     };
+    // A trusted self-signed leaf is compared byte for byte before the request is written; any other server goes
+    // through the system's trust, and a pinned system-trusted leaf must also match its fingerprint.
+    const leaf = cert && await trustedLeafSocket(url, cert, signal)
+      .catch(error => socketFailure(error, signal, this.origin, pathStep(url.pathname), true));
+    const socket = leaf ? leaf.socket : undefined;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const req = request(url, { agent: false, method: bytes ? 'POST' : 'GET', signal, minVersion: 'TLSv1.2',
-        ...(cert && { ca: cert.toString() }), ...((cert || pin) && { checkServerIdentity: check }),
+      const connection = leaf ? leaf.handoff() : undefined;
+      // No agent with createConnection: Node then uses this socket once and never pools it (agent: false would make
+      // Node ignore createConnection and open its own connection).
+      const req = request(url, { method: bytes ? 'POST' : 'GET', signal, minVersion: 'TLSv1.2',
+        ...(connection ? { createConnection: () => connection, defaultPort: 443 } : { agent: false, ...(pin && { checkServerIdentity: check }) }),
         headers: { Accept: options.stream ? 'text/event-stream' : 'application/json',
           ...(options.authorization ? { Authorization: options.authorization } : this.#token && { Authorization: 'Bearer ' + this.#token }),
           ...(bytes && { 'Content-Type': 'application/json', 'Content-Length': bytes.length }),
@@ -325,7 +379,7 @@ export class OpenLabClient {
       if (options.stream) req.setTimeout(65_000, () => req.destroy());
       req.once('error', reject);
       req.end(bytes);
-    }).catch(error => socketFailure(error, signal, this.origin, pathStep(url.pathname), Boolean(cert || pin)));
+    }).catch(error => { socket?.destroy(); return socketFailure(error, signal, this.origin, pathStep(url.pathname), Boolean(cert || pin)); });
     const status = response.statusCode ?? 502;
     if (status < 200 || status >= 300) {
       if (status === 429) {

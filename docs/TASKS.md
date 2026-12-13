@@ -3372,3 +3372,11 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   an explicit hand-over instruction. Done 2026-12-13 on branch `t3/1062-sales-interview-handoff` (DECISIONS "Main points
   the owner to 業務訪談 instead of answering in its place"). Owner check on the company test PC after the 1.0.62 build is
   still to do (Claude Code and Gateway Main).
+- [x] A renewed Knowledge Server certificate could not be trusted from the GUI (company test PC, 1.0.61, Knowledge-Base
+  1.2.1 / BI Knowledge 1.9.1): 「伺服器憑證已更換」 with no fingerprint and hidden buttons in ⚙ and in 匯入快照或訂閱. Cause:
+  Electron's BoringSSL refuses Gitea's self-signed leaf as its own trust anchor, so the first, pinned `/v1/info` failed
+  and was reported as a changed certificate without a fingerprint. OEP now checks a trusted leaf byte for byte itself,
+  every certificate failure offers the presented fingerprint plus the previously trusted one, and OEP's frame dialog
+  shows both. Knowledge-Base 1.2.2 and BI Knowledge 1.9.2. Done 2026-12-13 on branch `t3/1062-kb-cert-change-trust`
+  (DECISIONS "A renewed Knowledge Server certificate shows its fingerprint…"). Owner check on the company test PC after
+  the 1.0.62 build and the two Application imports is still to do.
