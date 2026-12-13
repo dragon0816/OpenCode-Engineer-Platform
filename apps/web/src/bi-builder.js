@@ -152,7 +152,9 @@ function actionMenu(id, label, items) {
   // Set when an item's action disabled the menu while it held focus, so the button gets focus back once usable.
   let refocus = false;
   return { container, trigger, draw({ hidden, disabled }) {
-    if ((hidden || disabled) && container.contains(document.activeElement)) refocus = true;
+    // A hidden menu gives up the claim: it may come back much later, when focus is elsewhere.
+    if (hidden) refocus = false;
+    else if (disabled && container.contains(document.activeElement)) refocus = true;
     for (const item of items) {
       item.hidden = hidden;
       item.disabled = disabled;
