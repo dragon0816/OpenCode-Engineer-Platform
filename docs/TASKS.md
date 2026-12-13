@@ -3027,8 +3027,14 @@ Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGE
   client interop 13/13 on test ports; AEP suite 4039 passed, 0 failed; Gemini review (2 MEDIUM, 5 LOW incl. a follow-up)
   fixed and re-checked clean. Interop found three server bugs, all fixed on the AEP side (content digest order,
   Application `payload/` layout, stalled chunk answering 404 instead of `400 chunk_size`); OEP needs no change.
-- [ ] Owner: approve merging the AEP branch and upgrading the live Marketplace (stop, back up `platform.json` and
-  `workspace`, install, keep 50 GiB free, optional Defender); rerun the interop check right before.
+- [x] Live Marketplace upgraded 0.1.2 → 0.1.3 on 2026-12-13 by the owner (bundle
+  `aep-shared-platform-preview-0.1.3-03a51d7a0222.zip`, SHA-256 `bf45d928ebe19287b76cb183c41631b0b722fcac233ea7b67dc599563f96045c`,
+  built from AEP `03a51d7a`; interop 13/13 against the installed bundle on test ports before). Script
+  `OEP-ops/update-marketplace-0.1.3.ps1`: hash and disk check, backup, install (kept `platform.json`), member and bridge
+  health 200, v2 features route 401 (present, sign-in required). Backup kept next to the install folder; rollback
+  steps printed by the script. Agent plugins and Applications now need a second administrator to approve.
+- [ ] Check an upload from OEP 1.0.61 against the live Marketplace (no more 「市集尚未支援上傳…」) and the admin review page.
+- [ ] Owner: merge AEP `t3/marketplace-packages-v2` into its main line (not done; AEP stays branch-only until approved).
 
 **OEP track** (this repo, branch `t3/marketplace-client-v2`, 2026-12-11): [Decision](DECISIONS.md#2026-12-11--marketplace-v2-client-uploads-downloads-and-installs-of-packages-branch-t3marketplace-client-v2)
 - [x] O0 Merged `t3/marketplace-package-uploads`, `t3/offline-capability-file-sharing` and
