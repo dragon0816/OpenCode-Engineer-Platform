@@ -484,6 +484,7 @@ test('a pinned kb-server leaf is accepted by the TLS library OEP ships (Electron
   // so every request to a trusted kb-server failed in the desktop app while Node's OpenSSL accepted it.
   const root = mkdtempSync(join(requireTestDataDir(), 'kb-electron-'));
   const tls = giteaLeaf(root, 'leaf');
+  const other = giteaLeaf(root, 'other');
   const service = await syntheticService(t, tls);
   const client = new URL('../../apps/adapter/src/knowledge-sources/openlab-client.ts', import.meta.url).href;
   const script = `const { OpenLabClient } = await import(${JSON.stringify(client)});
@@ -492,12 +493,19 @@ test('a pinned kb-server leaf is accepted by the TLS library OEP ships (Electron
     process.stdout.write(JSON.stringify(info));`;
   const file = join(root, 'electron-client.mjs');
   writeFileSync(file, script);
-  const child = spawn(String(process.env.OEP_TEST_ELECTRON), [file], { stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KB_ORIGIN: service.origin, KB_CERT: tls.cert } });
-  let output = '';
-  child.stdout.on('data', chunk => { output += chunk; });
-  await new Promise(finish => child.once('close', finish));
-  assert.equal(JSON.parse(output).serviceId, service.serviceId, output);
+  const run = async (cert: string) => {
+    const child = spawn(String(process.env.OEP_TEST_ELECTRON), [file], { stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KB_ORIGIN: service.origin, KB_CERT: cert } });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    const code = await new Promise<number | null>((finish, fail) => { child.once('error', fail); child.once('close', finish); });
+    assert.equal(code, 0, `the Electron client exited with ${code}: ${output}`);
+    return JSON.parse(output) as { serviceId?: string; issue?: string; step?: string };
+  };
+  assert.equal((await run(tls.cert)).serviceId, service.serviceId);
+  // A different trusted leaf is still refused under BoringSSL, before anything is sent.
+  assert.deepEqual(await run(other.cert), { issue: 'service-pin-changed', step: 'info' });
+  assert.deepEqual(service.credentialed, []);
 });
 
 test('renews the Marketplace token after a 401 and before it expires', async t => {

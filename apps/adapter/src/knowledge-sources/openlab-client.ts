@@ -215,7 +215,7 @@ async function inspectCertificate(origin: string, signal: AbortSignal) {
  */
 function trustedLeafSocket(url: URL, cert: X509Certificate, signal: AbortSignal) {
   const host = hostname(url);
-  return new Promise<TLSSocket>((resolve, reject) => {
+  return new Promise<{ socket: TLSSocket; handoff: () => TLSSocket }>((resolve, reject) => {
     signal.throwIfAborted();
     const socket = connect({ host, port: Number(url.port || 443), ...(isIP(host) ? {} : { servername: host }),
       rejectUnauthorized: false, minVersion: 'TLSv1.2' });
@@ -232,9 +232,21 @@ function trustedLeafSocket(url: URL, cert: X509Certificate, signal: AbortSignal)
         Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' }) :
         !(cert.validFromDate.getTime() <= now && now <= cert.validToDate.getTime()) ?
           Object.assign(new Error('Pinned certificate is not valid now'), { code: 'CERT_HAS_EXPIRED' }) : checkServerIdentity(host, peer);
-      if (!refused) return resolve(socket);
-      socket.destroy();
-      reject(refused);
+      if (refused) {
+        socket.destroy();
+        return reject(refused);
+      }
+      // Renegotiation would bring a certificate this check never saw.
+      socket.disableRenegotiation();
+      // Until the HTTP request owns the socket, an early reset must not become an unhandled 'error'.
+      let early: Error | undefined;
+      const hold = (error: Error) => { early = error; };
+      socket.on('error', hold);
+      resolve({ socket, handoff: () => {
+        socket.removeListener('error', hold);
+        if (early || socket.destroyed) throw early ?? Object.assign(new Error('socket closed'), { code: 'ECONNRESET' });
+        return socket;
+      } });
     });
   });
 }
@@ -350,11 +362,15 @@ export class OpenLabClient {
     };
     // A trusted self-signed leaf is compared byte for byte before the request is written; any other server goes
     // through the system's trust, and a pinned system-trusted leaf must also match its fingerprint.
-    const socket = cert && await trustedLeafSocket(url, cert, signal)
-      .catch(error => socketFailure(error, signal, this.origin, pathStep(url.pathname), Boolean(pin)));
+    const leaf = cert && await trustedLeafSocket(url, cert, signal)
+      .catch(error => socketFailure(error, signal, this.origin, pathStep(url.pathname), true));
+    const socket = leaf ? leaf.socket : undefined;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const connection = leaf ? leaf.handoff() : undefined;
+      // No agent with createConnection: Node then uses this socket once and never pools it (agent: false would make
+      // Node ignore createConnection and open its own connection).
       const req = request(url, { method: bytes ? 'POST' : 'GET', signal, minVersion: 'TLSv1.2',
-        ...(socket ? { createConnection: () => socket, defaultPort: 443 } : { agent: false, ...(pin && { checkServerIdentity: check }) }),
+        ...(connection ? { createConnection: () => connection, defaultPort: 443 } : { agent: false, ...(pin && { checkServerIdentity: check }) }),
         headers: { Accept: options.stream ? 'text/event-stream' : 'application/json',
           ...(options.authorization ? { Authorization: options.authorization } : this.#token && { Authorization: 'Bearer ' + this.#token }),
           ...(bytes && { 'Content-Type': 'application/json', 'Content-Length': bytes.length }),
