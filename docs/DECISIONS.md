@@ -7647,3 +7647,50 @@ Knowledge-Base 731 → 474 px expanded, 547 → 391 px collapsed.
   shows that address when no saved connection exists. A saved connection still wins. The workbench import form does not
   remember the address. Rejected: saving failed attempts in the adapter's connection state. That would mix unconfirmed
   addresses into the trusted connection list and needs an OEP core change for a page-level convenience.
+
+## 2026-12-14 · Knowledge-base field fixes from the 1.0.62 SOP run (branch `t3/1063-kb-field-fixes`, release 1.0.63)
+
+Field tests on OEP 1.0.62 (Knowledge-Base 1.2.x, GUI only, against an OEP knowledge service). Publishing to the service
+is not changed here; it waits for the owner's decision.
+
+- **The benchmark always asks the model.** Root cause of 「模型無法使用」 for every question: the run passed the model
+  to the benchmark only when the build's model consent (「使用模型提供轉換與評測建議」, off by default and stored with the
+  knowledge base when it is created) was on. Without it `runBenchmark` had no completion and marked every model question
+  `unavailable`, whatever model the benchmark settings named; and the failed benchmark blocked 送審. Ingest already sent
+  the same source text to the same Gateway model without that consent, so the gate protected nothing. Now the benchmark
+  (stage run and the re-check after a review card edit) uses `knowledge.propose` with the benchmark's model, falling back
+  to the default model, like ingest. The checkbox still covers conversion and AI suggestions. Rejected: checking the box
+  by default (it would also switch on conversion by the model), and an error asking people to check it (a new gate).
+  No new permission gate is added; one that had no effect is removed.
+- **An empty benchmark is 「已略過」.** The stage chip says 已略過 / Skipped (`data-status="skipped"`) and the report
+  says that no answer was checked. It still does not block 送審, as before. 「略過」 for repository builds became 「已略過」
+  too, so both read the same.
+- **「請 AI 幫我修」 sees the relevant passages.** Root cause of 「AI 找不到可以核對的修正建議」: the AI got only the first
+  eight converted passages (each cut at 2,200 characters), with the card's own passage swapped in only when it was
+  later. A correct sentence further down a long source was never offered, so the AI returned nothing usable. Now
+  `repairPassages` sends the card's own passage, then the passages sharing the most terms with the card's name, the
+  field value, the rule and the rejected quote (a whole phrase weighs 100 terms), then the start of the source: still
+  eight passages, and a long passage is cut around its first match. The proposal is still checked verbatim against the
+  whole passage. Rejected: sending the whole source (cost and the prompt limit on long sources).
+- **Review ids through the Application bridge.** Root cause of 「無法完成操作。」 under 發布 and 「無法開啟這筆審核。」 right
+  after 送審: `app-frame.js` refused review ids over 64 characters, and a builder review id is `extract-` or `working-`
+  plus a 64-digit hash (72). The workbench 審核 page does not go through the bridge, so it opened the same review. The
+  bridge now accepts up to 128 characters for `reviews.action`, `nav.open` review and the export edition id. Only
+  self-contained pages (Knowledge-Base 1.2.x, BI Knowledge 1.9.x) were affected.
+- **Selection defaults.** After 建立此知識庫 the new knowledge base is selected, switching the top-row type first if
+  needed. The builder remembers per viewer the knowledge base chosen last for each source type
+  (`oep.kb-sources.selectedKnowledge.<type>`, `viewer.*` in the frame). Switching the type opens that one; a type
+  without one opens a template rather than the first knowledge base listed, and switching back restores the remembered
+  one. A selection made while the page is busy is now loaded once it is idle; before, it was dropped and the stage
+  buttons stayed disabled. In the 複製儲存庫 form, 服務上的知識庫 starts on the selected knowledge base's service
+  repository unless the person picked another one.
+- **「在服務上建立分支」 for the selected knowledge base.** 建置來源 shows it for a knowledge base bound to an OEP
+  knowledge service, next to the local 「建立並切換」. It starts from the knowledge base's current branch on the service
+  and does not switch the local working copy. Both copies of the control (here and in the 複製儲存庫 form) are a button
+  with `aria-expanded` and `aria-controls` instead of `<details>/<summary>`, which UI automation did not reach by
+  pointer. The inner button is 「建立分支」, so the two are not named alike.
+- **建立此知識庫.** The form's submit is 「建立此知識庫」 / "Create this knowledge base"; the menu entry stays 「建立知識庫」.
+- **Ingest counts are cards.** 「{accepted} 張卡片可送審，{held} 張需處理」 now counts distinct cards and says that cards
+  needing attention are submitted only once fixed; a card with both kinds of candidate counts as ready and is named in an
+  extra sentence. The field report's two counts for one card in review were a card that was not submitted because it
+  still needed attention.

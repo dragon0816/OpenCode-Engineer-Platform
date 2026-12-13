@@ -3429,22 +3429,37 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   (2026-12-14, OEP 1.0.62, GUI only, two synthetic files): connect, new knowledge base on the service, convert 2/0/0,
   ingest (about 53 s), review → publish v1, save to source → commit → push, branch on the service: all pass.
   Validation had no benchmark questions (「未設定基準題目」), so nothing was validated.
-- [ ] 1.0.63 knowledge-base follow-ups from that run:
-  - publishing does not update the service: after 「已發布」 the user must still press 「將已審核版本儲存至來源」,
-    「提交」 and 「推送」. For an OEP knowledge service source, publish should do this or say clearly that a push is needed;
-  - right after 送審, the build page shows 「無法完成操作。」 under 發布 and 「開啟審核」 fails (「無法開啟這筆審核。」),
-    while the main 審核 page opens the same review;
-  - 「在服務上建立分支」 only appears in the 建立新知識庫 form with Git mode 「複製儲存庫」, not with the selected
-    knowledge base; its expander is not reachable by pointer automation (keyboard works);
-  - 服務上的知識庫 defaults to another knowledge base instead of the new one (risk of branching the wrong one);
-  - ingest says 「1 張可送審、1 張需處理」 but review shows one card;
-  - an empty benchmark should show as skipped, not pass silently.
-  - (SOP run, 2026-12-14) a benchmark with questions always answers 「模型無法使用」 (also with another model), and a
-    failing benchmark blocks 送審; the only workaround is to remove all questions. Highest priority;
-  - 「請 AI 幫我修」 answers 「AI 找不到可以核對的修正建議」; only the manual 「從原文選取佐證」 path fixes a card;
-  - two buttons named 「建立知識庫」 (the application menu entry and the form submit); the wrong one reloads the page and
-    resets the source type;
-  - the top 知識庫 selector also defaults to another knowledge base.
+- [ ] 1.0.63 knowledge-base follow-ups from that run (fixed on branch `t3/1063-kb-field-fixes` except the first;
+  root causes in DECISIONS "Knowledge-base field fixes from the 1.0.62 SOP run"; not pushed, not merged):
+  - [ ] publishing does not update the service: after 「已發布」 the user must still press 「將已審核版本儲存至來源」,
+    「提交」 and 「推送」. For an OEP knowledge service source, publish should do this or say clearly that a push is needed.
+    **Waiting for the owner's decision; unchanged on the branch.**
+  - [x] right after 送審, the build page shows 「無法完成操作。」 under 發布 and 「開啟審核」 fails (「無法開啟這筆審核。」),
+    while the main 審核 page opens the same review. The frame bridge refused review ids over 64 characters (they are 72).
+  - [x] 「在服務上建立分支」 only appears in the 建立新知識庫 form with Git mode 「複製儲存庫」, not with the selected
+    knowledge base; its expander is not reachable by pointer automation (keyboard works). Now also in 建置來源; a real
+    button with `aria-expanded` in both places.
+  - [x] 服務上的知識庫 defaults to another knowledge base instead of the new one (risk of branching the wrong one).
+  - [x] ingest says 「1 張可送審、1 張需處理」 but review shows one card. Counts are distinct cards; the text says that
+    cards needing attention are submitted only once fixed.
+  - [x] an empty benchmark should show as skipped, not pass silently (「已略過」).
+  - [x] (SOP run, 2026-12-14) a benchmark with questions always answers 「模型無法使用」 (also with another model), and a
+    failing benchmark blocks 送審; the only workaround is to remove all questions. Highest priority. The benchmark got no
+    model unless 「使用模型提供轉換與評測建議」 was checked; it now always uses the configured model.
+  - [x] 「請 AI 幫我修」 answers 「AI 找不到可以核對的修正建議」; only the manual 「從原文選取佐證」 path fixes a card. The AI
+    saw only the first eight passages; it now gets the card's passage and the most relevant ones.
+  - [x] two buttons named 「建立知識庫」 (the application menu entry and the form submit); the wrong one reloads the page and
+    resets the source type. The submit is now 「建立此知識庫」.
+  - [x] the top 知識庫 selector also defaults to another knowledge base. The new one is selected after creation, and
+    the choice is remembered per source type. A selection made while the page was busy was dropped (stage buttons
+    stayed disabled); it now loads once the page is idle.
+  - Gates on the branch (2026-12-14): lint, typecheck, scan 0 hits; `npm test` 1482/1485 (3 skipped);
+    application-builders 5/5; kb-sources 7/7; bi-plugin 15/15 (one earlier full run failed the Telegram test once, it
+    then passed 4/4 alone and in the next full run); bi-extraction 7/7; help e2e 1/1; build:plugin:kb-sources and bi.
+  - [ ] Field check on the company test PC with Knowledge-Base 1.2.3 / BI Knowledge 1.9.3 built from the branch: a
+    benchmark with questions answers with the default model (box unchecked), 請 AI 幫我修 on a long source, 送審 →
+    開啟審核 and the 發布 area, 在服務上建立分支 from 建置來源, both 知識庫 lists after creating a knowledge base, retake
+    the changed SOP screenshots.
 - [x] Knowledge-base SOP with 30 screenshots (internal, outside the repo), captured on the company test PC with a
   synthetic knowledge base; all seven steps done, benchmark only with the empty-question workaround. Retake changed
   screenshots after 1.0.63.
