@@ -92,3 +92,16 @@ test("Main's delegation list and target check leave out project orchestrators an
   assert.ok(store.delegations.specialists(false, false).some(({ id }) => id === 'synthetic-writer'));
   assert.doesNotThrow(() => store.delegations.checkTarget('synthetic-writer', false, false));
 });
+
+test('Main can name every active OEP bot, with whether a delegation may go to it (2026-12-13)', (t) => {
+  const { store, db } = fixture(t, ['synthetic-writer', 'synthetic-interview', 'synthetic-bot', 'synthetic-gone'],
+    [['synthetic-writer', 'alpha', 'write']]);
+  // The 業務訪談 template saves its delegation setting off; an archived bot is not named.
+  db.exec("INSERT INTO agent_delegation_settings VALUES ('synthetic-interview', 0)");
+  db.exec("UPDATE agents SET state='archived' WHERE id='synthetic-gone'");
+  const named = Object.fromEntries(store.delegations.namedAssistants().map(({ id, delegable }) => [id, delegable]));
+  assert.deepEqual(named, { bi: true, 'synthetic-interview': false, 'synthetic-bot': true });
+  // It is still not a delegation target or in the delegation list.
+  assert.ok(!store.delegations.specialists().some(({ id }) => id === 'synthetic-interview'));
+  assert.throws(() => store.delegations.checkTarget('synthetic-interview'), { message: 'DELEGATION_TARGET_UNAVAILABLE' });
+});

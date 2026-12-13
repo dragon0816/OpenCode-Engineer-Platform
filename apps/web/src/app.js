@@ -5431,6 +5431,16 @@ const showDoctorTarget = bindDoctor(area => {
 bindIssueReport();
 window.addEventListener('hashchange', () => {
   const hash = location.hash;
+  // A reply's link to an assistant (Main points the owner to one that works only in its own conversation, 2026-12-13)
+  // opens that assistant's most recent conversation, or its first.
+  const assistant = /^#assistant=([a-z0-9][a-z0-9_-]{0,79})$/.exec(hash)?.[1];
+  if (assistant) {
+    history.replaceState(null, '', '/');
+    const entry = assistantEntries.find(({ id, state }) => id === assistant && state === 'active');
+    if (entry) void openProjectChat(entry.id);
+    else showError(message('chat.assistant-link-unavailable'));
+    return;
+  }
   showProductDocs(hash);
   showDoctorTarget(hash);
   if (/^#(?:oep-doc=|doctor=)/.test(hash)) history.replaceState(null, '', '/');

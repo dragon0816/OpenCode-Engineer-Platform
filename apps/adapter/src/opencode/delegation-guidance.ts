@@ -36,7 +36,7 @@ export type ExternalDelegationBlock = 'orchestration-off' | 'no-project-folder';
  * Note appended to an external helper's prompt when the owner asks it for delegation: OEP hands work to other agents
  * only from Gateway conversations of a folder-bound assistant whose orchestration is on, so the note names every step.
  */
-export function externalDelegationNote(provider: Provider, block?: ExternalDelegationBlock) {
+export function externalDelegationNote(provider: Provider, block?: ExternalDelegationBlock, main = false) {
   const extra = block === 'orchestration-off'
     ? ' Orchestration is also turned off for this assistant: turn on "Orchestrate other assistants in its project" ' +
       '(「在專案中協調其他智能體」) in its settings, Triggers tab (「觸發」), as well.'
@@ -45,8 +45,10 @@ export function externalDelegationNote(provider: Provider, block?: ExternalDeleg
       : '';
   return `\n\nOEP note: this conversation runs on ${helpers[provider].name}. From here OEP cannot hand work to another ` +
     'assistant or helper. If the owner asks for another agent or a sub agent, say so plainly, and that the fix is to switch ' +
-    'this conversation\'s model back to LLM Gateway in the model picker under the message box and ask again: the project ' +
-    'assistant then delegates to a ready helper such as Codex or Claude Code.' + extra + ' You may also do the work yourself here.';
+    'this conversation\'s model back to LLM Gateway in the model picker under the message box and ask again: ' +
+    // Main delegates without a project folder, to OEP assistants and ready helpers (2026-12-13).
+    (main ? 'Main then hands the work to an OEP assistant or a ready helper such as Codex or Claude Code.'
+      : 'the project assistant then delegates to a ready helper such as Codex or Claude Code.') + extra + ' You may also do the work yourself here.';
 }
 
 export type HelperBlock = 'read-only-folder' | 'not-checked' | 'not-installed' | 'not-signed-in' | 'turned-off';
@@ -73,4 +75,66 @@ export function helperFix(provider: Provider, block: HelperBlock) {
     case 'not-signed-in': return `${name} is installed but not signed in. Sign in from ${providers}, then ask again.`;
     case 'turned-off': return `${name} is turned off. Enable it in ${providers}, then ask again.`;
   }
+}
+
+/** An OEP bot Main can name in a message, and whether a delegation may go to it (DelegationLedger.namedAssistants). */
+export type NamedAssistant = { id: string; name: string; delegable: boolean };
+
+/** The workbench link that opens an assistant's most recent conversation, or its first (apps/web/src/app.js). */
+export const assistantLink = (id: string) => `/#assistant=${id}`;
+
+const asciiName = /^[\x20-\x7e]+$/;
+const escaped = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The OEP bots the owner's message names, at most three (company test PC, 1.0.61, 2026-12-13: 「請業務訪談幫我…」 to Main
+ * was answered by Main itself). A Latin name must appear as whole words; a Chinese name anywhere. One-letter names and
+ * names that are not plain text are ignored.
+ */
+export function namedAssistants(text: string, assistants: readonly NamedAssistant[]) {
+  const found: NamedAssistant[] = [];
+  for (const assistant of assistants) {
+    const name = assistant.name.trim();
+    if ([...name].length < 2 || /[\n\r<>`[\]]/.test(name) || /^[{[]/.test(name)) continue;
+    const named = asciiName.test(name)
+      ? new RegExp(`(?<![\\p{L}\\p{N}_])${escaped(name).replace(/\s+/g, '\\s+')}(?![\\p{L}\\p{N}_])`, 'iu').test(text)
+      : text.toLocaleLowerCase().includes(name.toLocaleLowerCase());
+    if (named && found.push(assistant) === 3) break;
+  }
+  return found;
+}
+
+/** Where Main's turn runs: a Gateway turn with delegation tools, one without them, or an external helper. */
+export type MainTurnKind = { kind: 'gateway'; delegates: boolean; channel: boolean } | { kind: 'helper'; provider: Provider };
+
+/**
+ * Turn-only note for Main when the owner's message names OEP bots (2026-12-13). A delegable bot gets the task through
+ * oep_delegate_to_specialist. A bot whose delegation setting is off, such as the built-in 業務訪談 assistant whose
+ * interview asks follow-up questions and saves only after the owner's yes in its own conversation, is not handed work:
+ * Main says so and gives the link to its conversation instead of doing the work itself. An external helper conversation
+ * cannot delegate, so it gives the link and the switch back to LLM Gateway.
+ */
+export function namedAssistantNote(named: readonly NamedAssistant[], turn: MainTurnKind) {
+  if (!named.length) return '';
+  const open = ({ id, name }: NamedAssistant) => turn.kind === 'gateway' && turn.channel
+    ? `open 「${name}」 in OEP's Assistants list (「智能體」) on the computer (or its own Telegram bot, if it has one)`
+    : `open its conversation: [${name}](${assistantLink(id)})`;
+  const lines = named.map((assistant) => {
+    const { id, name, delegable } = assistant;
+    if (!delegable) {
+      return `- 「${name}」 is not a delegation target: it works with the owner in its own conversation (for example an interview ` +
+        'that asks follow-up questions and saves only after the owner says yes there). If the owner asks for its work, do not ' +
+        `do that work yourself in its place: say plainly that 「${name}」 does this in its own conversation and ${open(assistant)}.`;
+    }
+    if (turn.kind === 'helper') {
+      return `- 「${name}」: this conversation runs on ${helpers[turn.provider].name}, so OEP cannot hand work to it from here. If ` +
+        'the owner asks it to do something, say so plainly: switch this conversation\'s model back to LLM Gateway in the model ' +
+        `picker under the message box and ask again, or ${open(assistant)}.`;
+    }
+    return turn.delegates
+      ? `- 「${name}」 (specialistId ${id}): when the owner asks it to do something, hand the task over with ` +
+        'oep_delegate_to_specialist instead of answering yourself.'
+      : `- 「${name}」: delegation is turned off for Main, so if the owner asks it to do something, say so plainly and ${open(assistant)}.`;
+  });
+  return 'OEP note: the owner\'s message names OEP assistants.\n' + lines.join('\n') + '\nNever answer that such an assistant does not exist.';
 }

@@ -196,6 +196,19 @@ export class DelegationLedger {
       ORDER BY a.created_at,a.id`).all(Number(forMain), Number(includeExternal));
   }
 
+  /**
+   * Active OEP bots Main can name: every active specialist that is not a project orchestrator or a standing helper, and
+   * whether a delegation may go to it. An assistant whose delegation setting is off (the built-in 業務訪談 assistant by
+   * default) works only in its own conversation; Main points the owner there (2026-12-13).
+   */
+  namedAssistants() {
+    return (this.db.prepare(`SELECT a.id,a.name,COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1) AS delegable
+      FROM agents a WHERE a.role='specialist' AND a.state='active' AND ${agentKindSql('a')}<>'project'
+      AND a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli')
+      ORDER BY a.created_at,a.id`).all() as { id: string; name: string; delegable: number }[])
+      .map(({ id, name, delegable }) => ({ id, name: String(name), delegable: delegable === 1 }));
+  }
+
   /** `forMain`: a delegation Main started, which may not go to a project orchestrator (see specialists). */
   checkTarget(id: string, external = false, forMain = true) {
     if (!this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active' AND (? = 0 OR ${agentKindSql('agents')}<>'project')

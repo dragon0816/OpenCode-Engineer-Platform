@@ -3515,6 +3515,7 @@ export default {
   'chat.could-not-load-the-turn-limits-refresh': "Couldn’t load the history settings. Refresh the page.",
   'chat.could-not-load-version-information-refresh-the': "Couldn’t load version information. Refresh the page.",
   'chat.could-not-preview-this-file-download-it': "Couldn’t preview this file. Download it to open it.",
+  'chat.assistant-link-unavailable': "That assistant is no longer available. Open the Assistants list to choose another.",
   'chat.could-not-remove-the-attachment-try-again': "Couldn’t remove the attachment. Try again.",
   'chat.could-not-save-the-appearance-settings-check': "Couldn’t save the appearance settings. Check the image format, size, and dimensions.",
   'chat.could-not-save-the-turn-limits-check': "Couldn’t save the history settings. Check the allowed ranges.",

@@ -114,7 +114,7 @@ import { deliveryProven } from '../opencode/merged-messages.ts';
 import { ProjectMemory, projectCommandFingerprint } from '../runs/project-memory.ts';
 import { isProjectTestCommand, progressSummary, projectDocumentsTool } from '../runs/project-memory-format.ts';
 import { reservedDocumentPath } from '../runs/project-document-paths.ts';
-import { asksForDelegation, externalDelegationNote, noProjectFolderNote, orchestrationOffNote } from '../opencode/delegation-guidance.ts';
+import { asksForDelegation, externalDelegationNote, namedAssistantNote, namedAssistants, noProjectFolderNote, orchestrationOffNote } from '../opencode/delegation-guidance.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -2459,6 +2459,17 @@ export class ChatService {
       if (continuity.handoff) item = { ...item, handoff: continuity.handoff.record };
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-helper-unavailable');
+      // A helper cannot delegate further: when the owner asks it to, it says so and how to switch back (2026-12-07).
+      // It also names the other step when the assistant has no folder or its orchestration is off (review M1). Main
+      // delegates without a folder, and a message to Main that names an OEP assistant gets that assistant's link
+      // (2026-12-13).
+      const main = owner?.agentID === 'main';
+      const helperNote = delegation ? undefined : [
+        asksForDelegation(input.text) ? externalDelegationNote(item.provider, main ? undefined : !project ? 'no-project-folder'
+          : this.delegations?.ledger.activeOrchestrator(project.assistant) === false ? 'orchestration-off' : undefined, main) : '',
+        main ? namedAssistantNote(namedAssistants(input.text, this.delegations?.ledger.namedAssistants() ?? []),
+          { kind: 'helper', provider: item.provider }) : '',
+      ].filter(Boolean).map(part => part.startsWith('\n\n') ? part : '\n\n' + part).join('') || undefined;
       const launch = (writerJob: WriterJob | undefined, active: AbortSignal) => {
         executionSignal = active;
         const selection = initial.modelSelection;
@@ -2476,10 +2487,7 @@ export class ChatService {
           this.store.change(run.id, 'running', { external: helperJob ? { ...item, helperJob } : item });
           this.notify(session.id);
         }, capture, { timing, writerJob, agent: owner?.agentID,
-          // A helper cannot delegate further: when the owner asks it to, it says so and how to switch back (2026-12-07).
-          // It also names the other step when the assistant has no folder or its orchestration is off (review M1).
-          note: !delegation && asksForDelegation(input.text) ? externalDelegationNote(item.provider, !project ? 'no-project-folder'
-            : this.delegations?.ledger.activeOrchestrator(project.assistant) === false ? 'orchestration-off' : undefined) : undefined,
+          note: helperNote,
           onJob: writerJob ? undefined : (pid, created) => {
             this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } });
             // The system's own creation time joins the record once it is known. Until then the PID is never signalled.
@@ -3400,12 +3408,20 @@ export class ChatService {
         ? !this.ledger.assistantProjects?.get(scope.agentID) ? noProjectFolderNote
           : this.delegations?.ledger.activeOrchestrator(scope.agentID) === false ? orchestrationOffNote : ''
         : '';
+      // Main hands work to an OEP assistant the owner names, or gives the link to one that works only in its own
+      // conversation, such as the built-in 業務訪談 assistant (company test PC, 1.0.61, 2026-12-13). Turn-only, and only
+      // when the message names one, so a plain turn's prompt is unchanged.
+      const namedNote = !delegation && !task && !input.continuation && scope.agentID === 'main' && this.delegations &&
+        (scope.origin === 'web' || scope.origin === 'channel')
+        ? namedAssistantNote(namedAssistants(input.text, this.delegations.ledger.namedAssistants()), { kind: 'gateway',
+          delegates: this.delegations.ledger.activeOrchestrator('main'), channel: scope.origin === 'channel' })
+        : '';
       // What belongs to this turn, then what is sent again with every turn (left out of earlier turns' messages when a
       // later request carries them as history: see withoutStandingContext).
       const standingParts = [earlierFiles, assistant, knowledgeGuidance, biQuerySkill(scope.bi), earlierResults, workflowContext, previewContext,
         docsGuidance, proposalGuidance, secretGuidance];
       const additional = (projection: string | undefined) => turnContext(
-        [quote, parts.text, fileReferences, referenceContext, output, resultContext, orchestrationOff, mailGuidance, teamsGuidance, projection], standingParts);
+        [quote, parts.text, fileReferences, referenceContext, output, resultContext, orchestrationOff, namedNote, mailGuidance, teamsGuidance, projection], standingParts);
       const turnBlocks = (projection: string | undefined): TurnBlocks => ({
         standing: contextBlock(turnContext([], standingParts)),
         delegationResults: { count: arrived.length, ...contextBlock(resultContext) },

@@ -18,12 +18,15 @@ import type { WebSession, WebStore } from './web-store.ts';
 import type { ExternalDelegations } from './external-delegations.ts';
 import { externalProvider, type Provider } from './external-ledger.ts';
 import { helperReady } from './external-cli.ts';
-import { helperBlock, helperFix } from '../opencode/delegation-guidance.ts';
+import { assistantLink, helperBlock, helperFix } from '../opencode/delegation-guidance.ts';
 import { blockedExternalText } from './external-sources.ts';
 import { verifiedExternalChanges, verifiedExternalOutput } from './external-copy.ts';
 import { validOutputName } from './controlled-files.ts';
 
 /** Told to a project orchestrator with each accepted delegation, so it ends its turn instead of waiting for results. */
+/** Why Main does not hand work to an OEP bot whose delegation setting is off, and what it tells the owner (2026-12-13). */
+export const directOnlyReason = 'Works with the owner only in its own conversation (delegation to it is turned off). ' +
+  'Do not do its work in its place: tell the owner plainly to open its conversation, with the open link when there is one.';
 export const continuationHint = 'OEP starts your next turn with the results when all delegations of this turn have finished. ' +
   'Finish this turn; do not wait or poll.';
 
@@ -437,7 +440,7 @@ export class DelegationService {
   invoke(name: string, args: Record<string, unknown>, turn: ParentTurn, signal: AbortSignal) {
     if (name !== listSpecialistsTool && name !== delegateTool && name !== delegationResultTool) return;
     // Why a project helper refused the delegation and how the owner fixes it, added to the error result.
-    let explain: { reason: string; fix: string } | undefined;
+    let explain: { reason: string; fix: string; open?: string } | undefined;
     try {
       signal.throwIfAborted();
       const { store, session, input, channel } = turn;
@@ -463,7 +466,13 @@ export class DelegationService {
       }
       const external = channel ? undefined : this.external;
       if (name === listSpecialistsTool && !Object.keys(args).length) {
-        return this.ledger.specialists(Boolean(external), owner.agentID === 'main').flatMap<Record<string, unknown>>((item) => {
+        // Main also learns the OEP bots that work only in their own conversation (delegation setting off, such as the
+        // built-in 業務訪談 assistant), with the link the owner opens, so it points there instead of answering in their
+        // place (2026-12-13). They stay refused as targets.
+        const directOnly = owner.agentID === 'main' ? this.ledger.namedAssistants().filter(({ delegable }) => !delegable)
+          .map(({ id, name }) => ({ id, name, status: 'direct-only', reason: directOnlyReason,
+            ...(!channel && { open: assistantLink(id) }) })) : [];
+        return [...this.ledger.specialists(Boolean(external), owner.agentID === 'main').flatMap<Record<string, unknown>>((item) => {
           const provider = externalProvider(item.id) ?? this.central.agentModelSource(String(item.id));
           const project = this.central.assistantProjects?.get(String(item.id));
           const shared = !channel && this.projectDelegation(owner.agentID, String(item.id));
@@ -488,7 +497,7 @@ export class DelegationService {
           if (!target || !external) return [];
           return helperReady(external.status(provider)) && this.central.external.settings(provider).enabled
             ? [{ ...item, external: true, provider }] : [];
-        });
+        }), ...directOnly];
       }
       if (name === delegateTool && externalDelegationArgs(args)) {
         if (!external || owner.agentID !== 'main') throw new DelegationError('DELEGATION_ARGUMENTS_INVALID');
@@ -500,6 +509,9 @@ export class DelegationService {
       const provider = externalProvider(args.specialistId) ?? this.central.agentModelSource(args.specialistId);
       const project = args.specialistId === 'bi' ? undefined : this.central.assistantProjects?.get(args.specialistId);
       const shared = !channel ? this.projectDelegation(owner.agentID, args.specialistId) : undefined;
+      if (owner.agentID === 'main' && this.ledger.namedAssistants().some(({ id, delegable }) => id === args.specialistId && !delegable)) {
+        explain = { reason: 'direct-only', fix: directOnlyReason, ...(!channel && { open: assistantLink(args.specialistId) }) };
+      }
       if (!shared && (owner.agentID !== 'main' || project && provider !== 'gateway')) {
         throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
       }
