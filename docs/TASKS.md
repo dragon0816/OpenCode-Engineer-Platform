@@ -3403,3 +3403,11 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 - [ ] Company test PC with 1.0.62: upgrade, import Knowledge-Base 1.2.2 and BI Knowledge 1.9.2, then the Knowledge Server
   end-to-end check (connect and trust the renewed certificate, new knowledge base, convert / ingest / validate, push,
   branch) and the 業務訪談 hand-off check (Claude Code and Gateway Main).
+
+## 2026-12-13 · Next after 1.0.63 Connectors: evaluate a swappable agent harness (owner request)
+
+- [ ] After the Connectors branch (`t3/1063-connectors`) is reviewed and merged: evaluate an OEP version whose agent
+  harness (today OpenCode for Gateway turns, with Claude Code / Codex / Gemini / Cursor as external helpers) can be
+  swapped behind one interface. Claude Code (Fable) and Codex (astra) each propose independently, then critique each
+  other's proposal; the agreed conclusion and the open disagreements go into a design document on a new branch
+  (plan only, no implementation) for the owner's decision.
