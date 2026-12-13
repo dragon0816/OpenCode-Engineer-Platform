@@ -3403,3 +3403,29 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 - [ ] Company test PC with 1.0.62: upgrade, import Knowledge-Base 1.2.2 and BI Knowledge 1.9.2, then the Knowledge Server
   end-to-end check (connect and trust the renewed certificate, new knowledge base, convert / ingest / validate, push,
   branch) and the 業務訪談 hand-off check (Claude Code and Gateway Main).
+
+## 2026-12-13 · 1.0.63 Connectors (能力 → 連接器, branch `t3/1063-connectors`)
+
+- [x] Connectors for Gmail, Google Calendar, GitHub, Atlassian and Notion as presets on the remote MCP OAuth support;
+  company `connectors` in `oep-gateway.json`; GitHub device flow with a public client ID in `config/connectors.json`;
+  cards with 連線 / 重新登入 / 中斷連線 and the existing grant switches; help topics `connectors` and
+  `connectors-admin`. DECISIONS "Connectors: 能力 → 連接器 …". Not pushed, not merged.
+- [ ] Owner: create the company Google Cloud project and OAuth client (Desktop app; Gmail, Gmail MCP, Calendar and
+  Calendar MCP APIs; Internal consent screen; the scopes in `docs/help/usage/connectors-admin.md`) and put
+  `connectors.google.clientId` / `clientSecret` into the company `oep-gateway.json` for the company build.
+- [ ] Owner: register OEP's GitHub OAuth App with "Enable Device Flow", put its client ID into
+  `config/connectors.json` (replacing `SET-GITHUB-OAUTH-APP-CLIENT-ID`) or the company config, and approve it in the
+  GitHub organization (plus the Copilot MCP server policy).
+- [ ] Owner: build the company installer with the filled config (`--company-config`).
+- [ ] Live checks after the values exist (company test PC): Gmail and Calendar sign-in with a company account (Desktop
+  client accepted by Google's MCP servers, the account e-mail on the card, `search_threads` / `list_events` in a chat);
+  GitHub device flow in the organization, and whether GitHub renews expiring tokens without the secret; Atlassian
+  dynamic registration and a Jira search on the company site; Notion dynamic registration and a search; 中斷連線 for
+  each; a public installer upgrade keeps `connector-clients.json`.
+- [x] Gates on the branch 2026-12-13: lint, typecheck, scan 0 hits, full `npm test` 1478 pass / 0 fail / 3 skipped,
+  `tests/e2e/connectors.ts`, `custom-mcp-oauth`, `custom-mcp-live`, `custom-mcp-remote`, `custom-mcp-browser` (after
+  updating its stale button list for 匯出成檔案 / 上傳到市集), `test:e2e:help` 1/1.
+- [ ] Pre-existing on main `7073665` (same failure on the unchanged commit, not caused by Connectors):
+  `tests/e2e/custom-mcp.ts` sees a 598 000 ms timer ("No turn or reconciliation deadline is armed") and
+  `tests/e2e/custom-mcp-probe.ts` gets 「無法確認測試程序已結束。」 instead of the credential message. Both stop
+  `npm run test:e2e:mcp` before the later files.
