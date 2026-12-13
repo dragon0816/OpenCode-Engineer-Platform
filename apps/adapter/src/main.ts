@@ -145,6 +145,9 @@ import { recoverPythonJobs } from './plugins/python.ts';
 import { Attention, attentionScope } from './runs/attention.ts';
 import { monitorMcpTrust, sameStdioCommand } from './runs/mcp-trust.ts';
 import type { CustomStdioMcp } from './runs/custom-mcp.ts';
+import { connectorDefinition, connectorIds, connectorOf, connectorPresets, connectorView, isConnectorId,
+  type ConnectorEndpoint, type ConnectorId } from './runs/connectors.ts';
+import { connectorConfigFile, readConnectorSettings } from './runs/connector-settings.ts';
 import { loadProductDocs } from './runs/product-docs.ts';
 import { Doctor, doctorArea, doctorAreas } from './runs/doctor.ts';
 import { IssueReports, issueReportConfigFile, localIdentity, localNames, readIssueReportConfig, windowsIssueCredentials,
@@ -230,6 +233,8 @@ const assets = new Map([
   ['/delegations.js', ['src/delegations.js', 'text/javascript; charset=utf-8']],
   ['/external-helpers.js', ['src/external-helpers.js', 'text/javascript; charset=utf-8']],
   ['/mcp-settings.js', ['src/mcp-settings.js', 'text/javascript; charset=utf-8']],
+  ['/mcp-grants.js', ['src/mcp-grants.js', 'text/javascript; charset=utf-8']],
+  ['/connectors.js', ['src/connectors.js', 'text/javascript; charset=utf-8']],
   ['/mcp-config.js', ['src/mcp-config.js', 'text/javascript; charset=utf-8']],
   ['/packages/mcp/header-policy.js', ['../../packages/mcp/header-policy.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
@@ -388,7 +393,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     /** Tests only: shorter Marketplace upload and download retry and polling intervals (contract v2 §4.8). */
     shareTiming?: ShareTiming;
     /** Tests only: 「回報問題」 against a local GitHub stub with an in-memory sign-in and a synthetic client ID. */
-    issueReport?: { endpoints: GitHubEndpoints; credentials: IssueReportCredentials; clientId: string } }) {
+    issueReport?: { endpoints: GitHubEndpoints; credentials: IssueReportCredentials; clientId: string };
+    /** Tests only: 能力 → 連接器 against synthetic HTTPS services, and a synthetic GitHub OAuth App client ID. */
+    connectors?: { endpoints?: Partial<Record<ConnectorId, ConnectorEndpoint>>; githubClientId?: string } }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   cleanHelperHelpDirectories(root);
   cleanGeminiRunPolicies(root);
@@ -1283,6 +1290,98 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const live = appliedMcp(server) ? runtime.remoteMcp?.status.get(server.id) : undefined;
     if (live === 'connected') return live;
     return mcpTests.get(server.id)?.passed ? 'tested' : live ?? 'pending';
+  }
+  /** A finished sign-in starts that server's tools without a restart (tried at most every 30 s while polled). */
+  async function applySignedIn() {
+    if (Date.now() - oauthApplied > 30_000 && store.customMcpServers().some(server => oauthStatus(server)?.needsRestart)) {
+      oauthApplied = Date.now();
+      await applyCustomMcp();
+    }
+  }
+  // 能力 → 連接器 (runs/connectors.ts): presets stored as remote MCP servers with `connector` set.
+  const connectorSettings = () => {
+    const settings = readConnectorSettings(atRepo(connectorConfigFile), root);
+    const testClient = pluginOptions?.connectors?.githubClientId;
+    return testClient ? { ...settings, github: { clientId: testClient } } : settings;
+  };
+  const connectorServer = (id: ConnectorId) => store.customMcpServers()
+    .find((server): server is Extract<typeof server, { transport: 'remote' }> => connectorOf(server) === id);
+  function connectorsSnapshot() {
+    const settings = connectorSettings();
+    return {
+      connectors: connectorIds.map((id) => {
+        const server = connectorServer(id);
+        return connectorView(connectorPresets[id], settings, server, server && oauthStatus(server));
+      }),
+      workspaces: store.customMcpWorkspaceGrants(),
+      // The administrator's setup steps, in the public repository's help (docs/help/usage/connectors-admin.md).
+      helpUrl: `https://github.com/${issueConfig.repository}/blob/main/docs/help/usage/connectors-admin.md`,
+    };
+  }
+  /** Signs a connector in: the company Google client, OEP's GitHub OAuth App (device flow) or dynamic registration. */
+  async function connectorSignIn(server: Extract<CustomMcp, { transport: 'remote' }>) {
+    const id = connectorOf(server)!;
+    const preset = connectorPresets[id];
+    const settings = connectorSettings();
+    const state = mcpOAuth.status(server)?.state;
+    if (state === 'pending') throw new WebMessageError('mcp-oauth-pending');
+    if (state === 'signed-in') throw new WebMessageError('mcp-oauth-sign-out-first');
+    if (preset.client === 'google') {
+      if (!settings.google) throw new WebMessageError('connector-not-configured');
+      // The company client may have changed since the last sign-in; it is saved again with the server's credentials.
+      mcpOAuth.configure(server, server, settings.google.clientId, settings.google.clientSecret);
+      await mcpOAuth.start(server);
+    } else if (preset.client === 'github-device') {
+      const device = pluginOptions?.connectors?.endpoints?.[id]?.device ?? preset.device!;
+      if (!settings.github) throw new WebMessageError('connector-not-configured');
+      await mcpOAuth.startDevice(server, { clientId: settings.github.clientId, ...device });
+    } else await mcpOAuth.start(server);
+  }
+  async function connectorAction(action: unknown, id: ConnectorId) {
+    const preset = connectorPresets[id];
+    const existing = connectorServer(id);
+    if (action === 'cancel' && existing) {
+      if (oauthStatus(existing)?.state === 'pending') await mcpOAuth.signOut(existing);
+      return;
+    }
+    if (action === 'disconnect') {
+      if (!existing) return;
+      await mcpOAuth.signOut(existing);
+      invalidateMcp(existing.id);
+      runtime.remoteMcp?.revokeLocal(existing.id);
+      mcpOAuth.remove(existing);
+      store.removeCustomMcp(existing.id);
+      await applyCustomMcp();
+      return;
+    }
+    if (action !== 'connect' && action !== 'reconnect') throw new HttpError(400, 'invalid-server-action');
+    if (existing && oauthStatus(existing)?.state === 'pending') throw new HttpError(409, 'mcp-oauth-pending');
+    const endpoint = pluginOptions?.connectors?.endpoints?.[id];
+    const settings = connectorSettings();
+    if (preset.client === 'google' && !settings.google || preset.client === 'github-device' && !settings.github) {
+      throw new HttpError(409, 'connector-not-configured');
+    }
+    // A preset changed by an OEP update (address or scopes) is applied here; the saved sign-in then no longer fits it.
+    const definition = connectorDefinition(preset, projects.map((project) => project.id), endpoint, existing);
+    let server = existing;
+    try {
+      if (!existing || JSON.stringify([existing.url, existing.localService, existing.oauth, existing.name]) !==
+          JSON.stringify([definition.url, definition.localService, definition.oauth, definition.name])) {
+        await pinCustomRemoteMcp(definition, AbortSignal.timeout(5000));
+        mcpOAuth.configure(existing, definition, preset.client === 'google' ? settings.google!.clientId : undefined,
+          preset.client === 'google' ? settings.google!.clientSecret : undefined);
+        try { server = store.saveCustomMcp(definition); }
+        catch (error) { if (error instanceof HttpError) throw error; throw new HttpError(400, 'connector-limit'); }
+        if (existing) invalidateMcp(existing.id);
+        await applyCustomMcp();
+      }
+      if (action === 'reconnect' && oauthStatus(server!)?.state === 'signed-in') await mcpOAuth.signOut(server!);
+      await connectorSignIn(server!);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      if (error instanceof WebMessageError) throw new HttpError(400, error.detail.code, error.detail.params);
+      throw new HttpError(503, 'mcp-oauth-login');
+    }
   }
   let benchmarksInFlight = 0;
   let pickingProjectFolder = false;
@@ -2694,12 +2793,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       restartRuntime(response, undefined, {}, path === '/api/settings/mcp/restart' || setupSaved || keepPairing);
       return;
     }
+    if (path === '/api/connectors') {
+      if (method === 'POST') {
+        const input = await body(request);
+        if (!isConnectorId(input.id)) throw new HttpError(404, 'connector-unknown');
+        await connectorAction(input.action, input.id);
+      } else await applySignedIn();
+      send(response, 200, connectorsSnapshot());
+      return;
+    }
     if (path === '/api/settings/mcp/oauth' && method === 'GET') {
-      // A finished sign-in starts that server's tools without a restart (tried at most every 30 s while polled).
-      if (Date.now() - oauthApplied > 30_000 && store.customMcpServers().some(server => oauthStatus(server)?.needsRestart)) {
-        oauthApplied = Date.now();
-        await applyCustomMcp();
-      }
+      await applySignedIn();
       send(response, 200, Object.fromEntries(store.customMcpServers().flatMap((server) => {
         const status = oauthStatus(server);
         return status ? [[server.id, status]] : [];
@@ -2771,6 +2875,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (existing?.plugin && !['credential', 'tool', 'trust', 'oauth-login', 'oauth-logout', 'projects'].includes(String(input.action))) {
           throw new HttpError(409, 'agent-plugin-managed', { plugin: existing.plugin.name });
         }
+        // A connector's address and OAuth settings follow its preset (能力 → 連接器); everything else stays here.
+        if (existing && connectorOf(existing) && input.action === 'update') throw new HttpError(409, 'connector-managed');
         if (input.action === 'remove' && existing) {
           runtime.remoteMcp?.revokeLocal(existing.id);
           mcpOAuth.remove(existing);
@@ -2778,7 +2884,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         } else if ((input.action === 'oauth-login' || input.action === 'oauth-logout') && existing) {
           if (existing.transport !== 'remote' || !existing.oauth) throw new HttpError(400, 'mcp-oauth-settings');
           try {
-            if (input.action === 'oauth-login') await mcpOAuth.start(existing);
+            if (input.action === 'oauth-login' && connectorOf(existing)) await connectorSignIn(existing);
+            else if (input.action === 'oauth-login') await mcpOAuth.start(existing);
             else await mcpOAuth.signOut(existing);
           } catch (error) {
             if (error instanceof WebMessageError) throw new HttpError(400, error.detail.code, error.detail.params);

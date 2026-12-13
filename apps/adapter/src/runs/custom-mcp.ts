@@ -26,7 +26,9 @@ const remoteExecutionMax = 600_000;
 export type PluginOwner = { plugin?: { name: string; server: string } };
 /** Literal environment values a plugin server starts with (CLAUDE_PLUGIN_ROOT, CLAUDE_PLUGIN_DATA and its own `env`). */
 export type CustomStdioMcp = ReturnType<typeof validateCustomStdioMcp> & { trust?: McpTrust; plainEnvironment?: Record<string, string> } & PluginOwner;
-export type CustomRemoteMcp = ReturnType<typeof validateCustomRemoteMcp> & PluginOwner;
+/** A server made from a 能力 → 連接器 preset (runs/connectors.ts); its URL and OAuth settings follow the preset. */
+export type ConnectorOwner = { connector?: string };
+export type CustomRemoteMcp = ReturnType<typeof validateCustomRemoteMcp> & PluginOwner & ConnectorOwner;
 export type CustomMcp = CustomStdioMcp | CustomRemoteMcp;
 
 export const assistantMcpPaused = (server: CustomMcp) => server.transport === 'stdio'

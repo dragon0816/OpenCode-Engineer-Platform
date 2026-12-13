@@ -14,7 +14,7 @@ export const oauthEndpoint = (value: unknown) => {
 };
 
 export async function oauthHttp(url: URL, localService: boolean, stop: AbortSignal, body?: URLSearchParams | object,
-  authorization?: string) {
+  authorization?: string, extraHeaders?: Record<string, string>) {
   const signal = AbortSignal.any([stop, AbortSignal.timeout(8000)]);
   const address = await pinIpv4(url.hostname, localService, signal);
   const form = body instanceof URLSearchParams;
@@ -24,7 +24,7 @@ export async function oauthHttp(url: URL, localService: boolean, stop: AbortSign
     const upstream = request(url, {
       method: payload === undefined ? 'GET' : 'POST', signal, family: 4, agent: false, rejectUnauthorized: true,
       lookup: (_name, options, done) => options.all ? done(null, [{ address, family: 4 }]) : done(null, address, 4),
-      headers: { Accept: 'application/json', ...(authorization && { Authorization: authorization }),
+      headers: { Accept: 'application/json', ...extraHeaders, ...(authorization && { Authorization: authorization }),
         ...(payload !== undefined && { 'Content-Length': Buffer.byteLength(payload),
           'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json' }) },
     }, (response) => {
@@ -82,6 +82,16 @@ async function readMetadata(endpoints: URL[], localService: boolean, signal: Abo
 }
 
 const canonicalResource = (url: URL) => url.pathname === '/' ? url.origin : url.href;
+/**
+ * Issuers compare exactly, except that a root issuer may be written with or without its trailing slash: Google's MCP
+ * servers advertise `https://accounts.google.com/` while its metadata names `https://accounts.google.com`.
+ */
+const rootIssuer = (value: string) => {
+  const url = URL.parse(value);
+  return url && url.pathname === '/' && !url.search ? url.origin : value;
+};
+const sameIssuer = (a: unknown, b: unknown) => typeof a === 'string' && typeof b === 'string' &&
+  (a === b || rootIssuer(a) === rootIssuer(b));
 
 export async function discoverMcpOAuth(server: CustomRemoteMcp, boundIssuer: string | undefined, signal: AbortSignal) {
   const target = new URL(server.url);
@@ -113,16 +123,17 @@ export async function discoverMcpOAuth(server: CustomRemoteMcp, boundIssuer: str
   }
   const issuers = metadata.authorization_servers;
   if (!Array.isArray(issuers) || !issuers.length) throw new Error('OAuth issuer unavailable');
-  if (boundIssuer && !issuers.includes(boundIssuer)) throw new Error('OAuth issuer changed');
-  const issuer: unknown = boundIssuer ?? issuers[0];
-  const issuerUrl = oauthEndpoint(issuer);
-  if (typeof issuer !== 'string' || issuerUrl.search) throw new Error('Invalid OAuth issuer');
+  const listed: unknown = boundIssuer ? issuers.find(entry => sameIssuer(entry, boundIssuer)) : issuers[0];
+  if (boundIssuer && listed === undefined) throw new Error('OAuth issuer changed');
+  const issuerUrl = oauthEndpoint(listed);
+  if (typeof listed !== 'string' || issuerUrl.search) throw new Error('Invalid OAuth issuer');
   const endpoints = [wellKnown(issuerUrl, 'oauth-authorization-server'), wellKnown(issuerUrl, 'openid-configuration')];
   if (issuerUrl.pathname !== '/') {
     endpoints.push(new URL(`${issuerUrl.pathname.replace(/\/$/, '')}/.well-known/openid-configuration`, issuerUrl));
   }
   const { data: auth } = await readMetadata(endpoints, server.localService, signal);
-  if (auth.issuer !== issuer || !Array.isArray(auth.code_challenge_methods_supported) ||
+  if (!sameIssuer(auth.issuer, listed) || boundIssuer && !sameIssuer(auth.issuer, boundIssuer) ||
+      !Array.isArray(auth.code_challenge_methods_supported) ||
       !auth.code_challenge_methods_supported.includes('S256')) throw new Error('Invalid OAuth issuer metadata');
   const authorization = oauthEndpoint(auth.authorization_endpoint);
   await pinIpv4(authorization.hostname, server.localService, signal);
@@ -130,6 +141,8 @@ export async function discoverMcpOAuth(server: CustomRemoteMcp, boundIssuer: str
   const configured = server.oauth?.scopes ?? [];
   const scopes = oauthScopes([...configured, ...(challenged ?? (configured.length ? [] : oauthScopes(metadata.scopes_supported) ?? []))]);
   if (!scopes) throw new Error('Invalid OAuth scopes');
+  // The issuer of the metadata document is the one the callback's `iss` and saved clients are compared with.
+  const issuer = auth.issuer as string;
   return { issuer, authorization, resource: canonicalResource(target), token: oauthEndpoint(auth.token_endpoint).href,
     register: auth.registration_endpoint === undefined ? undefined : oauthEndpoint(auth.registration_endpoint),
     revoke: auth.revocation_endpoint === undefined ? undefined : oauthEndpoint(auth.revocation_endpoint).href,

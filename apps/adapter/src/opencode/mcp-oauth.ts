@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { WebMessageError } from '../http/errors.ts';
 import { oauthBinding, oauthSettings } from '../runs/custom-mcp.ts';
 import type { CustomMcp, CustomRemoteMcp } from '../runs/custom-mcp.ts';
@@ -15,16 +16,39 @@ type Method = 'none' | 'client_secret_basic' | 'client_secret_post';
 type Tokens = {
   issuer: string; resource: string; token: string; revoke?: string; method: Method; dynamicClient?: Client;
   access: string; refresh?: string; expires?: number;
+  /** For display only: the account or workspace the service reported at sign-in. */
+  account?: string;
 };
 type Saved = { binding: string; tokens?: Tokens };
 type Entry = {
   saved?: Saved; client?: Client; lifetime: AbortController; login?: AbortController; refresh?: Promise<Tokens>;
   error?: WebMessageError['detail']['code'];
+  /** While a device-flow sign-in waits: the short code and the page where the person types it. */
+  device?: { userCode: string; verificationUri: string };
 };
+/** OAuth device flow (RFC 8628) for a public client without a secret, as GitHub OAuth Apps allow (connectors). */
+export type DeviceClient = { clientId: string; code: string; token: string; user?: string };
 
 const oauthCredential = (value: unknown): value is string => typeof value === 'string' && /^[\x21-\x7e]{1,1024}$/.test(value);
 const bearerToken = (value: unknown): value is string => typeof value === 'string' && value.length <= 32_768 && /^[A-Za-z0-9._~+/-]+=*$/.test(value);
 const clientEncode = (value: string) => new URLSearchParams({ value }).toString().slice(6);
+const displayName = (value: unknown) => typeof value === 'string' && value.trim() && value.length <= 254 &&
+  !/[\u0000-\u001f\u007f<>]/.test(value) ? value.trim() : undefined;
+// Token endpoints that refuse a grant; GitHub answers these with HTTP 200 and an error field.
+const refusedGrant = ['invalid_grant', 'invalid_client', 'invalid_scope', 'bad_refresh_token', 'incorrect_client_credentials'];
+
+/** The account a token response names, for display: Notion's workspace, or the e-mail claim of an OpenID ID token. */
+function reportedAccount(data: Record<string, unknown>) {
+  const workspace = displayName(data.workspace_name);
+  if (workspace) return workspace;
+  if (typeof data.id_token !== 'string' || data.id_token.length > 16_384) return;
+  try {
+    // Read for display only; the token came straight from the token endpoint over the pinned HTTPS connection.
+    const claims = JSON.parse(Buffer.from(data.id_token.split('.')[1] ?? '', 'base64url').toString('utf8'));
+    const email = displayName(claims?.email);
+    return email && /^[^\s@]+@[^\s@]+$/.test(email) ? email : undefined;
+  } catch { return; }
+}
 
 function clientAuth(form: URLSearchParams, client: Client, method: Method) {
   if (method === 'client_secret_basic') {
@@ -34,15 +58,20 @@ function clientAuth(form: URLSearchParams, client: Client, method: Method) {
   if (method === 'client_secret_post') form.set('client_secret', client.secret!);
 }
 
+/** Requests and checks a token; `received` is a token reply already read (the device flow's poll). */
 async function exchangeToken(server: CustomRemoteMcp, context: Omit<Tokens, 'access' | 'refresh' | 'expires'>,
-  client: Client, form: URLSearchParams, signal: AbortSignal, previous?: Tokens) {
-  form.set('resource', context.resource);
-  const authorization = clientAuth(form, client, context.method);
+  client: Client, form: URLSearchParams, signal: AbortSignal, previous?: Tokens, received?: Awaited<ReturnType<typeof oauthHttp>>) {
   let response: Awaited<ReturnType<typeof oauthHttp>>;
-  try { response = await oauthHttp(oauthEndpoint(context.token), server.localService, signal, form, authorization); }
-  catch { throw new WebMessageError('mcp-oauth-token'); }
+  if (received) response = received;
+  else {
+    form.set('resource', context.resource);
+    const authorization = clientAuth(form, client, context.method);
+    try { response = await oauthHttp(oauthEndpoint(context.token), server.localService, signal, form, authorization); }
+    catch { throw new WebMessageError('mcp-oauth-token'); }
+  }
   const { data, status } = response;
-  if (status === 401 || (status === 400 && ['invalid_grant', 'invalid_client', 'invalid_scope'].includes(String(data?.error)))) {
+  if (status === 401 || ((status === 400 || status === 200 && data?.access_token === undefined) &&
+      refusedGrant.includes(String(data?.error)))) {
     throw new WebMessageError(previous ? 'mcp-oauth-login-required' : 'mcp-oauth-login');
   }
   if (status < 200 || status >= 300 || !bearerToken(data?.access_token) ||
@@ -51,8 +80,10 @@ async function exchangeToken(server: CustomRemoteMcp, context: Omit<Tokens, 'acc
       (data.expires_in !== undefined && (typeof data.expires_in !== 'number' || !Number.isFinite(data.expires_in) || data.expires_in < 0))) {
     throw new WebMessageError('mcp-oauth-token');
   }
+  const account = reportedAccount(data) ?? previous?.account;
   return { ...context, access: data.access_token, refresh: data.refresh_token as string | undefined ?? previous?.refresh,
-    expires: typeof data.expires_in === 'number' ? Date.now() + Math.min(data.expires_in, 2 ** 31) * 1000 : undefined };
+    expires: typeof data.expires_in === 'number' ? Date.now() + Math.min(data.expires_in, 2 ** 31) * 1000 : undefined,
+    ...(account && { account }) };
 }
 
 export class McpOAuth {
@@ -109,6 +140,7 @@ export class McpOAuth {
     entry.refresh = undefined;
     entry.login = undefined;
     entry.error = undefined;
+    entry.device = undefined;
   }
 
   configure(previous: CustomMcp | undefined, next: CustomMcp, id: unknown, secret: unknown) {
@@ -137,7 +169,8 @@ export class McpOAuth {
     const tokens = entry.saved?.binding === binding && entry.saved.tokens;
     const state = entry.login ? 'pending' : !entry.saved ? 'signed-out' :
       tokens && (tokens.refresh || tokens.expires === undefined || tokens.expires > Date.now()) ? 'signed-in' : 'reauth';
-    return { state, error: entry.error };
+    return { state, error: entry.error, ...(state === 'signed-in' && tokens && tokens.account && { account: tokens.account }),
+      ...(state === 'pending' && entry.device) };
   }
 
   async start(server: CustomRemoteMcp) {
@@ -210,6 +243,108 @@ export class McpOAuth {
       finish(safe.detail.code, true);
       throw safe;
     }
+  }
+
+  /**
+   * Sign-in with the OAuth device flow (RFC 8628) for a public client that has no secret, as the GitHub connector uses
+   * (DECISIONS 2026-12-13 "Connectors"). The person types the short code on the service's own page; OEP polls the token
+   * endpoint at the interval the service asks for, until the code expires. Requests use the same pinned HTTPS path, without
+   * redirects, as the authorization-code flow, and the token is stored and refreshed the same way.
+   */
+  async startDevice(server: CustomRemoteMcp, device: DeviceClient) {
+    const binding = oauthBinding(server);
+    if (!binding || !server.oauth) throw new WebMessageError('mcp-oauth-settings');
+    const entry = this.#entry(server.id);
+    if (entry.login) throw new WebMessageError('mcp-oauth-pending');
+    if (this.status(server)?.state === 'signed-in') throw new WebMessageError('mcp-oauth-sign-out-first');
+    this.#reset(entry);
+    const login = entry.login = new AbortController();
+    let deadline: NodeJS.Timeout | undefined;
+    const finish = (error?: Entry['error'], abort = false) => {
+      clearTimeout(deadline);
+      if (entry.login !== login) return;
+      entry.error = error;
+      entry.login = undefined;
+      entry.device = undefined;
+      if (abort) login.abort();
+    };
+    try {
+      const codeUrl = oauthEndpoint(device.code);
+      const tokenUrl = oauthEndpoint(device.token);
+      const signal = AbortSignal.any([login.signal, AbortSignal.timeout(30_000)]);
+      const { status, data } = await oauthHttp(codeUrl, server.localService, signal,
+        new URLSearchParams({ client_id: device.clientId, scope: server.oauth.scopes.join(' ') }))
+        .catch(() => { throw new WebMessageError('mcp-oauth-discovery'); });
+      if (data?.error === 'device_flow_disabled') throw new WebMessageError('connector-device-disabled');
+      if (status === 404 || ['incorrect_client_credentials', 'unauthorized_client', 'invalid_client'].includes(String(data?.error))) {
+        throw new WebMessageError('connector-not-configured');
+      }
+      const { device_code: code, user_code: userCode, verification_uri: page, interval, expires_in: expiresIn } = data ?? {};
+      const verification = typeof page === 'string' ? URL.parse(page) : null;
+      // Only the service's own device page is offered to the person.
+      if (status < 200 || status >= 300 || typeof code !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(code) ||
+          typeof userCode !== 'string' || !/^[A-Z0-9-]{4,16}$/.test(userCode) ||
+          !verification || verification.protocol !== 'https:' || verification.origin !== codeUrl.origin) {
+        throw new WebMessageError('mcp-oauth-login');
+      }
+      const seconds = (value: unknown, fallback: number, max: number) =>
+        typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.min(Math.ceil(value), max) : fallback;
+      let wait = seconds(interval, 5, 60);
+      // The code's own lifetime, as the service states it, ends the sign-in.
+      deadline = setTimeout(() => finish('mcp-oauth-login', true), seconds(expiresIn, 900, 3600) * 1000);
+      deadline.unref();
+      login.signal.addEventListener('abort', () => clearTimeout(deadline), { once: true });
+      entry.device = { userCode, verificationUri: verification.href };
+      const form = new URLSearchParams({ client_id: device.clientId, device_code: code,
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code' });
+      const issuer = tokenUrl.origin;
+      const poll = async () => {
+        for (;;) {
+          await sleep(wait * 1000, undefined, { signal: login.signal });
+          let reply: Awaited<ReturnType<typeof oauthHttp>>;
+          try { reply = await oauthHttp(tokenUrl, server.localService, login.signal, form); }
+          catch { login.signal.throwIfAborted(); continue; } // A dropped request is tried again at the next interval.
+          const failure = String(reply.data?.error ?? '');
+          if (reply.data?.access_token === undefined && failure === 'authorization_pending') continue;
+          if (reply.data?.access_token === undefined && failure === 'slow_down') {
+            wait = seconds(reply.data?.interval, wait + 5, 120);
+            continue;
+          }
+          if (reply.data?.access_token === undefined) {
+            finish(['expired_token', 'access_denied', 'incorrect_device_code'].includes(failure) ? 'mcp-oauth-login' : 'mcp-oauth-token');
+            return;
+          }
+          const client = { id: device.clientId, issuer };
+          const context = { issuer, resource: server.url, token: tokenUrl.href, method: 'none' as const, dynamicClient: client };
+          const tokens = await exchangeToken(server, context, client, new URLSearchParams(), login.signal, undefined, reply);
+          const account = device.user ? await this.#deviceAccount(server, device.user, tokens.access, login.signal) : undefined;
+          login.signal.throwIfAborted();
+          this.#write(server.id, entry, { binding, tokens: { ...tokens, ...(account && { account }) } });
+          finish();
+          return;
+        }
+      };
+      void poll().catch((error: unknown) => {
+        if (!login.signal.aborted) finish(error instanceof WebMessageError ? error.detail.code : 'mcp-oauth-login');
+      });
+      signal.throwIfAborted();
+      // The card also shows the code and a link, so a browser that does not open is not a failure.
+      await this.#browser(verification.href).catch(() => undefined);
+    } catch (error) {
+      const safe = error instanceof WebMessageError ? error : new WebMessageError('mcp-oauth-login');
+      finish(safe.detail.code, true);
+      throw safe;
+    }
+  }
+
+  /** The signed-in account's login (GitHub's `GET /user`), for display only; a failure leaves it out. */
+  async #deviceAccount(server: CustomRemoteMcp, user: string, access: string, stop: AbortSignal) {
+    try {
+      const { status, data } = await oauthHttp(oauthEndpoint(user), server.localService, stop, undefined, `Bearer ${access}`,
+        { 'User-Agent': 'OEP' });
+      return status === 200 && typeof data?.login === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(data.login)
+        ? data.login : undefined;
+    } catch { return; }
   }
 
   #clientForTokens(server: CustomRemoteMcp, entry: Entry, tokens: Tokens) {
