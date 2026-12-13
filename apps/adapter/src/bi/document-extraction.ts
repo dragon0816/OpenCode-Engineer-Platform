@@ -1592,8 +1592,10 @@ export class DocumentExtraction {
     }
     if (status && canonical(result.draft) !== canonical(context.original)) {
       const settings = status.reviewTesting ?? this.reviewSettings(status).testing;
+      // Like ingest, the benchmark always asks the configured model; the 「使用模型提供轉換與評測建議」 choice covers
+      // conversion and AI suggestions only (field report 1.0.62: every answer was 「模型無法使用」 without it).
       const benchmark = await runBenchmark(domainSnapshot(result.snapshot, status.reviewDomain ?? ''), settings,
-        result.draft.allowModel === true ? this.knowledge.propose : undefined, signal);
+        this.knowledge.propose, signal);
       if (benchmark.state === 'failed') return { benchmarkFailed: true };
     }
     signal.throwIfAborted();
@@ -3255,9 +3257,9 @@ export class DocumentExtraction {
     this.save(status, pending.receipt);
     const snapshot = preview ?? ('repositorySnapshot' in draft ? draft.repositorySnapshot :
       materializeChange(draft, parent, target!.schema, 'verify-' + status.id, hash => store.reviewSource(hash)));
-    const consent = status.checkpoint?.consent ?? draft.allowModel;
+    // The benchmark needs the model whatever the conversion consent says (see reviewMarkdown above).
     status.benchmark = await runBenchmark(domainSnapshot(snapshot, status.reviewDomain ?? ''), testing,
-      consent ? this.knowledge.propose : undefined, signal);
+      this.knowledge.propose, signal);
     signal.throwIfAborted();
     status.testedWith = this.benchmarkKey(status, testing);
     status.state = status.benchmark.state === 'failed' ? 'needs-attention' : 'validated';
