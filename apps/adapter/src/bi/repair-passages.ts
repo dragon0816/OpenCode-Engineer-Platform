@@ -3,8 +3,9 @@ import { searchTerms } from '../../../../packages/knowledge/src/retrieval.ts';
 export type RepairPassage = { index: number; text: string };
 
 const tokens = (text: string) => {
-  const { words, parts, specs } = searchTerms(text);
-  return [...words, ...parts, ...specs];
+  const { words, parts, specs, singles } = searchTerms(text);
+  // A hint of one Han character has no two-character words; match it by the character itself.
+  return [...words, ...parts, ...specs, ...(words.length || parts.length || specs.length ? [] : singles)];
 };
 
 /**
@@ -17,13 +18,14 @@ const tokens = (text: string) => {
  */
 export function repairPassages(segments: readonly { text: string }[], hints: readonly (string | undefined)[], prior?: number,
   limit = 8, width = 2200): RepairPassage[] {
-  const phrases = [...new Set(hints.map(hint => hint?.trim()).filter((hint): hint is string => Boolean(hint && hint.length > 1)))];
+  const phrases = [...new Set(hints.map(hint => hint?.trim()).filter((hint): hint is string => Boolean(hint)))];
   const wanted = new Set(tokens(phrases.join('\n')));
   const scored = segments.map(({ text }, index) => {
     const own = new Set(tokens(text));
     let score = [...own].filter(token => wanted.has(token)).length;
     // A whole phrase from the card (its name or value) weighs more than scattered terms.
-    for (const phrase of phrases) if (text.includes(phrase)) score += 100;
+    const folded = text.toLowerCase();
+    for (const phrase of phrases) if (folded.includes(phrase.toLowerCase())) score += 100;
     return { index, score };
   });
   const chosen: number[] = [];
@@ -40,8 +42,10 @@ export function repairPassages(segments: readonly { text: string }[], hints: rea
 function excerpt(text: string, phrases: readonly string[], words: readonly string[], width: number) {
   if (text.length <= width) return text.toWellFormed();
   const lower = text.toLowerCase();
-  const positions = [...phrases.map(phrase => text.indexOf(phrase)), ...words.map(word => lower.indexOf(word))]
-    .filter(position => position >= 0);
+  // A whole phrase from the card places the cut; single words (which may also start unrelated words) only when none does.
+  const found = (positions: number[]) => positions.filter(position => position >= 0);
+  const phraseAt = found(phrases.map(phrase => lower.indexOf(phrase.toLowerCase())));
+  const positions = phraseAt.length ? phraseAt : found(words.map(word => lower.indexOf(word)));
   const first = positions.length ? Math.min(...positions) : 0;
   const start = Math.max(0, Math.min(first - Math.floor(width / 4), text.length - width));
   return text.slice(start, start + width).toWellFormed();

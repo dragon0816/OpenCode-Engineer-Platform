@@ -34,3 +34,10 @@ test('a long passage is cut around its match, so the sentence is not lost past t
   assert.ok(passage.text.length <= 2200);
   assert.match(passage.text, /The SYN-ORBIT calibration interval is 18 months\./);
 });
+
+test('a phrase matches whatever its case, and a one-character Chinese name still finds its passage', () => {
+  const long = [{ text: 'synthetic ' + 'x '.repeat(2400) + 'The syn-orbit interval is 18 months.' }];
+  assert.match(repairPassages(long, ['SYN-ORBIT'])[0].text, /syn-orbit interval is 18 months/);
+  const many = [...Array.from({ length: 12 }, () => ({ text: '一般說明。' })), { text: '甲的校正週期為十八個月。' }];
+  assert.ok(repairPassages(many, ['甲']).some(({ index }) => index === 12));
+});
