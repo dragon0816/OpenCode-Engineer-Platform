@@ -14,7 +14,8 @@ import { findLocalGatewayUpstream, importGatewayUpstream, startConfiguredGateway
 import { firewallHelperScript, lanHistoryFile, querySetupFirewall, rememberLanUse } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
-import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, masterKeyName, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
+import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, masterKeyName, parseGatewaySetupConfig, readConnectorSetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
+import { saveConnectorClients } from '../../apps/adapter/src/runs/connector-settings.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from '../../apps/adapter/src/llm-gateway/port.ts';
 import { installBuiltinGateway } from '../../apps/adapter/src/llm-gateway/install.ts';
 import type { BuiltinSetupProgress } from '../../apps/adapter/src/llm-gateway/install.ts';
@@ -285,6 +286,18 @@ async function configureLocalGateway(dataRoot: string, path: string, prepared: G
   } catch { return 'settings-failed'; }
 }
 
+/**
+ * 能力 → 連接器: keeps the `connectors` part of the company oep-gateway.json in the OEP data folder, because setup reads
+ * that file only from its own temporary folder. A setup without it (a public installer upgrade) keeps the saved values.
+ */
+export async function saveSetupConnectors(setupDir: string, dataRoot: string) {
+  const settings = await readConnectorSetupConfig(setupDir);
+  if (typeof settings !== 'object') return settings === 'absent' ? 'connectors-absent' : 'connectors-invalid';
+  await mkdir(dataRoot, { recursive: true });
+  saveConnectorClients(dataRoot, settings);
+  return 'connectors-saved';
+}
+
 if (import.meta.main) {
   const [action, location, prior, ...rest] = process.argv.slice(2);
   try {
@@ -311,6 +324,9 @@ if (import.meta.main) {
       // install-builtin <release folder> <setup folder> <yes|no for LAN access> <OEP version> <silent|interactive>
       console.log(home ? await installBuiltinGateway({ source: location, setupDir: prior, home, allowLan: rest[0] === 'yes',
         version: rest[1] ?? '0.0.0', silent: rest[2] === 'silent', onProgress, ...(rest[0] === 'no' && { onFirewallRemoval }) }) : 'builtin-failed');
+    } else if (action === 'save-connectors') {
+      // save-connectors <setup folder> <data root>
+      console.log(await saveSetupConnectors(location, prior));
     } else if (action === 'builtin-port') {
       if (home) console.log(await builtinGatewayPort(home) ?? '');
     } else if (action === 'select-local') {
@@ -325,6 +341,6 @@ if (import.meta.main) {
     }
   } catch {
     console.log(action === 'inspect' ? '{}' : action === 'prepare' ? 'installer-other' : action === 'install-builtin' ? 'builtin-failed'
-      : action === 'refresh-builtin' ? 'builtin-refresh-failed' : 'settings-failed');
+      : action === 'refresh-builtin' ? 'builtin-refresh-failed' : action === 'save-connectors' ? 'connectors-invalid' : 'settings-failed');
   }
 }

@@ -5,6 +5,7 @@ import { credentialPlaceholder, executableFolder, formatMcpConfig, missingCreden
 import { reloadAfterRestart } from './gateway-setup.js';
 import { bindFileImport, exportCapability } from './capability-files.js';
 import { showMcpConsent } from './mcp-consent.js';
+import { mcpGrantList } from './mcp-grants.js';
 
 const filesEndpoint = '/api/capabilities/files/mcp';
 
@@ -477,8 +478,10 @@ export function bindMcpSettings(projects, selectedProject) {
       // 上傳到市集: the settings alone, or (local programs) the program folder packed as a plugin (owner request 2026-12-11).
       const share = control(message('share.upload-to-marketplace'), (event) => openShare(server, event.currentTarget));
       share.dataset.mcpShare = server.id;
+      // A connector's address and sign-in settings follow its preset in 能力 → 連接器; the rest stays here.
+      const connector = server.connector;
       if (owner) actions.append(testConnection);
-      else actions.append(control(message('jobs.edit'), (event) => open(server, event.currentTarget)),
+      else actions.append(...connector ? [] : [control(message('jobs.edit'), (event) => open(server, event.currentTarget))],
         control(server.enabled ? message('tools.disable') : message('tools.enable'), (event) => apply({ action: 'enable', enabled: !server.enabled }, event.currentTarget)),
         testConnection, ...(server.oauth ? [] : [exportFile, share]),
         control(message('chat.remove'), (event) => {
@@ -486,6 +489,10 @@ export function bindMcpSettings(projects, selectedProject) {
         }));
       card.append(heading, badges, element('p', joinText([server.transport === 'stdio' ? message('ui.local-program') : message('ui.remote-service'),
         allowed.length ? joinText(allowed, ', ') : server.status !== 'unassigned' && message('tools.no-projects-allowed')].filter(Boolean))));
+      if (connector) {
+        card.dataset.connectorServer = connector;
+        card.append(element('p', message('connectors.from-connector')));
+      }
       if (owner) {
         card.dataset.pluginServer = owner;
         card.append(element('p', message('tools.from-plugin', { plugin: owner })));
@@ -554,31 +561,9 @@ export function bindMcpSettings(projects, selectedProject) {
         }));
       } else if (server.status === 'paused') card.append(element('p', message('tools.paused-isolation-explanation')));
       if (!owner && server.enabled && server.status !== 'paused' && snapshot.workspaces?.length) {
-        const grants = element('details');
-        grants.dataset.server = server.id;
-        grants.open = openGrants.has(server.id);
-        grants.append(element('summary', message('capabilities.mcp-grants')));
-        for (const workspace of snapshot.workspaces) {
-          const project = workspace.layout === 'legacy_secondary' ? 'secondary' : 'default';
-          if (!server.appliesToProjects.includes(project)) continue;
-          const grant = element('input');
-          grant.type = 'checkbox';
-          grant.id = `mcp-grant-${server.id}-${workspace.id}`;
-          grant.checked = workspace.servers.includes(server.id);
-          const label = element('label', undefined, 'capability-consent');
-          const name = workspace.name ?? projectLabel(projects().find(({ id }) => id === project) ?? { id: project });
-          const assistant = element('span', workspace.assistantName || message('ui.assistant'));
-          if (workspace.assistantName) assistant.dataset.uiContent = '';
-          const text = element('span');
-          text.append(assistant, ' · ', textNode(name));
-          label.append(grant, text);
-          grants.append(label);
-          grant.addEventListener('change', () => {
-            grant.checked = !grant.checked;
-            void apply({ action: 'grant', workspace: workspace.id, enabled: !grant.checked }, grant);
-          });
-        }
-        if (grants.childElementCount > 1) card.append(grants);
+        const grants = mcpGrantList({ server, workspaces: snapshot.workspaces, projects: projects(), open: openGrants.has(server.id),
+          onChange: (workspace, enabled, grant) => void apply({ action: 'grant', workspace, enabled }, grant) });
+        if (grants) card.append(grants);
       }
       if (server.dataScope) {
         const scope = element('p', server.dataScope);

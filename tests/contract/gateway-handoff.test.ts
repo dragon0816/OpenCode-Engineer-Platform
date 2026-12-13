@@ -609,7 +609,9 @@ else throw new Error('Unexpected Gateway write');
           return;
         }
         if (early) {
-          assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), scenario === 'early-lan' ? 'inspect\nrefresh-builtin\n' : 'inspect\n');
+          // A setup folder with oep-gateway.json also hands its connectors part to the data folder (save-connectors).
+          assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'),
+            (scenario === 'early-lan' ? 'inspect\nrefresh-builtin\n' : 'inspect\n') + 'save-connectors\n');
           assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), hasRemote);
           assert.equal(existsSync(join(data, gatewayBuiltinSetupFile)), false);
           return;
@@ -633,7 +635,8 @@ else throw new Error('Unexpected Gateway write');
         } else assert.equal(existsSync(firewallPending), false);
         const freshBuiltin = scenario === 'existing-local' || scenario === 'existing-lan';
         assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), (chooseLocal ? 'inspect\ninstall-builtin\nbuiltin-port\nselect-local\n'
-            : freshBuiltin ? 'inspect\ninstall-builtin\nbuiltin-port\napply\n' : adoptOther ? 'inspect\napply\n' : 'inspect\n'));
+            : freshBuiltin ? 'inspect\ninstall-builtin\nbuiltin-port\napply\n' : adoptOther ? 'inspect\napply\n'
+            : scenario === 'silent-preset' ? 'inspect\nsave-connectors\n' : 'inspect\n'));
         if (chooseLocal || freshBuiltin) {
           assert.equal(readFileSync(join(data, gatewayBuiltinSetupFile), 'utf8'), 'local');
           assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), false);

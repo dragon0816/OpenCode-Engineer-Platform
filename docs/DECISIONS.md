@@ -7506,3 +7506,94 @@ Chromium, synthetic Marketplace and Knowledge Server with Gitea-profile certific
 Knowledge-Base frame, renewal, the import form's fingerprints and button, OEP's dialog (server, both fingerprints,
 取消 focused), 取消 → the page's fingerprints and 「信任新憑證」, trust in OEP's dialog → connected with the new fingerprint.
 The browser test runs the adapter on Node, so the BoringSSL part is covered only by the Electron contract test.
+
+## 2026-12-13 · Connectors: 能力 → 連接器 for Gmail, Google Calendar, GitHub, Atlassian and Notion (owner decisions, branch `t3/1063-connectors`, release 1.0.63)
+
+**Owner decisions.**
+
+1. All five services ship in 1.0.63: Gmail, Google Calendar, GitHub, Atlassian (Jira, Confluence) and Notion.
+2. Google: one company Google Cloud OAuth client, delivered in the company config (`--company-config`,
+   `oep-gateway.json`, the file that already carries the company Gateway settings). Without it the Google cards say an
+   administrator must set it up and link to the admin help. No per-user Google client fields in the connector UI; the
+   custom MCP form stays as it is.
+3. GitHub: OEP's own GitHub OAuth App. Its public client ID lives in `config/connectors.json` (placeholder until the
+   owner registers the app); until then the card says it is not configured. No secret in the public repo.
+4. Notion and Atlassian: dynamic client registration where the vendor supports it.
+
+**Design.**
+
+- A connector is a preset on the existing remote MCP OAuth 2.1 support (PKCE, loopback callback, Credential Manager,
+  refresh, per-assistant grants, the broker's HTTPS / DNS pinning / no-redirect rules). It is stored as an ordinary
+  remote MCP server with `connector: <id>` (`apps/adapter/src/runs/connectors.ts`). Tool switches, grants, the broker
+  path and token storage are unchanged; no new approval, permission or classification gate, and no new time or turn
+  limit. A connector's address and OAuth settings follow its preset (能力 → MCP returns `connector-managed` for an
+  edit); its tools, grants and test stay in 能力 → MCP, where the server is marked as a connector's.
+- Company values: `oep-gateway.json` gains an optional `connectors` object (`google.clientId`, optional
+  `google.clientSecret`, `github.clientId`), validated strictly by `parseConnectorSettings`
+  (`runs/connector-settings.ts`, Node built-ins only because the company build loads it) and by the PowerShell
+  preflight's key check. The company setup saves it to `<OEP data>/connector-clients.json`
+  (`gateway-handoff.ts save-connectors`, only when the setup folder has `oep-gateway.json`); a setup without it keeps
+  the saved file. Company values win over `config/connectors.json`. A `SET-…` placeholder or an empty string means
+  "not set".
+- The Google client is a **Desktop app** client: Google accepts any loopback port for it, which OEP's random
+  `127.0.0.1` callback needs. Google's MCP guide recommends a Web application client for hosted agents and allows a
+  Desktop client; its secret is not confidential for installed apps (Google's installed-app guidance), and it is in the
+  company installer anyway, so `connector-clients.json` is a plain file in the data folder. Tokens stay in the
+  DPAPI-protected sign-in store as for every remote MCP server.
+- Accounts on the card: the e-mail of Google's ID token (hence `openid email` in the Google scopes), Notion's
+  `workspace_name` from the token reply, GitHub's `login` from `GET /user`. Atlassian shows no account (its token reply
+  names none).
+- Discovery: a root issuer with and without the trailing slash is the same issuer (Google's resource metadata names
+  `https://accounts.google.com/`, its authorization-server metadata `https://accounts.google.com`).
+- 中斷連線 signs out (revoking where the service supports it), removes the saved sign-in, the server and its grants.
+  Grants follow the existing remote-server rule (a new server goes to Main unless the owner set Main's grants).
+- Connectors count toward the existing limit of 20 custom servers (`connector-limit` when full).
+- The admin help link points to the public repository's `docs/help/usage/connectors-admin.md` (needs internet).
+
+**GitHub: device flow with a public client ID (chosen).** The GitHub OAuth App's client ID is public and ships in
+`config/connectors.json`; OEP signs in with the OAuth device flow (RFC 8628), which needs no client secret. The card
+shows the one-time code and opens github.com/login/device. Expiring user tokens (GitHub makes them the default for new
+OAuth Apps from 2027-01-05) are renewed with the client ID only; if GitHub insists on the secret
+(`incorrect_client_credentials`), the card shows 「需要重新登入」 and 重新登入 runs the device flow again.
+
+*Rejected:* a client secret in the company config (the authorization-code flow): every installer of the company build
+would carry it, so it is not secret in practice, and it would make GitHub depend on the company build; a secret in the
+public repo (forbidden); a per-user personal access token form (not "a few clicks", and long-lived tokens); a GitHub App instead of an
+OAuth App (the owner chose an OAuth App).
+
+**Endpoints and scopes (checked 2026-12-13 against the vendors' documentation and their live OAuth metadata).**
+
+- Gmail: `https://gmailmcp.googleapis.com/mcp/v1self` — the documented endpoint for hosts without MCP elicitation
+  (OEP has none); unlike `/mcp/v1` it has no send, reply or forward tool. Scopes `gmail.readonly`, `gmail.compose`
+  (drafts) plus `openid email`. APIs `gmail.googleapis.com` and `gmailmcp.googleapis.com`. No dynamic registration.
+  Sources: developers.google.com/workspace/gmail/api/guides/configure-mcp-server and …/gmail/api/reference/mcp.
+- Google Calendar: `https://calendarmcp.googleapis.com/mcp/v1self` (no delete tool). Scopes
+  `calendar.calendarlist.readonly`, `calendar.events`, `calendar.events.freebusy` plus `openid email`. APIs
+  `calendar-json.googleapis.com` and `calendarmcp.googleapis.com`. Sources: developers.google.com/workspace/calendar/api/
+  guides/configure-mcp-server and …/calendar/api/v3/reference/mcp.
+- GitHub: `https://api.githubcopilot.com/mcp/`; its resource metadata names `https://github.com/login/oauth`; no dynamic
+  registration. Device flow `https://github.com/login/device/code` and `…/login/oauth/access_token`. Scopes `repo`,
+  `read:org`. Organizations must approve the OAuth App and allow the Copilot MCP server policy. Sources:
+  docs.github.com "Authorizing OAuth apps" (device flow) and github/github-mcp-server `docs/remote-server.md`.
+- Atlassian: `https://mcp.atlassian.com/v2/mcp` (v1 is deprecated and switches over on 2027-03-01). Dynamic client
+  registration is offered in its authorization-server metadata (registration endpoint under `auth.atlassian.com`); the
+  scopes are the ones that metadata lists for the agent interface (read/write/search for Jira and Confluence, Rovo
+  search, `read:me`, `read:account`, `offline_access`). The site's domain allowlist must allow `127.0.0.1` / `localhost`
+  (the default). Sources: support.atlassian.com "Upgrade from v1 to v2", "Getting started with the Atlassian Remote MCP
+  Server", "Control Atlassian MCP server settings"; developer.atlassian.com/cloud/rovo-mcp authentication guide.
+- Notion: `https://mcp.notion.com/mcp` (`/sse` retires 2027-02-23). Dynamic registration at `mcp.notion.com/register`;
+  `scopes_supported` is `["default"]`, so OEP requests none. Sources: developers.notion.com/guides/mcp/
+  get-started-with-mcp and /docs/mcp.
+
+**Rejected alternatives.** Per-user Google client fields (owner decision 2); a Web application Google client (needs a
+fixed redirect URI, which a random loopback port cannot give); the Gmail `/mcp/v1` endpoint (send tools that would need
+elicitation); a separate connector store (would duplicate grants, tool switches and token storage); starting a stopped
+broker or relaxing the local-service rule for connectors (existing MCP rules stay exactly as they are).
+
+**Tests.** `tests/contract/connectors.test.ts` (presets, strict company parsing, setup save and keep, precedence, card
+view and definition). `tests/e2e/connectors.ts` (in `test:e2e:mcp`): synthetic HTTPS OAuth and MCP services for a
+Notion-like dynamic registration, a Google-like company client with a trailing-slash root issuer and an ID-token
+e-mail, GitHub's device flow (pending, denied, expiring tokens renewed without a secret, refused public refresh →
+sign-in expired), grants, token storage, revocation and disconnect, and the cards in Chromium (zh-TW and en, 390 px,
+keyboard). Installer contracts: the preflight accepts `connectors`; setup calls `save-connectors` only with a company
+config.

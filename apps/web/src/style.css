@@ -1707,6 +1707,10 @@ option .provider-logo { margin-inline-end: var(--space-1); }
   .capability-add { margin-inline-start: auto; }
 }
 .capability-consent { margin-block: var(--space-2); }
+.connector-card code { overflow-wrap: anywhere; }
+.connector-device code { font-size: var(--text-lg); font-weight: 650; letter-spacing: 0.08em; }
+.connector-scopes { margin: var(--space-1) 0 0; padding-inline-start: var(--space-4); }
+.connector-error { color: var(--error-text); }
 #capabilities-view[data-plugin-drop] { outline: 2px dashed var(--link); outline-offset: -4px; }
 #capabilities-view pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #mcp-servers > .mcp-card { min-width: 0; margin: 0; }

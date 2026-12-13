@@ -1028,6 +1028,7 @@
           <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
           <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
           <button id="capability-knowledge" type="button" role="tab" aria-controls="capability-knowledge-panel" aria-selected="false" tabindex="-1" data-i18n="ui.knowledge-base"></button>
+          <button id="capability-connectors" type="button" role="tab" aria-controls="capability-connectors-panel" aria-selected="false" tabindex="-1" data-i18n="connectors.tab"></button>
           <button id="capability-mcp" type="button" role="tab" aria-controls="capability-mcp-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.mcp"></button>
           <button id="capability-share" type="button" role="tab" aria-controls="capability-share-panel" aria-selected="false" tabindex="-1" data-i18n="share.title"></button>
         </div>
@@ -1306,6 +1307,11 @@
           </div>
           <p id="published-knowledge-status" role="status"></p>
           <ul id="published-knowledge-list" class="capability-cards"></ul>
+        </section>
+        <section id="capability-connectors-panel" role="tabpanel" aria-labelledby="capability-connectors" hidden>
+          <p class="muted" data-i18n="connectors.intro"></p>
+          <p id="connectors-status" role="status"></p>
+          <ul id="connectors-list" class="capability-cards"></ul>
         </section>
         <section id="capability-mcp-panel" role="tabpanel" aria-labelledby="capability-mcp" hidden></section>
         <section id="capability-share-panel" role="tabpanel" aria-labelledby="capability-share" hidden>

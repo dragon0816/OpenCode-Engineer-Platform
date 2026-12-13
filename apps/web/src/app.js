@@ -22,6 +22,7 @@ import { bindDelegationResults } from './delegations.js';
 import { bindRunningBar } from './running-bar.js';
 import { bindPlugins } from './plugins.js';
 import { bindAgentPlugins } from './agent-plugins.js';
+import { bindConnectors } from './connectors.js';
 import { attentionTarget, bindAttention } from './attention.js';
 import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
@@ -4526,6 +4527,7 @@ function syncNavigation() {
 }
 // 能力 → 外掛 (Claude Code-style plugins); loads its list when its tab opens.
 const agentPluginPanel = bindAgentPlugins(document.getElementById('capabilities-view'));
+bindConnectors(document.getElementById('capabilities-view'), () => projects);
 const plugins = bindPlugins((view, title, entry) => {
   if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave() || !closePanel(false)) return false;
   leaveModelSection();

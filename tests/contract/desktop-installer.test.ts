@@ -169,7 +169,7 @@ test('desktop build rejects invalid, repository and linked repository company in
     // A disposable repository tests both sides of the build's boundary with all fixture data under the test root.
     const checkout = join(root, 'checkout');
     for (const name of ['scripts/release/build-desktop.mjs', 'scripts/release/desktop.mjs', 'scripts/release/desktop-icon.mjs',
-      'apps/adapter/src/llm-gateway/setup-config.ts', 'config/runtime.pin.json', 'package.json']) {
+      'apps/adapter/src/llm-gateway/setup-config.ts', 'apps/adapter/src/runs/connector-settings.ts', 'config/runtime.pin.json', 'package.json']) {
       const file = join(checkout, name);
       mkdirSync(dirname(file), { recursive: true });
       copyFileSync(name, file);
@@ -218,12 +218,15 @@ test('company preflight honors config mode and a real sidecar overrides the embe
     copyFileSync(resolve('scripts/windows/Get-OEPDesktopGatewayChoice.ps1'), join(privateDir, 'Get-OEPDesktopGatewayChoice.ps1'));
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(privateDir, 'OEP-Maintenance.ps1'));
     Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: '' });
-    writeFileSync(join(privateDir, 'oep-gateway.json'), JSON.stringify(companyConfig));
+    // The connectors part (DECISIONS 2026-12-13 "Connectors") passes the preflight: its mode below is the company's.
+    writeFileSync(join(privateDir, 'oep-gateway.json'), JSON.stringify({ ...companyConfig,
+      connectors: { google: { clientId: 'synthetic-client.example.invalid' } } }));
     const files = {
       'OEP.exe': readFileSync(process.execPath),
       'package.json': Buffer.from('{"type":"module"}'),
       'vendor/llm-gateway/wheels.json': Buffer.from('{}'),
       'scripts/windows/setup-config.ts': readFileSync(resolve('apps/adapter/src/llm-gateway/setup-config.ts')),
+      'scripts/runs/connector-settings.ts': readFileSync(resolve('apps/adapter/src/runs/connector-settings.ts')),
       'scripts/windows/gateway-handoff.ts': Buffer.from(`
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

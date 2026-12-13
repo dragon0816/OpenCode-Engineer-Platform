@@ -1215,7 +1215,8 @@ else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
     assert.match(setupLog, /Windows administrator approval was declined. The gateway was set up for this computer only./);
     const calls = readFileSync(join(local, 'calls.txt'), 'utf8').trim().split(/\r?\n/);
     // The fake apply step answers 'configured' only when setup passed 'installer-ok' after the built-in install.
-    assert.deepEqual(calls, ['inspect silent', 'install-builtin yes 1.0.22 silent', 'builtin-port', 'apply local']);
+    assert.deepEqual(calls, ['inspect silent', 'install-builtin yes 1.0.22 silent', 'builtin-port', 'save-connectors',
+      'apply local']); // save-connectors: the setup folder has oep-gateway.json
     assert.match(setupLog, /Built-in LLM gateway port 4100/);
     assert.equal(readFileSync(portResult, 'utf8'), '4100');
     assert.equal(readFileSync(join(data, 'gateway-builtin.status'), 'utf8'), 'builtin-lan-declined');
