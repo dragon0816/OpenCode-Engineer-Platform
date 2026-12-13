@@ -97,7 +97,8 @@ export function namedAssistants(text: string, assistants: readonly NamedAssistan
     const name = assistant.name.trim();
     if ([...name].length < 2 || /[\n\r<>`[\]]/.test(name) || /^[{[]/.test(name)) continue;
     const named = asciiName.test(name)
-      ? new RegExp(`(?<![\\p{L}\\p{N}_])${escaped(name).replace(/\s+/g, '\\s+')}(?![\\p{L}\\p{N}_])`, 'iu').test(text)
+      // Latin letters and digits bound a Latin name, so 「請BI幫我」 names "BI" and "BIOS" does not (review 2026-12-13).
+      ? new RegExp(`(?<![A-Za-z0-9_])${escaped(name).replace(/\s+/g, '\\s+')}(?![A-Za-z0-9_])`, 'i').test(text)
       : text.toLocaleLowerCase().includes(name.toLocaleLowerCase());
     if (named && found.push(assistant) === 3) break;
   }
@@ -105,7 +106,7 @@ export function namedAssistants(text: string, assistants: readonly NamedAssistan
 }
 
 /** Where Main's turn runs: a Gateway turn with delegation tools, one without them, or an external helper. */
-export type MainTurnKind = { kind: 'gateway'; delegates: boolean; channel: boolean } | { kind: 'helper'; provider: Provider };
+export type MainTurnKind = { kind: 'gateway'; delegates: boolean; channel: boolean } | { kind: 'helper'; provider: Provider; channel: boolean };
 
 /**
  * Turn-only note for Main when the owner's message names OEP bots (2026-12-13). A delegable bot gets the task through
@@ -116,7 +117,8 @@ export type MainTurnKind = { kind: 'gateway'; delegates: boolean; channel: boole
  */
 export function namedAssistantNote(named: readonly NamedAssistant[], turn: MainTurnKind) {
   if (!named.length) return '';
-  const open = ({ id, name }: NamedAssistant) => turn.kind === 'gateway' && turn.channel
+  // Telegram cannot open a workbench link, whichever model answers there (review 2026-12-13).
+  const open = ({ id, name }: NamedAssistant) => turn.channel
     ? `open 「${name}」 in OEP's Assistants list (「智能體」) on the computer (or its own Telegram bot, if it has one)`
     : `open its conversation: [${name}](${assistantLink(id)})`;
   const lines = named.map((assistant) => {
@@ -128,8 +130,10 @@ export function namedAssistantNote(named: readonly NamedAssistant[], turn: MainT
     }
     if (turn.kind === 'helper') {
       return `- 「${name}」: this conversation runs on ${helpers[turn.provider].name}, so OEP cannot hand work to it from here. If ` +
-        'the owner asks it to do something, say so plainly: switch this conversation\'s model back to LLM Gateway in the model ' +
-        `picker under the message box and ask again, or ${open(assistant)}.`;
+        'the owner asks it to do something, say so plainly: ' + (turn.channel
+          ? 'choose an LLM Gateway model as this assistant\'s default model in OEP on the computer and ask again'
+          : 'switch this conversation\'s model back to LLM Gateway in the model picker under the message box and ask again') +
+        `, or ${open(assistant)}.`;
     }
     return turn.delegates
       ? `- 「${name}」 (specialistId ${id}): when the owner asks it to do something, hand the task over with ` +

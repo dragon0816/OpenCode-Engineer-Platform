@@ -74,6 +74,15 @@ test('the owner\'s message names an OEP assistant in the wordings owners use, an
   assert.deepEqual(namedAssistants('Ask BI for last month', roster).map(({ id }) => id), ['bi']);
   // A Latin name inside another word, a one-letter name and a plain turn name nobody.
   for (const text of ['Check the BIOS version', 'X marks the spot', '幫我記錄客戶訪談', 'OK']) assert.deepEqual(namedAssistants(text, roster), [], text);
+  // A Latin name written inside a Chinese sentence without spaces is still named (review 2026-12-13).
+  assert.deepEqual(namedAssistants('請BI幫我查上個月', roster).map(({ id }) => id), ['bi']);
+  assert.deepEqual(namedAssistants('請Report Writer幫我寫摘要', roster), [writer]);
+  assert.deepEqual(namedAssistants('請BI2幫我查', roster), []);
+  // Names with regex characters match literally.
+  const special = [{ id: 'cpp', name: 'C++', delegable: true }, { id: 'tw', name: 'Sales (TW)', delegable: true }];
+  assert.deepEqual(namedAssistants('請C++幫我看這段', special).map(({ id }) => id), ['cpp']);
+  assert.deepEqual(namedAssistants('ask Sales (TW) to call back', special).map(({ id }) => id), ['tw']);
+  assert.deepEqual(namedAssistants('ask Sales TW to call back', special), []);
 });
 
 test('Main hands work to a named delegable assistant and gives the link to one that works only in its own conversation', () => {
@@ -91,10 +100,15 @@ test('Main hands work to a named delegable assistant and gives the link to one t
   // Main with delegation turned off points to the conversation as well.
   assert.match(namedAssistantNote([writer], { kind: 'gateway', delegates: false, channel: false }), /delegation is turned off for Main.*\/#assistant=agent-writer/);
   // An external helper conversation cannot delegate: switch back to LLM Gateway or open the assistant.
-  const helper = namedAssistantNote([interview, writer], { kind: 'helper', provider: 'claude_code' });
+  const helper = namedAssistantNote([interview, writer], { kind: 'helper', provider: 'claude_code', channel: false });
   assert.match(helper, /runs on Claude Code, so OEP cannot hand work to it/);
   assert.match(helper, /back to LLM Gateway.*\/#assistant=agent-writer/);
   assert.match(helper, /「業務訪談」 is not a delegation target.*\/#assistant=agent-interview/);
+  // Main on an external helper over Telegram: no workbench link and no message-box model picker (review 2026-12-13).
+  const helperChannel = namedAssistantNote([interview, writer], { kind: 'helper', provider: 'claude_code', channel: true });
+  assert.doesNotMatch(helperChannel, /\/#assistant=|under the message box/);
+  assert.match(helperChannel, /default model in OEP on the computer/);
+  assert.match(helperChannel, /Assistants list \(「智能體」\)/);
   assert.equal(namedAssistantNote([], { kind: 'gateway', delegates: true, channel: false }), '', 'a plain turn adds nothing');
   for (const note of [gateway, helper]) assert.ok(note.length < 1200, String(note.length));
 });

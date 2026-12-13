@@ -2468,7 +2468,7 @@ export class ChatService {
         asksForDelegation(input.text) ? externalDelegationNote(item.provider, main ? undefined : !project ? 'no-project-folder'
           : this.delegations?.ledger.activeOrchestrator(project.assistant) === false ? 'orchestration-off' : undefined, main) : '',
         main ? namedAssistantNote(namedAssistants(input.text, this.delegations?.ledger.namedAssistants() ?? []),
-          { kind: 'helper', provider: item.provider }) : '',
+          { kind: 'helper', provider: item.provider, channel: Boolean(channel) }) : '',
       ].filter(Boolean).map(part => part.startsWith('\n\n') ? part : '\n\n' + part).join('') || undefined;
       const launch = (writerJob: WriterJob | undefined, active: AbortSignal) => {
         executionSignal = active;
