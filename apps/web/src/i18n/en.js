@@ -1723,7 +1723,7 @@ export default {
   'biBuilder.benchmark-skipped': "Benchmark skipped: no benchmark questions are set, so no answer was checked.",
   'biBuilder.questionPassed': "Met expectations",
   'biBuilder.questionFailed': "Failed expectations",
-  'biBuilder.createWorkspace': "Create knowledge base",
+  'biBuilder.createWorkspace': "Create this knowledge base",
   'biBuilder.importWorkspace': "Import maintained or draft knowledge base",
   'biBuilder.prepareWorkspace': "Prepare working draft for review",
   'biBuilder.openingPicker': "Opening the Windows folder picker…",

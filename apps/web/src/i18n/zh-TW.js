@@ -1723,7 +1723,7 @@ export default {
   'biBuilder.benchmark-skipped': "基準測試已略過：沒有設定基準題目，所以沒有核對任何答案。",
   'biBuilder.questionPassed': "符合預期",
   'biBuilder.questionFailed': "未達預期",
-  'biBuilder.createWorkspace': "建立知識庫",
+  'biBuilder.createWorkspace': "建立此知識庫",
   'biBuilder.importWorkspace': "匯入維護／草稿資料庫",
   'biBuilder.prepareWorkspace': "準備送審工作草稿",
   'biBuilder.openingPicker': "正在開啟 Windows 資料夾選擇視窗…",

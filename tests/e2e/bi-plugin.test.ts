@@ -150,7 +150,7 @@ async function pressButton(browser: Browser, selector: string, key: 'Enter' | ' 
 async function assertSourceActions(browser: Browser, locale: Locale) {
   assert.deepEqual(await browser.evaluate(
     '[...document.querySelectorAll("#bi-builder-sources-panel #bi-builder-source-actions > button")].map(button => button.textContent)'), locale === 'zh-TW' ?
-    ['建立知識庫', '匯入維護／草稿資料庫'] : ['Create knowledge base', 'Import maintained or draft knowledge base']);
+    ['建立此知識庫', '匯入維護／草稿資料庫'] : ['Create this knowledge base', 'Import maintained or draft knowledge base']);
   assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards, #bi-builder-details") === null'), true);
   for (const [id, panel, zh] of [['prepare-workspace', 'testing', '準備送審工作草稿']]) {
     assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-${panel}-panel').contains(document.querySelector('#bi-builder-${id}'))`), true);
