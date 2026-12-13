@@ -350,7 +350,7 @@ try {
   // Saving applies the server at once: no trust step and no restart (owner request, 1.0.24 acceptance).
   await page.ready("!document.querySelector('#mcp-editor').open && document.querySelector('#mcp-restart-bar').hidden");
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('#mcp-servers .settings-actions button')].map(button => button.textContent)`),
-    ['編輯', '停用', '測試連線', '移除']);
+    ['編輯', '停用', '測試連線', '匯出成檔案', '上傳到市集', '移除']);
   assert.equal(await evaluate("document.querySelector('#capability-mcp-panel #mcp-restart-bar #mcp-restart').checkVisibility()"), false);
   await mapping.check('settings-mcp-restart', '#mcp-restart-bar', { selectors: ['p', '#mcp-restart'] });
   await mapping.check('settings-mcp-list', '#capability-mcp-panel', {
