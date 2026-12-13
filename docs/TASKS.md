@@ -3010,18 +3010,25 @@ Design and contract: [MARKETPLACE_PACKAGES_DESIGN.md](design/MARKETPLACE_PACKAGE
 - [x] Owner answers to the ten questions (design note §8), all as recommended. [Decision](DECISIONS.md#2026-12-11--owner-answers-to-the-marketplace-package-questions-design-note-8)
 
 **AEP track** (repo `agentic-ai-team-platform`, new branch from `6411d20b`; test server on 18775/18776, never 8776):
-- [ ] A1 Kinds (`mcp`, `agent_plugin`, `application`, `skill_package`), `marketplace/features`, `select` for the new
+- [x] A1 Kinds (`mcp`, `agent_plugin`, `application`, `skill_package`), `marketplace/features`, `select` for the new
   kinds, sync excludes download-only kinds, config fields (code 1.0 d, test 0.5 d).
-- [ ] A2 MCP descriptors on `assets/submit` with `team`; inline `assets/download` (code 1.0, test 0.5). Released OEP
+- [x] A2 MCP descriptors on `assets/submit` with `team`; inline `assets/download` (code 1.0, test 0.5). Released OEP
   works after this step.
-- [ ] A3 Package store, inline `submit-package` (`application`, `skill_package`), approval of exact bytes,
+- [x] A3 Package store, inline `submit-package` (`application`, `skill_package`), approval of exact bytes,
   administrator-only approval (code 1.5, test 1.0).
-- [ ] A4 Upload sessions, chunk `PUT`, sweep, quotas, verification worker, socket timeouts (code 2.0, test 1.0).
-- [ ] A5 Inspection report, ZIP and manifest checks, forbidden paths, secret scan, antivirus hook (code 2.0, test 1.0).
-- [ ] A6 Download link, `GET` with Range, admin package route, deprecated-but-selected rule, audit (code 1.0, test 0.5).
-- [ ] A7 Admin review UI with the inspection report (code 1.0, test 0.5).
-- [ ] AEP docs: `CONTRACTS.md`, `DECISIONS.md`, `docs/phases/MARKETPLACE_PACKAGES.md`, `START-HERE.md` (package store,
+- [x] A4 Upload sessions, chunk `PUT`, sweep, quotas, verification worker, socket timeouts (code 2.0, test 1.0).
+- [x] A5 Inspection report, ZIP and manifest checks, forbidden paths, secret scan, antivirus hook (code 2.0, test 1.0).
+- [x] A6 Download link, `GET` with Range, admin package route, deprecated-but-selected rule, audit (code 1.0, test 0.5).
+- [x] A7 Admin review UI with the inspection report (code 1.0, test 0.5).
+- [x] AEP docs: `CONTRACTS.md`, `DECISIONS.md`, `docs/phases/MARKETPLACE_PACKAGES.md`, `START-HERE.md` (package store,
   disk, antivirus, backup before upgrade).
+
+- AEP A1–A7 done 2026-12-13 on AEP branch `t3/marketplace-packages-v2` (head `8ebd4d59`, not merged or deployed): OEP
+  client interop 13/13 on test ports; AEP suite 4039 passed, 0 failed; Gemini review (2 MEDIUM, 5 LOW incl. a follow-up)
+  fixed and re-checked clean. Interop found three server bugs, all fixed on the AEP side (content digest order,
+  Application `payload/` layout, stalled chunk answering 404 instead of `400 chunk_size`); OEP needs no change.
+- [ ] Owner: approve merging the AEP branch and upgrading the live Marketplace (stop, back up `platform.json` and
+  `workspace`, install, keep 50 GiB free, optional Defender); rerun the interop check right before.
 
 **OEP track** (this repo, branch `t3/marketplace-client-v2`, 2026-12-11): [Decision](DECISIONS.md#2026-12-11--marketplace-v2-client-uploads-downloads-and-installs-of-packages-branch-t3marketplace-client-v2)
 - [x] O0 Merged `t3/marketplace-package-uploads`, `t3/offline-capability-file-sharing` and
