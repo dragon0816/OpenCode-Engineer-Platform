@@ -2048,6 +2048,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     schema.replaceChildren(...shown.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
       message('biDocument.builtin') : item.title, item.id)));
     if (shown.some(({ id }) => id === previous)) schema.value = previous;
+    else if (topKind && previous) {
+      // A remembered knowledge base that no longer exists falls back to a template, not the first one listed.
+      const template = shown.find(item => !item.sourceKind);
+      if (template) schema.value = template.id;
+    }
     drawDomains();
     drawTemplates();
   }

@@ -714,10 +714,11 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     serviceBusy = true;
     if (announce) setText(serviceFeedback, message('kbSources.working'));
     draw();
+    const binding = current?.binding;
     try {
       await action();
       if (!announce) setText(serviceFeedback, '');
-    } catch (error) { if (!signal.aborted) setText(serviceFeedback, errorText(error)); }
+    } catch (error) { if (!signal.aborted && current?.binding === binding) setText(serviceFeedback, errorText(error)); }
     finally { serviceBusy = false; draw(); }
   }
   serviceName.addEventListener('input', () => draw());
@@ -796,6 +797,11 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     revision = edition;
     if (target !== vault) {
       vault = target;
+      // A template has no source to report, so the previous knowledge base's binding is dropped here.
+      if (!target && current?.binding) {
+        bound?.(undefined);
+        serviceBranch.setOpen(false);
+      }
       current = undefined;
       comparison.hidden = true;
       void run('status');
