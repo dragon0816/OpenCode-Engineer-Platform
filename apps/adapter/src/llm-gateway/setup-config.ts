@@ -89,17 +89,25 @@ export async function readConnectorSetupConfig(setupDir: string) {
   catch (error) { return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' as const : 'invalid' as const; }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'invalid' as const;
   const gatewayless = Object.keys(value).every(name => presetFields.has(name));
+  if (gatewayless && !gatewaylessPresetValid(value)) return 'invalid' as const;
   if (!gatewayless && !parseGatewaySetupConfig(value)) return 'invalid' as const;
   if (value.connectors === undefined) return 'absent' as const;
   return parseConnectorSettings(value.connectors) ?? 'invalid' as const;
 }
 
+/** A company config without Gateway settings: both readers accept or refuse it the same way. */
+function gatewaylessPresetValid(value: Record<string, unknown>) {
+  return (value.mode === undefined || Boolean(gatewayInstallMode(value.mode))) &&
+    (value.allowLan === undefined || typeof value.allowLan === 'boolean') &&
+    (value.connectors === undefined || Boolean(parseConnectorSettings(value.connectors)));
+}
+
 export async function readGatewaySetupConfig(setupDir: string): Promise<GatewaySetupConfig | 'absent' | 'invalid'> {
   try {
     const value = JSON.parse((await readFile(join(setupDir, gatewaySetupConfigFile), 'utf8')).replace(/^\uFEFF/, ''));
-    if (value && typeof value === 'object' && Object.keys(value).every(name => presetFields.has(name)) &&
-        (value.mode === undefined || gatewayInstallMode(value.mode)) &&
-        (value.allowLan === undefined || typeof value.allowLan === 'boolean')) return 'absent';
+    if (value && typeof value === 'object' && Object.keys(value).every(name => presetFields.has(name))) {
+      return gatewaylessPresetValid(value) ? 'absent' : 'invalid';
+    }
     return parseGatewaySetupConfig(value) ?? 'invalid';
   } catch (error) { return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'invalid'; }
 }

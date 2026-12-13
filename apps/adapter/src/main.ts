@@ -1337,7 +1337,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await mcpOAuth.startDevice(server, { clientId: settings.github.clientId, ...device });
     } else await mcpOAuth.start(server);
   }
-  async function connectorAction(action: unknown, id: ConnectorId) {
+  // One action per connector at a time: two quick 連線 clicks must not create two servers for one connector.
+  const connectorQueue = new Map<ConnectorId, Promise<void>>();
+  function connectorAction(action: unknown, id: ConnectorId) {
+    const next = (connectorQueue.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => runConnectorAction(action, id));
+    connectorQueue.set(id, next);
+    void next.catch(() => undefined).finally(() => { if (connectorQueue.get(id) === next) connectorQueue.delete(id); });
+    return next;
+  }
+  async function runConnectorAction(action: unknown, id: ConnectorId) {
     const preset = connectorPresets[id];
     const existing = connectorServer(id);
     if (action === 'cancel' && existing) {
@@ -1371,7 +1379,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         mcpOAuth.configure(existing, definition, preset.client === 'google' ? settings.google!.clientId : undefined,
           preset.client === 'google' ? settings.google!.clientSecret : undefined);
         try { server = store.saveCustomMcp(definition); }
-        catch (error) { if (error instanceof HttpError) throw error; throw new HttpError(400, 'connector-limit'); }
+        catch (error) {
+          // The client saved above belongs to a server that was never created.
+          if (!existing) mcpOAuth.remove(definition);
+          if (error instanceof HttpError) throw error;
+          throw new HttpError(400, 'connector-limit');
+        }
         if (existing) invalidateMcp(existing.id);
         await applyCustomMcp();
       }

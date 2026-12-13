@@ -307,7 +307,8 @@ export class McpOAuth {
           const failure = String(reply.data?.error ?? '');
           if (reply.data?.access_token === undefined && failure === 'authorization_pending') continue;
           if (reply.data?.access_token === undefined && failure === 'slow_down') {
-            wait = seconds(reply.data?.interval, wait + 5, 120);
+            // RFC 8628 3.5: every slow_down adds at least 5 seconds, whatever interval the server names.
+            wait = Math.min(120, Math.max(wait + 5, seconds(reply.data?.interval, wait + 5, 120)));
             continue;
           }
           if (reply.data?.access_token === undefined) {

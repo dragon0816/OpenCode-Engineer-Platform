@@ -62,7 +62,7 @@ export function bindConnectors(view, projects) {
     try {
       await request('/api/settings/mcp/custom', { data: { action: 'grant', id: serverId, workspace, enabled } });
       render(await request(endpoint));
-      document.getElementById(checkbox.id)?.focus();
+      list.querySelector('#' + CSS.escape(checkbox.id))?.focus();
     } catch (error) {
       setText(status, errorText(error));
       checkbox.disabled = false;
@@ -130,7 +130,7 @@ export function bindConnectors(view, projects) {
 
     if (connector.serverId && connector.enabled && workspaces.length) {
       const grants = mcpGrantList({ server: { id: connector.serverId, appliesToProjects: connector.appliesToProjects }, workspaces,
-        projects: projects(), open: openGrants.has(connector.serverId), summary: message('connectors.grants'),
+        projects: projects(), open: openGrants.has(connector.serverId), summary: message('connectors.grants'), idPrefix: 'connector-grant',
         onChange: (workspace, enabled, checkbox) => void grant(connector.serverId, workspace, enabled, checkbox) });
       if (grants) item.append(grants);
     }
@@ -159,12 +159,19 @@ export function bindConnectors(view, projects) {
     const openGrants = new Set([...list.querySelectorAll('details[data-server][open]')].map((details) => details.dataset.server));
     const focused = document.activeElement?.closest?.('[data-connector]')?.dataset.connector;
     const focusAction = document.activeElement?.dataset?.connectorAction;
+    // A refresh while another card signs in must not drop the focus of a checkbox or a <summary> either.
+    const focusId = list.contains(document.activeElement) ? document.activeElement.id : '';
+    const focusSummary = document.activeElement?.matches?.('details[data-server] > summary') ?
+      document.activeElement.parentElement.dataset.server : undefined;
+    const focusPermissions = document.activeElement?.matches?.('details:not([data-server]) > summary');
     list.replaceChildren(...snapshot.connectors.map((connector) => card(connector, snapshot.workspaces, snapshot.helpUrl, openGrants)));
     if (focused && focusAction) {
       const target = list.querySelector(`[data-connector="${focused}"] [data-connector-action="${focusAction}"]`) ??
         list.querySelector(`[data-connector="${focused}"] .settings-actions button`) ?? document.getElementById('connector-' + focused);
       target?.focus();
-    }
+    } else if (focused && focusId) list.querySelector('#' + CSS.escape(focusId))?.focus();
+    else if (focused && focusSummary) list.querySelector(`details[data-server="${CSS.escape(focusSummary)}"] > summary`)?.focus();
+    else if (focused && focusPermissions) list.querySelector(`[data-connector="${focused}"] details:not([data-server]) > summary`)?.focus();
     // A sign-in finishes in the browser; the page follows it, and a finished sign-in starts the tools without a restart.
     clearTimeout(poll);
     if (snapshot.connectors.some(({ state, needsRestart }) => state === 'pending' || needsRestart)) follow(view);

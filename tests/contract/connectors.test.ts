@@ -83,6 +83,13 @@ test('setup keeps the company connectors in the data folder; a setup without the
     write({ ...gateway, upstreamUrl: 'http://gateway.example.invalid', connectors: { google: googleClient } });
     assert.equal(await saveSetupConnectors(setup, data), 'connectors-invalid');
     assert.deepEqual(saved(), { connectors: { github: githubClient } });
+    // Without Gateway settings both readers refuse the same malformed file.
+    write({ mode: 'local', connectors: { google: { clientId: 'has space' } } });
+    assert.equal(await readGatewaySetupConfig(setup), 'invalid');
+    assert.equal(await readConnectorSetupConfig(setup), 'invalid');
+    write({ mode: 'not-a-mode', connectors: { github: githubClient } });
+    assert.equal(await readGatewaySetupConfig(setup), 'invalid');
+    assert.equal(await readConnectorSetupConfig(setup), 'invalid');
     write({ ...gateway, connectors: { google: { clientId: '' } } });
     assert.equal(await saveSetupConnectors(setup, data), 'connectors-saved');
     assert.throws(() => readFileSync(join(data, connectorClientsFile)), { code: 'ENOENT' });
