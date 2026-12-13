@@ -3305,6 +3305,9 @@ def convert(kind, data, projection):
   await openSettings(browser, 'ingest');
   assert.equal(await browser.evaluate('Boolean(document.querySelector("[id^=bi-builder-ai-]"))'), false);
   await closePreview(browser);
+  // The project actions are items of the 「專案 ▾」 menu on the view tab row (owner request 2026-12-13).
+  await click(browser, '#bi-builder-project-menu');
+  await browser.ready('document.querySelector("#bi-builder-open-domain-project")?.checkVisibility()');
   assert.equal(await builderText(browser, 'open-domain-project'), '在 OEP 專案中開啟');
   await click(browser, '#bi-builder-open-domain-project');
   const project = await until(async () => {
@@ -3327,6 +3330,8 @@ def convert(kind, data, projection):
   await browser.ready('!document.querySelector("#chat-view").hidden');
   await openBuilder(browser);
   await chooseScope(browser, 'calibration');
+  await click(browser, '#bi-builder-project-menu');
+  await browser.ready('document.querySelector("#bi-builder-apply-domain-project")?.checkVisibility()');
   await click(browser, '#bi-builder-apply-domain-project');
   await browser.ready('document.querySelector("#bi-builder-apply-domain-project:enabled")');
   await showStage(browser, 'ingest');

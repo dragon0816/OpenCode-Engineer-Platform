@@ -1,8 +1,8 @@
 // The knowledge-base builders inside their Applications (docs/design/APPLICATION_SELF_CONTAINED_UI.md §4): Knowledge
-// Base 1.2.2 and BI Knowledge 1.9.2 carry the builder as their own page code and OEP shows it in the sandboxed frame.
+// Base 1.2.3 and BI Knowledge 1.9.3 carry the builder as their own page code and OEP shows it in the sandboxed frame.
 // Checks both locales, light and dark, a narrow screen, the ⚙ Knowledge Server settings, the Git token through OEP's
 // secret entry, per-viewer and per-session state, the side panels, the update notice of an older package, and that an
-// import alone replaces the page (KB 1.1.1 → 1.2.2, the rollback to 1.1.1, then 1.2.3).
+// import alone replaces the page (KB 1.1.1 → 1.2.3, the rollback to 1.1.1, then 1.2.4).
 // The builder's flows themselves are covered by tests/e2e/kb-sources.test.ts and bi-plugin.test.ts on the legacy
 // variants until 1.0.62; the builder code is the same source in both (plugins/shared-ui).
 import assert from 'node:assert/strict';
@@ -83,6 +83,27 @@ function screenshots(browser: Browser) {
   };
 }
 
+/** The builder's top block (command bar) and the first content below it, measured inside the frame. */
+function measureHeader(frame: AppFrame) {
+  return frame.dom<{ height: number; position: string; covered: string[]; scrollWidth: number; width: number }>(`(() => {
+    const bar = document.querySelector('.bi-command-bar');
+    const box = bar.getBoundingClientRect();
+    // Nothing visible in the page may sit under the bar: probe the visible text blocks below it at their own top edge.
+    const covered = [...document.querySelectorAll('#bi-builder-form :is(h3, p, label, [role=status], legend)')]
+      .filter(node => !bar.contains(node) && node.checkVisibility() && node.textContent.trim())
+      .filter(node => {
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom <= 0 || rect.top >= innerHeight || rect.width === 0) return false;
+        const x = Math.min(rect.left + 4, innerWidth - 1);
+        const y = Math.max(rect.top + 2, 0);
+        const hit = document.elementFromPoint(x, y);
+        return hit && bar.contains(hit);
+      }).map(node => (node.id || node.tagName) + ': ' + node.textContent.trim().slice(0, 40));
+    return { height: Math.round(box.height), position: getComputedStyle(bar).position, covered,
+      scrollWidth: document.documentElement.scrollWidth, width: innerWidth };
+  })()`);
+}
+
 async function openKnowledgeBuild(browser: Browser) {
   await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
   if (await browser.evaluate('document.querySelector("#session-sidebar").hidden && !document.querySelector("#open-capabilities")?.checkVisibility()')) {
@@ -143,6 +164,44 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   assert.equal(await frame.dom(`document.querySelector('#bi-builder-views').getAttribute('aria-label')`), '知識庫檢視');
   await screenshot('kb-sources-zh-TW-light');
 
+  // The top block stays small on a 1366×768 laptop and covers nothing (owner request 2026-12-13).
+  const header: Record<string, Awaited<ReturnType<typeof measureHeader>>> = {};
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+  await delay(300);
+  header.expanded1366 = await measureHeader(frame);
+  await screenshot('kb-header-expanded-1366');
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
+  header.collapsed1366 = await measureHeader(frame);
+  await screenshot('kb-header-collapsed-1366');
+  // Scrolled, and with a stage heading focused (which scrolls it into view), nothing hides under the block.
+  await frame.dom('document.scrollingElement.scrollTop = 160');
+  await delay(100);
+  header.scrolled1366 = await measureHeader(frame);
+  await frame.dom('document.scrollingElement.scrollTop = 0');
+  await frameClick(frame, '#bi-builder-step-ingest');
+  await delay(100);
+  header.stage1366 = await measureHeader(frame);
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.dom('document.scrollingElement.scrollTop = 0');
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await delay(300);
+  header.collapsed390 = await measureHeader(frame);
+  await screenshot('kb-header-collapsed-390');
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
+  header.expanded390 = await measureHeader(frame);
+  await screenshot('kb-header-expanded-390');
+  // Measured before the change on the same fixture: 338 px expanded and 313 px collapsed at 1366×768, sticky, with the
+  // stage heading and the source fields hidden under it once scrolled.
+  for (const [name, measured] of Object.entries(header)) {
+    assert.ok(!['sticky', 'fixed'].includes(measured.position), name + ' ' + JSON.stringify(measured));
+    assert.deepEqual(measured.covered, [], name);
+    assert.ok(measured.scrollWidth <= measured.width + 1, name + ' ' + JSON.stringify(measured));
+  }
+  for (const name of ['expanded1366', 'collapsed1366']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
   // ⚙ opens the Knowledge Server connection in the frame's own side panel; closing it returns the gear's state.
   await frameClick(frame, serverGear);
   await frame.ready(`document.querySelector('${serverFields} [name=service-url]')?.checkVisibility()`);
@@ -150,6 +209,11 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     document.querySelector('#frame-panels').contains(document.querySelector('${serverFields}'))`), true);
   assert.equal(await frame.dom(`document.querySelector('${serverGear}').getAttribute('aria-expanded')`), 'true');
   await screenshot('kb-sources-server-settings');
+  // A connection attempt that saves nothing (no server here) still leaves its address for the next visit.
+  await frameFill(frame, `${serverFields} [name=service-url]`, '127.0.0.1:1');
+  await frameClick(frame, `${serverFields} [data-service-action=connect]`);
+  await frame.ready(`!document.querySelector('${serverFields} [data-service-action=connect]').disabled &&
+    document.querySelector('${serverFields} [role=status]').textContent.trim() !== ''`, 60_000);
   await frameClick(frame, '#frame-panel-tabs .close-tab');
   await frame.ready(`document.querySelector('#frame-panels').hidden && document.querySelector('${serverGear}').getAttribute('aria-expanded') === 'false'`);
 
@@ -229,6 +293,10 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   const reopened = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await reopened.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   assert.equal(await reopened.dom(`document.querySelector('#bi-builder-title').value`), 'Unsent synthetic name');
+  // ⚙ shows the address used last, not an empty field (company test PC, 1.0.62).
+  await frameClick(reopened, serverGear);
+  await reopened.ready(`document.querySelector('${serverFields} [name=service-url]')?.value === '127.0.0.1:1'`);
+  await frameClick(reopened, '#frame-panel-tabs .close-tab');
   // Opened in English: the view tabs' English name.
   assert.equal(await reopened.dom(`document.querySelector('#bi-builder-views').getAttribute('aria-label')`), 'Knowledge Base views');
   await reopened.dom(`document.querySelector('#bi-builder-top-toggle').click()`);
@@ -274,6 +342,36 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   await frameFill(frame, '#bi-builder-title', 'Synthetic BI frame workspace');
   await frameClick(frame, '#bi-builder-create-workspace');
   await frame.ready('document.querySelector("#bi-builder-source-status")?.textContent.includes("Synthetic BI frame workspace")', 60_000);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+  await delay(300);
+  // One header line, compact stages, nothing covered (owner request 2026-12-13; 252 px before at 1366×768).
+  const biHeader = await measureHeader(frame);
+  assert.ok(biHeader.height <= 180 && biHeader.position === 'static' && !biHeader.covered.length, JSON.stringify(biHeader));
+  await screenshot('bi-header-1366');
+  // 「專案 ▾」 is a menu button with the three project actions: ↓ opens it on the first item, End moves to the last,
+  // Escape closes it and returns to the button.
+  const menu = '#bi-builder-project-menu';
+  const key = (name: string) => `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '${name}', bubbles: true }))`;
+  await frame.ready(`document.querySelector('${menu}')?.checkVisibility()`);
+  assert.deepEqual(await frame.dom(`({ popup: document.querySelector('${menu}').getAttribute('aria-haspopup'),
+    expanded: document.querySelector('${menu}').getAttribute('aria-expanded'), text: document.querySelector('${menu}').textContent,
+    items: [...document.querySelectorAll('#bi-builder-project-actions [role=menuitem]')].map(item => item.id) })`), {
+    popup: 'menu', expanded: 'false', text: '專案▾',
+    items: ['bi-builder-open-domain-project', 'bi-builder-apply-domain-project', 'bi-builder-sync-domain-project'] });
+  // Keyboard focus goes to the frame first, as a click into the page would do.
+  await browser.evaluate(`document.querySelector('iframe.application-frame').focus()`);
+  await frame.dom(`document.querySelector('${menu}').focus()`);
+  await frame.ready(`document.activeElement?.id === 'bi-builder-project-menu'`);
+  await frame.dom(key('ArrowDown'));
+  assert.deepEqual(await frame.dom(`[document.querySelector('${menu}').getAttribute('aria-expanded'), document.activeElement.id,
+    document.querySelector('#bi-builder-project-actions').checkVisibility()]`), ['true', 'bi-builder-open-domain-project', true]);
+  await screenshot('bi-project-menu-1366');
+  await frame.dom(key('End'));
+  assert.equal(await frame.dom('document.activeElement.id'), 'bi-builder-sync-domain-project');
+  await frame.dom(key('Escape'));
+  assert.deepEqual(await frame.dom(`[document.querySelector('${menu}').getAttribute('aria-expanded'), document.activeElement.id,
+    document.querySelector('#bi-builder-project-actions').checkVisibility()]`), ['false', 'bi-builder-project-menu', false]);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await frameClick(frame, '#bi-builder-step-convert');
   // The file goes to OEP as bytes over the bridge (sources.add); the frame has no network.
   const { root: document } = await frame.command<{ root: { nodeId: number } }>('DOM.getDocument');
@@ -343,10 +441,10 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await browser.ready(`${notice}?.textContent === 'A newer version of this Application is available. Import it to get the newest page.'`);
   await selectLocale(browser, 'zh-TW');
 
-  // Importing 1.2.2 is the whole update: same OEP process, and the page now runs in its frame without the notice.
+  // Importing 1.2.3 is the whole update: same OEP process, and the page now runs in its frame without the notice.
   const current = await packKbSourcesPlugin();
   await importPackage(current.bytes);
-  assert.equal(await installedVersion(), '1.2.2');
+  assert.equal(await installedVersion(), '1.2.3');
   let frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   assert.equal(await browser.evaluate(`Boolean(${notice})`), false);
   assert.equal(await frame.dom(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔')`), true);
@@ -359,18 +457,18 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await openLegacy();
   await browser.ready(`${notice}?.checkVisibility()`);
 
-  // A UI-only fix (1.2.3, built here: a changed label in the page code) needs nothing but the import, also from the
-  // rolled-back 1.1.1. (The registry keeps 1.2.2 as a version already tried, so the way forward is a newer version.)
+  // A UI-only fix (1.2.4, built here: a changed label in the page code) needs nothing but the import, also from the
+  // rolled-back 1.1.1. (The registry keeps 1.2.3 as a version already tried, so the way forward is a newer version.)
   const ui = await buildBuilderUi({ multiSource: true });
   const script = ui['ui/main.js'].toString('utf8');
   assert.ok(script.includes('"輸入與轉檔"'));
   const fixed = packPlugin(join('plugins', 'kb-sources'), { ...ui, 'ui/main.js': Buffer.from(script.replaceAll('"輸入與轉檔"', '"輸入與轉檔（修正版）"')) },
-    manifest => ({ ...manifest, version: '1.2.3' }));
+    manifest => ({ ...manifest, version: '1.2.4' }));
   await importPackage(fixed.bytes);
-  assert.equal(await installedVersion(), '1.2.3');
+  assert.equal(await installedVersion(), '1.2.4');
   frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await frame.ready(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔（修正版）')`);
-  await screenshot('kb-sources-1.2.3-import');
+  await screenshot('kb-sources-1.2.4-import');
 });
 
 /** A leaf like the one `kb-server cert renew` writes with Gitea's `cert` command (see tests/contract/kb-marketplace.test.ts). */

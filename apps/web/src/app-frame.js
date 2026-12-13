@@ -23,7 +23,8 @@ const navTargets = new Set(['knowledge', 'review', 'project', 'export', 'reader'
 // Workbench localStorage keys the builder pages used before they moved into their Applications (§4.2). They are copied
 // into viewer.* once, on the first open of a page with its own code; the old keys stay for a rollback.
 const legacyViewerKeys = {
-  'oep.kb-sources': key => key === 'oep.kb-sources.topRowCollapsed' || key.startsWith('oep.kb-sources.domainScope.'),
+  'oep.kb-sources': key => key === 'oep.kb-sources.topRowCollapsed' || key.startsWith('oep.kb-sources.domainScope.')
+    || key.startsWith('oep.kb-sources.serverAddress.'),
   'oep.bi-knowledge': key => key.startsWith('oep.bi.domainScope.'),
 };
 const sessionLimit = { keys: 64, bytes: 64 * 1024 };

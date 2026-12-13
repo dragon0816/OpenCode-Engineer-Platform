@@ -7597,3 +7597,53 @@ e-mail, GitHub's device flow (pending, denied, expiring tokens renewed without a
 sign-in expired), grants, token storage, revocation and disconnect, and the cards in Chromium (zh-TW and en, 390 px,
 keyboard). Installer contracts: the preflight accepts `connectors`; setup calls `save-connectors` only with a company
 config.
+
+## 2026-12-14 · Compact top block on the knowledge-base builder page (owner request 2026-12-13, branch `t3/1063-compact-builder-header`, release 1.0.63)
+
+Owner request from the company test PC (OEP 1.0.62, Knowledge-Base 1.2.2): the top block of 建立知識庫 filled about half
+of a laptop screen, and the line below it was half hidden under its bottom edge. Measured in
+`tests/e2e/application-builders-browser.test.ts` at 1366×768 (frame about 1106 px wide): Knowledge-Base 338 px expanded
+and 313 px collapsed; BI Knowledge 338 px. After: 169 px expanded and collapsed; BI Knowledge 173 px. At 390 px wide:
+Knowledge-Base 731 → 474 px expanded, 547 → 391 px collapsed.
+
+- **The block is no longer sticky.** `.bi-command-bar` was `position: sticky; top: 0` inside a frame that is only
+  `100dvh - 8rem` tall (about 640 px on a 768 px laptop). Everything scrolled under it, and a focused stage heading
+  (`selectStep(…, true)`) scrolled into view behind it. That was the hidden line. The test measured three covered items
+  after a 160 px scroll before the change. The block now scrolls with the page. Rejected: keeping it sticky with
+  `scroll-margin-top` on the headings. That still covers a quarter of the frame while scrolling, and it covers content
+  scrolled by any other means (find in page, focus moves inside a stage).
+- **One header line.** Knowledge-Base: the three choices (or, when collapsed, their one-line summary, which works as the
+  page title) on the left, and the connection state, ⚙ and 展開/收合 on the right. The choice labels sit beside their
+  selects, so the expanded header is one line as well on a laptop. Below 740 px the choices stack. BI Knowledge: its
+  knowledge-base row (知識庫, 來源, 審核, 發布) and domain row (知識領域, 管理領域) share the header line, and 審核 and 發布 show
+  their state on the same line (「審核 · 等待」). The collapsed state is the one-line summary, as before, so 收合 still
+  hides only the three choices. Rejected: folding the tabs and stages into the collapsed line. The stages are the page's
+  navigation, and hiding them would add a step to every stage change.
+- **「專案 ▾」 menu at the end of the view tab row** holds 在 OEP 專案中開啟, 套用專案變更 and 以目前 BI 設定重新同步專案 for
+  both Applications. It follows the workbench attach-menu pattern: `aria-haspopup="menu"`, `role="menu"` with
+  `menuitem`s at `tabindex=-1`. Enter, Space or ↓ opens it on the first item; ↑/↓/Home/End move; Escape closes it and
+  returns focus to the button; leaving it closes it. The menu is hidden while the actions do not apply and disabled while
+  the page is busy, as the buttons were. The resync panel returns focus to the menu button, because the item is hidden
+  once the menu closes. Rejected: small buttons on the tab row. Three long labels do not fit next to three tabs on a
+  laptop and would wrap into another row. The tab list cannot contain them either, because a `tablist` may only own
+  tabs.
+- **Stages as single-line chips** (number · name · state, 36 px), with 自動執行 on the same line. They wrap on narrow
+  screens, two per row below 740 px, and never cut text. The state keeps its colour (done, attention, ready) and its
+  words. Rejected: horizontal scrolling. Stages beyond the edge are easy to miss.
+- **Progress as one thin line.** The bar and 建置進度 show only while something runs or has run (`progress` without
+  `value`, or a value above 0). The sentence stays. The line disappears when there is no sentence, no elapsed time and no
+  run summary. Done with CSS on the existing elements, so the `progress` and `status` ids, roles and tests are unchanged.
+- **Header and tab buttons are 32 px tall.** The stage chips and 自動執行 are 36 px. Narrow screens keep the workbench's
+  larger touch sizes.
+- **Shared code.** The builder page still comes from `apps/web/src/bi-builder.js` and `style.css`, bundled into both
+  Applications (decision "Self-contained Applications phases 2–5"). The legacy workbench builder (Knowledge-Base 1.1.x,
+  BI Knowledge 1.8.x) gets the same layout. No OEP host or bridge change. Knowledge-Base goes to 1.2.3 and BI Knowledge
+  to 1.9.3, because 1.2.2 and 1.9.2 are installed on the company test PC. The UI-only import check in the builder test
+  moves to 1.2.4.
+- **The ⚙ address after reopening (1.0.63 item).** The field was filled only from a saved connection, and OEP saves a
+  connection only after the sign-in succeeds. On the test PC the sign-in stopped at the Marketplace step (401 from the
+  old server bundle), so nothing was saved and the field came back empty. The builder's service picker now remembers
+  the address used last per viewer (`oep.kb-sources.serverAddress.<picker id>`, through `viewer.*` in the frame). It
+  shows that address when no saved connection exists. A saved connection still wins. The workbench import form does not
+  remember the address. Rejected: saving failed attempts in the adapter's connection state. That would mix unconfirmed
+  addresses into the trusted connection list and needs an OEP core change for a page-level convenience.

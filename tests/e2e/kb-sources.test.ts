@@ -1450,17 +1450,21 @@ test('Chromium keeps the Knowledge Server connection behind ⚙ and names each c
     return textOf(feedback);
   }
 
-  // Not connected, zh-TW at 1440 px: ⚙ and 「未連線」 sit at the top right, above the top row, and stage 1 points to ⚙.
+  // Not connected, zh-TW at 1440 px: 「未連線」, ⚙ and 收合 sit at the right end of the header line, on the same line as
+  // the three choices (owner request 2026-12-13), and stage 1 points to ⚙.
   await width(1440);
   await openBuilder(fresh.app.pairURL(), 'zh-TW');
   await fill(browser, sourceKind, 'service');
   await browser.ready(`document.querySelector('${authorPicker} [data-server-missing]')?.checkVisibility()`);
-  const layout = await browser.evaluate<{ gear: DOMRect; state: DOMRect; row: DOMRect; bar: DOMRect }>(`(() => {
+  const layout = await browser.evaluate<{ gear: DOMRect; state: DOMRect; toggle: DOMRect; row: DOMRect; bar: DOMRect }>(`(() => {
     const box = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
-    return { gear: box('${serverGear}'), state: box('${indicator}'), row: box('#bi-builder-top-choices'), bar: box('#bi-builder-form .bi-command-bar') };
+    return { gear: box('${serverGear}'), state: box('${indicator}'), toggle: box('#bi-builder-top-toggle'), row: box('#bi-builder-top-choices'),
+      bar: box('#bi-builder-form .bi-command-bar') };
   })()`);
-  assert.ok(layout.gear.bottom <= layout.row.top && layout.state.bottom <= layout.row.top, JSON.stringify(layout));
-  assert.ok(layout.bar.right - layout.gear.right < 40 && layout.state.right <= layout.gear.left, JSON.stringify(layout));
+  const sameLine = (a: DOMRect) => a.top < layout.row.bottom && a.bottom > layout.row.top;
+  assert.ok([layout.gear, layout.state, layout.toggle].every(sameLine), JSON.stringify(layout));
+  assert.ok(layout.row.right <= layout.state.left && layout.state.right <= layout.gear.left && layout.gear.right <= layout.toggle.left &&
+    layout.bar.right - layout.toggle.right < 40, JSON.stringify(layout));
   assert.deepEqual(await browser.evaluate(`({ state: document.querySelector('${indicator}').dataset.state, text: document.querySelector('${indicator}').innerText.trim(),
     label: document.querySelector('${serverGear}').getAttribute('aria-label'), gear: document.querySelector('${serverGear}').textContent })`),
   { state: 'disconnected', text: '未連線', label: '知識庫伺服器設定', gear: '⚙' });

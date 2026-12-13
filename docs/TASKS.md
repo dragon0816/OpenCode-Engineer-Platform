@@ -3448,7 +3448,8 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
 - [x] Knowledge-base SOP with 30 screenshots (internal, outside the repo), captured on the company test PC with a
   synthetic knowledge base; all seven steps done, benchmark only with the empty-question workaround. Retake changed
   screenshots after 1.0.63.
-- [ ] Minor (1.0.63): the Knowledge Server address field in ⚙ is empty again after leaving and reopening 建立知識庫.
+- [x] Minor (1.0.63): the Knowledge Server address field in ⚙ is empty again after leaving and reopening 建立知識庫.
+  Fixed on `t3/1063-compact-builder-header`: the builder remembers the address used last (see below).
 - [ ] The 1.0.62 fingerprint dialog was not exercised in the field (OEP already trusted the certificate). Covered by the
   Electron contract tests; a field check needs OEP without that trust and is optional.
 
@@ -3477,3 +3478,19 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   `tests/e2e/custom-mcp.ts` sees a 598 000 ms timer ("No turn or reconciliation deadline is armed") and
   `tests/e2e/custom-mcp-probe.ts` gets 「無法確認測試程序已結束。」 instead of the credential message. Both stop
   `npm run test:e2e:mcp` before the later files.
+
+## 2026-12-14 · 1.0.63 Compact builder header (owner request 2026-12-13, branch `t3/1063-compact-builder-header`)
+
+- [x] 建立知識庫 top block: one header line (choices or their summary on the left; connection state, ⚙ and 展開/收合 on
+  the right), 「專案 ▾」 menu on the view tab row, single-line stage chips with 自動執行, one thin progress line, no
+  longer sticky. At 1366×768, Knowledge-Base goes from 338 / 313 px (expanded / collapsed) to 169 / 169 px, and BI
+  Knowledge from 338 to 173 px. Nothing is covered after scrolling or focusing a stage. DECISIONS "Compact top block on
+  the knowledge-base builder page …".
+- [x] ⚙ Knowledge Server address shown again after leaving and reopening the page: the address used last is remembered
+  per viewer when no connection was saved.
+- [x] Knowledge-Base 1.2.3, BI Knowledge 1.9.3 (1.2.2 / 1.9.2 are on the company test PC). Not pushed, not merged.
+- [x] Gates on the branch 2026-12-14: lint, typecheck, scan 0 hits, full `npm test` 1478 pass / 0 fail / 3 skipped,
+  `test:e2e:application-builders` 4/4, `test:e2e:kb-sources` 7/7, `test:e2e:bi-plugin` 15/15 (needs `.phase0/assets` with the pinned OpenCode),
+  `test:release:determinism` 1/1, `build:plugin:bi`, `build:plugin:kb-sources`, `build:plugin:legacy`.
+- [ ] Company test PC: import Knowledge-Base 1.2.3 and BI Knowledge 1.9.3 and check the header on the laptop screen
+  (collapsed and expanded), 「專案 ▾」 with a domain project, and the ⚙ address after leaving and reopening the page.
