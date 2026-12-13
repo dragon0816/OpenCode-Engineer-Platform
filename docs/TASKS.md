@@ -3411,3 +3411,22 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   swapped behind one interface. Claude Code (Fable) and Codex (astra) each propose independently, then critique each
   other's proposal; the agreed conclusion and the open disagreements go into a design document on a new branch
   (plan only, no implementation) for the owner's decision.
+
+## 2026-12-13 · Company test PC results for 1.0.62
+
+- [x] Upgrade 1.0.61 → 1.0.62 and Applications Knowledge-Base 1.2.2 / BI Knowledge 1.9.2: pass (files verified by size
+  and SHA-256, data and Gateway kept).
+- [x] 業務訪談 hand-off: pass with Main on Claude Code and on a Gateway model (Main gives the link, the link opens the
+  assistant's conversation, nothing saved).
+- [x] Knowledge Server connect: the certificate step now passes (no certificate prompt was needed). The next step
+  failed: `POST /v1/auth/marketplace` answered 401 「A valid member token is required.」 (`service-marketplace-session`).
+  Cause: the Knowledge Server service on the development PC still runs the 2026-12-07 bundle, before Marketplace
+  sign-in (2026-12-08), and its service settings lack `OEP_KB_MARKETPLACE_ORIGIN` / `OEP_KB_MARKETPLACE_FINGERPRINT`
+  (the open ops item above). Not an OEP fault. Re-running the install script would reset the firewall rule to
+  Domain/Private and undo the wired-network move, so a focused update script (outside the repo) replaces only the
+  bundle and helpers, adds the two settings, keeps data, certificate and firewall, and checks the sign-in route.
+- [ ] Owner (administrator) runs the update script; then rerun the knowledge server checks (new knowledge base, convert /
+  ingest / validate, push, branch) on the company test PC.
+- [ ] Minor (1.0.63): the Knowledge Server address field in ⚙ is empty again after leaving and reopening 建立知識庫.
+- [ ] The 1.0.62 fingerprint dialog was not exercised in the field (OEP already trusted the certificate). Covered by the
+  Electron contract tests; a field check needs OEP without that trust and is optional.
