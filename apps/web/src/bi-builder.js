@@ -5,6 +5,7 @@ import { bindSourceAuthor, sourceKindSelect, sourcePicker, sourceResult, sourceS
 import { biDocumentIssues } from './bi-documents.js';
 import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison, showOriginalSource } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
+import { candidateCardCounts } from './bi-candidate-counts.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
 import { highlightQuote, sourceLocation } from './bi-source-passage.js';
@@ -2247,9 +2248,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     const visibleCandidates = scopedCandidates(result).filter(item => item.state !== 'discarded');
     if (visibleCandidates.length) {
-      const accepted = visibleCandidates.filter(candidate => ['pass', 'awaiting-review'].includes(candidate.state)).length;
-      const held = visibleCandidates.filter(candidate => candidate.state === 'needs-attention').length;
-      const counts = element('p', message('biBuilder.validation', { accepted, held }));
+      const { accepted, held, both } = candidateCardCounts(visibleCandidates);
+      const counts = element('p', joinText([message('biBuilder.validation', { accepted, held }),
+        both && message('biBuilder.validationBoth', { count: both })].filter(Boolean)));
       counts.dataset.finding = 'candidates';
       const candidates = element('ul');
       for (const candidate of visibleCandidates) {
