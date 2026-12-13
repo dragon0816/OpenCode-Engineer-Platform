@@ -1593,7 +1593,7 @@ export class DocumentExtraction {
     }
     if (status && canonical(result.draft) !== canonical(context.original)) {
       const settings = status.reviewTesting ?? this.reviewSettings(status).testing;
-      // Like ingest, the benchmark always asks the configured model; the 「使用模型提供轉換與評測建議」 choice covers
+      // Like ingest, the benchmark always asks the configured model; the 「使用模型協助轉檔」 choice covers
       // conversion and AI suggestions only (field report 1.0.62: every answer was 「模型無法使用」 without it).
       const benchmark = await runBenchmark(domainSnapshot(result.snapshot, status.reviewDomain ?? ''), settings,
         this.knowledge.propose, signal);

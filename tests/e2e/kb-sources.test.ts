@@ -981,7 +981,7 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
       [['model', false], ['assistant', true], ['rules', false]]);
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-assistant").checkVisibility()'), false);
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-destination").textContent'),
-      '執行擷取會把轉換後的文字傳送至已設定的 Gateway 模型。');
+      '執行擷取、基準測試與「請 AI 幫我修」會把轉換後的文字或相關段落傳送至已設定的 Gateway 模型。');
     await closePreview(browser);
 
     // A failing script reports its error type and the line in the owner's file, not a bare "invalid".

@@ -7659,7 +7659,10 @@ is not changed here; it waits for the owner's decision.
   `unavailable`, whatever model the benchmark settings named; and the failed benchmark blocked 送審. Ingest already sent
   the same source text to the same Gateway model without that consent, so the gate protected nothing. Now the benchmark
   (stage run and the re-check after a review card edit) uses `knowledge.propose` with the benchmark's model, falling back
-  to the default model, like ingest. The checkbox still covers conversion and AI suggestions. Rejected: checking the box
+  to the default model, like ingest. The checkbox covers only model-assisted conversion (the conversion agent and
+  OCR vision), so it is renamed 「使用模型協助轉檔」 / "Use the model to help with conversion", and the note under the
+  form now names extraction, the benchmark and 「請 AI 幫我修」 as sending text to the Gateway model (review finding:
+  the old label promised a consent for benchmark and AI suggestions that the code no longer applied). Rejected: checking the box
   by default (it would also switch on conversion by the model), and an error asking people to check it (a new gate).
   No new permission gate is added; one that had no effect is removed.
 - **An empty benchmark is 「已略過」.** The stage chip says 已略過 / Skipped (`data-status="skipped"`) and the report

@@ -2515,7 +2515,7 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 850, deviceScaleFactor: 1, mobile: false });
         assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
         await fill(browser, '#bi-builder-title', 'Synthetic empty workspace');
-        // The benchmark asks the configured model without 「使用模型提供轉換與評測建議」: with it unchecked every answer
+        // The benchmark asks the configured model without 「使用模型協助轉檔」: with it unchecked every answer
         // was 「模型無法使用」 (field report on 1.0.62). The text reader and the rule method need no model either.
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-consent").checked'), false);
         await click(browser, '#bi-builder-create-workspace');
