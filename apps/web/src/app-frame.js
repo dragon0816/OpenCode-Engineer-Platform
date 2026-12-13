@@ -55,6 +55,9 @@ export function hostTheme() {
   return { scheme: dark ? 'dark' : 'light', density: root.dataset.density ?? 'comfortable', tokens: themeTokens() };
 }
 
+// Review ids are longer than a UUID: a builder run's review is 'extract-' or 'working-' and a 64-digit hash (72
+// characters). A 64-character cap here made 開啟審核 and the 發布 area fail right after 送審 (field report on 1.0.62).
+const reviewIdLimit = 128;
 const plainText = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit && !/[\p{Cc}]/u.test(value) ? value : undefined;
 const safeName = name => (plainText(name, 200) ?? 'download').replace(/[\\/:*?"<>|]/g, '_');
 
@@ -212,12 +215,12 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
         openReader(services.openPanel, url, frame);
       } else if (target === 'export') {
         if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not export knowledge.');
-        const edition = params.id !== undefined ? { id: plainText(params.id, 64) } :
+        const edition = params.id !== undefined ? { id: plainText(params.id, reviewIdLimit) } :
           { vault: plainText(params.vault, 192), revision: plainText(params.revision, 192) };
         void openKnowledgeExport(services.openPanel, edition, frame);
       } else if (target === 'review') {
         if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not open reviews.');
-        const preview = await services.openReview(plainText(params.id, 64), frame, signal, plainText(params.scope, 100));
+        const preview = await services.openReview(plainText(params.id, reviewIdLimit), frame, signal, plainText(params.scope, 100));
         if (!preview) return { handle: null };
         const handle = crypto.randomUUID();
         navigations.set(handle, preview);
@@ -258,7 +261,7 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
     },
     'reviews.action': ({ action, id, edit }) => {
       if (!reviewActions.has(action)) throw new BridgeError('bridge-invalid', 'Unknown review action.');
-      return request('/api/knowledge/reviews', { data: { action, id: requiredText(id, 64, 'A review id'), ...(action === 'progress' && edit !== undefined && { edit }) }, signal });
+      return request('/api/knowledge/reviews', { data: { action, id: requiredText(id, reviewIdLimit, 'A review id'), ...(action === 'progress' && edit !== undefined && { edit }) }, signal });
     },
     'knowledge.cardpreview': ({ markdown }) => request('/api/knowledge/card-markdown/preview', { data: { markdown: String(markdown ?? '') }, signal }),
     'knowledge.passage': ({ locator }) => request('/api/knowledge/conversion-passage', { data: { locator: requiredText(locator, 2048, 'A locator') }, signal }),

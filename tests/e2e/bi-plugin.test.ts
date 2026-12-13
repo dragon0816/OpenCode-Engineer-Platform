@@ -150,7 +150,7 @@ async function pressButton(browser: Browser, selector: string, key: 'Enter' | ' 
 async function assertSourceActions(browser: Browser, locale: Locale) {
   assert.deepEqual(await browser.evaluate(
     '[...document.querySelectorAll("#bi-builder-sources-panel #bi-builder-source-actions > button")].map(button => button.textContent)'), locale === 'zh-TW' ?
-    ['建立知識庫', '匯入維護／草稿資料庫'] : ['Create knowledge base', 'Import maintained or draft knowledge base']);
+    ['建立此知識庫', '匯入維護／草稿資料庫'] : ['Create this knowledge base', 'Import maintained or draft knowledge base']);
   assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards, #bi-builder-details") === null'), true);
   for (const [id, panel, zh] of [['prepare-workspace', 'testing', '準備送審工作草稿']]) {
     assert.equal(await browser.evaluate(`document.querySelector('#bi-builder-${panel}-panel').contains(document.querySelector('#bi-builder-${id}'))`), true);
@@ -2515,8 +2515,9 @@ test('runs BI stage checkpoints and benchmark thresholds, edits a working export
         await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 850, deviceScaleFactor: 1, mobile: false });
         assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
         await fill(browser, '#bi-builder-title', 'Synthetic empty workspace');
-        // This benchmark exercises the model-backed pipeline option. Published queries are available independently.
-        await click(browser, '#bi-builder-consent');
+        // The benchmark asks the configured model without 「使用模型協助轉檔」: with it unchecked every answer
+        // was 「模型無法使用」 (field report on 1.0.62). The text reader and the rule method need no model either.
+        assert.equal(await browser.evaluate('document.querySelector("#bi-builder-consent").checked'), false);
         await click(browser, '#bi-builder-create-workspace');
         await sourceFeedback(browser, '已建立「Synthetic empty workspace」');
         assert.equal(await browser.evaluate('document.querySelector("#bi-builder-workspace-cards")'), null);
@@ -3626,7 +3627,11 @@ test('ingests a folder into one review, retries legacy Git publishing and cites 
   await click(browser, '#bi-builder-candidate-apply-accepted');
   await browser.ready('document.querySelector("#bi-builder-verify-run:enabled")?.checkVisibility()');
   await click(browser, '#bi-builder-verify-run');
-  await browser.ready('document.querySelector("#bi-builder-step-testing")?.textContent.includes("未設定基準題目")');
+  // No questions: the stage says 「已略過」, not 「已完成」, and the report says why (field report on 1.0.62).
+  await browser.ready('document.querySelector("#bi-builder-step-testing")?.textContent.includes("已略過")');
+  assert.doesNotMatch(await builderText(browser, 'step-testing'), /已完成/);
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-step-testing small")?.dataset.status'), 'skipped');
+  assert.match(await builderText(browser, 'report'), /基準測試已略過：沒有設定基準題目/);
   const review = await stage(browser, api);
   const { reviews } = await (await api.get(endpoint)).json();
   assert.equal(reviews.length, 1);

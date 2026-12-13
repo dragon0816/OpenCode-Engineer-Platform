@@ -39,7 +39,8 @@ const serverGear = '#bi-builder-server-settings';
 const serverFields = '#kb-build-source-server';
 const remote = 'https://git.example.invalid/synthetic/knowledge.git';
 
-async function launch(root: string, local: string, knowledgeSourceCredentials: ReturnType<typeof memoryCredentials>) {
+async function launch(root: string, local: string, knowledgeSourceCredentials: ReturnType<typeof memoryCredentials>,
+  { model, pick }: { model?: typeof fetch; pick?: () => string } = {}) {
   mkdirSync(root, { recursive: true });
   const profile = join(root, 'profile');
   const audit = join(root, 'audit');
@@ -47,11 +48,11 @@ async function launch(root: string, local: string, knowledgeSourceCredentials: R
   mkdirSync(audit);
   const alias = 'synthetic-builders';
   const knowledge = await startKnowledgeRuntime(profile, audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias,
-    aliases: [alias], fetch: async () => { throw new Error('This fixture needs no network or model call'); } }, () => alias, new ModelSeat());
+    aliases: [alias], fetch: model ?? (async () => { throw new Error('This fixture needs no network or model call'); }) }, () => alias, new ModelSeat());
   const runtime = { root, version: '1.0.60', alias, aliases: [alias], builtInAliases: [alias], aliasHealth: () => [],
     redact: (value: string) => value, knowledge, endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
   const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
-    async () => [local], { version: '1.0.60', knowledgeSourceCredentials });
+    async () => [pick?.() ?? local], { version: '1.0.60', knowledgeSourceCredentials });
   return { app, async close() { await app.close(); await knowledge.close(); } };
 }
 
@@ -306,6 +307,97 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await browser.ready('document.readyState === "complete"');
   const afterReload = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   assert.equal(await afterReload.dom(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded')`), 'false');
+});
+
+test('in the Knowledge-Base frame the new knowledge base stays selected, an empty benchmark is skipped, and 開啟審核 works right after 送審', { timeout: 360_000 }, async context => {
+  // Field report on 1.0.62 (company test PC): right after 送審 the 發布 area said 「無法完成操作。」 and 開啟審核 said
+  // 「無法開啟這筆審核。」, because the frame bridge capped review ids at 64 characters ('extract-' + 64 hex digits are 72).
+  const root = dataDirectory();
+  const folders = ['first', 'second'].map(name => join(root, name + '-folder'));
+  for (const folder of folders) mkdirSync(folder, { recursive: true });
+  const queue = [...folders];
+  const file = join(root, 'orbit-note.txt');
+  const fact = 'SYN-ORBIT calibration interval is 18 months.';
+  writeFileSync(file, 'Synthetic orbit note\n\n' + fact + '\n');
+  const model: typeof fetch = async (_target, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+    const input = JSON.parse(messages.find(({ role }) => role === 'user')!.content);
+    const segment = (input.segments as { id: string; text: string }[] | undefined)?.find(({ text }) => text.includes(fact));
+    if (!segment) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
+    const content = JSON.stringify({ candidates: [{ name: 'SYN-ORBIT', fields: { content: { value: fact, quote: fact, segment: segment.id } } }] });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  };
+  const oep = await launch(join(root, 'oep'), folders[0], memoryCredentials(), { model, pick: () => queue.shift() ?? folders[1] });
+  context.after(() => oep.close());
+  const api = await webAPI(oep.app.pairURL());
+  const kb = await packKbSourcesPlugin();
+  const preview = await api.bytes('/api/applications/preview', 'Knowledge-Base.oepapp', Uint8Array.from(kb.bytes));
+  const consent = await preview.json();
+  assert.equal(preview.status, 200, JSON.stringify(consent));
+  assert.equal((await api.post('/api/applications/install', { token: consent.token, consent: true })).status, 200);
+
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: oep.app.pairURL() });
+  await browser.ready('document.readyState === "complete"');
+  await selectLocale(browser, 'zh-TW');
+  const frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
+  // The form's button is not named like the 建立知識庫 menu entry (two controls with the same name before 1.0.63).
+  assert.equal(await frame.dom(`document.querySelector('#bi-builder-create-workspace').textContent`), '建立此知識庫');
+  assert.equal(await browser.evaluate(`document.querySelector('${kbEntry}').textContent.trim()`), '建立知識庫');
+  const selected = () => frame.dom<string>(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label`);
+  for (const title of ['Synthetic first knowledge', 'Synthetic second knowledge']) {
+    await frameFill(frame, sourceKind, 'local');
+    await frameClick(frame, `${authorPicker} button`);
+    await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+    await frameFill(frame, '#bi-builder-title', title);
+    await frameClick(frame, '#bi-builder-create-workspace');
+    await frame.ready(`document.querySelector("#bi-builder-source-status")?.textContent.includes(${JSON.stringify(title)})`, 60_000);
+    // The knowledge base just created is the one selected in the top 知識庫 list.
+    assert.equal(await selected(), title);
+  }
+  // Another source type and back: the knowledge base chosen last for 本機資料夾 comes back, not the first one listed.
+  await frameFill(frame, sourceKind, 'git');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label !== 'Synthetic second knowledge'`);
+  assert.notEqual(await selected(), 'Synthetic first knowledge');
+  await frameFill(frame, sourceKind, 'local');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second knowledge'`);
+
+  // Convert, ingest and test (no questions), then 送審.
+  await frameClick(frame, '#bi-builder-step-convert');
+  const { root: documentNode } = await frame.command<{ root: { nodeId: number } }>('DOM.getDocument');
+  const { nodeId } = await frame.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentNode.nodeId, selector: '#bi-builder-file' });
+  await frame.command('DOM.setFileInputFiles', { nodeId, files: [file] });
+  const form = 'document.querySelector("#bi-builder-form")?.innerText.slice(0, 1500)';
+  const step = async (id: string, next: string) => {
+    await frameClick(frame, id).catch(async error => {
+      throw new Error(id + ' ' + JSON.stringify(await frame.dom(`[document.querySelector('${id}')?.checkVisibility(), document.querySelector('${id}')?.disabled,
+        document.querySelector('#bi-builder-create-workspace')?.disabled, document.querySelector('#bi-builder-schema').value, document.querySelector('#bi-builder-status')?.textContent]`)) +
+        ': ' + JSON.stringify(await frame.dom(form)), { cause: error });
+    });
+    await frame.ready(`document.querySelector('${next}')?.checkVisibility() && !document.querySelector('${next}').disabled`, 120_000)
+      .catch(async error => { throw new Error(id + ': ' + await frame.dom(form), { cause: error }); });
+  };
+  await step('#bi-builder-run', '#bi-builder-run-ingest');
+  await step('#bi-builder-run-ingest', '#bi-builder-run-testing');
+  await frameClick(frame, '#bi-builder-run-testing');
+  await frame.ready('document.querySelector("#bi-builder-step-testing small")?.dataset.status === "skipped"', 120_000)
+    .catch(async error => { throw new Error('Benchmark: ' + await frame.dom(form), { cause: error }); });
+  // An empty benchmark is 「已略過」, not 「已完成」, and the report says that no answer was checked.
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-step-testing small").textContent'), '已略過');
+  assert.match(await frame.dom<string>('document.querySelector("#bi-builder-report").textContent'), /基準測試已略過/);
+  await frame.dom('(() => { const next = document.querySelector("#bi-builder-next-review"); if (next?.checkVisibility()) next.click(); })()');
+  await step('#bi-builder-submit', '#bi-builder-review');
+  // The 發布 area reads the new review's progress over the bridge.
+  await frame.ready(`document.querySelector('#bi-builder-publish-reason')?.textContent.includes('未決定')`, 30_000)
+    .catch(async error => { throw new Error('Publish area: ' + await frame.dom(`document.querySelector('#bi-builder-publish-reason')?.textContent`), { cause: error }); });
+  const { reviews } = await (await api.get('/api/knowledge/reviews')).json() as { reviews: { id: string }[] };
+  assert.equal(reviews.length, 1);
+  assert.ok(reviews[0].id.length > 64, reviews[0].id);
+  await frameClick(frame, '#bi-builder-review');
+  await browser.ready(`document.querySelector('#review-card-workspace')?.dataset.reviewId === ${JSON.stringify(reviews[0].id)}`, 30_000)
+    .catch(async error => { throw new Error('Open review: ' + await frame.dom('document.querySelector("#bi-builder-status")?.textContent'), { cause: error }); });
 });
 
 test('the BI Knowledge builder runs in its Application frame and renders a PDF with its own pdf.js', { timeout: 360_000 }, async context => {

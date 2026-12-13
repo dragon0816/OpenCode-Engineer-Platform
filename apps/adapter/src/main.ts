@@ -262,6 +262,7 @@ const assets = new Map([
   ['/bi-publication.js', ['src/bi-publication.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate.js', ['src/bi-candidate.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate-discard.js', ['src/bi-candidate-discard.js', 'text/javascript; charset=utf-8']],
+  ['/bi-candidate-counts.js', ['src/bi-candidate-counts.js', 'text/javascript; charset=utf-8']],
   ['/bi-benchmark-review.js', ['src/bi-benchmark-review.js', 'text/javascript; charset=utf-8']],
   ['/bi-inspection.js', ['src/bi-inspection.js', 'text/javascript; charset=utf-8']],
   ['/jobs.js', ['src/jobs.js', 'text/javascript; charset=utf-8']],

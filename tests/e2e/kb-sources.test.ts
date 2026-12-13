@@ -54,6 +54,23 @@ async function press(browser: Browser, selector: string, timeout?: number) {
   await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
 }
 
+/** Clicks with the mouse at the control's centre, after checking that the pointer lands on it there. */
+async function pointerClick(browser: Browser, selector: string) {
+  const target = 'document.querySelector(' + JSON.stringify(selector) + ')';
+  await browser.ready(`${target}?.checkVisibility() && !${target}.disabled`);
+  const { x, y, hit } = await browser.evaluate<{ x: number; y: number; hit: boolean }>(`(() => {
+    const node = ${target};
+    node.scrollIntoView({ block: 'center' });
+    const box = node.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    return { x, y, hit: node.contains(document.elementFromPoint(x, y)) };
+  })()`);
+  assert.ok(hit, selector + ' is covered at its centre');
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await browser.command('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+  }
+}
+
 function fill(browser: Browser, selector: string, value: string) {
   return browser.evaluate(`(() => {
     const field = document.querySelector(${JSON.stringify(selector)});
@@ -382,7 +399,8 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await press(browser, '#kb-source-save');
   await fill(browser, '#kb-source-git [name=commit-message]', 'Publish reviewed synthetic knowledge');
   await press(browser, '#kb-git-commit');
-  const pushStatus = 'document.querySelector("#kb-source-author [role=status]")?.textContent';
+  // The panel's own status line; 在服務上建立分支 has its own status inside the Git fieldset.
+  const pushStatus = 'document.querySelector("#kb-source-author > [role=status]")?.textContent';
   await browser.ready('document.querySelector("#kb-git-push:enabled")?.checkVisibility()', 120_000).catch(async error => {
     throw new Error('Git commit status was ' + await browser.evaluate<string>(pushStatus), { cause: error });
   });
@@ -699,6 +717,36 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         throw new Error('Managed push status: ' + await browser.evaluate(`document.querySelector('#kb-source-author > [role=status]')?.textContent`), { cause: error });
       });
 
+      // 「在服務上建立分支」 for the selected knowledge base, in 建置來源 next to 「建立並切換」 (field report on 1.0.62: only in
+      // the 建立新知識庫 form, behind a <summary> pointer automation did not reach). A real button in the accessibility
+      // tree, opened with the mouse, starting from a branch of this knowledge base's own repository.
+      const serviceToggle = '#kb-source-service-branch-toggle';
+      const serviceRegion = '#kb-source-service-branch-region';
+      const { root: documentRoot } = await browser.command<{ root: { nodeId: number } }>('DOM.getDocument');
+      const { nodes: axButtons } = await browser.command<{ nodes: unknown[] }>('Accessibility.queryAXTree',
+        { nodeId: documentRoot.nodeId, accessibleName: locale === 'en' ? 'Create service branch' : '在服務上建立分支', role: 'button' });
+      assert.equal(axButtons.length, 1);
+      assert.equal(await browser.evaluate(`document.querySelector('${serviceToggle}').getAttribute('aria-expanded')`), 'false');
+      await pointerClick(browser, serviceToggle);
+      await browser.ready(`document.querySelector('${serviceToggle}').getAttribute('aria-expanded') === 'true' &&
+        document.querySelector('${serviceRegion} [name=service-branch-from]').value !== ''`, 30_000);
+      const serviceBranchName = 'synthetic-review-' + caseIndex;
+      await fill(browser, `${serviceRegion} [name=service-branch-name]`, serviceBranchName);
+      await pointerClick(browser, '#kb-source-service-branch-create');
+      const branchCreated = locale === 'en' ? `Created the branch “${serviceBranchName}” on the service.` : `已在服務上建立分支「${serviceBranchName}」。`;
+      await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent === ${JSON.stringify(branchCreated)}`, 30_000)
+        .catch(async error => { throw new Error('Service branch: ' + await browser.evaluate(`document.querySelector('${serviceRegion}').innerText`), { cause: error }); });
+      assert.ok((await browser.evaluate<string[]>(`[...document.querySelectorAll('${serviceRegion} [name=service-branch-from] option')].map(option => option.value)`))
+        .includes(serviceBranchName));
+      // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
+      // (the en run sees the zh run's repository, listed first).
+      await fill(browser, `${authorPicker} [name=service-mode]`, 'clone');
+      await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value === ${JSON.stringify(binding.repositoryId)} &&
+        [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(serviceBranchName)})`, 30_000)
+        .catch(async error => { throw new Error('Service repository default: ' + await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), { cause: error }); });
+      if (caseIndex === 1) assert.ok(await browser.evaluate<number>(`document.querySelector('${authorPicker} [name=repository]').options.length`) > 1);
+      await fill(browser, `${authorPicker} [name=service-mode]`, 'init');
+
       const text = locale === 'en' ? ['Live updates', 'Last updated', 'Commit'] : ['即時更新', '上次更新', '提交'];
       await readerBrowser.ready(`${JSON.stringify(text)}.every(text => document.querySelector('#kb-live-sources').innerText.includes(text))`, 15_000).catch(async error => {
         throw new Error('Live source: ' + await readerBrowser.evaluate(`document.querySelector('#kb-live-sources').innerText`) + ' ' + JSON.stringify(await (await readerAPI.get('/api/knowledge/sources/live')).json()), { cause: error });
@@ -933,7 +981,7 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
       [['model', false], ['assistant', true], ['rules', false]]);
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-assistant").checkVisibility()'), false);
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-destination").textContent'),
-      '執行擷取會把轉換後的文字傳送至已設定的 Gateway 模型。');
+      '執行擷取、基準測試與「請 AI 幫我修」會把轉換後的文字或相關段落傳送至已設定的 Gateway 模型。');
     await closePreview(browser);
 
     // A failing script reports its error type and the line in the owner's file, not a bare "invalid".

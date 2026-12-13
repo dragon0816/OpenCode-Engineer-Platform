@@ -29,6 +29,7 @@ import type { CandidateDecision, DocumentCandidate } from './document-validation
 import { convertAssetBudget, convertImageLimit, documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, ingestSkillSettings, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
+import { repairPassages } from './repair-passages.ts';
 import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces, type Workspace } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
@@ -1592,8 +1593,10 @@ export class DocumentExtraction {
     }
     if (status && canonical(result.draft) !== canonical(context.original)) {
       const settings = status.reviewTesting ?? this.reviewSettings(status).testing;
+      // Like ingest and 「請 AI 幫我修」, the benchmark always asks the configured model; the 「使用模型協助轉檔」 choice
+      // covers model-assisted conversion only (field report 1.0.62: every answer was 「模型無法使用」 without it).
       const benchmark = await runBenchmark(domainSnapshot(result.snapshot, status.reviewDomain ?? ''), settings,
-        result.draft.allowModel === true ? this.knowledge.propose : undefined, signal);
+        this.knowledge.propose, signal);
       if (benchmark.state === 'failed') return { benchmarkFailed: true };
     }
     signal.throwIfAborted();
@@ -2283,13 +2286,13 @@ export class DocumentExtraction {
     if (!field && params.code !== 'invalid-name' || definition?.basis === 'metadata') return {};
     const prior = field ? candidate.proposals?.[field]?.[0] : undefined;
     const segments = this.convertedSegments(status);
-    const excerpt = segments.map(({ text }, index) => ({ index, text: text.slice(0, 2200).toWellFormed() }));
-    const nearest = excerpt.slice(0, 8);
-    if (prior?.segment !== undefined && prior.segment >= 8 && excerpt[prior.segment]) nearest.splice(0, 1, excerpt[prior.segment]);
+    const rule = field && settings.ingest.labels[field];
+    const nearest = repairPassages(segments, [candidate.name, field && candidate.fields[field], prior?.value, prior?.quote,
+      rule || undefined], prior?.segment);
     const domain = candidate.domainAssignment?.id ?? '';
     const proposal = await this.assist.repairCandidate({ vault, domain, schema: schema.sha256, stage: 'ingest' }, {
       name: candidate.name, issue: params.code, field: field ?? 'title',
-      rule: field && settings.ingest.labels[field], definition, prior, passages: nearest,
+      rule, definition, prior, passages: nearest,
     }, (prompt, input, active, check) => this.knowledge.propose(prompt, input, active, settings.ingest.model || this.model?.(), check, 1500),
     AbortSignal.any([signal, this.stop.signal]), current);
     if (!proposal || !nearest.some(({ index }) => index === proposal.segment)) return {};
@@ -3255,9 +3258,9 @@ export class DocumentExtraction {
     this.save(status, pending.receipt);
     const snapshot = preview ?? ('repositorySnapshot' in draft ? draft.repositorySnapshot :
       materializeChange(draft, parent, target!.schema, 'verify-' + status.id, hash => store.reviewSource(hash)));
-    const consent = status.checkpoint?.consent ?? draft.allowModel;
+    // The benchmark needs the model whatever the conversion consent says (see reviewMarkdown above).
     status.benchmark = await runBenchmark(domainSnapshot(snapshot, status.reviewDomain ?? ''), testing,
-      consent ? this.knowledge.propose : undefined, signal);
+      this.knowledge.propose, signal);
     signal.throwIfAborted();
     status.testedWith = this.benchmarkKey(status, testing);
     status.state = status.benchmark.state === 'failed' ? 'needs-attention' : 'validated';

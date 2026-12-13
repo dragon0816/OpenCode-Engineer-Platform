@@ -1,0 +1,52 @@
+import { searchTerms } from '../../../../packages/knowledge/src/retrieval.ts';
+
+export type RepairPassage = { index: number; text: string };
+
+const tokens = (text: string) => {
+  const { words, parts, specs, singles } = searchTerms(text);
+  // A hint of one Han character has no two-character words; match it by the character itself.
+  return [...words, ...parts, ...specs, ...(words.length || parts.length || specs.length ? [] : singles)];
+};
+
+/**
+ * The converted passages shown to 「請 AI 幫我修」 for one card finding. The card's current passage comes first, then the
+ * passages that share the most terms with the card (its name, the field's value and rule, the rejected quote), then the
+ * start of the source, `limit` passages in all. Before 1.0.63 the AI saw only the first eight passages, so a correct
+ * sentence later in a long source was never offered and the answer was 「AI 找不到可以核對的修正建議」 (field report on
+ * 1.0.62). A passage longer than `width` is cut to the part around its first match; the proposed quote is still checked
+ * against the whole passage.
+ */
+export function repairPassages(segments: readonly { text: string }[], hints: readonly (string | undefined)[], prior?: number,
+  limit = 8, width = 2200): RepairPassage[] {
+  const phrases = [...new Set(hints.map(hint => hint?.trim()).filter((hint): hint is string => Boolean(hint)))];
+  const wanted = new Set(tokens(phrases.join('\n')));
+  const scored = segments.map(({ text }, index) => {
+    const own = new Set(tokens(text));
+    let score = [...own].filter(token => wanted.has(token)).length;
+    // A whole phrase from the card (its name or value) weighs more than scattered terms.
+    const folded = text.toLowerCase();
+    for (const phrase of phrases) if (folded.includes(phrase.toLowerCase())) score += 100;
+    return { index, score };
+  });
+  const chosen: number[] = [];
+  const add = (index: number) => {
+    if (chosen.length < limit && index >= 0 && index < segments.length && !chosen.includes(index)) chosen.push(index);
+  };
+  if (prior !== undefined && Number.isSafeInteger(prior)) add(prior);
+  for (const { index } of scored.filter(({ score }) => score > 0).sort((a, b) => b.score - a.score || a.index - b.index)) add(index);
+  for (let index = 0; index < segments.length && chosen.length < limit; index++) add(index);
+  const words = searchTerms(phrases.join('\n')).words;
+  return chosen.sort((a, b) => a - b).map(index => ({ index, text: excerpt(segments[index].text, phrases, words, width) }));
+}
+
+function excerpt(text: string, phrases: readonly string[], words: readonly string[], width: number) {
+  if (text.length <= width) return text.toWellFormed();
+  const lower = text.toLowerCase();
+  // A whole phrase from the card places the cut; single words (which may also start unrelated words) only when none does.
+  const found = (positions: number[]) => positions.filter(position => position >= 0);
+  const phraseAt = found(phrases.map(phrase => lower.indexOf(phrase.toLowerCase())));
+  const positions = phraseAt.length ? phraseAt : found(words.map(word => lower.indexOf(word)));
+  const first = positions.length ? Math.min(...positions) : 0;
+  const start = Math.max(0, Math.min(first - Math.floor(width / 4), text.length - width));
+  return text.slice(start, start + width).toWellFormed();
+}

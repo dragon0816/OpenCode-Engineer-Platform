@@ -183,6 +183,30 @@ function label(caption, control) {
   return wrapper;
 }
 
+/**
+ * A show/hide section opened by a real button with aria-expanded, so pointers, keyboards and UI automation all reach it
+ * (field report on 1.0.62: the <summary> of 「在服務上建立分支」 was not reachable by pointer automation).
+ */
+function disclosure(id, caption, onOpen) {
+  const container = node('div');
+  container.className = 'kb-disclosure';
+  const toggle = button(caption, () => setOpen(toggle.getAttribute('aria-expanded') !== 'true'));
+  toggle.id = id + '-toggle';
+  const region = node('div');
+  region.id = id + '-region';
+  region.setAttribute('role', 'group');
+  region.setAttribute('aria-labelledby', toggle.id);
+  toggle.setAttribute('aria-controls', region.id);
+  function setOpen(open) {
+    toggle.setAttribute('aria-expanded', String(open));
+    region.hidden = !open;
+    if (open) onOpen?.();
+  }
+  setOpen(false);
+  container.append(toggle, region);
+  return { container, region, toggle, setOpen };
+}
+
 function input(name, maxLength = 2048) {
   return Object.assign(node('input'), { name, maxLength, autocomplete: 'off', spellcheck: false });
 }
@@ -261,12 +285,14 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   const branch = node('select');
   branch.name = 'service-branch';
   const branchName = input('service-new-branch', 240);
-  const branchActions = node('details');
+  const branchActions = disclosure(id + '-service-branch', message('kbSources.create-remote-branch'));
   const picker = node('div');
   const modeField = label(message('kbSources.git-mode'), mode);
   const catalog = node('div');
   const operation = sourceStop(id + '-service-stop');
   let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace, checked = false;
+  // The repository of the knowledge base selected on the page (see `prefer`), and whether the person chose another one.
+  let preferred, picked = false, listed = [];
   const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
@@ -279,15 +305,17 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   });
   marketplace.dataset.serviceAction = 'marketplace-sign-in';
   const list = button(message('kbSources.refresh-repositories'), () => void run(signal => loadRepositories(signal, stageFeedback), stageFeedback));
-  const create = button(message('kbSources.create-remote-branch'), () => void run(async signal => {
+  const create = button(message('kbSources.create-remote-branch-submit'), () => void run(async signal => {
     const { branch: created } = sourceResult(await serviceRequest('create-branch', { serviceId: connection.serviceId,
       repositoryId: repository.value, branch: branchName.value.trim(), from: branch.value }, signal));
     branchName.value = '';
     await loadBranches(signal, created.name);
+    setText(stageFeedback, message('kbSources.remote-branch-created', { branch: created.name }));
   }, stageFeedback));
-  branchActions.append(node('summary', message('kbSources.create-remote-branch')), label(message('kbSources.new-branch'), branchName), create);
+  create.dataset.serviceAction = 'create-branch';
+  branchActions.region.append(label(message('kbSources.new-branch'), branchName), create);
   catalog.append(label(message('kbSources.repositories'), repository), label(message('kbSources.remote-branches'), branch), list);
-  if (!importing) catalog.append(branchActions);
+  if (!importing) catalog.append(branchActions.container);
   picker.append(...(importing ? [] : [modeField]), catalog);
   const connectFields = node('div');
   connectFields.className = 'kb-service-connect';
@@ -328,7 +356,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   function draw() {
     picker.hidden = !connection;
     catalog.hidden = !needsRepository();
-    branchActions.hidden = !branch.value;
+    branchActions.container.hidden = !branch.value;
     trust.hidden = !offer;
     unpin.hidden = !systemTrust;
     trustConfirmation.hidden = !systemTrust;
@@ -336,7 +364,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     connect.disabled = busy || !url.value.trim();
     trust.disabled = unpin.disabled = marketplace.disabled = connect.disabled;
     create.disabled = busy || !branchName.value.trim() || !branch.value;
-    for (const field of [url, mode, repository, branch, list, branchName]) field.disabled = Boolean(busy);
+    for (const field of [url, mode, repository, branch, list, branchName, branchActions.toggle]) field.disabled = Boolean(busy);
     if (notConnected) notConnected.hidden = Boolean(connection) || !checked;
     stateChanged?.({ connected: Boolean(connection), checking: !checked, address: connection ? serviceAddress(connection.origin) : undefined });
     changed();
@@ -387,9 +415,13 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     repository.replaceChildren();
     branch.replaceChildren();
     const { repositories } = sourceResult(await serviceRequest('repositories', { serviceId: connection.serviceId }, signal));
-    const choices = importing ? repositories : repositories.filter(item => item.kind === 'bi');
+    const choices = listed = importing ? repositories : repositories.filter(item => item.kind === 'bi');
     repository.append(...choices.map(item => optionText(item.name, item.id)));
-    if (choices.some(item => item.id === selected)) repository.value = selected;
+    // The person's own choice stays; otherwise the selected knowledge base's repository, never just the first one
+    // listed (field report on 1.0.62: 服務上的知識庫 showed another knowledge base than the one just created).
+    const has = value => Boolean(value) && choices.some(item => item.id === value);
+    const target = picked && has(selected) ? selected : has(preferred) ? preferred : has(selected) ? selected : repository.value;
+    repository.value = target;
     await loadBranches(signal, selected === repository.value && selectedBranch || choices.find(item => item.id === repository.value)?.defaultBranch);
     if (!choices.length) setText(out, message('kbSources.no-repositories'));
   }
@@ -449,7 +481,10 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   });
   branchName.addEventListener('input', draw);
   branch.addEventListener('change', draw);
-  repository.addEventListener('change', () => void run(loadBranches, stageFeedback));
+  repository.addEventListener('change', () => {
+    picked = true;
+    void run(loadBranches, stageFeedback);
+  });
   mode.addEventListener('change', () => {
     draw();
     if (needsRepository() && connection) void run(signal => loadRepositories(signal, stageFeedback), stageFeedback);
@@ -457,6 +492,13 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   return { panel, settings, load, show(visible) {
     panel.hidden = !visible;
     if (visible) load();
+  }, prefer(repositoryId) {
+    // Called when the page selects another knowledge base: its repository becomes the default again.
+    preferred = repositoryId;
+    picked = false;
+    if (busy || !repositoryId || repository.value === repositoryId || !listed.some(item => item.id === repositoryId)) return;
+    repository.value = repositoryId;
+    void run(signal => loadBranches(signal, listed.find(item => item.id === repositoryId)?.defaultBranch), stageFeedback);
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
   needsTitle: () => Boolean(connection) && !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { offer = undefined; }, read(title) {
     if (!importing && mode.value === 'init' && (!initialization || initialization.title !== title || initialization.serviceId !== connection?.serviceId)) {
@@ -559,6 +601,7 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
     setTimeout(draw);
   }
   return { container, usable, read, created: service.created, kind: () => kind.value, serverSettings: service.settings, loadServer: service.load,
+    preferRepository: service.prefer,
     setKind(value) { if (kind.value !== value) { kind.value = value; draw(); } }, clearSecret: () => { secret.value = ''; service.clearSecret(); },
     needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
 }
@@ -589,7 +632,11 @@ function hostTokenControl(remote, user) {
   return field;
 }
 
-export function bindSourceAuthor(api, signal) {
+/**
+ * The 建置來源 panel of the selected knowledge base. `bound` hears its source binding (or undefined) whenever the
+ * selected knowledge base's status is read, so the page can default other source fields to it.
+ */
+export function bindSourceAuthor(api, signal, { bound } = {}) {
   const panel = node('section');
   panel.id = 'kb-source-author';
   panel.className = 'kb-source-fields';
@@ -625,8 +672,58 @@ export function bindSourceAuthor(api, signal) {
   const operation = sourceStop('kb-git-stop');
   for (const [key, el] of Object.entries({ commit, pull, push, merge, abort, create, swap, refresh })) el.id = 'kb-git-' + key;
   controls.append(commit, pull, push, merge, abort, refresh, operation.button);
+  // 「在服務上建立分支」 for a knowledge base kept on an OEP knowledge service, next to the local 「建立並切換」. Before
+  // 1.0.63 it was only in the 建立新知識庫 form with 「複製儲存庫」, where the list defaulted to another knowledge base.
+  const serviceFrom = node('select');
+  serviceFrom.name = 'service-branch-from';
+  const serviceName = input('service-branch-name', 240);
+  const serviceFeedback = status();
+  let serviceBusy = false;
+  const serviceBranch = disclosure('kb-source-service-branch', message('kbSources.create-remote-branch'), () => void loadServiceBranches());
+  serviceBranch.container.hidden = true;
+  const serviceCreate = button(message('kbSources.create-remote-branch-submit'), () => void serviceRun(async () => {
+    const { binding } = current;
+    const name = serviceName.value.trim();
+    const { branch: created } = sourceResult(await serviceRequest('create-branch', { serviceId: binding.serviceId,
+      repositoryId: binding.repositoryId, branch: name, from: serviceFrom.value }, signal));
+    serviceName.value = '';
+    await loadServiceBranches(created.name);
+    setText(serviceFeedback, message('kbSources.remote-branch-created', { branch: created.name }));
+  }));
+  serviceCreate.id = 'kb-source-service-branch-create';
+  serviceBranch.region.append(node('p', message('kbSources.remote-branch-hint')), label(message('kbSources.remote-branch-from'), serviceFrom),
+    label(message('kbSources.new-branch'), serviceName), serviceCreate, serviceFeedback);
+  async function loadServiceBranches(preferredBranch) {
+    const binding = current?.binding;
+    if (binding?.kind !== 'service') return;
+    const previous = serviceFrom.value;
+    const load = async () => {
+      const { branches: listed } = sourceResult(await serviceRequest('branches', { serviceId: binding.serviceId,
+        repositoryId: binding.repositoryId }, signal));
+      if (current?.binding !== binding) return;
+      serviceFrom.replaceChildren(...listed.map(item => optionText(item.name, item.name)));
+      const names = listed.map(item => item.name);
+      // The branch this knowledge base is on is the default starting point.
+      serviceFrom.value = [preferredBranch, previous, current.git?.branch].find(name => name && names.includes(name)) ?? names[0] ?? '';
+    };
+    if (preferredBranch === undefined) await serviceRun(load, false);
+    else await load();
+  }
+  async function serviceRun(action, announce = true) {
+    if (serviceBusy) return;
+    serviceBusy = true;
+    if (announce) setText(serviceFeedback, message('kbSources.working'));
+    draw();
+    const binding = current?.binding;
+    try {
+      await action();
+      if (!announce) setText(serviceFeedback, '');
+    } catch (error) { if (!signal.aborted && current?.binding === binding) setText(serviceFeedback, errorText(error)); }
+    finally { serviceBusy = false; draw(); }
+  }
+  serviceName.addEventListener('input', () => draw());
   gitScope.append(node('legend', message('kbSources.git')), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
-    label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, comparison);
+    label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container, comparison);
   panel.append(heading, where, save, gitScope, feedback);
 
   function draw() {
@@ -654,6 +751,9 @@ export function bindSourceAuthor(api, signal) {
     swap.disabled = busy || git.dirty || git.merging || branches.value === git.branch;
     abort.disabled = busy || !git.merging;
     refresh.disabled = busy;
+    serviceBranch.container.hidden = binding.kind !== 'service';
+    serviceBranch.toggle.disabled = serviceFrom.disabled = serviceName.disabled = serviceBusy;
+    serviceCreate.disabled = serviceBusy || !serviceName.value.trim() || !serviceFrom.value;
   }
   for (const [el, event] of [[commitMessage, 'input'], [newBranch, 'input'], [branches, 'change']]) el.addEventListener(event, draw);
 
@@ -676,7 +776,14 @@ export function bindSourceAuthor(api, signal) {
         comparison.open = true;
       }
       sourceResult(result);
+      const before = current?.binding;
       current = result;
+      if (!before || before.sourceId !== result?.binding?.sourceId) {
+        bound?.(result?.binding);
+        serviceBranch.setOpen(false);
+        serviceFrom.replaceChildren();
+        setText(serviceFeedback, '');
+      }
       if (action === 'commit') commitMessage.value = '';
       setText(feedback, action === 'status' ? '' : action === 'save' ? message('kbSources.saved') : message('kbSources.done'));
     } catch (error) { if (target === vault && !signal.aborted) setText(feedback, errorText(error)); }
@@ -690,6 +797,11 @@ export function bindSourceAuthor(api, signal) {
     revision = edition;
     if (target !== vault) {
       vault = target;
+      // A template has no source to report, so the previous knowledge base's binding is dropped here.
+      if (!target && current?.binding) {
+        bound?.(undefined);
+        serviceBranch.setOpen(false);
+      }
       current = undefined;
       comparison.hidden = true;
       void run('status');

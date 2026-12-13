@@ -5,6 +5,7 @@ import { bindSourceAuthor, sourceKindSelect, sourcePicker, sourceResult, sourceS
 import { biDocumentIssues } from './bi-documents.js';
 import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison, showOriginalSource } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
+import { candidateCardCounts } from './bi-candidate-counts.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
 import { highlightQuote, sourceLocation } from './bi-source-passage.js';
@@ -214,6 +215,9 @@ function integer(id, min, max) {
 
 export async function openBiBuilder(area, api, signal, openReview, draft, openPanel, openKnowledge, openProject, multiSource = false) {
   const domainScopeStorage = multiSource ? 'oep.kb-sources.domainScope.' : scopeStorage;
+  // The knowledge base chosen last per source type (see rememberSelection), and whether the type switch chose a template.
+  const selectionStorage = 'oep.kb-sources.selectedKnowledge.';
+  let fallbackTemplate = false, switchingKind = false;
   const form = element('div', undefined, 'form');
   form.className = 'bi-builder';
   area.replaceChildren(form);
@@ -304,7 +308,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const schema = element('select', undefined, 'schema');
   schema.addEventListener('change', () => {
     draft.schema = schema.value;
+    rememberSelection();
+    if (!switchingKind) fallbackTemplate = false;
     settings = undefined;
+    // A choice made while the page is busy (a type switch right after another) loads once the page is idle; before,
+    // it was dropped and every stage button stayed disabled without settings.
+    if (busy) selectionPending = true;
+    else loadSelection();
+  });
+  let selectionPending = false;
+  function loadSelection() {
+    selectionPending = false;
     void perform(async () => {
       clearDocumentSource();
       setText(sourceStatus, '');
@@ -312,7 +326,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       await restoreRun();
       refreshInspection();
     });
-  });
+  }
   const library = element('section', undefined, 'sources-panel');
   const areas = [element('section', undefined, 'convert-panel'), element('section', undefined, 'ingest-panel'),
     element('section', undefined, 'testing-panel')];
@@ -397,7 +411,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     openSettings: opener => openServerSettings(opener),
     stateChanged: state => { server.state = state; drawServerState(); },
   }) : undefined;
-  const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
+  // The selected knowledge base's service repository is the default of 服務上的知識庫 in the 複製儲存庫 form.
+  const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
+    bound: binding => location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined),
+  }) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
   sourceActions.append(createWorkspace);
   if (sourceOperation) sourceActions.append(sourceOperation.button);
@@ -1740,7 +1757,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   async function selectWorkspace(workspace, choices) {
     choose(choices);
+    // The new knowledge base is selected even when the list showed another source type.
+    const created = choices.find(({ id }) => id === workspace.choice);
+    if (topKind && created?.sourceKind && created.sourceKind !== topKind.value) {
+      choosing = true;
+      try { location.setKind(created.sourceKind); } finally { choosing = false; }
+      drawChoices(workspace.choice);
+    }
     schema.value = draft.schema = workspace.choice;
+    rememberSelection();
     // choose() drew the domains and the collapsed top row's summary for the previous choice; draw them for the new one.
     drawDomains();
     title.value = draft.title = '';
@@ -1993,9 +2018,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // knowledge bases that have no source binding, which every type can use.
   function listed(item) { return !topKind || !item.sourceKind || item.sourceKind === topKind.value; }
 
+  // The knowledge base chosen last for each source type, per viewer. Switching the type, or opening the page without a
+  // saved draft, returns to it instead of the first knowledge base listed (field report on 1.0.62: the 知識庫 list showed
+  // another knowledge base than the one just created).
+  function rememberSelection() {
+    const item = selectedTarget();
+    if (!topKind || !item?.sourceKind) return;
+    try { localStorage.setItem(selectionStorage + item.sourceKind, item.id); } catch { /* Storage can be unavailable. */ }
+  }
+  function rememberedSelection(kind) {
+    if (!topKind || !kind) return undefined;
+    try { return localStorage.getItem(selectionStorage + kind) ?? undefined; } catch { return undefined; }
+  }
+
   function choose(items) {
     choices = items;
-    const previous = schema.value || draft.schema;
+    const previous = schema.value || draft.schema || rememberedSelection(topKind?.value);
     // A remembered knowledge base bound to another type switches the top-row type to it, so it stays selected.
     const kept = topKind && items.find(({ id }) => id === previous);
     if (kept?.sourceKind && kept.sourceKind !== topKind.value) {
@@ -2010,6 +2048,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     schema.replaceChildren(...shown.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
       message('biDocument.builtin') : item.title, item.id)));
     if (shown.some(({ id }) => id === previous)) schema.value = previous;
+    else if (topKind && previous) {
+      // A remembered knowledge base that no longer exists falls back to a template, not the first one listed.
+      const template = shown.find(item => !item.sourceKind);
+      if (template) schema.value = template.id;
+    }
     drawDomains();
     drawTemplates();
   }
@@ -2018,8 +2061,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (choosing || !choices.length) return;
     const previous = schema.value;
     drawChoices(previous);
-    // The selected knowledge base belongs to another type: open the first one listed for this type instead.
-    if (previous && schema.value !== previous) schema.dispatchEvent(new Event('change'));
+    const shown = choices.filter(listed);
+    const remembered = shown.find(({ id }) => id === rememberedSelection(topKind.value));
+    // A template this function chose (below) gives way to the knowledge base chosen last for the type switched back to.
+    if (!previous || schema.value === previous && !(fallbackTemplate && remembered)) return;
+    // The selected knowledge base belongs to another type. Open the one chosen last for this type; without one, a
+    // template (a new knowledge base) rather than an unrelated knowledge base that merely comes first in the list.
+    const next = remembered ?? shown.find(item => !item.sourceKind) ?? shown[0];
+    if (next) schema.value = next.id;
+    switchingKind = true;
+    try { schema.dispatchEvent(new Event('change')); } finally { switchingKind = false; }
+    fallbackTemplate = Boolean(next && !next.sourceKind);
   }
 
   function drawDomains() {
@@ -2201,9 +2253,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     const visibleCandidates = scopedCandidates(result).filter(item => item.state !== 'discarded');
     if (visibleCandidates.length) {
-      const accepted = visibleCandidates.filter(candidate => ['pass', 'awaiting-review'].includes(candidate.state)).length;
-      const held = visibleCandidates.filter(candidate => candidate.state === 'needs-attention').length;
-      const counts = element('p', message('biBuilder.validation', { accepted, held }));
+      const { accepted, held, both } = candidateCardCounts(visibleCandidates);
+      const counts = element('p', joinText([message('biBuilder.validation', { accepted, held }),
+        both && message('biBuilder.validationBoth', { count: both })].filter(Boolean)));
       counts.dataset.finding = 'candidates';
       const candidates = element('ul');
       for (const candidate of visibleCandidates) {
@@ -3049,11 +3101,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const waiting = message('biBuilder.stageWaiting');
     const attention = message('biBuilder.stageAttention');
     const local = message('biBuilder.stageLocal');
+    const skipped = message('biBuilder.stageSkipped');
     stageBadges.forEach((badge, index) => {
       let label = waiting;
       if (index === 0) label = selectedWorkspace() || current ? done : ready;
       else if (!current && index === sourceNextStage()) label = ready;
-      else if (index === 3 && current?.benchmark?.state === 'skipped' && current.benchmarkFresh !== false) label = benchmarkLabels.skipped();
+      // A benchmark without questions is skipped, never shown as passed or complete (field report on 1.0.62).
+      else if (index === 3 && current?.benchmark?.state === 'skipped' && current.benchmarkFresh !== false) label = skipped;
       else if (reviewId() && index >= 4) {
         // A local edition is in use on this OEP but not published: the Publish step says so instead of 已完成.
         if (state === 'published' && localEdition()) label = index === 4 ? done : local;
@@ -3068,14 +3122,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         else if (['failed', 'needs-attention', 'rejected'].includes(state)) label = attention;
         else if (['pending', 'awaiting-review', 'approved'].includes(state) || current?.repository && state === 'validated') label = ready;
         else label = done;
-      } else if (current?.repository && index === 2) label = message('biBuilder.stageSkipped');
-      else if (current?.repository && index === 3) label = message('biBuilder.stageSkipped');
+      } else if (current?.repository && (index === 2 || index === 3)) label = skipped;
       else if (index < runIndex) label = done;
       else if ((index === 2 && state === 'converted') || (index === 3 && state === 'ingested') ||
         (index === 4 && state === 'validated')) label = ready;
       const text = resolveText(label);
       if (badge.textContent !== text) setText(badge, label);
-      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : label === local ? 'local' : '';
+      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : label === local ? 'local' : label === skipped ? 'skipped' : '';
     });
   }
 
@@ -3263,6 +3316,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       controls();
       drawVerify();
       if (reviewProgress?.publication && !current?.publication) void refreshReviewedRun();
+      if (selectionPending && !signal.aborted) loadSelection();
     }
   }
 

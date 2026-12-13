@@ -31,6 +31,10 @@ The Knowledge Server connection is a setting of the whole page: choose **⚙** a
 
 The repository and branch list also lets you create a branch from an existing one. To publish an update, save the reviewed edition to the source, enter a commit message, then choose **Commit** and **Push**. Use **Pull** to retrieve changes on your current branch.
 
+To create a knowledge base, fill in the stage 1 fields and choose **Create this knowledge base** (the menu entry **Build a knowledge base** only opens this page). The new knowledge base is then selected under **Knowledge base**. When you switch the source type and come back, the page returns to the knowledge base you chose last for that type; a type without one shows a template instead of an unrelated knowledge base. For a knowledge base kept on an OEP Knowledge Service, **Authoring source** offers **Create service branch** next to the local **Create and switch**: choose the service branch to start from, name the new branch and choose **Create branch**. The working copy on this computer does not switch. In the **Clone repository** form, **Knowledge bases on the service** starts on the selected knowledge base, not on the first one listed.
+
+Stage 3 **Benchmark** always asks the default model, or the model chosen in its settings; **Use the model to help with conversion** only covers model-assisted conversion (the conversion agent and image recognition). Extraction, the benchmark and **Ask AI to fix** send the converted text or the relevant passages to the configured Gateway model, as the note under the form says. Without benchmark questions the stage shows **Skipped** and checks no answer, and it does not stop **Submit for review**. In stage 2, **Ask AI to fix** gives the AI the card's own passage and the passages of the source that mention the card, its value or its rule, so a correct sentence later in a long source can be found. The summary under stage 2 counts cards, as review shows them; a card that needs attention is submitted only once it is fixed. Right after **Submit for review**, **Open review** and the Publish stage show the new review.
+
 ## zh-TW
 
 使用 {{path:1}} 將來源整理成 BI 卡片或 Wiki 文章草稿。輸入或選擇知識庫代號，視需要載入既有知識庫，並選檔或貼上文字。將來源載入草稿。可在附加資料開啟唯讀來源，選取引用文字。
@@ -44,6 +48,10 @@ The repository and branch list also lets you create a branch from an existing on
 知識庫伺服器連線是整個頁面的設定：請按標題列最右邊的 **⚙**。⚙ 旁會顯示 **已連線** 與伺服器位址，或 **未連線**。在 ⚙ 面板輸入服務管理者提供的伺服器位址，按 **以我的市集帳號連線**。OEP 尚無已儲存的連線時（例如登入未完成），欄位會顯示你上次使用的位址。尚未連線時，選擇 **OEP 知識庫服務** 的第 1 階段只會顯示一行提示與開啟 ⚙ 的按鈕。尚未登入市集時，OEP 會先開啟市集登入，完成後自動繼續，不需輸入權杖或連線碼。請照管理者提供的位址輸入：OEP 只為該位址登入，伺服器不接受其他名稱。OEP 約每兩小時自動更新存取權，長時間作業不會中斷。第一次連線時 OEP 會信任伺服器憑證並顯示 SHA-256 指紋，請與管理者提供的指紋比對。日後憑證若更換（例如管理者執行了 `kb-server cert renew`），OEP 會停下並顯示新指紋與先前信任的指紋。經管理者確認新指紋後再按 **信任新憑證**；在建立知識庫頁面，OEP 會再以自己的對話框確認一次，對話框列出伺服器與兩個指紋，預設選在 **取消**。能力 → 知識庫的 **匯入快照或訂閱** 也會顯示相同的指紋與按鈕。OEP 會顯示服務識別碼，並將短效存取權杖儲存於 Windows 認證管理員。按 **初始化儲存庫** 可建立 BI 知識庫，按 **複製儲存庫** 可選取既有的 BI 知識庫與分支。連線失敗時，⚙ 面板會說明原因，並列出 OEP 嘗試的位址、連接埠與失敗的步驟：該位址沒有服務在聽（伺服器只在安裝時選定的網路位址提供服務）、逾時（網路、防火牆或位址錯誤）、憑證問題或憑證已更換、找不到名稱、登入被拒或已過期，或是市集登入這一步（市集連不上，或 OEP 尚未登入市集）。其他錯誤會附上伺服器自己的回覆。
 
 可從儲存庫和分支清單選擇既有分支，並在服務上建立新分支。要發布更新，先將已審核版本儲存至來源，輸入提交訊息，再按 **提交** 和 **推送**。按 **拉取** 可取得目前分支上的變更。
+
+要建立知識庫，請填好第 1 階段的欄位後按 **建立此知識庫**（選單中的 **建立知識庫** 只會開啟這個頁面）。建立後，**知識庫** 會選在新的知識庫。切換來源類型再切回來時，頁面會回到你最後為該類型選擇的知識庫；該類型還沒有選過時，會顯示範本，而不是不相關的知識庫。知識庫放在 OEP 知識庫服務時，**建置來源** 在本機的 **建立並切換** 旁提供 **在服務上建立分支**：選擇要從哪個服務分支開始、輸入新分支名稱，再按 **建立分支**。這台電腦上的工作副本不會切換。在 **複製儲存庫** 表單中，**服務上的知識庫** 預設為目前選擇的知識庫，而不是清單中的第一個。
+
+第 3 階段 **基準測試** 一律使用預設模型，或在其設定中選擇的模型；**使用模型協助轉檔** 只影響以模型協助的轉檔（轉換代理與影像辨識）。擷取、基準測試與 **請 AI 幫我修** 會把轉換後的文字或相關段落傳送至已設定的 Gateway 模型，表單下方的說明也會寫出這點。沒有基準題目時，此階段顯示 **已略過**，不核對任何答案，也不會擋住 **送審**。第 2 階段的 **請 AI 幫我修** 會提供這張卡片目前的段落，以及原文中提到卡片名稱、欄位值或規則的段落，所以長篇原文後面的正確句子也找得到。第 2 階段的摘要以卡片計數，與審核看到的一致；需處理的卡片修好後才會送審。按 **送審** 後，**開啟審核** 與發布階段會立即顯示新的審核。
 
 在對應來源區的 {{path:2}}，依結構版本及必要欄位安裝 Schema 並建立草稿範本。若已有候選 JSON，可使用該區提供的 JSON 送審。要變更 BI 卡片，可新增或選擇卡片、指定適用的動作，並填寫標題和欄位。選取來源文字後可採用為引文。
 
