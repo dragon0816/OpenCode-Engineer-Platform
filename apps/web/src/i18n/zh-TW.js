@@ -3515,6 +3515,7 @@ export default {
   'chat.could-not-load-the-turn-limits-refresh': "無法載入對話歷史設定。請重新整理。",
   'chat.could-not-load-version-information-refresh-the': "無法載入版本資訊。請重新整理。",
   'chat.could-not-preview-this-file-download-it': "無法預覽這個檔案。請下載後開啟。",
+  'chat.assistant-link-unavailable': "這個智能體已無法使用。請從「智能體」清單選擇其他智能體。",
   'chat.could-not-remove-the-attachment-try-again': "無法移除附件。請再試一次。",
   'chat.could-not-save-the-appearance-settings-check': "無法儲存外觀。請確認圖片格式、檔案大小及寬高。",
   'chat.could-not-save-the-turn-limits-check': "無法儲存對話歷史設定。請檢查數值範圍。",

@@ -3345,3 +3345,13 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   ticket audiences (a product change, not wanted now).
 - [x] Release 1.0.61 to colleagues: owner approved 2026-12-13. Internal folder (outside the repo) holds the company setup,
   the two Applications, the release notes and SHA256SUMS; the owner hands it out.
+
+## 2026-12-13 · Release 1.0.62
+
+- [x] Main answered a 業務訪談 request itself instead of handing it over (company test PC, 1.0.61). Cause: the template
+  turns delegation to 業務訪談 off, so Main's listing never named it, and a Claude Code conversation got no note for
+  「請業務訪談幫我…」. Main now names the assistant and replies with a link that opens its conversation (the interview
+  must run there to ask follow-up questions and save after the owner's yes); delegable assistants named in a message get
+  an explicit hand-over instruction. Done 2026-12-13 on branch `t3/1062-sales-interview-handoff` (DECISIONS "Main points
+  the owner to 業務訪談 instead of answering in its place"). Owner check on the company test PC after the 1.0.62 build is
+  still to do (Claude Code and Gateway Main).

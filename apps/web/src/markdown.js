@@ -29,9 +29,12 @@ function inlineMarkdown(target, text, allowLinks = true, renderImage) {
       let url;
       try { url = new URL(href); }
       catch { /* An invalid destination is displayed as source text. */ }
-      if (allowLinks && /^\/#(?:oep-doc=\d+\.\d+\.\d+\/[a-z0-9-]+\/[a-z0-9-]+|doctor=[a-z-]+)$/.test(href)) {
+      // OEP's own links: a help topic, a Doctor item, and an assistant's conversation (Main points the owner to an
+      // assistant that works only in its own conversation, 2026-12-13).
+      if (allowLinks && /^\/#(?:oep-doc=\d+\.\d+\.\d+\/[a-z0-9-]+\/[a-z0-9-]+|doctor=[a-z-]+|assistant=[a-z0-9][a-z0-9_-]{0,79})$/.test(href)) {
         const link = node('a');
         link.href = href;
+        if (href.startsWith('/#assistant=')) link.dataset.assistantLink = href.slice('/#assistant='.length);
         inlineMarkdown(link, label, false);
         parent().append(link);
       } else if (allowLinks && ['http:', 'https:'].includes(url?.protocol)) {

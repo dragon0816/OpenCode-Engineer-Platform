@@ -208,7 +208,7 @@ export async function renderHTML(body, response, title, signal, { quote, locator
 
 export function bindReaderLinks(body, openPanel) {
   for (const link of body.querySelectorAll('a')) {
-    if (link.origin === location.origin && /^#(?:oep-doc=|doctor=)/.test(link.hash)) continue;
+    if (link.origin === location.origin && /^#(?:oep-doc=|doctor=|assistant=)/.test(link.hash)) continue;
     const url = externalURL(link.href);
     if (!url) continue;
     const button = element('button', undefined, 'reader-link');

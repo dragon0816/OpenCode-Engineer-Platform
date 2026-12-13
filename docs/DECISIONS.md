@@ -7375,3 +7375,65 @@ the real sign-in.
 
 **Tests.** `tests/contract/windows-job-helper.test.ts` "the test-only hidden sign-in console…": `helper-console` with the
 switch returns the CLI's exit code, the CLI has a console (TTY) and sees no `OEP_` variable.
+
+## 2026-12-13 · Main points the owner to 業務訪談 instead of answering in its place (branch `t3/1062-sales-interview-handoff`)
+
+**Observation.** Company test PC, OEP 1.0.61 (2026-12-13): the owner asked 主智能體 (Main) to hand a task to the
+業務訪談 assistant. Main answered by itself, so the running bar showed 主智能體. Talking to 業務訪談 directly works. The
+model Main used then is not known; Main often runs on Claude Code, sometimes on a Gateway model.
+
+**Root cause (both paths).**
+
+- *Gateway turn.* Main has `oep_list_specialists` / `oep_delegate_to_specialist` on every turn, but the 業務訪談 template
+  saves `delegationEnabled: false` (`apps/adapter/src/runs/agent-templates.ts`, decision 2026-12-11 "no web, delegation
+  or orchestration"). Since 2026-12-04 that setting means "can be delegated to", so `DelegationLedger.specialists()` and
+  `checkTarget()` leave the assistant out (`apps/adapter/src/runs/delegation-ledger.ts`, the
+  `agent_delegation_settings.enabled` filter). Main's listing did not name it at all; nothing in the prompt said it
+  exists, so Main did the work itself.
+- *External helper turn (Claude Code etc.).* Helpers get no OEP broker tools, so Main cannot delegate from there. The only
+  note (`externalDelegationNote`, 2026-12-07) is added when the message matches `delegationRequest` (委派、交辦、sub
+  agent…); 「請業務訪談幫我…」 and 「交給業務訪談」 match none of them. When it did match, it told Main to choose a
+  project folder, which is wrong for Main.
+- *Delegation would also be wrong.* A delegated turn is one-shot and never gets `oep_sales_interview_save` (decision
+  2026-12-11: never delegated turns); the interview asks follow-up questions and saves only after the owner's yes in its
+  own conversation. The Workflow builder Skill already points requests for "a Workflow that guides sales interviews" to
+  this assistant (2026-12-11), so the recorded intent is that the owner talks to it directly.
+
+**Decision.**
+
+- **Main names the assistant and gives a link; it does not hand the interview over and does not do it itself.** A
+  turn-only note (`namedAssistantNote`, `apps/adapter/src/opencode/delegation-guidance.ts`) is added to Main's turn when
+  the owner's message names an active OEP bot (`DelegationLedger.namedAssistants()`; a Latin name as whole words, a
+  Chinese name anywhere; at most three):
+  - delegation off (業務訪談 by default): it works only in its own conversation; Main says so and gives
+    `[name](/#assistant=<id>)`; on Telegram it names the Assistants list (「智能體」) or the bot's own Telegram bot;
+  - delegable, Gateway Main with delegation on: hand the task over with `oep_delegate_to_specialist` instead of answering;
+  - delegable, Main's delegation off: say so and give the link;
+  - external helper conversation: OEP cannot hand work over from there; switch back to LLM Gateway or open the link.
+- **Main's `oep_list_specialists` also lists bots with delegation off** as `status: "direct-only"` with a `reason` and
+  `open` (web only). They stay refused targets; a refused `oep_delegate_to_specialist` to one returns the same
+  `reason`/`fix`/`open` next to `DELEGATION_TARGET_UNAVAILABLE`. The ledger's `specialists()`/`checkTarget()` are unchanged.
+- **`externalDelegationNote` for Main** no longer adds the project-folder step and says Main then hands the work over.
+- **Workbench link `/#assistant=<id>`.** Reply Markdown accepts it as an OEP link (like `/#oep-doc=`, no new tab); the
+  page opens that assistant's most recent conversation or its first (`openProjectChat`), and shows 「這個智能體已無法使用…」
+  for an unknown or archived one. Help topic `sales-interview` explains the behaviour.
+- A plain turn's prompt is unchanged (the note is added only when a name appears); no new tool, gate or limit.
+
+**Rejected alternatives.**
+
+- Making 業務訪談 delegable (template `delegationEnabled: true`): a delegated turn is one reply without the save tool, so
+  the interview could neither ask follow-up questions in the owner's conversation nor save; it would return a draft the
+  owner has to retype.
+- A new "open conversation" tool or card for Main: more tokens on every Main turn and a new UI component for what a link
+  in the reply already does.
+- Adding 「交給」「請…幫」 to `delegationRequest`: it also drives the project assistants' notes, and 「交給客戶」 is
+  everyday wording; matching the assistant's name is more precise.
+- Routing the owner's message to 業務訪談 automatically: the owner asked Main; switching conversations without asking
+  hides where the answer went.
+
+**Tests.** `tests/contract/delegation-guidance.test.ts` (names in the owners' wordings, Latin whole words, every note
+variant, Main's helper note without the folder step), `tests/contract/agent-kinds.test.ts` (`namedAssistants` vs
+targets), `tests/e2e/assistant-handoff-browser.test.ts` (Chromium, synthetic model: the note and the `direct-only`
+listing reach Main's model, the reply link renders and opens the 業務訪談 conversation, a stale link explains itself;
+in `test:e2e:browser` and `npm run test:e2e:assistant-handoff`). The helper-path wiring in `chat.ts` is covered only by
+the note's contract tests, not end to end.
