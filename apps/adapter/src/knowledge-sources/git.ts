@@ -145,15 +145,25 @@ export class SourceGit {
     return { ...await this.tree(commit), commit };
   }
 
-  private async branch() { return gitBranch(await this.text(['symbolic-ref', '--short', 'HEAD'])); }
+  /** The branch HEAD is on, or undefined when HEAD is detached (a commit checked out directly). */
+  private branch() {
+    const head = readFileSync(join(this.gitDir, 'HEAD'), 'utf8').trim();
+    return head.startsWith('ref: refs/heads/') ? gitBranch(head.slice('ref: refs/heads/'.length)) : undefined;
+  }
 
+  /**
+   * The checkout's state. A detached HEAD is reported as `detached: true` without a branch, so the owner still sees the
+   * checkout and can switch to (or create) a branch to recover.
+   */
   async status(remote?: string) {
-    const [branch, commit, files, branches] = await Promise.all([
-      this.branch(), this.ref('HEAD'), this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all']),
+    const branch = this.branch();
+    const [commit, files, branches] = await Promise.all([
+      this.ref('HEAD'), this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all']),
       this.text(['for-each-ref', '--format=%(refname:short)', 'refs/heads/']),
     ]);
     const merging = existsSync(join(this.gitDir, 'MERGE_HEAD'));
-    return { branch, commit, worktree: this.worktree, dirty: files.length > 0, merging, branches: branches ? branches.split(/\r?\n/) : [branch],
+    return { branch, detached: !branch, commit, worktree: this.worktree, dirty: files.length > 0, merging,
+      branches: branches ? branches.split(/\r?\n/) : branch ? [branch] : [],
       files: files.toString('utf8').split('\0').filter(Boolean), remote };
   }
 
@@ -163,15 +173,22 @@ export class SourceGit {
    */
   async publishableBranch() {
     if (existsSync(join(this.gitDir, 'MERGE_HEAD'))) throw new SourceError('git-merging');
-    const head = readFileSync(join(this.gitDir, 'HEAD'), 'utf8').trim();
-    if (!head.startsWith('ref: refs/heads/')) throw new SourceError('git-detached');
-    return gitBranch(head.slice('ref: refs/heads/'.length));
+    const branch = this.branch();
+    if (!branch) throw new SourceError('git-detached');
+    return branch;
   }
 
   private async clean() {
     const status = await this.status();
     if (status.dirty || status.merging) throw new SourceError('git-dirty');
     return status;
+  }
+
+  /** A clean checkout on a branch: pulling, merging and pushing name the remote branch after the local one. */
+  private async cleanBranch() {
+    const status = await this.clean();
+    if (!status.branch) throw new SourceError('git-detached');
+    return { ...status, branch: status.branch };
   }
 
   async stage(files: ReadonlyMap<string, Buffer>) {
@@ -257,7 +274,7 @@ export class SourceGit {
   }
 
   async pull(remote: string, kbId: string, credential?: GitCredential) {
-    const { branch, commit } = await this.clean();
+    const { branch, commit } = await this.cleanBranch();
     const remoteCommit = await this.fetch(remote, branch, credential);
     const { edition } = await this.tree(remoteCommit);
     if (edition) this.checkIdentity(edition, kbId);
@@ -270,7 +287,7 @@ export class SourceGit {
   }
 
   async merge(remote: string, kbId: string, credential?: GitCredential) {
-    const { branch } = await this.clean();
+    const { branch } = await this.cleanBranch();
     const remoteCommit = await this.fetch(remote, branch, credential);
     const { edition } = await this.tree(remoteCommit);
     if (edition) this.checkIdentity(edition, kbId);
@@ -441,7 +458,7 @@ export class SourceGit {
    * leaves attachments bound to an edition the remote does not have.
    */
   async push(remote: string, kbId: string, credential?: GitCredential, companion?: CompanionBundle) {
-    const { branch, commit } = await this.clean();
+    const { branch, commit } = await this.cleanBranch();
     if (!commit) throw new SourceError('git-no-commit');
     const { edition } = await this.tree(commit);
     if (!edition) throw new SourceError('edition-required');

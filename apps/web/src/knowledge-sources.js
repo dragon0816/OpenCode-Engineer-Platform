@@ -28,6 +28,7 @@ const issues = {
   'git-message': message('kbSources.git-message'),
   'git-remote-not-empty': message('kbSources.git-remote-not-empty'),
   'git-dirty': message('kbSources.git-dirty'),
+  'git-detached': message('kbSources.git-detached'),
   'git-diverged': message('kbSources.git-diverged'),
   'git-merge-conflict': message('kbSources.git-merge-conflict'),
   'git-no-merge': message('kbSources.git-no-merge'),
@@ -814,7 +815,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     const { binding } = current;
     setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
     if (!git) return;
-    const fields = { branch: git.branch, commit: git.commit?.slice(0, 12) ?? '' };
+    const fields = { branch: git.branch ?? message('kbSources.detached-head'), commit: git.commit?.slice(0, 12) ?? '' };
     setText(details, git.merging ? message('kbSources.merging', fields) : git.dirty ?
       message('kbSources.dirty', fields) : message('kbSources.clean', fields));
     setText(checkout, git.worktree);
@@ -822,12 +823,12 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     changedFiles.hidden = !git.files.length;
     const selected = branches.value;
     branches.replaceChildren(...git.branches.map(name => optionText(name, name)));
-    branches.value = git.branches.includes(selected) ? selected : git.branch;
+    branches.value = git.branches.includes(selected) ? selected : git.branch ?? git.branches[0] ?? '';
     commit.disabled = busy || (!git.dirty && !git.merging) || !commitMessage.value.trim();
-    pull.disabled = push.disabled = merge.disabled = busy || git.dirty || git.merging || !git.remote;
+    pull.disabled = push.disabled = merge.disabled = busy || git.dirty || git.merging || !git.remote || !git.branch;
     push.disabled ||= !git.commit;
     create.disabled = busy || git.dirty || git.merging || !git.commit || !newBranch.value.trim();
-    swap.disabled = busy || git.dirty || git.merging || branches.value === git.branch;
+    swap.disabled = busy || git.dirty || git.merging || !branches.value || branches.value === git.branch;
     abort.disabled = busy || !git.merging;
     refresh.disabled = busy;
     serviceBranch.container.hidden = binding.kind !== 'service';

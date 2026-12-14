@@ -413,8 +413,17 @@ test('publishing to a knowledge service saves, commits and pushes, stops safely 
   await assert.rejects(publish('edition-6', 6), failure('git-merging', 'check'));
   await sources.author(service.vault, 'abort', {});
   await local('checkout', '--quiet', '--detach');
+  // Review follow-up: the status still loads on a detached HEAD, so 建置來源 stays usable to switch back to a branch.
+  const detached = await sources.author(service.vault, 'status', {});
+  assert.equal(detached?.git?.detached, true);
+  assert.equal(detached?.git?.branch, undefined);
+  assert.deepEqual(detached?.git?.branches, ['main']);
+  assert.equal(detached?.git?.commit, ours);
   await assert.rejects(publish('edition-6', 6), failure('git-detached', 'check'));
-  await local('checkout', '--quiet', 'main');
+  for (const action of ['pull', 'push', 'merge']) await assert.rejects(sources.author(service.vault, action, {}), expectIssue('git-detached'));
+  const back = await sources.author(service.vault, 'branch', { branch: 'main' });
+  assert.equal(back?.git?.branch, 'main');
+  assert.equal(back?.git?.detached, false);
   assert.equal(await local('rev-parse', 'HEAD'), ours);
   assert.equal(await head(), theirs);
 

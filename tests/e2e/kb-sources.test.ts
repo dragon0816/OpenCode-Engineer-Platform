@@ -1530,6 +1530,45 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     local: { steps: [{ text: '', retry: false, shown: false }], calls: [] },
   });
 
+  // Review follow-up: a working copy that is not on a branch still shows 建置來源 (its status names the detached HEAD),
+  // switching to a branch stays available while pulling and pushing are not, and 發布 explains how to go on.
+  assert.deepEqual(await browser.evaluate(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    const calls = [];
+    const api = { call: async (method, params) => {
+      calls.push(params.action);
+      if (params.action === 'push-edition') return { issue: 'git-detached', publishStep: 'check' };
+      return { binding: { kind: 'service', sourceId: 'synthetic-detached', name: 'Synthetic' }, revision: 'rev-1',
+        git: { detached: true, commit: 'c'.repeat(40), worktree: 'synthetic', dirty: false, merging: false, branches: ['main'], files: [],
+          remote: 'https://kb.example.invalid' } };
+    } };
+    const author = module.bindSourceAuthor(api, new AbortController().signal);
+    document.body.append(author.panel, author.publication);
+    author.update('kb-src-detached', 'rev-1');
+    await settle();
+    await author.published('kb-src-detached', 'rev-1', 1);
+    await settle();
+    const result = {
+      panel: !author.panel.hidden,
+      details: author.panel.querySelector('#kb-source-git p').textContent,
+      swap: !author.panel.querySelector('#kb-git-swap').disabled,
+      pull: author.panel.querySelector('#kb-git-pull').disabled,
+      push: author.panel.querySelector('#kb-git-push').disabled,
+      feedback: author.panel.lastElementChild.textContent,
+      publication: author.publication.querySelector('[role=status]').textContent,
+      retry: !author.publication.querySelector('#kb-source-publish-retry').hidden,
+      calls,
+    };
+    author.panel.remove();
+    author.publication.remove();
+    return result;
+  })()`), {
+    panel: true, details: '未在任何分支上（detached HEAD） cccccccccccc · 工作樹乾淨', swap: true, pull: true, push: true, feedback: '',
+    publication: '已發布 v1，但沒有自動推送：知識庫的工作副本目前不在任何分支上。請在「建置來源」切換到分支，再手動儲存、提交並推送。',
+    retry: false, calls: ['status', 'push-edition', 'status'],
+  });
+
   // BI Knowledge is unchanged: 「來源」, 審核 and 發布 buttons, three stages, 管理領域 as a button, no collapse toggle,
   // and its benchmark page keeps the Dashboard preview.
   await openBuilder('[data-plugin-page="oep.bi-knowledge.build"]');
