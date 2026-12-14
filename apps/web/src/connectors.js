@@ -1,4 +1,4 @@
-import { message, setText, t } from './i18n.js';
+import { message, resolveText, setText, t } from './i18n.js';
 import { errorText, request, serverText } from './api.js';
 import { capabilityAction, capabilityBadge, capabilityText } from './capability-cards.js';
 import { mcpGrantList } from './mcp-grants.js';
@@ -21,6 +21,15 @@ const descriptions = {
   github: message('connectors.github-description'),
   atlassian: message('connectors.atlassian-description'),
   notion: message('connectors.notion-description'),
+};
+// Card titles in the page's language (1.0.63 field check: 「Google Calendar」 beside 「Google 日曆」 in the description).
+// The MCP server keeps the preset's name.
+const names = {
+  gmail: message('connectors.name-gmail'),
+  'google-calendar': message('connectors.name-calendar'),
+  github: message('connectors.name-github'),
+  atlassian: message('connectors.name-atlassian'),
+  notion: message('connectors.name-notion'),
 };
 const notConfigured = {
   google: message('connectors.not-configured-google'),
@@ -70,6 +79,7 @@ export function bindConnectors(view, projects) {
   }
 
   function card(connector, workspaces, helpUrl, openGrants) {
+    const name = names[connector.id] ?? connector.name;
     // Only a signed-in connector (or one whose sign-in expired) has anything to disconnect or grant. A sign-in that was
     // cancelled, or whose provider page was closed, leaves the server entry behind; the card then says 未連線 and offers
     // only 連線 (1.0.63 field check: it still showed 中斷連線 and the agent switches).
@@ -78,7 +88,7 @@ export function bindConnectors(view, projects) {
     item.dataset.connector = connector.id;
     item.dataset.connectorState = connector.state;
     const header = capabilityText('div', undefined, 'capability-card-header');
-    const heading = capabilityText('h3', connector.name);
+    const heading = capabilityText('h3', name);
     heading.id = 'connector-' + connector.id;
     heading.tabIndex = -1;
     const [label, tone] = states[connector.state];
@@ -142,7 +152,7 @@ export function bindConnectors(view, projects) {
     const actions = capabilityText('div', undefined, 'settings-actions');
     const button = (text, action, primary = false) => {
       const control = capabilityAction(text, (event) => {
-        if (action === 'disconnect' && !window.confirm(t('connectors.disconnect-confirm', { name: connector.name }))) return;
+        if (action === 'disconnect' && !window.confirm(t('connectors.disconnect-confirm', { name: resolveText(name) }))) return;
         void act({ action, id: connector.id }, event.currentTarget);
       });
       control.dataset.connectorAction = action;
