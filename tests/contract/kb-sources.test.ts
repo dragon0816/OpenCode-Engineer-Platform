@@ -421,6 +421,8 @@ test('publishing to a knowledge service saves, commits and pushes, stops safely 
   assert.equal(detached?.git?.commit, ours);
   await assert.rejects(publish('edition-6', 6), failure('git-detached', 'check'));
   for (const action of ['pull', 'push', 'merge']) await assert.rejects(sources.author(service.vault, action, {}), expectIssue('git-detached'));
+  // Re-check follow-up: nothing can be committed off a branch either.
+  await assert.rejects(sources.author(service.vault, 'commit', { message: 'Detached work' }), expectIssue('git-detached'));
   const back = await sources.author(service.vault, 'branch', { branch: 'main' });
   assert.equal(back?.git?.branch, 'main');
   assert.equal(back?.git?.detached, false);

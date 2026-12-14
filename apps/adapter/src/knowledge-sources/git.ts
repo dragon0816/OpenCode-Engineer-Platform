@@ -195,6 +195,8 @@ export class SourceGit {
     const { digest } = decodeFolder(files);
     const status = await this.status();
     if (status.merging) throw new SourceError('git-dirty');
+    // Saved work on a HEAD that is not on a branch could only be committed off any branch.
+    if (!status.branch) throw new SourceError('git-detached');
     if (status.dirty) {
       try {
         if (readFolder(this.worktree).digest === digest) return digest;
@@ -215,6 +217,7 @@ export class SourceGit {
   async commit(message: unknown, kbId: string) {
     if (typeof message !== 'string' || !message.trim() || message.length > 2000 || message.includes('\0')) throw new SourceError('git-message');
     const status = await this.status();
+    if (!status.branch) throw new SourceError('git-detached');
     if (!status.dirty && !status.merging) throw new SourceError('git-no-changes');
     if (status.merging && await this.text(['diff', '--name-only', '--diff-filter=U'])) throw new SourceError('git-merge-conflict');
     await this.run(['add', '--all', '--', '.']);
