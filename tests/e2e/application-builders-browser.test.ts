@@ -185,6 +185,21 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   header.stage1366 = await measureHeader(frame);
   await frameClick(frame, '#bi-builder-step-convert');
   await frame.dom('document.scrollingElement.scrollTop = 0');
+  // With OEP's right-hand panel open the frame is about 900 px wide; the header wrapped to two or three lines there
+  // (~290 px, 1.0.63 field check). The window is sized so that the frame is 900 px wide.
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366 - header.collapsed1366.width + 900, height: 768,
+    deviceScaleFactor: 1, mobile: false });
+  await delay(300);
+  header.collapsed900 = await measureHeader(frame);
+  await screenshot('kb-header-collapsed-900');
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
+  header.expanded900 = await measureHeader(frame);
+  await screenshot('kb-header-expanded-900');
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
+  // The labels stay the selects' accessible names when they are not shown.
+  assert.equal(await frame.dom(`document.querySelector('${sourceKind}').labels[0].textContent`), '知識庫來源類型');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await delay(300);
   header.collapsed390 = await measureHeader(frame);
@@ -200,7 +215,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     assert.deepEqual(measured.covered, [], name);
     assert.ok(measured.scrollWidth <= measured.width + 1, name + ' ' + JSON.stringify(measured));
   }
-  for (const name of ['expanded1366', 'collapsed1366']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  for (const name of ['expanded1366', 'collapsed1366', 'expanded900', 'collapsed900']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  // Before the 1.0.64 fix the expanded header was 207 px at 900 px (two lines of choices).
+  for (const name of ['expanded900', 'collapsed900']) assert.ok(Math.abs(header[name].width - 900) <= 2, name + ' ' + JSON.stringify(header[name]));
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
   // ⚙ opens the Knowledge Server connection in the frame's own side panel; closing it returns the gear's state.
@@ -440,6 +457,16 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   const biHeader = await measureHeader(frame);
   assert.ok(biHeader.height <= 180 && biHeader.position === 'static' && !biHeader.covered.length, JSON.stringify(biHeader));
   await screenshot('bi-header-1366');
+  // The frame at about 900 px, as with OEP's right-hand panel open (1.0.63 field check).
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366 - biHeader.width + 900, height: 768, deviceScaleFactor: 1, mobile: false });
+  await delay(300);
+  const biHeader900 = await measureHeader(frame);
+  // 211 px before the 1.0.64 fix (知識庫, its buttons and 知識領域 on two lines).
+  await screenshot('bi-header-900');
+  assert.ok(Math.abs(biHeader900.width - 900) <= 2 && biHeader900.height <= 180 && !biHeader900.covered.length &&
+    biHeader900.scrollWidth <= biHeader900.width + 1, JSON.stringify(biHeader900));
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+  await delay(300);
   // 「專案 ▾」 is a menu button with the three project actions: ↓ opens it on the first item, End moves to the last,
   // Escape closes it and returns to the button.
   const menu = '#bi-builder-project-menu';
