@@ -3599,3 +3599,51 @@ Root causes and choices: DECISIONS "1.0.64 fixes from the 1.0.63 field check". N
   failure); 請 AI 幫我修 on the knowledge base that answered 「AI 找不到…」 on 1.0.63; Jira/Notion card after a cancelled
   sign-in; connectors page text with GitHub not configured; `git status` in the working copy after a push; the header
   with OEP's right-hand panel open.
+
+## 2026-12-14 · Release 1.0.64
+
+Content since 1.0.63 (`git log c66f6b0..f8aabc4 --first-parent`): the 1.0.64 field fixes above (發布 from the workbench
+審核 page pushes; tolerant quote matching in 請 AI 幫我修; connector cards after a cancelled sign-in, no stale GitHub
+waiting text, localized titles; remote-tracking branch updated after push/fetch; 從服務上的分支 keeps the knowledge
+base's branch; compact header on one line with the right-hand panel open). Applications Knowledge-Base 1.2.4 and BI
+Knowledge 1.9.4 (source manifests and the manifests inside the built `.oepapp` files checked). 1.0.63 was not
+distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover upgrades from 1.0.60–1.0.63 and recap
+1.0.63's content.
+
+- [x] Gates 2026-12-14 on main `cdbc540` (fresh `OEP_DATA_DIR` per suite, `ELECTRON_RUN_AS_NODE` unset, Applications
+  built first with `build:plugin:bi`, `build:plugin:kb-sources`, `build:plugin:legacy`): lint (1348 files), typecheck,
+  scan 0 hits, full `npm test` 1490 pass / 0 fail / 3 skipped (1493; neither terminal timing flake occurred),
+  `test:e2e:application-builders` 5/5, `test:e2e:bi-plugin` 15/15, `tests/e2e/connectors.ts` pass,
+  `test:release:determinism` 1/1. `test:e2e:kb-sources` first run 6 pass / 1 fail ("Chromium downloads the conversion
+  Skill template…": browser condition timed out waiting for the `synthetic-broken` option; nothing in that path changed
+  since 1.0.63), then 7/7 and 7/7 when rerun alone.
+- [x] Builds: `build:desktop -- 1.0.64` (public) and the company build with `--company-config` (company config
+  present/valid; release payload scan passed; 128 executables and libraries on the allowlist).
+- [x] Release tests on the ZIP: `test:install` 1/1, `test:plugins` 32/32 (`OEP_PREVIOUS_REF=aa80e76`), kb-marketplace
+  contract 17/17 with `OEP_TEST_ELECTRON` set to `OEP.exe` extracted from the 1.0.64 ZIP. `test:upgrade` first run
+  3 pass / 1 fail of 4 reported ("upgrade and rollback reconcile data and recover interrupted swaps": SQLite errcode 14
+  "unable to open database file" on `web/telegram-chat.sqlite` during reconcile, so the upgrade rolled back as
+  designed; no upgrade, maintenance or Telegram code changed since 1.0.63; treated as a Windows file-access timing
+  failure), then 9/9 and 9/9 when rerun alone.
+- Artifacts (SHA-256, size in bytes):
+  - `OEP-1.0.64-windows-x64-desktop-setup.exe` 333d3d41f4e989fd600ecd48d7d0f3cb09d8ff0b9300858320a173645ae65ffd, 476645678
+  - `OEP-1.0.64-windows-x64-desktop-company-setup.exe` 03da69b387041c5fd11d87e7806249dfe90a3f0f5fa552a02a0045c2508994e3,
+    476645881 (internal distribution only)
+  - `OEP-1.0.64-windows-x64-desktop.zip` 9d8e988f31454c8dc4195318a42f6a5e06d1dd767e6893969d95f46d5fc661ee, 930924589
+  - `Knowledge-Base.oepapp` 1.2.4 569a227189493a50f3213e233ea124972acc90a2f9c06f39303ce357b3b857b1, 3561780
+  - `BI-Knowledge.oepapp` 1.9.4 e5f7255e291de3d4d74c9ec260eb4eba6d77decf3ebeeb7e322f256dff869949, 3560525
+- [ ] The company build still does not carry connector client values (Google OAuth client, OEP GitHub OAuth App): Gmail,
+  Google Calendar and GitHub say an administrator must set them up. A build after the owner fills them in needs a new
+  version number.
+- [ ] Field checks on the company test PC with 1.0.64 (GUI only, synthetic knowledge bases):
+  - [ ] upgrade 1.0.62 or 1.0.63 → 1.0.64: hashes match, sessions, ⚙ address and account kept;
+  - [ ] import Knowledge-Base 1.2.4 and BI Knowledge 1.9.4;
+  - [ ] 發布 from the workbench 審核 page pushes (「已推送至知識庫伺服器…」);
+  - [ ] 重試推送 after a network or sign-in failure (not tested on 1.0.63 either);
+  - [ ] 請 AI 幫我修 on a real document, including the knowledge base that answered 「AI 找不到…」 on 1.0.63;
+  - [ ] Jira/Notion card after a cancelled sign-in shows only 連線; no 「等待你在 GitHub 授權…」 with GitHub not
+    configured; card titles localized;
+  - [ ] `git status` in the working copy is in sync after a push (no `ahead 1`);
+  - [ ] 從服務上的分支 stays on the knowledge base's branch after 建立分支;
+  - [ ] builder header stays one line with OEP's right-hand panel open;
+  - [ ] real sign-in with each connector in the company environment (not done for 1.0.63).
