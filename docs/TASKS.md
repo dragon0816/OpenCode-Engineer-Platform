@@ -3550,13 +3550,25 @@ built `.oepapp` files checked). Release notes `docs/releases/1.0.63.md` (`38c595
 - [ ] The company build does not yet carry connector client values (Google OAuth client, OEP GitHub OAuth App): Gmail,
   Google Calendar and GitHub cards say an administrator must set them up. A later build after the owner fills them in
   needs a new version number.
-- [ ] Field checks on the company test PC with 1.0.63:
-  - [ ] upgrade 1.0.62 → 1.0.63 (data, settings, Gateway kept);
-  - [ ] import Knowledge-Base 1.2.3 and BI Knowledge 1.9.3;
-  - [ ] compact builder header (collapsed / expanded, 「專案 ▾」, ⚙ address kept);
-  - [ ] benchmark with at least one question answers with the default model (box unchecked);
-  - [ ] 請 AI 幫我修 on a long source;
-  - [ ] 送審 → 開啟審核 from the build page;
-  - [ ] 發布 pushes to the knowledge service automatically, and 重試推送 after a sign-out or network loss;
-  - [ ] 在服務上建立分支 from 建置來源;
-  - [ ] Jira (Atlassian) and Notion connector sign-in, a search in a chat, 中斷連線.
+- [x] Field checks on the company test PC with 1.0.63 (2026-12-14, GUI only, synthetic knowledge bases):
+  - [x] upgrade 1.0.62 → 1.0.63: hashes match, sessions, ⚙ address and account kept;
+  - [x] import Knowledge-Base 1.2.3 and BI Knowledge 1.9.3;
+  - [x] compact builder header: one 30 px selector line, block 168 px at 1440×900 (was ~338 px), scrolls with the page;
+    with the right-hand panel open it wraps to two or three lines (~290 px);
+  - [x] 建立此知識庫; the new knowledge base is selected in 知識庫 and 服務上的知識庫; card counts match review;
+  - [x] benchmark: 已略過 without questions; with one question a real model answer, 1/1 (box unchecked);
+  - [ ] 請 AI 幫我修: inconsistent: one knowledge base got 「AI 找不到可以核對的修正建議」, another a usable suggestion;
+  - [x] 送審 → 開啟審核 from the build page opens the review;
+  - [ ] 發布 from the build page pushes automatically (「已發布 v1，已推送至知識庫伺服器（分支 main，提交 …）」), but 發布
+    from the review workbench (left menu 審核) does not push; 重試推送 not field-tested (no safe way to cut the network);
+  - [x] 在服務上建立分支 from 建置來源;
+  - [x] connectors page lists the five; Jira and Notion 連線 open the provider sign-in pages (cancelled, no sign-in).
+- [ ] 1.0.64 fixes from the 1.0.63 field check:
+  - publish from the review workbench must push like the build page (same `push-edition` path);
+  - 請 AI 幫我修 still sometimes finds no suggestion;
+  - after a cancelled connector sign-in the card says 未連線 but shows 中斷連線 and the agent switches;
+  - the connectors page shows a stale 「等待你在 GitHub 授權…」 although GitHub is not configured;
+  - card title 「Google Calendar」 is not translated (description says Google 日曆);
+  - after a successful push the local status says `ahead 1` (the remote-tracking ref is not updated);
+  - after creating a service branch, 「從服務上的分支」 defaults to the new branch instead of the knowledge base's branch;
+  - the compact header wraps to ~290 px with the right-hand panel open.
