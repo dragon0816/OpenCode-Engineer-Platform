@@ -738,7 +738,8 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   retryPush.id = 'kb-source-publish-retry';
   retryPush.hidden = true;
   publication.append(publicationStatus, retryPush);
-  let pending;
+  // pending: the publish still to push (or retry); shown: the edition the 發布 line is about.
+  let pending, shown;
   // Issues that need the owner's decision in 建置來源; 「重試推送」 would stop at the same place.
   const stops = new Set(['git-dirty', 'git-merging', 'git-detached', 'git-merge-conflict', 'git-diverged', 'changed', 'identity-changed',
     'git-secret', 'attachment-secret']);
@@ -760,6 +761,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     if (!job || job !== pending || signal.aborted) return;
     while (busy && running) await running;
     if (job !== pending || job.target !== vault || busy) return;
+    shown = job.edition;
     retryPush.hidden = true;
     publication.hidden = false;
     if (!current) await run('status');
@@ -897,12 +899,15 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     },
     update(target, edition) {
     revision = edition;
-    if (target !== vault) {
-      vault = target;
-      pending = undefined;
+    // Another build of the same knowledge base selected in 建置紀錄: the 發布 line was about the previous one's edition.
+    if (target !== vault || shown !== undefined && edition !== shown) {
+      pending = shown = undefined;
       publication.hidden = true;
       retryPush.hidden = true;
       setText(publicationStatus, '');
+    }
+    if (target !== vault) {
+      vault = target;
       // A template has no source to report, so the previous knowledge base's binding is dropped here.
       if (!target && current?.binding) {
         bound?.(undefined);
