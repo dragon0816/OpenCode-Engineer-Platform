@@ -205,6 +205,30 @@ async function closePanel(browser: Browser) {
   await browser.ready('document.querySelector("#chat-files").hidden');
 }
 
+// After a reload the app restores its last view by itself, so each step is taken only while it is still needed.
+async function openBuilderPage(browser: Browser, page = entry) {
+  await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
+  const target = JSON.stringify(page);
+  await until(async () => {
+    if (await browser.evaluate<boolean>(`Boolean(document.querySelector(${target})?.checkVisibility())`)) return true;
+    await browser.evaluate(`(() => {
+      const visible = selector => document.querySelector(selector)?.checkVisibility() && !document.querySelector(selector).disabled;
+      if (visible('#knowledge-tab-build') && document.querySelector('#knowledge-tab-build').getAttribute('aria-selected') !== 'true') {
+        return document.querySelector('#knowledge-tab-build').click();
+      }
+      if (visible('#capability-knowledge') && document.querySelector('#capability-knowledge').getAttribute('aria-selected') !== 'true') {
+        return document.querySelector('#capability-knowledge').click();
+      }
+      if (!visible('#capability-knowledge') && visible('#open-capabilities')) return document.querySelector('#open-capabilities').click();
+      if (!visible('#open-capabilities') && visible('#toggle-sidebar')) document.querySelector('#toggle-sidebar').click();
+    })()`);
+    await delay(500);
+    return undefined;
+  }, 30_000);
+  await click(browser, page);
+  await browser.ready(`document.querySelector('#bi-builder-schema')?.options.length > 0 && !document.querySelector('#bi-builder-schema').disabled`, 30_000);
+}
+
 async function openKnowledge(browser: Browser) {
   await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
   if (await browser.evaluate('document.querySelector("#session-sidebar").hidden && !document.querySelector("#open-capabilities")?.checkVisibility()')) {
@@ -685,14 +709,15 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         assert.equal(response.status, 200, await response.clone().text());
         return await response.json() as T;
       };
-      const publishDraft = async () => {
+      const submitDraft = async () => {
         const workspace = await runtime<{ id: string; version: number }>('bi.workspace', { vault: binding.vault });
         const prepared = await runtime<{ id: string }>('bi.prepareworkspace', { vault: workspace.id, version: workspace.version });
         const { reviewId } = await runtime<{ reviewId: string }>('bi.submit', { id: prepared.id });
         writer.knowledge.reviewStore.decideReview(reviewId, 0, 'approved');
         submitted = reviewId;
-        return writer.knowledge.reviewStore.publishReview(reviewId).revision;
+        return reviewId;
       };
+      const publishDraft = async () => writer.knowledge.reviewStore.publishReview(await submitDraft()).revision;
       let submitted = '';
       // A card and a category deleted from the draft after their pages were attached leave rows in the draft's store; they
       // are never copied into the review, pushed, or offered by the Library.
@@ -700,22 +725,68 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       for (const target of ['card:deleted-synthetic-card', 'dashboard:deleted-synthetic-category']) {
         attachmentRows.put(binding.vault, 'working', target, 'orphan.html', Buffer.from('<p>Synthetic orphan</p>'), { localized: 0, failed: 0, kept: 0 });
       }
-      const attachedRevision = await publishDraft();
+      await submitDraft();
       const reviewed = attachmentRows.list(binding.vault, 'review:' + submitted).map(({ target }) => target);
       assert.equal(reviewed.length, 2, reviewed.join(', '));
       assert.ok(reviewed.includes('dashboard:') && reviewed.some(target => target.startsWith('card:') && !target.includes('deleted-synthetic')), reviewed.join(', '));
       attachmentRows.close();
       await click(browser, '#bi-builder-view-build');
 
-      await press(browser, '#kb-git-refresh');
-      await press(browser, '#kb-source-save', 60_000);
-      await fill(browser, '#kb-source-git [name=commit-message]', 'Publish synthetic live browser edition');
-      await press(browser, '#kb-git-commit', 60_000);
-      await press(browser, '#kb-git-push', 60_000);
-      const completed = locale === 'en' ? 'Git operation complete.' : 'Git 操作已完成。';
-      await browser.ready(`document.querySelector('#kb-source-author > [role=status]')?.textContent === ${JSON.stringify(completed)}`, 60_000).catch(async error => {
-        throw new Error('Managed push status: ' + await browser.evaluate(`document.querySelector('#kb-source-author > [role=status]')?.textContent`), { cause: error });
+      // 發布 in the builder also saves, commits and pushes the edition to the knowledge service (owner decision
+      // 2026-12-14), with no 「將已審核版本儲存至來源」, 「提交」 or 「推送」 pressed.
+      // The review was made through the runtime API, so the page reloads to list its build, as after a restart.
+      const knowledgeBase = await browser.evaluate<string>('document.querySelector("#bi-builder-schema").value');
+      assert.ok(knowledgeBase);
+      const reopen = async () => {
+        await browser.command('Page.reload', {});
+        await openBuilderPage(browser);
+        if (await browser.evaluate<string>('document.querySelector("#bi-builder-source-kind").value') !== 'service') {
+          await fill(browser, '#bi-builder-source-kind', 'service');
+        }
+        await browser.ready(`[...document.querySelector('#bi-builder-schema').options].some(option => option.value === ${JSON.stringify(knowledgeBase)}) &&
+          !document.querySelector('#bi-builder-schema').disabled`, 30_000);
+        if (await browser.evaluate<string>('document.querySelector("#bi-builder-schema").value') !== knowledgeBase) {
+          await fill(browser, '#bi-builder-schema', knowledgeBase);
+        }
+      };
+      await reopen();
+      const historyEntry = `[...document.querySelectorAll('#bi-builder-history button')].find(item => item.textContent === ${JSON.stringify(title)})`;
+      await browser.ready(`Boolean(${historyEntry})`, 30_000).catch(async error => {
+        const runs = (await runtime<{ runs: Record<string, unknown>[] }>('bi.catalog', {})).runs.map(({ id, vault, repository, source, reviewId, state }) =>
+          ({ id, own: vault === binding.vault, repository: Boolean(repository), ref: (source as { ref?: string })?.ref, reviewId, state }));
+        throw new Error('History: ' + await browser.evaluate(`JSON.stringify({ rows: [...document.querySelectorAll('#bi-builder-history li')].map(item => item.textContent),
+          schema: document.querySelector('#bi-builder-schema').value, options: [...document.querySelector('#bi-builder-schema').options].map(o => o.value + '=' + o.textContent) })`)
+          + ' runs: ' + JSON.stringify(runs) + ' vault: ' + binding.vault, { cause: error });
       });
+      await browser.evaluate(`${historyEntry}.click()`);
+      await click(browser, '#bi-builder-step-publish');
+      await browser.ready('document.querySelector("#bi-builder-publish-review")?.checkVisibility() && !document.querySelector("#bi-builder-publish-review").disabled', 60_000)
+        .catch(async error => { throw new Error('Publish state: ' + await browser.evaluate(`document.querySelector('#bi-builder-publish-reason')?.textContent`), { cause: error }); });
+      const pushedBefore = await browser.evaluate<boolean>(`Boolean(document.querySelector('#kb-source-publication')?.checkVisibility())`);
+      assert.equal(pushedBefore, false);
+      await press(browser, '#bi-builder-publish-review');
+      const pushedText = locale === 'en' ? String.raw`^Published v(\d+) and pushed it to the knowledge server \(branch main, commit ([0-9a-f]{7})\)\.$` :
+        String.raw`^已發布 v(\d+)，已推送至知識庫伺服器（分支 main，提交 ([0-9a-f]{7})）。$`;
+      const publicationStatus = `document.querySelector('#kb-source-publication [role=status]')?.textContent ?? ''`;
+      await browser.ready(`new RegExp(${JSON.stringify(pushedText)}).test(${publicationStatus}) &&
+        document.querySelector('#bi-builder-publish-panel').contains(document.querySelector('#kb-source-publication'))`, 120_000).catch(async error => {
+        throw new Error('Publish and push: ' + await browser.evaluate(publicationStatus), { cause: error });
+      });
+      const [, pushedVersion, pushedCommit] = new RegExp(pushedText).exec(await browser.evaluate<string>(publicationStatus))!;
+      assert.ok(Number(pushedVersion) >= 1);
+      assert.equal(await browser.evaluate(`document.querySelector('#kb-source-publish-retry').hidden`), true);
+      const attachedRevision = writer.knowledge.reviewStore.reviewStatus(submitted)?.publication as string;
+      assert.ok(attachedRevision);
+      // The working copy is clean at the pushed commit, whose message names the edition.
+      const managedTree = join(sources, 'c', binding.sourceId.slice(0, 16));
+      const gitText = (...args: string[]) => new GitRunner(join(root, 'g' + caseIndex)).text(['-C', managedTree, ...args]);
+      const localHead = await gitText('rev-parse', 'HEAD');
+      assert.equal(localHead.slice(0, 7), pushedCommit);
+      assert.equal(await gitText('status', '--porcelain'), '');
+      assert.equal(await gitText('log', '-1', '--format=%s'), `Publish v${pushedVersion} of ${title}`);
+      const completed = locale === 'en' ? 'Git operation complete.' : 'Git 操作已完成。';
+      await click(browser, '#bi-builder-step-convert');
+      await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()', 30_000);
 
       // 「在服務上建立分支」 for the selected knowledge base, in 建置來源 next to 「建立並切換」 (field report on 1.0.62: only in
       // the 建立新知識庫 form, behind a <summary> pointer automation did not reach). A real button in the accessibility
@@ -751,6 +822,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await readerBrowser.ready(`${JSON.stringify(text)}.every(text => document.querySelector('#kb-live-sources').innerText.includes(text))`, 15_000).catch(async error => {
         throw new Error('Live source: ' + await readerBrowser.evaluate(`document.querySelector('#kb-live-sources').innerText`) + ' ' + JSON.stringify(await (await readerAPI.get('/api/knowledge/sources/live')).json()), { cause: error });
       });
+      // The service branch is at the pushed commit: the subscriber received exactly that commit.
+      assert.equal((await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.commit, localHead);
       // The attachments arrive with the published edition, from the companion branch the KB server lists beside it.
       const receivedVault = reader.knowledge.reviewStore.liveSourceEditions(true)[0].vault;
       assert.equal(reader.knowledge.reviewStore.snapshot(receivedVault)?.publication.revision, attachedRevision);
@@ -844,6 +917,19 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await until(async () => !reader.knowledge.reviewStore.snapshot(liveVault) || undefined, 15_000);
       // The knowledge base now has reviewed publications, so its next edition goes through review as well.
       await publishDraft();
+      // A fresh page with no build open, so 「將已審核版本儲存至來源」 saves the knowledge base's newest edition.
+      await reopen();
+      // The reopened page may still move to the stage of the knowledge base's latest build, so stage 1 is chosen until
+      // 建置來源 stays on screen.
+      await until(async () => {
+        if (await browser.evaluate<boolean>('Boolean(document.querySelector("#kb-source-author")?.checkVisibility())')) return true;
+        await browser.evaluate('document.querySelector("#bi-builder-step-convert:enabled")?.click()');
+        await delay(500);
+        return undefined;
+      }, 30_000).catch(async error => {
+        throw new Error('Authoring source: ' + await browser.evaluate(`JSON.stringify({ hidden: document.querySelector('#kb-source-author')?.hidden,
+          schema: document.querySelector('#bi-builder-schema').value, status: document.querySelector('#bi-builder-source-status')?.textContent })`), { cause: error });
+      });
       await press(browser, '#kb-git-refresh');
       await press(browser, '#kb-source-save', 60_000);
       await fill(browser, '#kb-source-git [name=commit-message]', 'Publish after UI removal');
@@ -1043,28 +1129,7 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     writeFileSync(join(shots, name + '.png'), Buffer.from(data, 'base64'));
   }
   // After a reload the app restores its last view by itself, so each step is taken only while it is still needed.
-  async function openBuilder(page = entry) {
-    await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
-    const target = JSON.stringify(page);
-    await until(async () => {
-      if (await browser.evaluate<boolean>(`Boolean(document.querySelector(${target})?.checkVisibility())`)) return true;
-      await browser.evaluate(`(() => {
-        const visible = selector => document.querySelector(selector)?.checkVisibility() && !document.querySelector(selector).disabled;
-        if (visible('#knowledge-tab-build') && document.querySelector('#knowledge-tab-build').getAttribute('aria-selected') !== 'true') {
-          return document.querySelector('#knowledge-tab-build').click();
-        }
-        if (visible('#capability-knowledge') && document.querySelector('#capability-knowledge').getAttribute('aria-selected') !== 'true') {
-          return document.querySelector('#capability-knowledge').click();
-        }
-        if (!visible('#capability-knowledge') && visible('#open-capabilities')) return document.querySelector('#open-capabilities').click();
-        if (!visible('#open-capabilities') && visible('#toggle-sidebar')) document.querySelector('#toggle-sidebar').click();
-      })()`);
-      await delay(500);
-      return undefined;
-    }, 30_000);
-    await click(browser, page);
-    await browser.ready(`document.querySelector('#bi-builder-schema')?.options.length > 0 && !document.querySelector('#bi-builder-schema').disabled`, 30_000);
-  }
+  const openBuilder = (page = entry) => openBuilderPage(browser, page);
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await browser.command('Page.navigate', { url: writer.app.pairURL() });
   await openKnowledge(browser);
@@ -1396,6 +1461,74 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     };
   })()`), { comparison: [250000, false], comparisonError: [0, true],
     raw: [200000, '檔案很大，只顯示開頭的 200000 個字元。'], cut: [1000, '檔案很大，只顯示開頭的 1000 個字元。'], rawError: ['H4', 'P', 2] });
+
+  // The line under 發布 after publishing (owner decision 2026-12-14), driven by a scripted source API: each failure of the
+  // automatic save, commit and push gets its own message; 「重試推送」 is offered only where retrying can help and repeats
+  // the call (the adapter continues from the failed step); a plain Git source gets the hint and is never pushed; a folder
+  // source shows nothing.
+  assert.deepEqual(await browser.evaluate(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const git = commit => ({ branch: 'main', commit, worktree: 'synthetic', dirty: false, merging: false, branches: ['main'], files: [], remote: 'https://kb.example.invalid' });
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    async function scenario(kind, replies) {
+      const calls = [];
+      const status = { binding: { kind, sourceId: 'synthetic-' + kind, name: 'Synthetic', ...(kind === 'local' && { path: 'C:/synthetic' }) },
+        revision: 'rev-1', git: kind === 'local' ? undefined : git('a'.repeat(40)) };
+      const api = { call: async (method, params) => {
+        calls.push(params.action + (params.version ? ':' + params.version : ''));
+        return params.action === 'status' ? status : replies.shift()();
+      } };
+      const author = module.bindSourceAuthor(api, new AbortController().signal);
+      document.body.append(author.panel, author.publication);
+      author.update('kb-src-synthetic', 'rev-1');
+      await settle();
+      const text = () => author.publication.querySelector('[role=status]').textContent;
+      const retry = author.publication.querySelector('#kb-source-publish-retry');
+      const state = () => ({ text: text(), retry: !retry.hidden, shown: !author.publication.hidden });
+      const steps = [];
+      for (let version = 1; replies.length; version++) {
+        await author.published('kb-src-synthetic', 'rev-' + version, version);
+        steps.push(state());
+        while (!retry.hidden && replies.length && replies[0].retry) {
+          retry.click();
+          await settle();
+          steps.push(state());
+        }
+      }
+      if (!replies.length && !steps.length) {
+        await author.published('kb-src-synthetic', 'rev-1', 1);
+        steps.push(state());
+      }
+      author.panel.remove();
+      author.publication.remove();
+      return { steps, calls: calls.filter(call => call !== 'status') };
+    }
+    const failed = (issue, publishStep, extra = {}) => () => ({ issue, publishStep, branch: 'main', ...extra });
+    const pushed = commit => Object.assign(() => ({ binding: { kind: 'service', sourceId: 'synthetic-service' }, revision: 'rev-1', git: git(commit),
+      published: { branch: 'main', commit, committed: false } }), { retry: true });
+    return {
+      service: await scenario('service', [failed('service-auth', 'push', { committed: 'b'.repeat(40) }), pushed('b'.repeat(40)),
+        failed('git-diverged', 'push'), failed('git-dirty', 'save'), failed('git-merging', 'check'), failed('git-detached', 'check'),
+        failed('git-offline', 'push')]),
+      git: await scenario('git', []),
+      local: await scenario('local', []),
+    };
+  })()`), {
+    service: {
+      steps: [
+        { text: '已發布 v1，但推送至知識庫伺服器失敗：知識庫服務的登入已結束。請按「以市集帳號重新登入」繼續更新。 連線恢復或重新登入後，請按「重試推送」。\n本機已提交（bbbbbbb），重試時不會再提交一次。', retry: true, shown: true },
+        { text: '已發布 v1，已推送至知識庫伺服器（分支 main，提交 bbbbbbb）。', retry: false, shown: true },
+        { text: '已發布 v2，但尚未推送：知識庫伺服器上的分支 main 已有別人推送的新提交。本機的提交已保留，沒有覆蓋伺服器上的內容。請在「建置來源」先按「拉取」（若顯示兩邊都有新提交，改按「合併遠端分支」再「提交」），然後按「推送」。', retry: false, shown: true },
+        { text: '已發布 v3，但沒有自動推送：知識庫的工作副本還有其他尚未提交的變更，OEP 不會把它們一起提交。請在「建置來源」檢查這些變更，再用「將已審核版本儲存至來源」、「提交」和「推送」手動完成。', retry: false, shown: true },
+        { text: '已發布 v4，但沒有自動推送：知識庫的工作副本正在合併中。請在「建置來源」先完成合併（提交）或按「中止合併」，再手動儲存、提交並推送。', retry: false, shown: true },
+        { text: '已發布 v5，但沒有自動推送：知識庫的工作副本目前不在任何分支上。請在「建置來源」切換到分支，再手動儲存、提交並推送。', retry: false, shown: true },
+        { text: '已發布 v6，但推送至知識庫伺服器失敗：Git 無法連線至遠端。 連線恢復或重新登入後，請按「重試推送」。', retry: true, shown: true },
+      ],
+      calls: ['push-edition:1', 'push-edition:1', 'push-edition:2', 'push-edition:3', 'push-edition:4', 'push-edition:5', 'push-edition:6'],
+    },
+    git: { steps: [{ text: '已發布 v1。這個版本還沒有推送到 Git 儲存庫：請在「建置來源」按「將已審核版本儲存至來源」、「提交」和「推送」。', retry: false, shown: true }], calls: [] },
+    local: { steps: [{ text: '', retry: false, shown: false }], calls: [] },
+  });
 
   // BI Knowledge is unchanged: 「來源」, 審核 and 發布 buttons, three stages, 管理領域 as a button, no collapse toggle,
   // and its benchmark page keeps the Dashboard preview.

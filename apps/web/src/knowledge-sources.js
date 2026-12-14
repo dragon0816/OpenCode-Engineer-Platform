@@ -658,7 +658,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   const commitMessage = input('commit-message', 2000);
   const controls = node('div');
   controls.className = 'knowledge-pager';
-  let vault, revision, current, busy;
+  let vault, revision, current, busy, running;
   const save = button(message('kbSources.save-edition'), () => void run('save', { revision: revision ?? current?.revision }));
   save.id = 'kb-source-save';
   const commit = button(message('kbSources.commit'), () => void run('commit', { message: commitMessage.value }));
@@ -726,6 +726,85 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container, comparison);
   panel.append(heading, where, save, gitScope, feedback);
 
+  // The 發布 stage's line about the source (owner decision 2026-12-14): after 發布 of a knowledge base kept on an OEP
+  // knowledge service OEP saves, commits and pushes the edition itself; a plain Git source gets a one-line hint.
+  const publication = node('div');
+  publication.id = 'kb-source-publication';
+  publication.hidden = true;
+  const publicationStatus = status();
+  const retryPush = button(message('kbSources.publish-retry'), () => void pushPublished(pending));
+  retryPush.id = 'kb-source-publish-retry';
+  retryPush.hidden = true;
+  publication.append(publicationStatus, retryPush);
+  let pending;
+  // Issues that need the owner's decision in 建置來源; 「重試推送」 would stop at the same place.
+  const stops = new Set(['git-dirty', 'git-merging', 'git-detached', 'git-merge-conflict', 'git-diverged', 'changed', 'identity-changed',
+    'git-secret', 'attachment-secret']);
+  function publicationFailure(result, version) {
+    const fields = { version, branch: result.branch ?? current?.git?.branch ?? '' };
+    if (result.issue === 'git-diverged' || result.issue === 'changed') return message('kbSources.publish-behind', fields);
+    if (result.issue === 'git-dirty') return message('kbSources.publish-dirty', fields);
+    if (result.issue === 'git-merging' || result.issue === 'git-merge-conflict') return message('kbSources.publish-merging', fields);
+    if (result.issue === 'git-detached') return message('kbSources.publish-detached', fields);
+    let reason;
+    try { sourceResult(result); } catch (error) { reason = errorText(error); }
+    const lines = [result.publishStep === 'push' ? message('kbSources.publish-push-failed', { ...fields, reason }) :
+      message('kbSources.publish-stopped', { ...fields, reason })];
+    if (result.committed) lines.push(message('kbSources.publish-committed', { commit: result.committed.slice(0, 7) }));
+    return joinText(lines, '\n');
+  }
+  async function pushPublished(job) {
+    if (!job || job !== pending || signal.aborted) return;
+    while (busy && running) await running;
+    if (job !== pending || job.target !== vault || busy) return;
+    retryPush.hidden = true;
+    publication.hidden = false;
+    if (!current) await run('status');
+    const kind = current?.binding?.kind;
+    if (job !== pending || job.target !== vault) return;
+    if (kind === 'git') {
+      setText(publicationStatus, message('kbSources.publish-git-hint', { version: job.version }));
+      return;
+    }
+    if (kind !== 'service') {
+      publication.hidden = true;
+      return;
+    }
+    setText(publicationStatus, message('kbSources.publish-pushing', { version: job.version }));
+    busy = true;
+    draw();
+    let failed;
+    const done = (async () => {
+      try {
+        const result = await operation.run(stop => api.call('bi.source', { vault: job.target, action: 'push-edition', revision: job.edition,
+          ...(Number.isSafeInteger(job.version) && { version: job.version }) }, stop));
+        if (job.target !== vault || signal.aborted) return;
+        if (result?.issue) {
+          failed = result;
+          setText(publicationStatus, publicationFailure(result, job.version));
+          retryPush.hidden = stops.has(result.issue);
+          return;
+        }
+        current = result;
+        const { branch, commit } = result.published;
+        setText(publicationStatus, message('kbSources.publish-pushed', { version: job.version, branch, commit: commit.slice(0, 7) }));
+        if (job === pending) pending = undefined;
+      } catch (error) {
+        if (job.target !== vault || signal.aborted) return;
+        failed = { issue: 'operation-failed' };
+        setText(publicationStatus, message('kbSources.publish-push-failed', { version: job.version, reason: errorText(error) }));
+        retryPush.hidden = false;
+      } finally {
+        busy = false;
+        draw();
+      }
+    })();
+    running = done;
+    await done;
+    // The manual buttons show the state the automatic steps left behind.
+    if (failed && job.target === vault && !signal.aborted) await run('status');
+  }
+
   function draw() {
     const git = current?.git;
     panel.hidden = !current;
@@ -757,9 +836,13 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   }
   for (const [el, event] of [[commitMessage, 'input'], [newBranch, 'input'], [branches, 'change']]) el.addEventListener(event, draw);
 
-  async function run(action, params) {
+  function run(action, params) {
     const target = vault;
-    if (!target || busy) return;
+    if (!target || busy) return Promise.resolve();
+    running = perform(target, action, params);
+    return running;
+  }
+  async function perform(target, action, params) {
     busy = true;
     draw();
     if (action !== 'status') setText(feedback, message('kbSources.working'));
@@ -793,10 +876,23 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
       if (vault !== target && !signal.aborted) void run('status');
     }
   }
-  return { panel, update(target, edition) {
+  return { panel, publication,
+    /**
+     * Called after 發布 succeeded: pushes `edition` (number `version`) to the knowledge base's OEP knowledge service, or
+     * shows the not-yet-pushed hint for a plain Git source. Other sources keep their behavior. Resolves when done.
+     */
+    published(target, edition, version) {
+      if (!target || !edition) return Promise.resolve();
+      pending = { target, edition, version };
+      return pushPublished(pending);
+    },
+    update(target, edition) {
     revision = edition;
     if (target !== vault) {
       vault = target;
+      pending = undefined;
+      publication.hidden = true;
+      retryPush.hidden = true;
       // A template has no source to report, so the previous knowledge base's binding is dropped here.
       if (!target && current?.binding) {
         bound?.(undefined);
