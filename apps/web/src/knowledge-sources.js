@@ -776,12 +776,15 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     setText(publicationStatus, message('kbSources.publish-pushing', { version: job.version }));
     busy = true;
     draw();
-    let failed;
+    let failed, stale;
+    // Another knowledge base (or another build) was selected while the push ran, or 發布 ran again: the result is not
+    // about what the page shows now, so it is not written to the 發布 line.
+    const outdated = () => job !== pending || job.target !== vault || signal.aborted;
     const done = (async () => {
       try {
         const result = await operation.run(stop => api.call('bi.source', { vault: job.target, action: 'push-edition', revision: job.edition,
           ...(Number.isSafeInteger(job.version) && { version: job.version }) }, stop));
-        if (job.target !== vault || signal.aborted) return;
+        if (outdated()) { stale = true; return; }
         if (result?.issue) {
           failed = result;
           setText(publicationStatus, publicationFailure(result, job.version));
@@ -793,13 +796,15 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
         setText(publicationStatus, message('kbSources.publish-pushed', { version: job.version, branch, commit: commit.slice(0, 7) }));
         if (job === pending) pending = undefined;
       } catch (error) {
-        if (job.target !== vault || signal.aborted) return;
+        if (outdated()) { stale = true; return; }
         failed = { issue: 'operation-failed' };
         setText(publicationStatus, message('kbSources.publish-push-failed', { version: job.version, reason: errorText(error) }));
         retryPush.hidden = false;
       } finally {
         busy = false;
         draw();
+        // update() could not load the newly selected knowledge base's status while the push held the panel busy.
+        if ((stale || !current) && vault && !signal.aborted) void run('status');
       }
     })();
     running = done;
@@ -896,6 +901,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
       pending = undefined;
       publication.hidden = true;
       retryPush.hidden = true;
+      setText(publicationStatus, '');
       // A template has no source to report, so the previous knowledge base's binding is dropped here.
       if (!target && current?.binding) {
         bound?.(undefined);

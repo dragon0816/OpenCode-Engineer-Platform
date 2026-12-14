@@ -1570,6 +1570,48 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     retry: false, calls: ['status', 'push-edition', 'status'],
   });
 
+  // Review follow-up: the knowledge-base list stays usable while the automatic push runs. Switching to another knowledge
+  // base loads its 建置來源 once the push ends, and switching back does not show the earlier push's result on a 發布 line
+  // that belongs to nothing on screen; the status is loaded again instead.
+  assert.deepEqual(await browser.evaluate(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    const git = commit => ({ branch: 'main', commit, worktree: 'synthetic', dirty: false, merging: false, branches: ['main'], files: [], remote: 'https://kb.example.invalid' });
+    const status = target => ({ binding: { kind: 'service', sourceId: 'synthetic-' + target, name: 'Synthetic ' + target }, revision: 'rev-1', git: git('a'.repeat(40)) });
+    async function scenario(path) {
+      const calls = [];
+      let release;
+      const api = { call: async (method, params) => {
+        calls.push(params.action + ':' + params.vault);
+        if (params.action === 'status') return status(params.vault);
+        await new Promise(resolve => { release = resolve; });
+        return { ...status(params.vault), published: { branch: 'main', commit: 'b'.repeat(40), committed: true } };
+      } };
+      const author = module.bindSourceAuthor(api, new AbortController().signal);
+      document.body.append(author.panel, author.publication);
+      author.update('kb-src-a', 'rev-1');
+      await settle();
+      const pushed = author.published('kb-src-a', 'rev-1', 1);
+      await settle();
+      for (const target of path) author.update(target, 'rev-1');
+      await settle();
+      release();
+      await pushed;
+      await settle();
+      const result = { panel: !author.panel.hidden, where: author.panel.querySelector('p').textContent, publication: !author.publication.hidden,
+        text: author.publication.querySelector('[role=status]').textContent, calls };
+      author.panel.remove();
+      author.publication.remove();
+      return result;
+    }
+    return { other: await scenario(['kb-src-b']), back: await scenario(['kb-src-b', 'kb-src-a']) };
+  })()`), {
+    other: { panel: true, where: 'Synthetic kb-src-b · https://kb.example.invalid', publication: false, text: '',
+      calls: ['status:kb-src-a', 'push-edition:kb-src-a', 'status:kb-src-b'] },
+    back: { panel: true, where: 'Synthetic kb-src-a · https://kb.example.invalid', publication: false, text: '',
+      calls: ['status:kb-src-a', 'push-edition:kb-src-a', 'status:kb-src-a'] },
+  });
+
   // BI Knowledge is unchanged: 「來源」, 審核 and 發布 buttons, three stages, 管理領域 as a button, no collapse toggle,
   // and its benchmark page keeps the Dashboard preview.
   await openBuilder('[data-plugin-page="oep.bi-knowledge.build"]');
