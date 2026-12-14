@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, rmdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { decodeText, detect } from '../../../../scripts/phase0/secret-scan.mjs';
 import { sensitiveKnowledgeText } from '../../../../packages/knowledge/src/portable.ts';
@@ -155,6 +155,17 @@ export class SourceGit {
     const merging = existsSync(join(this.gitDir, 'MERGE_HEAD'));
     return { branch, commit, worktree: this.worktree, dirty: files.length > 0, merging, branches: branches ? branches.split(/\r?\n/) : [branch],
       files: files.toString('utf8').split('\0').filter(Boolean), remote };
+  }
+
+  /**
+   * The branch an automatic publish commits to and pushes. It refuses a merge in progress (`git-merging`) and a HEAD
+   * that is not on a branch (`git-detached`), which need the owner's decision before anything is committed.
+   */
+  async publishableBranch() {
+    if (existsSync(join(this.gitDir, 'MERGE_HEAD'))) throw new SourceError('git-merging');
+    const head = readFileSync(join(this.gitDir, 'HEAD'), 'utf8').trim();
+    if (!head.startsWith('ref: refs/heads/')) throw new SourceError('git-detached');
+    return gitBranch(head.slice('ref: refs/heads/'.length));
   }
 
   private async clean() {

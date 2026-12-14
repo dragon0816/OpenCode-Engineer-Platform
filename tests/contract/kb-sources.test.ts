@@ -6,7 +6,7 @@ import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs';
-import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
+import { KnowledgeSources, publishMessage, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import { readFolder, retainedFolderGenerations, SourceError, writeEdition } from '../../apps/adapter/src/knowledge-sources/folder.ts';
 import { BiWorkspaces } from '../../apps/adapter/src/bi/workspaces.ts';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
@@ -323,6 +323,123 @@ test('Git authoring initializes, clones, branches, fast-forwards and preserves d
   assert.equal((await sources.author(second.vault, 'abort', {}))?.git?.commit, before);
   assert.equal(store.snapshot(installed.id)?.publication.revision, 'edition-2');
   assert.equal((await sources.import({ vault: installed.id })).revision, 'edition-3');
+});
+
+// Owner decision 2026-12-14: 發布 of a knowledge base on an OEP knowledge service also saves, commits and pushes it. The
+// service is a local bare repository here; only the two Knowledge Server calls (open the repository, get push access)
+// are replaced, so the save, commit and push are the real code paths of the three buttons.
+test('publishing to a knowledge service saves, commits and pushes, stops safely and resumes where it stopped', async context => {
+  const { root, store, sources } = fixture(context);
+  const git = new GitRunner(join(root, 'git'));
+  const remote = join(root, 'service.git');
+  await git.run(['init', '--bare', '--template=', '--initial-branch=main', remote]);
+  const head = async () => (await git.text(['ls-remote', remote, 'refs/heads/main'], { localTransport: true })).split('\t')[0];
+  // A plain Git source fills the repository first, as the service's first edition.
+  const other = await bind(sources, { kind: 'git', mode: 'init', remote });
+  seed(store, other.vault, 'edition-1', 20);
+  await sources.author(other.vault, 'save', { revision: 'edition-1' });
+  await sources.author(other.vault, 'commit', { message: 'Publish synthetic edition 1' });
+  await sources.author(other.vault, 'push', {});
+  const repo = { id: randomUUID(), name: 'Synthetic service KB', kind: 'bi', kbId: other.kbId, remote, defaultBranch: 'main' };
+  const openLab = sources.openLab as unknown as Record<string, unknown>;
+  openLab.authorSource = async () => ({ source: { kind: 'service', serviceId: 'synthetic-service', repositoryId: repo.id, name: repo.name,
+    repositoryKind: 'bi' }, repo, credential: undefined, branch: 'main' });
+  let access: () => Promise<unknown> = async () => ({ repo, credential: undefined });
+  let accessCalls = 0;
+  openLab.authorAccess = async () => { accessCalls++; return access(); };
+  const service = await bind(sources, { kind: 'service', serviceId: 'synthetic-service', mode: 'clone', repositoryId: repo.id, branch: 'main' });
+  const worktree = join(root, 'plugin-data', 'oep.kb-sources', 'sources', 'c', service.sourceId.slice(0, 16));
+  const local = (...args: string[]) => git.text(['-C', worktree, ...args]);
+  const publish = (revision: string, version?: number) => sources.author(service.vault, 'push-edition', { revision, version });
+  const failure = (issue: string, publishStep: string) => (error: unknown) => {
+    const result = sourceFailure(error);
+    assert.equal(result.issue, issue, JSON.stringify(result));
+    assert.equal(result.publishStep, publishStep, JSON.stringify(result));
+    return true;
+  };
+
+  // 發布 v2: saved, committed with an automatic message, pushed to the service's current branch.
+  seed(store, service.vault, 'edition-2', 21);
+  const pushed = await publish('edition-2', 2);
+  assert.deepEqual(pushed?.published, { branch: 'main', commit: pushed?.git?.commit, committed: true });
+  assert.equal(await head(), pushed?.git?.commit);
+  assert.equal(await local('log', '-1', '--format=%s'), 'Publish v2 of Synthetic service KB');
+  assert.equal(pushed?.git?.dirty, false);
+
+  // Signed out (or offline) at the push: the edition stays committed here, and 重試推送 pushes it without a second commit.
+  seed(store, service.vault, 'edition-3', 22);
+  access = async () => { throw new SourceError('service-auth'); };
+  let committed = '';
+  await assert.rejects(publish('edition-3', 3), (error: unknown) => {
+    failure('service-auth', 'push')(error);
+    committed = String(sourceFailure(error).committed);
+    return true;
+  });
+  assert.equal(await head(), pushed?.git?.commit);
+  assert.equal(await local('rev-parse', 'HEAD'), committed);
+  access = async () => ({ repo, credential: undefined });
+  const resumed = await publish('edition-3', 3);
+  assert.deepEqual(resumed?.published, { branch: 'main', commit: committed, committed: false });
+  assert.equal(await head(), committed);
+  assert.equal(await local('rev-list', '--count', 'HEAD'), '3');
+  // Pressing it again changes nothing: the branch is already at the commit.
+  assert.equal((await publish('edition-3', 3))?.published?.commit, committed);
+
+  // The service branch moved ahead: nothing is forced, the local commit is kept and 拉取 → 推送 is the way on.
+  await sources.author(other.vault, 'pull', {});
+  seed(store, other.vault, 'edition-4', 23);
+  await sources.author(other.vault, 'save', { revision: 'edition-4' });
+  await sources.author(other.vault, 'commit', { message: 'Publish synthetic edition 4' });
+  await sources.author(other.vault, 'push', {});
+  const theirs = await head();
+  seed(store, service.vault, 'edition-5', 24);
+  await assert.rejects(publish('edition-5', 5), failure('git-diverged', 'push'));
+  assert.equal(await head(), theirs);
+  const ours = await local('rev-parse', 'HEAD');
+  assert.notEqual(ours, committed);
+  assert.equal(await local('log', '-1', '--format=%s'), 'Publish v5 of Synthetic service KB');
+
+  // Other uncommitted changes: stop before committing and leave them as they are.
+  writeFileSync(join(worktree, 'notes.txt'), 'Synthetic local note\n');
+  seed(store, service.vault, 'edition-6', 25);
+  await assert.rejects(publish('edition-6', 6), failure('git-dirty', 'save'));
+  assert.equal(await local('rev-parse', 'HEAD'), ours);
+  assert.equal(readFileSync(join(worktree, 'notes.txt'), 'utf8'), 'Synthetic local note\n');
+  assert.equal(await local('status', '--porcelain'), '?? notes.txt');
+  rmSync(join(worktree, 'notes.txt'));
+
+  // A merge in progress, then a HEAD that is not on a branch: stop before saving.
+  assert.equal((await sources.author(service.vault, 'merge', {}))?.git?.merging, true);
+  await assert.rejects(publish('edition-6', 6), failure('git-merging', 'check'));
+  await sources.author(service.vault, 'abort', {});
+  await local('checkout', '--quiet', '--detach');
+  await assert.rejects(publish('edition-6', 6), failure('git-detached', 'check'));
+  await local('checkout', '--quiet', 'main');
+  assert.equal(await local('rev-parse', 'HEAD'), ours);
+  assert.equal(await head(), theirs);
+
+  // Plain Git and folder sources never push on publish.
+  const before = accessCalls;
+  seed(store, other.vault, 'edition-7', 26);
+  const otherHead = (await sources.author(other.vault, 'status', {}))?.git?.commit;
+  await assert.rejects(sources.author(other.vault, 'push-edition', { revision: 'edition-7', version: 7 }), expectIssue('invalid-input'));
+  assert.equal((await sources.author(other.vault, 'status', {}))?.git?.commit, otherHead);
+  assert.equal((await sources.author(other.vault, 'status', {}))?.git?.dirty, false);
+  const folder = join(root, 'folder');
+  mkdirSync(folder);
+  const plain = await bind(sources, { kind: 'local', path: folder });
+  seed(store, plain.vault, 'edition-8', 27);
+  await assert.rejects(sources.author(plain.vault, 'push-edition', { revision: 'edition-8' }), expectIssue('invalid-input'));
+  assert.deepEqual(readdirSync(folder), []);
+  assert.equal(await head(), theirs);
+  assert.equal(accessCalls, before);
+});
+
+test('the automatic publish commit message names the edition and the knowledge base only', () => {
+  assert.equal(publishMessage(4, 'Synthetic KB', 'rev-abcdef0123456789'), 'Publish v4 of Synthetic KB');
+  assert.equal(publishMessage(undefined, 'Synthetic KB', 'rev-abcdef0123456789'), 'Publish rev-abcdef01 of Synthetic KB');
+  assert.equal(publishMessage(0, ' Synthetic\nKB ', 'edition-1'), 'Publish edition-1 of Synthetic KB');
+  assert.equal(publishMessage(2, '', 'edition-1'), 'Publish v2');
 });
 
 test('Git push scans intermediate commits even when the credential file was removed at the tip', async context => {

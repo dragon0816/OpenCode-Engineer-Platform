@@ -49,7 +49,32 @@ const credentialManager: CredentialStore = {
   delete: (name) => windowsCredentials({ git: name }, false).writeCredential('git', null),
 };
 
-export function sourceFailure(error: unknown) {
+type PublishStep = 'check' | 'save' | 'commit' | 'push';
+/** Where an automatic save, commit and push stopped, with the branch and the commit made before it stopped. */
+export class PublishStepError extends Error {
+  readonly step: PublishStep;
+  readonly branch?: string;
+  readonly committed?: string;
+  constructor(step: PublishStep, cause: unknown, branch?: string, committed?: string) {
+    super('publish ' + step, { cause });
+    this.step = step;
+    this.branch = branch;
+    this.committed = committed;
+  }
+}
+
+/** The commit message of an automatic publish: the edition number and the knowledge base's name on the service. */
+export function publishMessage(version: unknown, name: string, revision: string) {
+  const title = name.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 200);
+  const edition = Number.isSafeInteger(version) && (version as number) > 0 && (version as number) < 1e9 ? 'v' + version : revision.slice(0, 12);
+  return 'Publish ' + edition + (title ? ' of ' + title : '');
+}
+
+export function sourceFailure(error: unknown): Record<string, unknown> & { issue: string } {
+  if (error instanceof PublishStepError) {
+    return { ...sourceFailure(error.cause), publishStep: error.step, ...(error.branch && { branch: error.branch }),
+      ...(error.committed && { committed: error.committed }) };
+  }
   if (error instanceof CertificateOffer) return { issue: error.issue, fingerprint: error.fingerprint,
     ...(error.previous !== undefined && { previous: error.previous }),
     ...(error.issuer !== undefined && { issuer: error.issuer }), ...(error.origin !== undefined && { origin: error.origin }) };
@@ -75,9 +100,11 @@ export function sourceFailure(error: unknown) {
  * for a Knowledge Server, the step and the host:port tried; for an unexpected error its class and system code. Never
  * a token, ticket, path or message text.
  */
-export function reportSourceFailure(error: unknown) {
-  const failure = sourceFailure(error);
-  let line = 'Knowledge source request failed: code=' + failure.issue;
+export function reportSourceFailure(reported: unknown) {
+  const failure = sourceFailure(reported);
+  const error = reported instanceof PublishStepError ? reported.cause : reported;
+  let line = 'Knowledge source request failed: code=' + failure.issue +
+    (reported instanceof PublishStepError ? ' publish-step=' + reported.step : '');
   if (error instanceof ServiceFailure) {
     line += ` step=${error.step} address=${error.address}:${error.port}` + (error.status ? ` status=${error.status}` : '');
   } else if (failure.issue === 'operation-failed') {
@@ -285,19 +312,14 @@ export class KnowledgeSources {
       const git = isGit ? this.checkout(binding.sourceId, signal, binding.kind === 'service' ? { kbId: binding.kbId, kind: binding.repositoryKind } : undefined) : undefined;
       if (action === 'status') return { binding, revision: this.authorEdition(vault),
         git: git && await git.status(remote) };
+      if (action === 'push-edition') {
+        if (binding.kind !== 'service' || !git) throw new SourceError('invalid-input');
+        const published = await this.pushEdition(vault, binding, git, input, signal);
+        return { binding, revision: this.authorEdition(vault), git: await git.status(remote), published };
+      }
       if (action === 'save') {
         if (binding.kind === 'sharepoint') throw new SourceError('invalid-input');
-        const revision = inputString(input.revision, 192);
-        if (!identifier.test(revision) || this.portable.localEdition?.(vault, revision)) throw new SourceError('edition-required');
-        const { snapshot } = this.knowledge.portableEdition(vault, revision);
-        const bytes = this.knowledge.exportPortable(vault, revision, { vaultIdentity: binding.kbId,
-          exportedAt: new Date(snapshot.publication.publishedAt).toISOString(),
-          domains: this.portable.domains(vault), benchmarkScore: this.portable.benchmarkScore?.(vault, revision),
-          secret: this.portable.secret });
-        const { files } = projectEdition(bytes, { repositoryId: binding.kbId, epoch: 1, previousRevision: null,
-          policy: { version: 1, windowDays: defaultWindowDays, dateFields: {} } });
-        const digest = isGit ? await git!.stage(files) : await stageFolder(binding.path, files, binding.observed);
-        this.save({ ...binding, observed: digest });
+        await this.saveEdition(vault, binding, git, input.revision);
       } else {
         if (!isGit || !git) throw new SourceError('invalid-input');
         const { kbId } = binding;
@@ -323,6 +345,51 @@ export class KnowledgeSources {
       }
       return { binding, revision: this.authorEdition(vault), git: git && await git.status(remote) };
     } finally { this.active.delete(busyKey); }
+  }
+
+  /** Writes a published edition into the source: the Git working tree (not committed) or a new folder generation. */
+  private async saveEdition(vault: string, binding: Binding, git: SourceGit | undefined, input: unknown) {
+    const revision = inputString(input, 192);
+    if (!identifier.test(revision) || this.portable.localEdition?.(vault, revision)) throw new SourceError('edition-required');
+    const { snapshot } = this.knowledge.portableEdition(vault, revision);
+    const bytes = this.knowledge.exportPortable(vault, revision, { vaultIdentity: binding.kbId,
+      exportedAt: new Date(snapshot.publication.publishedAt).toISOString(),
+      domains: this.portable.domains(vault), benchmarkScore: this.portable.benchmarkScore?.(vault, revision),
+      secret: this.portable.secret });
+    const { files } = projectEdition(bytes, { repositoryId: binding.kbId, epoch: 1, previousRevision: null,
+      policy: { version: 1, windowDays: defaultWindowDays, dateFields: {} } });
+    const digest = git ? await git.stage(files) : await stageFolder((binding as FolderSource).path, files, binding.observed);
+    this.save({ ...binding, observed: digest });
+  }
+
+  /**
+   * After 發布 of a knowledge base kept on an OEP knowledge service (owner decision 2026-12-14): the steps of
+   * 「將已審核版本儲存至來源」, 「提交」 and 「推送」 in one call, with the same checks. Every step can be repeated, so
+   * 「重試推送」 calls this again and continues where it stopped: a saved edition is not written twice, a clean tree
+   * is not committed again and a branch already at the commit is not pushed again. It stops before saving when a
+   * merge is in progress or HEAD is not on a branch, and before committing when the tree holds other changes.
+   */
+  private async pushEdition(vault: string, binding: Binding & ManagedSource, git: SourceGit, input: Record<string, unknown>,
+    signal: AbortSignal) {
+    let step: PublishStep = 'check';
+    let branch: string | undefined;
+    let committed: string | undefined;
+    try {
+      branch = await git.publishableBranch();
+      step = 'save';
+      await this.saveEdition(vault, binding, git, input.revision);
+      step = 'commit';
+      const before = await git.status();
+      if (before.dirty) {
+        await git.commit(publishMessage(input.version, binding.name, String(input.revision)), binding.kbId);
+        committed = (await git.status()).commit;
+      }
+      step = 'push';
+      const { repo, credential } = await this.openLab.authorAccess(binding, signal);
+      await git.push(repo.remote, binding.kbId, credential, this.companion(vault));
+      const { commit } = await git.status();
+      return { branch, commit, committed: Boolean(committed) };
+    } catch (error) { throw new PublishStepError(step, error, branch, committed); }
   }
 
   imports() {
