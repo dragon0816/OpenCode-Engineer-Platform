@@ -32,6 +32,48 @@ export function sourceQuote(text: string, quote: string, position?: number) {
   }
 }
 
+// Characters a converted source and a model's copy of it write differently: typographic and ASCII quotation marks,
+// dashes, CJK sentence punctuation. Full-width and compatibility forms are folded by NFKC first.
+const punctuation = new Map<string, string>([
+  ...[...'“”„‟«»「」『』〝〞〟'].map(mark => [mark, '"'] as const),
+  ...[...'‘’‚‛‹›'].map(mark => [mark, "'"] as const),
+  ...[...'‐‑‒–—―−'].map(mark => [mark, '-'] as const),
+  ['。', '.'], ['、', ','], ['・', '·'], ['…', '...'],
+]);
+// Never compared: spacing (a conversion breaks CJK lines and spreads letters; a model joins them), zero-width marks, soft
+// hyphens, and the Markdown a conversion adds around text (emphasis, code, escapes, table pipes).
+const ignored = /[\s­​-‍⁠﻿*`\\|]/u;
+const fold = (segment: string) => [...segment.normalize('NFKC').toLowerCase()]
+  .map(character => ignored.test(character) ? '' : punctuation.get(character) ?? character).join('');
+
+/**
+ * `sourceQuote`, also accepting a copy that differs from the source only in formatting: spacing and line breaks,
+ * full- and half-width forms, letter case, quotation marks and dashes, CJK sentence punctuation and Markdown marks.
+ * The result is always the exact text of `text` (from the first to the last compared character), so the quote still has
+ * to be in the source; only how it was written may differ. Used by 「請 AI 幫我修」 (1.0.64), whose model copies the
+ * converted source loosely.
+ */
+export function looseSourceQuote(text: string, quote: string) {
+  const exact = sourceQuote(text, quote);
+  if (exact || !quote.isWellFormed()) return exact;
+  const needle = fold(quote);
+  if (!needle) return;
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let folded = '';
+  for (const { segment, index } of graphemes.segment(text)) {
+    const part = fold(segment);
+    for (let offset = 0; offset < part.length; offset++) {
+      starts.push(index);
+      ends.push(index + segment.length);
+    }
+    folded += part;
+  }
+  const match = folded.indexOf(needle);
+  if (match === -1) return;
+  return text.slice(starts[match], ends[match + needle.length - 1]);
+}
+
 export function verifyCitations(input: AskInput, proposed: readonly Citation[]): AskResult {
   if (!input.passages.length || !proposed.length) return { state: 'abstain', reason: 'no-evidence' };
   const passages = new Map(input.passages.map((passage) => [passage.id, passage]));

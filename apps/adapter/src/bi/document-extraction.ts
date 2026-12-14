@@ -29,7 +29,7 @@ import type { CandidateDecision, DocumentCandidate } from './document-validation
 import { convertAssetBudget, convertImageLimit, documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, ingestSkillSettings, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
-import { repairPassages } from './repair-passages.ts';
+import { locateRepair, repairPassages } from './repair-passages.ts';
 import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
 import { BiWorkspaces, type Workspace } from './workspaces.ts';
 import { availableSkills, domainPanels, domainQuestions } from './domain-packs.ts';
@@ -2295,10 +2295,13 @@ export class DocumentExtraction {
       rule, definition, prior, passages: nearest,
     }, (prompt, input, active, check) => this.knowledge.propose(prompt, input, active, settings.ingest.model || this.model?.(), check, 1500),
     AbortSignal.any([signal, this.stop.signal]), current);
-    if (!proposal || !nearest.some(({ index }) => index === proposal.segment)) return {};
-    if (!field) return segments[proposal.segment].text.includes(proposal.value) && proposal.value.length <= 300 ? { proposal } : {};
-    const result = checkProposal(proposal, segments, definition);
-    return result.issue ? {} : { proposal: { ...proposal, quote: result.evidence?.quote ?? '' } };
+    // The quote (for a title, the name) must be in one of the passages shown, written as the source writes it.
+    const located = proposal && locateRepair(proposal, segments, nearest,
+      { title: !field, mapValue: !['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? '') });
+    if (!located) return {};
+    if (!field) return located.value.length <= 300 ? { proposal: located } : {};
+    const result = checkProposal(located, segments, definition);
+    return result.issue ? {} : { proposal: { ...located, quote: result.evidence?.quote ?? '' } };
   }
 
   async repairCandidateName(id: string, params: Record<string, unknown>, worker: typeof documentWorker, signal: AbortSignal) {

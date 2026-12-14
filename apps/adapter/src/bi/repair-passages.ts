@@ -1,4 +1,5 @@
 import { searchTerms } from '../../../../packages/knowledge/src/retrieval.ts';
+import { looseSourceQuote } from '../../../../packages/contracts/src/evidence.ts';
 
 export type RepairPassage = { index: number; text: string };
 
@@ -49,4 +50,29 @@ function excerpt(text: string, phrases: readonly string[], words: readonly strin
   const first = positions.length ? Math.min(...positions) : 0;
   const start = Math.max(0, Math.min(first - Math.floor(width / 4), text.length - width));
   return text.slice(start, start + width).toWellFormed();
+}
+
+export type RepairProposal = { value: string; quote: string; segment: number };
+
+/**
+ * Places the AI's suggestion in the source (1.0.64, after 「AI 找不到可以核對的修正建議」 on 1.0.63 although the source held
+ * the sentence). The model copies the converted text loosely (spacing and line breaks, full- or half-width forms,
+ * quotation marks, Markdown marks) and sometimes numbers the passages from 0 instead of using their `index`. So the quote
+ * (for a card title, the value) is looked up with `looseSourceQuote` in the passage the model named and then in the other
+ * passages it was shown, and replaced by the exact source text. It must still be in one of those passages: nothing is
+ * accepted that the source does not say. `mapValue` also replaces a text value by its exact wording in the quote.
+ */
+export function locateRepair(proposal: RepairProposal, segments: readonly { text: string }[], shown: readonly RepairPassage[],
+  { title = false, mapValue = false } = {}): RepairProposal | undefined {
+  const indexes = shown.map(({ index }) => index).filter(index => index >= 0 && index < segments.length);
+  const order = indexes.includes(proposal.segment) ? [proposal.segment, ...indexes.filter(index => index !== proposal.segment)] : indexes;
+  const wanted = title ? proposal.value : proposal.quote;
+  if (!wanted.trim()) return indexes.includes(proposal.segment) && !title ? proposal : undefined;
+  for (const segment of order) {
+    const found = looseSourceQuote(segments[segment].text, wanted);
+    if (!found) continue;
+    if (title) return { ...proposal, value: found, segment, quote: proposal.quote && looseSourceQuote(segments[segment].text, proposal.quote) || '' };
+    const value = mapValue && !found.includes(proposal.value) ? looseSourceQuote(found, proposal.value) ?? proposal.value : proposal.value;
+    return { value, quote: found, segment };
+  }
 }
