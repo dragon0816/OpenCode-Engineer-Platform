@@ -638,6 +638,125 @@ function hostTokenControl(remote, user) {
  * The 建置來源 panel of the selected knowledge base. `bound` hears its source binding (or undefined) whenever the
  * selected knowledge base's status is read, so the page can default other source fields to it.
  */
+// Issues that need the owner's decision in 建置來源; 「重試推送」 would stop at the same place.
+const publishStops = new Set(['git-dirty', 'git-merging', 'git-detached', 'git-merge-conflict', 'git-diverged', 'changed', 'identity-changed',
+  'git-secret', 'attachment-secret']);
+
+function publicationFailure(result, version, fallbackBranch) {
+  const fields = { version, branch: result.branch ?? fallbackBranch ?? '' };
+  if (result.issue === 'git-diverged' || result.issue === 'changed') return message('kbSources.publish-behind', fields);
+  if (result.issue === 'git-dirty') return message('kbSources.publish-dirty', fields);
+  if (result.issue === 'git-merging' || result.issue === 'git-merge-conflict') return message('kbSources.publish-merging', fields);
+  if (result.issue === 'git-detached') return message('kbSources.publish-detached', fields);
+  if (result.issue === 'git-attachments-changed') return message('kbSources.publish-attachments-changed', fields);
+  let reason;
+  try { sourceResult(result); } catch (error) { reason = errorText(error); }
+  const lines = [result.publishStep === 'push' ? message('kbSources.publish-push-failed', { ...fields, reason }) :
+    message('kbSources.publish-stopped', { ...fields, reason })];
+  if (result.committed) lines.push(message('kbSources.publish-committed', { commit: result.committed.slice(0, 7) }));
+  return joinText(lines, '\n');
+}
+
+/**
+ * What the 發布 line says before pushing (owner decision 2026-12-14): `push` for a knowledge base kept on an OEP knowledge
+ * service, the not-yet-pushed hint for a plain Git source, nothing for folders. `binding` is `status`'s binding.
+ */
+function publicationStart(binding, version) {
+  if (binding?.kind === 'service') return { push: true, text: message('kbSources.publish-pushing', { version }) };
+  if (binding?.kind === 'git') return { push: false, text: message('kbSources.publish-git-hint', { version }) };
+  return { push: false };
+}
+
+/**
+ * The automatic push after 發布, shared by the builder's 發布 stage and the workbench 審核 page (1.0.64), so both save,
+ * commit and push through the same `push-edition` source action and say the same thing. `call(params, stop)` reaches
+ * `KnowledgeSources.author`: `bi.source` from an Application page, `/api/knowledge/sources` from the workbench. Never
+ * rejects: resolves the line's text, whether 「重試推送」 applies, and the new source status when it worked.
+ */
+async function pushPublishedEdition(call, job, stop, fallbackBranch) {
+  try {
+    const result = await call({ vault: job.target, action: 'push-edition', revision: job.edition,
+      ...(Number.isSafeInteger(job.version) && { version: job.version }) }, stop);
+    if (result?.issue) return { failed: result, retry: !publishStops.has(result.issue), text: publicationFailure(result, job.version, fallbackBranch) };
+    const { branch, commit } = result.published;
+    return { result, retry: false, text: message('kbSources.publish-pushed', { version: job.version, branch, commit: commit.slice(0, 7) }) };
+  } catch (error) {
+    return { failed: { issue: 'operation-failed' }, retry: true,
+      text: message('kbSources.publish-push-failed', { version: job.version,
+        reason: errorText(stop?.aborted ? new LocalizedError(issues['git-cancelled']) : error) }) };
+  }
+}
+
+/**
+ * 發布 on the workbench 審核 page (left menu 審核) pushes like the builder's 發布 stage (1.0.63 field check: it only
+ * said 「已發布 v1」). Each review keeps one line; `view(id)` makes an element showing it, so the line survives the
+ * review being redrawn, and `published` starts the push after the review was published there.
+ */
+export function reviewPublicationPush() {
+  const call = (data, signal) => request(endpoint, { data, signal });
+  const lines = new Map();
+  const line = id => {
+    if (!lines.has(id)) lines.set(id, { text: '', retry: false, busy: false, views: [] });
+    return lines.get(id);
+  };
+  function render(state) {
+    state.views = state.views.filter(view => !view.started || view.element.isConnected);
+    for (const view of state.views) view.draw();
+  }
+  async function push(id) {
+    const state = line(id);
+    if (!state.job || state.busy) return;
+    state.busy = true;
+    state.retry = false;
+    try {
+      const { binding } = await call({ action: 'status', vault: state.job.target }) ?? {};
+      const start = publicationStart(binding, state.job.version);
+      state.text = start.text ?? '';
+      render(state);
+      if (!start.push) return;
+      const done = await pushPublishedEdition(call, state.job, undefined);
+      state.text = done.text;
+      state.retry = done.retry;
+    } catch (error) {
+      state.text = message('kbSources.publish-push-failed', { version: state.job.version, reason: errorText(error) });
+      state.retry = true;
+    } finally {
+      state.busy = false;
+      render(state);
+    }
+  }
+  return {
+    view(id) {
+      const state = line(id);
+      const element = node('div');
+      element.className = 'kb-source-publication';
+      element.dataset.reviewPublication = '';
+      const text = status();
+      const retry = button(message('kbSources.publish-retry'), () => void push(id));
+      retry.dataset.reviewPublishRetry = '';
+      element.append(text, retry);
+      const view = { element, draw() {
+        view.started = true;
+        setText(text, state.text);
+        element.hidden = !state.text;
+        retry.hidden = !state.retry;
+        retry.disabled = state.busy;
+      } };
+      view.draw();
+      view.started = false;
+      state.views.push(view);
+      return element;
+    },
+    published(id, target, edition, version) {
+      if (!target || !edition) return Promise.resolve();
+      const state = line(id);
+      if (state.busy) return Promise.resolve();
+      state.job = { target, edition, version };
+      return push(id);
+    },
+  };
+}
+
 export function bindSourceAuthor(api, signal, { bound } = {}) {
   const panel = node('section');
   panel.id = 'kb-source-author';
@@ -740,23 +859,6 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   publication.append(publicationStatus, retryPush);
   // pending: the publish still to push (or retry); shown: the edition the 發布 line is about.
   let pending, shown;
-  // Issues that need the owner's decision in 建置來源; 「重試推送」 would stop at the same place.
-  const stops = new Set(['git-dirty', 'git-merging', 'git-detached', 'git-merge-conflict', 'git-diverged', 'changed', 'identity-changed',
-    'git-secret', 'attachment-secret']);
-  function publicationFailure(result, version) {
-    const fields = { version, branch: result.branch ?? current?.git?.branch ?? '' };
-    if (result.issue === 'git-diverged' || result.issue === 'changed') return message('kbSources.publish-behind', fields);
-    if (result.issue === 'git-dirty') return message('kbSources.publish-dirty', fields);
-    if (result.issue === 'git-merging' || result.issue === 'git-merge-conflict') return message('kbSources.publish-merging', fields);
-    if (result.issue === 'git-detached') return message('kbSources.publish-detached', fields);
-    if (result.issue === 'git-attachments-changed') return message('kbSources.publish-attachments-changed', fields);
-    let reason;
-    try { sourceResult(result); } catch (error) { reason = errorText(error); }
-    const lines = [result.publishStep === 'push' ? message('kbSources.publish-push-failed', { ...fields, reason }) :
-      message('kbSources.publish-stopped', { ...fields, reason })];
-    if (result.committed) lines.push(message('kbSources.publish-committed', { commit: result.committed.slice(0, 7) }));
-    return joinText(lines, '\n');
-  }
   async function pushPublished(job) {
     if (!job || job !== pending || signal.aborted) return;
     while (busy && running) await running;
@@ -765,17 +867,11 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     retryPush.hidden = true;
     publication.hidden = false;
     if (!current) await run('status');
-    const kind = current?.binding?.kind;
     if (job !== pending || job.target !== vault) return;
-    if (kind === 'git') {
-      setText(publicationStatus, message('kbSources.publish-git-hint', { version: job.version }));
-      return;
-    }
-    if (kind !== 'service') {
-      publication.hidden = true;
-      return;
-    }
-    setText(publicationStatus, message('kbSources.publish-pushing', { version: job.version }));
+    const start = publicationStart(current?.binding, job.version);
+    publication.hidden = !start.text;
+    if (start.text) setText(publicationStatus, start.text);
+    if (!start.push) return;
     busy = true;
     draw();
     let failed, stale;
@@ -784,24 +880,15 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     const outdated = () => job !== pending || job.target !== vault || signal.aborted;
     const done = (async () => {
       try {
-        const result = await operation.run(stop => api.call('bi.source', { vault: job.target, action: 'push-edition', revision: job.edition,
-          ...(Number.isSafeInteger(job.version) && { version: job.version }) }, stop));
+        const outcome = await operation.run(stop => pushPublishedEdition((params, abort) => api.call('bi.source', params, abort), job, stop,
+          current?.git?.branch));
         if (outdated()) { stale = true; return; }
-        if (result?.issue) {
-          failed = result;
-          setText(publicationStatus, publicationFailure(result, job.version));
-          retryPush.hidden = stops.has(result.issue);
-          return;
-        }
-        current = result;
-        const { branch, commit } = result.published;
-        setText(publicationStatus, message('kbSources.publish-pushed', { version: job.version, branch, commit: commit.slice(0, 7) }));
+        setText(publicationStatus, outcome.text);
+        retryPush.hidden = !outcome.retry;
+        failed = outcome.failed;
+        if (failed) return;
+        current = outcome.result;
         if (job === pending) pending = undefined;
-      } catch (error) {
-        if (outdated()) { stale = true; return; }
-        failed = { issue: 'operation-failed' };
-        setText(publicationStatus, message('kbSources.publish-push-failed', { version: job.version, reason: errorText(error) }));
-        retryPush.hidden = false;
       } finally {
         busy = false;
         draw();
