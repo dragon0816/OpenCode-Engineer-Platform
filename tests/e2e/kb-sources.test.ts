@@ -1612,6 +1612,65 @@ test('Chromium collapses the top row, manages domains from the list and shows th
       calls: ['status:kb-src-a', 'push-edition:kb-src-a', 'status:kb-src-a'] },
   });
 
+  // Review follow-up: 「重試推送」 is disabled while the panel is busy (here: the status load after a failed push), and a
+  // second 發布 made while the first push runs is pushed once that push ends.
+  assert.deepEqual(await browser.evaluate(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    const git = commit => ({ branch: 'main', commit, worktree: 'synthetic', dirty: false, merging: false, branches: ['main'], files: [], remote: 'https://kb.example.invalid' });
+    const status = { binding: { kind: 'service', sourceId: 'synthetic-queue', name: 'Synthetic' }, revision: 'rev-1', git: git('a'.repeat(40)) };
+    const calls = [];
+    const held = [];
+    const hold = () => new Promise(resolve => held.push(resolve));
+    let holdStatus = false;
+    const api = { call: async (method, params) => {
+      calls.push(params.action + (params.version ? ':' + params.version : ''));
+      if (params.action === 'status') {
+        if (holdStatus) await hold();
+        return status;
+      }
+      if (params.version === 1) {
+        await hold();
+        return { issue: 'git-offline', publishStep: 'push', branch: 'main' };
+      }
+      return { ...status, published: { branch: 'main', commit: 'b'.repeat(40), committed: true } };
+    } };
+    const author = module.bindSourceAuthor(api, new AbortController().signal);
+    document.body.append(author.panel, author.publication);
+    author.update('kb-src-queue', 'rev-1');
+    await settle();
+    const retry = author.publication.querySelector('#kb-source-publish-retry');
+    const text = () => author.publication.querySelector('[role=status]').textContent;
+    // A failed push, then its status reload held: the retry button is shown but cannot be pressed until the load ends.
+    holdStatus = true;
+    const first = author.published('kb-src-queue', 'rev-1', 1);
+    await settle();
+    held.shift()();
+    await settle();
+    const whileBusy = { shown: !retry.hidden, disabled: retry.disabled };
+    held.shift()();
+    await first;
+    await settle();
+    const afterwards = { shown: !retry.hidden, disabled: retry.disabled };
+    holdStatus = false;
+    // 發布 v2 while the push of v1 still runs: v1's failure is not shown and v2 is pushed after it.
+    const again = author.published('kb-src-queue', 'rev-1', 1);
+    await settle();
+    const queued = author.published('kb-src-queue', 'rev-2', 2);
+    await settle();
+    held.shift()();
+    await Promise.all([again, queued]);
+    await settle();
+    const result = { whileBusy, afterwards, text: text(), retry: !retry.hidden, calls };
+    author.panel.remove();
+    author.publication.remove();
+    return result;
+  })()`), {
+    whileBusy: { shown: true, disabled: true }, afterwards: { shown: true, disabled: false },
+    text: '已發布 v2，已推送至知識庫伺服器（分支 main，提交 bbbbbbb）。', retry: false,
+    calls: ['status', 'push-edition:1', 'status', 'push-edition:1', 'status', 'push-edition:2'],
+  });
+
   // BI Knowledge is unchanged: 「來源」, 審核 and 發布 buttons, three stages, 管理領域 as a button, no collapse toggle,
   // and its benchmark page keeps the Dashboard preview.
   await openBuilder('[data-plugin-page="oep.bi-knowledge.build"]');

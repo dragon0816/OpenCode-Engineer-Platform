@@ -810,7 +810,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     running = done;
     await done;
     // The manual buttons show the state the automatic steps left behind.
-    if (failed && job.target === vault && !signal.aborted) await run('status');
+    if (failed && job === pending && job.target === vault && !signal.aborted) await run('status');
   }
 
   function draw() {
@@ -818,6 +818,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     panel.hidden = !current;
     gitScope.hidden = !git;
     save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging);
+    retryPush.disabled = busy;
     if (!current) return;
     const { binding } = current;
     setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
