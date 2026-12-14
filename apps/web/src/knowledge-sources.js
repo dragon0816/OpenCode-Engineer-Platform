@@ -709,12 +709,18 @@ export function reviewPublicationPush() {
     state.busy = true;
     state.retry = false;
     try {
-      const { binding } = await call({ action: 'status', vault: state.job.target }) ?? {};
-      const start = publicationStart(binding, state.job.version);
+      const status = await call({ action: 'status', vault: state.job.target });
+      // The builder may be running a Git operation on this knowledge base: say so and offer the retry, never skip silently.
+      if (status?.issue === 'busy') {
+        state.text = publicationFailure(status, state.job.version, undefined);
+        state.retry = true;
+        return;
+      }
+      const start = publicationStart(status?.binding, state.job.version);
       state.text = start.text ?? '';
       render(state);
       if (!start.push) return;
-      const done = await pushPublishedEdition(call, state.job, undefined);
+      const done = await pushPublishedEdition(call, state.job, undefined, status?.git?.branch);
       state.text = done.text;
       state.retry = done.retry;
     } catch (error) {
