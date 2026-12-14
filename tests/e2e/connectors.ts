@@ -281,6 +281,8 @@ try {
       new RegExp(say['connectors.gmail-description'].slice(0, 12)));
     assert.ok(await browser.evaluate<boolean>(`[...document.querySelectorAll('[data-connector]')].every(card =>
       card.getBoundingClientRect().right <= 390 && card.querySelector('.settings-actions button')?.checkVisibility())`));
+    // No device sign-in runs, so no 「等待你在 GitHub 授權…」 anywhere in the page (1.0.63 field check).
+    assert.equal(await browser.evaluate<boolean>(`document.documentElement.textContent.includes(${JSON.stringify(say['issueReport.waiting'])})`), false);
     // Connect Notion from the keyboard; the browser sign-in finishes and the card follows it.
     opened.length = 0;
     await focusAndPress('[data-connector="notion"] [data-connector-action="connect"]');

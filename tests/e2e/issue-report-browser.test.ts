@@ -109,11 +109,17 @@ test('回報問題: sign in, form, editable preview and send against a GitHub st
           await browser.ready(`!document.querySelector('#issue-report-sign-in').hidden || !document.querySelector('#issue-report-sign-out').hidden`);
           if (locale === 'zh-TW') {
             assert.equal(await text('#issue-report-sign-in'), copy.signIn);
+            // 「等待你在 GitHub 授權…」 is in the page only while a device sign-in runs (1.0.63 field check: it showed with
+            // GitHub not configured).
+            const waiting = `document.documentElement.textContent.includes('等待你在 GitHub 授權…')`;
+            assert.equal(await browser.evaluate<boolean>(waiting), false);
             // 取消 while waiting tells OEP to drop the pending device code: a poll afterwards finds nothing pending.
             await click('#issue-report-sign-in');
             await browser.ready("!document.querySelector('#issue-report-device').hidden");
+            assert.equal(await text('#issue-report-device-status'), '等待你在 GitHub 授權…');
             await click('#issue-report-cancel-sign-in');
             await browser.ready("document.querySelector('#issue-report-device').hidden && !document.querySelector('#issue-report-sign-in').hidden");
+            assert.equal(await browser.evaluate<boolean>(waiting), false);
             assert.equal(await browser.evaluate<string>(`(async () => {
               const { request } = await import('/api.js');
               for (let tries = 0; tries < 50; tries++) {

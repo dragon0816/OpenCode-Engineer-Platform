@@ -13,6 +13,10 @@ export function bindIssueReport() {
   const signIn = find('issue-report-sign-in');
   const signOut = find('issue-report-sign-out');
   const device = find('issue-report-device');
+  // 「等待你在 GitHub 授權…」 is written only while a device sign-in runs. It was fixed page text before, so it stayed in
+  // the page (and in what assistive tools and UI automation read) on every screen, also with GitHub not configured
+  // (1.0.63 field check on the connectors page).
+  const deviceStatus = find('issue-report-device-status');
   const form = find('issue-report-form');
   const preview = find('issue-report-preview');
   const done = find('issue-report-done');
@@ -46,6 +50,7 @@ export function bindIssueReport() {
     polling = undefined;
     if (!device.hidden) signIn.hidden = !signOut.hidden;
     device.hidden = true;
+    setText(deviceStatus, '');
   }
 
   function render(state) {
@@ -114,6 +119,7 @@ export function bindIssueReport() {
       const flow = await request(route + 'sign-in', { data: {} });
       find('issue-report-user-code').textContent = flow.userCode;
       find('issue-report-device-link').href = flow.verificationUri;
+      setText(deviceStatus, message('issueReport.waiting'));
       device.hidden = false;
       signIn.hidden = true;
       void poll(generation, flow.interval);
@@ -124,7 +130,7 @@ export function bindIssueReport() {
   find('issue-report-copy').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(find('issue-report-user-code').textContent);
-      setText(find('issue-report-device-status'), message('issueReport.copied'));
+      setText(deviceStatus, message('issueReport.copied'));
     } catch { /* The code stays visible to type by hand. */ }
   });
   signOut.addEventListener('click', async () => {
