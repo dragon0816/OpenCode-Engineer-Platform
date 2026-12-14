@@ -3431,9 +3431,14 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   Validation had no benchmark questions (「未設定基準題目」), so nothing was validated.
 - [ ] 1.0.63 knowledge-base follow-ups from that run (fixed on branch `t3/1063-kb-field-fixes` except the first;
   root causes in DECISIONS "Knowledge-base field fixes from the 1.0.62 SOP run"; not pushed, not merged):
-  - [ ] publishing does not update the service: after 「已發布」 the user must still press 「將已審核版本儲存至來源」,
-    「提交」 and 「推送」. For an OEP knowledge service source, publish should do this or say clearly that a push is needed.
-    **Waiting for the owner's decision; unchanged on the branch.**
+  - [x] publishing does not update the service: after 「已發布」 the user must still press 「將已審核版本儲存至來源」,
+    「提交」 and 「推送」. Owner decision 2026-12-14: 發布 also saves, commits and pushes for an OEP knowledge service
+    source; a plain Git source gets a not-yet-pushed hint. Done on branch `t3/1063-publish-push` (DECISIONS
+    "發布 also pushes a knowledge base kept on an OEP knowledge service"; not pushed, not merged).
+  - [ ] Field check (company test PC, Knowledge-Base 1.2.3 built from `t3/1063-publish-push`): 發布 on a knowledge base on
+    the OEP knowledge service ends with 「已推送至知識庫伺服器（分支 …，提交 …）」 and a subscriber receives it; 重試推送
+    after signing out of the Marketplace or unplugging the network; the 拉取 → 推送 message after another computer pushed
+    first; a plain Git knowledge base shows the hint and does not push.
   - [x] right after 送審, the build page shows 「無法完成操作。」 under 發布 and 「開啟審核」 fails (「無法開啟這筆審核。」),
     while the main 審核 page opens the same review. The frame bridge refused review ids over 64 characters (they are 72).
   - [x] 「在服務上建立分支」 only appears in the 建立新知識庫 form with Git mode 「複製儲存庫」, not with the selected
