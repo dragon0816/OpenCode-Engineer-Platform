@@ -239,7 +239,19 @@ export class SourceGit {
       { ...this.transport(remote, credential), timeoutMs });
     const commit = await this.ref(fetched);
     if (!commit) throw new SourceError('incomplete');
+    await this.track(branch, commit);
     return commit;
+  }
+
+  /**
+   * Keeps `refs/remotes/origin/<branch>` (made by `git clone`) at the commit just read from or confirmed on the remote.
+   * OEP fetches into its own ref and pushes by address, so without this `git status` in the working copy kept saying
+   * 「ahead 1」 after a successful push (1.0.63 field check). A checkout without an `origin` remote is left alone.
+   */
+  private async track(branch: string, commit: string) {
+    const remotes = await this.text(['remote']);
+    if (!remotes.split(/\r?\n/).includes('origin')) return;
+    await this.run(['update-ref', '-m', 'oep: remote branch', 'refs/remotes/origin/' + branch, commit]);
   }
 
   async follow(remote: string, branch: string, previous: string | undefined, head: string, credential: GitCredential, timeoutMs: number) {
@@ -483,7 +495,7 @@ export class SourceGit {
 
   private async pushEdition(remote: string, branch: string, commit: string, kbId: string, credential?: GitCredential) {
     const upstream = await this.remoteHead(remote, branch, credential);
-    if (upstream === commit) return;
+    if (upstream === commit) return this.track(branch, commit);
     if (upstream) {
       if (await this.fetch(remote, branch, credential) !== upstream) throw new SourceError('changed');
       const { edition } = await this.tree(upstream);
@@ -506,11 +518,12 @@ export class SourceGit {
         if (this.signal?.aborted) throw verificationError;
         throw new SourceError('git-push-unknown');
       }
-      if (actual === commit) return;
+      if (actual === commit) return this.track(branch, commit);
       // Someone else's push landed between the check above and this push: the same case as a remote already ahead.
       if (actual && actual !== upstream) await this.remoteAhead(remote, branch, commit, credential);
       throw error;
     }
+    await this.track(branch, commit);
   }
 
   /** Reports a remote branch that moved past `commit` as `git-diverged`, with the comparison when it can be read. */

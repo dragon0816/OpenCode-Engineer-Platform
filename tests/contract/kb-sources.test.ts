@@ -365,6 +365,11 @@ test('publishing to a knowledge service saves, commits and pushes, stops safely 
   assert.equal(await head(), pushed?.git?.commit);
   assert.equal(await local('log', '-1', '--format=%s'), 'Publish v2 of Synthetic service KB');
   assert.equal(pushed?.git?.dirty, false);
+  // 1.0.63 field check: `git status` in the working copy said 「ahead 1」 after a successful push, because the push goes
+  // by address and left origin/main behind. The remote-tracking branch now follows the confirmed push.
+  const tracking = async () => (await local('status', '--porcelain=v2', '--branch')).split(/\r?\n/).filter(line => /^# branch\.(upstream|ab) /.test(line));
+  assert.deepEqual(await tracking(), ['# branch.upstream origin/main', '# branch.ab +0 -0']);
+  assert.equal(await local('rev-parse', 'refs/remotes/origin/main'), pushed?.git?.commit);
 
   // Signed out (or offline) at the push: the edition stays committed here, and 重試推送 pushes it without a second commit.
   seed(store, service.vault, 'edition-3', 22);
@@ -381,6 +386,7 @@ test('publishing to a knowledge service saves, commits and pushes, stops safely 
   const resumed = await publish('edition-3', 3);
   assert.deepEqual(resumed?.published, { branch: 'main', commit: committed, committed: false });
   assert.equal(await head(), committed);
+  assert.deepEqual(await tracking(), ['# branch.upstream origin/main', '# branch.ab +0 -0']);
   assert.equal(await local('rev-list', '--count', 'HEAD'), '3');
   // Pressing it again changes nothing: the branch is already at the commit.
   assert.equal((await publish('edition-3', 3))?.published?.commit, committed);
