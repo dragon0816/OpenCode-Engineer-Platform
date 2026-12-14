@@ -30,6 +30,7 @@ const issues = {
   'git-dirty': message('kbSources.git-dirty'),
   'git-detached': message('kbSources.git-detached'),
   'git-diverged': message('kbSources.git-diverged'),
+  'git-attachments-changed': message('kbSources.git-attachments-changed'),
   'git-merge-conflict': message('kbSources.git-merge-conflict'),
   'git-no-merge': message('kbSources.git-no-merge'),
   'git-no-commit': message('kbSources.git-no-commit'),
@@ -747,6 +748,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     if (result.issue === 'git-dirty') return message('kbSources.publish-dirty', fields);
     if (result.issue === 'git-merging' || result.issue === 'git-merge-conflict') return message('kbSources.publish-merging', fields);
     if (result.issue === 'git-detached') return message('kbSources.publish-detached', fields);
+    if (result.issue === 'git-attachments-changed') return message('kbSources.publish-attachments-changed', fields);
     let reason;
     try { sourceResult(result); } catch (error) { reason = errorText(error); }
     const lines = [result.publishStep === 'push' ? message('kbSources.publish-push-failed', { ...fields, reason }) :

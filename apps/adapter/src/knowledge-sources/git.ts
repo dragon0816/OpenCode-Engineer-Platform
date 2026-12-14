@@ -467,7 +467,14 @@ export class SourceGit {
     const plan = companion?.(edition, current?.attachments);
     if (plan) this.checkAttachments(plan.send, credential);
     await this.pushEdition(remote, branch, commit, kbId, credential);
-    if (plan?.files) await this.pushCompanion(remote, branch, plan.files, current?.commit, credential);
+    if (plan?.files) {
+      try { await this.pushCompanion(remote, branch, plan.files, current?.commit, credential); }
+      catch (error) {
+        // The edition is on the remote; only the attachments met someone else's newer bundle. Pushing again merges with it.
+        if (error instanceof SourceError && error.issue === 'changed') throw new SourceError('git-attachments-changed');
+        throw error;
+      }
+    }
     plan?.settle();
   }
 
@@ -496,7 +503,25 @@ export class SourceGit {
         if (this.signal?.aborted) throw verificationError;
         throw new SourceError('git-push-unknown');
       }
-      if (actual !== commit) throw error;
+      if (actual === commit) return;
+      // Someone else's push landed between the check above and this push: the same case as a remote already ahead.
+      if (actual && actual !== upstream) await this.remoteAhead(remote, branch, commit, credential);
+      throw error;
     }
+  }
+
+  /** Reports a remote branch that moved past `commit` as `git-diverged`, with the comparison when it can be read. */
+  private async remoteAhead(remote: string, branch: string, commit: string, credential?: GitCredential): Promise<never> {
+    let theirs: string;
+    let counts: { ahead: number; behind: number };
+    try {
+      theirs = await this.fetch(remote, branch, credential);
+      counts = await this.counts(commit, theirs);
+    } catch (error) {
+      if (this.signal?.aborted) throw error;
+      throw new SourceError('git-diverged');
+    }
+    if (counts.behind) await this.compare(commit, theirs, counts);
+    throw new SourceError('git-diverged');
   }
 }

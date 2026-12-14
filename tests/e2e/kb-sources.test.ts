@@ -1509,7 +1509,7 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     return {
       service: await scenario('service', [failed('service-auth', 'push', { committed: 'b'.repeat(40) }), pushed('b'.repeat(40)),
         failed('git-diverged', 'push'), failed('git-dirty', 'save'), failed('git-merging', 'check'), failed('git-detached', 'check'),
-        failed('git-offline', 'push')]),
+        failed('git-offline', 'push'), failed('git-attachments-changed', 'push')]),
       git: await scenario('git', []),
       local: await scenario('local', []),
     };
@@ -1523,8 +1523,9 @@ test('Chromium collapses the top row, manages domains from the list and shows th
         { text: '已發布 v4，但沒有自動推送：知識庫的工作副本正在合併中。請在「建置來源」先完成合併（提交）或按「中止合併」，再手動儲存、提交並推送。', retry: false, shown: true },
         { text: '已發布 v5，但沒有自動推送：知識庫的工作副本目前不在任何分支上。請在「建置來源」切換到分支，再手動儲存、提交並推送。', retry: false, shown: true },
         { text: '已發布 v6，但推送至知識庫伺服器失敗：Git 無法連線至遠端。 連線恢復或重新登入後，請按「重試推送」。', retry: true, shown: true },
+        { text: '已發布 v7 並推送至知識庫伺服器（分支 main），但附件尚未推送：伺服器上的附件同時被別人更新。請按「重試推送」加入你的附件。', retry: true, shown: true },
       ],
-      calls: ['push-edition:1', 'push-edition:1', 'push-edition:2', 'push-edition:3', 'push-edition:4', 'push-edition:5', 'push-edition:6'],
+      calls: ['push-edition:1', 'push-edition:1', 'push-edition:2', 'push-edition:3', 'push-edition:4', 'push-edition:5', 'push-edition:6', 'push-edition:7'],
     },
     git: { steps: [{ text: '已發布 v1。這個版本還沒有推送到 Git 儲存庫：請在「建置來源」按「將已審核版本儲存至來源」、「提交」和「推送」。', retry: false, shown: true }], calls: [] },
     local: { steps: [{ text: '', retry: false, shown: false }], calls: [] },
