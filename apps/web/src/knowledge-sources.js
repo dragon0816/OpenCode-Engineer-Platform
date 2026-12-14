@@ -689,26 +689,26 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     const { branch: created } = sourceResult(await serviceRequest('create-branch', { serviceId: binding.serviceId,
       repositoryId: binding.repositoryId, branch: name, from: serviceFrom.value }, signal));
     serviceName.value = '';
-    await loadServiceBranches(created.name);
+    await loadServiceBranches(true);
     setText(serviceFeedback, message('kbSources.remote-branch-created', { branch: created.name }));
   }));
   serviceCreate.id = 'kb-source-service-branch-create';
   serviceBranch.region.append(node('p', message('kbSources.remote-branch-hint')), label(message('kbSources.remote-branch-from'), serviceFrom),
     label(message('kbSources.new-branch'), serviceName), serviceCreate, serviceFeedback);
-  async function loadServiceBranches(preferredBranch) {
+  async function loadServiceBranches(created = false) {
     const binding = current?.binding;
     if (binding?.kind !== 'service') return;
-    const previous = serviceFrom.value;
     const load = async () => {
       const { branches: listed } = sourceResult(await serviceRequest('branches', { serviceId: binding.serviceId,
         repositoryId: binding.repositoryId }, signal));
       if (current?.binding !== binding) return;
       serviceFrom.replaceChildren(...listed.map(item => optionText(item.name, item.name)));
       const names = listed.map(item => item.name);
-      // The branch this knowledge base is on is the default starting point.
-      serviceFrom.value = [preferredBranch, previous, current.git?.branch].find(name => name && names.includes(name)) ?? names[0] ?? '';
+      // The branch this knowledge base is on stays the starting point, also right after a branch was created: the new
+      // branch is listed but not chosen (1.0.63 field check), so the next branch again starts from the knowledge base's.
+      serviceFrom.value = [current.git?.branch, names[0]].find(name => name && names.includes(name)) ?? '';
     };
-    if (preferredBranch === undefined) await serviceRun(load, false);
+    if (!created) await serviceRun(load, false);
     else await load();
   }
   async function serviceRun(action, announce = true) {

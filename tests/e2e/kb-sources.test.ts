@@ -809,6 +809,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         .catch(async error => { throw new Error('Service branch: ' + await browser.evaluate(`document.querySelector('${serviceRegion}').innerText`), { cause: error }); });
       assert.ok((await browser.evaluate<string[]>(`[...document.querySelectorAll('${serviceRegion} [name=service-branch-from] option')].map(option => option.value)`))
         .includes(serviceBranchName));
+      // 1.0.63 field check: 「從服務上的分支」 stays on the knowledge base's own branch after creating one, not the new branch.
+      assert.equal(await browser.evaluate(`document.querySelector('${serviceRegion} [name=service-branch-from]').value`), 'main');
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
       // (the en run sees the zh run's repository, listed first).
       await fill(browser, `${authorPicker} [name=service-mode]`, 'clone');
