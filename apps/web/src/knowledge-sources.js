@@ -819,7 +819,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     const git = current?.git;
     panel.hidden = !current;
     gitScope.hidden = !git;
-    save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging);
+    save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging) || Boolean(git && !git.branch);
     retryPush.disabled = busy;
     if (!current) return;
     const { binding } = current;
@@ -834,7 +834,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     const selected = branches.value;
     branches.replaceChildren(...git.branches.map(name => optionText(name, name)));
     branches.value = git.branches.includes(selected) ? selected : git.branch ?? git.branches[0] ?? '';
-    commit.disabled = busy || (!git.dirty && !git.merging) || !commitMessage.value.trim();
+    commit.disabled = busy || !git.branch || (!git.dirty && !git.merging) || !commitMessage.value.trim();
     pull.disabled = push.disabled = merge.disabled = busy || git.dirty || git.merging || !git.remote || !git.branch;
     push.disabled ||= !git.commit;
     create.disabled = busy || git.dirty || git.merging || !git.commit || !newBranch.value.trim();
@@ -895,6 +895,8 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     published(target, edition, version) {
       if (!target || !edition) return Promise.resolve();
       pending = { target, edition, version };
+      // Set now, not after waiting for a running Git call: choosing another build meanwhile must cancel this push.
+      if (target === vault) shown = edition;
       return pushPublished(pending);
     },
     update(target, edition) {
