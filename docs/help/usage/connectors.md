@@ -14,7 +14,7 @@ ui-paths: [["applications.capabilities","connectors.tab"],["connectors.connect"]
 2. Press **{{path:2}}** on the card and sign in in the browser that opens. For GitHub, OEP shows a short code: type it on the GitHub page, then approve. The card changes to Connected (with the account when the service reports it).
 3. Under **{{path:3}}**, tick the assistants and workspaces that may use the service. A newly connected service follows the same rule as a new remote MCP server for the main assistant. Then ask that assistant, for example: “List my unread mail from today” or “Find the Jira issues assigned to me”.
 
-When the card says Sign-in expired, press **{{path:4}}**. **{{path:5}}** signs OEP out of the service and removes the connector; connect again to use it later. To revoke OEP's access at the service itself, use your account settings there (Google Account → Security → Third-party connections, GitHub → Settings → Applications, Atlassian or Notion connected apps).
+If you cancel the sign-in or close the service's page, the card says Not connected and offers only Connect; disconnecting and choosing assistants are offered once the service is connected. When the card says Sign-in expired, press **{{path:4}}**. **{{path:5}}** signs OEP out of the service and removes the connector; connect again to use it later. To revoke OEP's access at the service itself, use your account settings there (Google Account → Security → Third-party connections, GitHub → Settings → Applications, Atlassian or Notion connected apps).
 
 A card that says Not set up needs your administrator first: Gmail and Google Calendar need the company Google OAuth client, and GitHub needs OEP's GitHub OAuth App. The administrator steps are in the help topic `connectors-admin`. Jira, Confluence and Notion need no administrator setup, unless your organization restricts which apps may connect.
 
@@ -32,7 +32,7 @@ Each connector is a remote MCP server. It also appears in **{{path:6}}**, where 
 2. 在卡片按「{{path:2}}」，在開啟的瀏覽器登入。GitHub 會在卡片顯示一組短代碼：在 GitHub 頁面輸入後按同意。完成後卡片顯示「已連線」（服務有提供時會顯示帳號）。
 3. 在「{{path:3}}」勾選可以使用此服務的智能體與工作區。新連線的服務對主智能體的預設與新增遠端 MCP 伺服器相同。接著可以問該智能體，例如「列出我今天的未讀郵件」或「找出指派給我的 Jira 議題」。
 
-卡片顯示「登入已過期」時，按「{{path:4}}」。「{{path:5}}」會讓 OEP 登出此服務並移除連接器；之後要用時再連線即可。若要在服務端撤銷 OEP 的存取權，請到該服務的帳號設定（Google 帳戶 → 安全性 → 第三方連線、GitHub → Settings → Applications、Atlassian 或 Notion 的已連線應用程式）。
+若取消登入或關閉服務的登入頁，卡片會顯示「未連線」，只提供「連線」；連線完成後才會出現中斷連線與可使用的智能體。卡片顯示「登入已過期」時，按「{{path:4}}」。「{{path:5}}」會讓 OEP 登出此服務並移除連接器；之後要用時再連線即可。若要在服務端撤銷 OEP 的存取權，請到該服務的帳號設定（Google 帳戶 → 安全性 → 第三方連線、GitHub → Settings → Applications、Atlassian 或 Notion 的已連線應用程式）。
 
 卡片顯示「尚未設定」時，需要系統管理員先處理：Gmail 與 Google 日曆需要公司的 Google OAuth 用戶端，GitHub 需要 OEP 的 GitHub OAuth App。管理員步驟在說明主題 `connectors-admin`。Jira、Confluence 與 Notion 不需要管理員設定，除非貴公司限制可連線的應用程式。
 

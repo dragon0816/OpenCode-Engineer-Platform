@@ -4,6 +4,7 @@ import { drawCardReview } from './card-review.js';
 import { sourceLocation } from './bi-source-passage.js';
 import { assistantsNote, knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
 import { openKnowledgeExport } from './knowledge-export.js';
+import { reviewPublicationPush } from './knowledge-sources.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -49,6 +50,8 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
   const refreshers = [];
   refreshers.push(refreshBusinessCards);
   let openBiReview;
+  // 發布 here pushes a knowledge base kept on an OEP knowledge service, as the builder's 發布 stage does (1.0.64).
+  const sourcePush = reviewPublicationPush();
   const queueStatus = document.getElementById('review-status');
   for (const kind of ['bi', 'wiki']) {
     const panel = element('details');
@@ -236,6 +239,11 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         try {
           await submit({ action: name, id, edit: row.edit, ...extra() });
           await refresh();
+          const published = name === 'publish' && kind === 'bi' && reviewRows.get(id);
+          // Not awaited: the review is published whatever happens to the push, and the line under 發布 shows its progress.
+          if (published?.publication && !published.localEdition) {
+            void sourcePush.published(id, published.vault, published.publication, published.publicationVersion);
+          }
           if (['publish', 'use-locally', 'rollback', 'reactivate'].includes(name)) await onPublish();
           if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
             body.querySelector('[tabindex="-1"]')?.focus({ preventScroll: true });
@@ -363,7 +371,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         section.className = 'bi-publication';
         if (row.publication) {
           section.append(element('strong', row.localEdition ? localVersion(row.publicationVersion) : publishedVersion(row.publicationVersion)),
-            knowledgeLink(row.vault, openKnowledge));
+            knowledgeLink(row.vault, openKnowledge), sourcePush.view(id));
           if (row.localEdition && row.active) {
             const notice = element('p');
             notice.setAttribute('role', 'status');

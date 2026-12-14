@@ -1869,6 +1869,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (input.kind !== 'folder' && input.kind !== 'file') throw new HttpError(400, 'knowledge-package-invalid');
         const [path] = await (referencePicker ?? pickLocalReference)(input.kind, input.locale === 'en' ? 'en' : 'zh-TW', client.signal, 'bi-sources');
         if (!response.destroyed) send(response, 200, { path });
+      } else if (input.kind === undefined && (input.action === 'status' || input.action === 'push-edition')) {
+        // 發布 on the workbench 審核 page pushes a knowledge base kept on an OEP knowledge service like the builder's 發布
+        // stage (1.0.64): the same `KnowledgeSources.author` call as the Application's `bi.source`, limited to reading the
+        // source status and the automatic publish. Bindings belong to Knowledge-Base, so nothing happens while it is off.
+        if (typeof input.vault !== 'string' || !input.vault || input.vault.length > 192) throw new HttpError(400, 'invalid-json');
+        const enabled = plugins.list().some(({ id, status }) => id === kbSourcesPlugin && status === 'enabled');
+        const result = enabled ? await knowledgeSources.author(input.vault, input.action, input, client.signal).catch(reportSourceFailure) : null;
+        if (!response.destroyed) send(response, 200, result);
       } else {
         const result = await (input.kind === 'service' ? knowledgeSources.openLab.handle(input, client.signal) :
           knowledgeSources.import(input, client.signal)).catch(reportSourceFailure);

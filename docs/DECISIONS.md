@@ -7759,3 +7759,56 @@ A review of "發布 also pushes a knowledge base kept on an OEP knowledge servic
   base on screen; the 發布 line is cleared on a switch, and when the builder shows another edition of the same knowledge
   base (another build in 建置紀錄). 「重試推送」 is disabled while the panel is busy. Rejected: locking the
   knowledge-base list for the whole push (no new waits or gates).
+
+## 2026-12-14 · 1.0.64 fixes from the 1.0.63 field check (branch `t3/1064-field-fixes`, Knowledge-Base 1.2.4, BI Knowledge 1.9.4)
+
+Field check of OEP 1.0.63 on the company test PC (TASKS "Release 1.0.63"). Root causes and the choices that are not
+obvious from the code:
+
+- **發布 on the workbench 審核 page pushes.** Root cause: the push after 發布 lived only in the builder page
+  (`bindSourceAuthor`, through the Application's `bi.source`); the workbench review page called only the review
+  endpoint. The push and its messages are now one function in `knowledge-sources.js` (`pushPublishedEdition`, with
+  `publicationStart` and `publicationFailure`), used by the builder's 發布 stage and by the review page
+  (`reviewPublicationPush`). The workbench reaches the same `KnowledgeSources.author(…, 'push-edition' | 'status')`
+  through its existing `/api/knowledge/sources` route (`{ action, vault }` without `kind`); only these two actions are
+  accepted there, and nothing happens while Knowledge-Base is disabled (the bindings are its data). The line sits under
+  「已發布 v…」 in the review's publication block, keyed by review, so it survives the review being redrawn. Rejected:
+  pushing inside the review endpoint's publish (the review endpoint also publishes knowledge bases without a source and
+  would need its own progress and retry), and a second Git implementation in the page.
+- **「請 AI 幫我修」 tolerates formatting.** The passages were already right (1.0.63). Remaining causes: the quote was
+  checked with `sourceQuote`, which only folds runs of whitespace, so a model that joined a line break inside a CJK
+  sentence, wrote full-width letters/digits or 「」/“” as ASCII, or dropped Markdown marks was refused; a model that
+  counted the passages from 0 named the wrong `segment`; and an answer with a sentence around the JSON or a string
+  segment failed parsing. Now `looseSourceQuote` (evidence.ts) compares after NFKC, lower case, quotation marks, dashes
+  and CJK sentence punctuation folded, and whitespace, zero-width marks, soft hyphens and `* \` \ |` ignored, then
+  returns the exact source text between the first and last compared character. `locateRepair` looks the quote up in the
+  named passage, then in the other passages shown; text values are replaced by the source's wording; the result still
+  goes through `checkProposal`. `repairProposal` reads JSON in prose or a fence, a numeric value, a null quote and a
+  numeric-string segment; `null` is still "no proposal". The prompt says that `segment` is the passage's `index` and
+  asks for a character-for-character copy. Scope: only 「請 AI 幫我修」. Extraction and cited answers keep the stricter
+  `sourceQuote`; widening them changes what existing knowledge bases accept and needs its own review. Rejected: fuzzy
+  (edit-distance) matching, which could accept words the source does not say.
+- **Connector cards follow the state.** Root cause: 中斷連線 and 可使用的智能體 were shown whenever the connector's MCP
+  server entry existed. A cancelled sign-in or a closed provider page leaves that entry (it is created before the
+  sign-in and reused by the next 連線). Now both show only for 已連線 and 登入已過期. Rejected: deleting the entry on
+  cancel (a closed page never sends a cancel, and the next 連線 would re-pin and re-register the client).
+- **「等待你在 GitHub 授權…」.** The only place with that text is the 回報問題 dialog, where it was fixed markup inside the
+  device-flow block, so it was always in the page's text (and in what UI automation reads) on every screen. It is now
+  written when a device sign-in starts and cleared when it stops. The connector cards never show waiting text without a
+  pending device flow (`userCode`).
+- **Connector titles** come from the page language (`connectors.name-*`); the MCP server keeps the preset's name, so
+  能力 → MCP and the agents' tool lists are unchanged.
+- **`ahead 1` after a push.** Root cause: OEP fetches into `refs/oep/remote` and pushes by address, so
+  `refs/remotes/origin/<branch>` from `git clone` never moved. `SourceGit` now sets it to the commit after a confirmed
+  push (also when the branch was already there) and after every fetch, only when the checkout has an `origin` remote.
+  Rejected: pushing through the `origin` remote (OEP passes the address and the credential per call, and the push's
+  checks pin the exact remote it compares against).
+- **從服務上的分支** always starts on the knowledge base's current branch, also right after 建立分支; the new branch is
+  only listed. The 複製儲存庫 form keeps choosing the new branch, because there the list is the branch to clone.
+- **Builder header at 741–1100 px** (OEP's right-hand panel open; frame about 900 px): the header's selects share one
+  line and their label text is visually hidden but stays the accessible name; the selected option names each choice.
+  Knowledge-Base 207 → 169 px expanded (collapsed 169), BI Knowledge 211 → 173 px, measured in
+  `application-builders-browser.test.ts`. Above 1100 px and at 390 px nothing changes. Rejected: moving ⚙ and the state
+  into the tab row (the tab row already holds 「專案 ▾」 and wraps first), and smaller fonts.
+- **Versions.** Knowledge-Base 1.2.4 and BI Knowledge 1.9.4 (1.2.3 / 1.9.3 shipped with 1.0.63); the UI-only import
+  check in the builder test moves to 1.2.5.

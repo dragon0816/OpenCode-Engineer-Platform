@@ -3563,12 +3563,39 @@ built `.oepapp` files checked). Release notes `docs/releases/1.0.63.md` (`38c595
     from the review workbench (left menu 審核) does not push; 重試推送 not field-tested (no safe way to cut the network);
   - [x] 在服務上建立分支 from 建置來源;
   - [x] connectors page lists the five; Jira and Notion 連線 open the provider sign-in pages (cancelled, no sign-in).
-- [ ] 1.0.64 fixes from the 1.0.63 field check:
-  - publish from the review workbench must push like the build page (same `push-edition` path);
-  - 請 AI 幫我修 still sometimes finds no suggestion;
-  - after a cancelled connector sign-in the card says 未連線 but shows 中斷連線 and the agent switches;
-  - the connectors page shows a stale 「等待你在 GitHub 授權…」 although GitHub is not configured;
-  - card title 「Google Calendar」 is not translated (description says Google 日曆);
-  - after a successful push the local status says `ahead 1` (the remote-tracking ref is not updated);
-  - after creating a service branch, 「從服務上的分支」 defaults to the new branch instead of the knowledge base's branch;
-  - the compact header wraps to ~290 px with the right-hand panel open.
+- [x] 1.0.64 fixes from the 1.0.63 field check (branch `t3/1064-field-fixes`, see the 1.0.64 section below):
+  - [x] publish from the review workbench must push like the build page (same `push-edition` path);
+  - [x] 請 AI 幫我修 still sometimes finds no suggestion;
+  - [x] after a cancelled connector sign-in the card says 未連線 but shows 中斷連線 and the agent switches;
+  - [x] the connectors page shows a stale 「等待你在 GitHub 授權…」 although GitHub is not configured;
+  - [x] card title 「Google Calendar」 is not translated (description says Google 日曆);
+  - [x] after a successful push the local status says `ahead 1` (the remote-tracking ref is not updated);
+  - [x] after creating a service branch, 「從服務上的分支」 defaults to the new branch instead of the knowledge base's branch;
+  - [x] the compact header wraps to ~290 px with the right-hand panel open.
+
+## 2026-12-14 · 1.0.64 field fixes (branch `t3/1064-field-fixes`, Knowledge-Base 1.2.4, BI Knowledge 1.9.4)
+
+Root causes and choices: DECISIONS "1.0.64 fixes from the 1.0.63 field check". Not pushed, not merged.
+
+- [x] 發布 on the workbench 審核 page saves, commits and pushes a knowledge base kept on an OEP knowledge service through
+  the same `push-edition` action and shows the same line with 重試推送 (plain Git: the same hint). e2e: kb-sources
+  "pushes a managed KB" publishes a second edition from the workbench against the synthetic knowledge server.
+- [x] 請 AI 幫我修: the AI's quote is found when it differs only in formatting (CJK line breaks, full/half width, quotes,
+  dashes, Markdown, case), in any passage shown, and mapped back to the exact source text; loosely wrapped JSON is read.
+  Contract tests in `bi-repair-passages.test.ts`.
+- [x] Connector cards: 中斷連線 and 可使用的智能體 only when connected or expired; titles localized (Google 日曆); the
+  GitHub waiting text exists only while a device sign-in runs (`connectors.ts`, `issue-report-browser.test.ts`).
+- [x] After a push the remote-tracking branch follows (`git status` in sync); 從服務上的分支 stays on the knowledge
+  base's branch after 建立分支.
+- [x] Builder header at a 900 px frame: Knowledge-Base 207 → 169 px expanded, BI Knowledge 211 → 173 px (asserted ≤ 180).
+- [x] Knowledge-Base 1.2.4, BI Knowledge 1.9.4; help topics knowledge-build, knowledge-review, connectors.
+- [x] Gates on the branch 2026-12-14 (fresh `OEP_DATA_DIR` per suite, `ELECTRON_RUN_AS_NODE` unset, Applications built first):
+  lint, typecheck, scan 0 hits, full `npm test` 1488 pass / 1 fail / 3 skipped (1492; the failure was
+  `project-terminal.test.ts` "an open terminal holds its project folder only while it runs a program", a terminal timing
+  check untouched here; 14/14 when rerun alone), `test:e2e:application-builders` 5/5 (after fixing the new label
+  assertion), `test:e2e:kb-sources` 7/7, `test:e2e:bi-plugin` 15/15, `tests/e2e/connectors.ts` pass, connectors contract
+  tests 11/11, `issue-report-browser` 1/1, `test:e2e:help` 1/1.
+- [ ] Field check with 1.0.64 on the company test PC: 發布 from 審核 pushes (and 重試推送 after a network or sign-in
+  failure); 請 AI 幫我修 on the knowledge base that answered 「AI 找不到…」 on 1.0.63; Jira/Notion card after a cancelled
+  sign-in; connectors page text with GitHub not configured; `git status` in the working copy after a push; the header
+  with OEP's right-hand panel open.

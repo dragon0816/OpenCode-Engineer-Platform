@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { repairPassages } from '../../apps/adapter/src/bi/repair-passages.ts';
+import { locateRepair, repairPassages } from '../../apps/adapter/src/bi/repair-passages.ts';
+import { repairProposal } from '../../apps/adapter/src/bi/assist.ts';
+import { checkProposal } from '../../apps/adapter/src/bi/document-validation.ts';
+import { looseSourceQuote } from '../../packages/contracts/src/evidence.ts';
 
 // 「請 AI 幫我修」 answered 「AI 找不到可以核對的修正建議」 although the right sentence was in the source (field report on
 // 1.0.62): the AI only saw the first eight passages. Synthetic source, 20 passages, the right sentence in passage 15.
@@ -40,4 +43,81 @@ test('a phrase matches whatever its case, and a one-character Chinese name still
   assert.match(repairPassages(long, ['SYN-ORBIT'])[0].text, /syn-orbit interval is 18 months/);
   const many = [...Array.from({ length: 12 }, () => ({ text: '一般說明。' })), { text: '甲的校正週期為十八個月。' }];
   assert.ok(repairPassages(many, ['甲']).some(({ index }) => index === 12));
+});
+
+// 1.0.63 field check: on one knowledge base 「請 AI 幫我修」 said 「AI 找不到可以核對的修正建議」 although the source held the
+// right sentence. The passages were offered (see above); the model's copy of them was refused. Converted sources carry
+// line breaks inside CJK sentences, full-width letters and digits, typographic quotes and dashes and Markdown marks, and a
+// model writes the same sentence without them. Synthetic text only.
+test('a quote that differs from the converted source only in formatting is found and returned as the source writes it', () => {
+  const cases: [string, string, string][] = [
+    // A line break from the PDF conversion inside a Chinese sentence; the model joins the lines.
+    ['前言。\n合成儀器甲的校正週期為\n十八個月。其他。', '合成儀器甲的校正週期為十八個月。', '合成儀器甲的校正週期為\n十八個月。'],
+    // Full-width letters, digits and dash in the source; half-width in the model's copy, without the spaces.
+    ['規格：ＳＹＮ－ＯＲＢＩＴ 的量測範圍為 １０ ｍ。', 'SYN-ORBIT的量測範圍為10 m', 'ＳＹＮ－ＯＲＢＩＴ 的量測範圍為 １０ ｍ'],
+    // CJK corner brackets and ideographic punctuation written as ASCII.
+    ['產品名稱為「合成甲」、型號為Ａ１。', '產品名稱為"合成甲",型號為A1.', '產品名稱為「合成甲」、型號為Ａ１。'],
+    // Typographic quotes and an en dash; English letters spread by the conversion.
+    ['The “SYN‑ORBIT” range is 10–20 °C at  sea\nlevel.', 'The "SYN-ORBIT" range is 10-20 °C at sea level.', 'The “SYN‑ORBIT” range is 10–20 °C at  sea\nlevel.'],
+    // Markdown emphasis and a table row added by the conversion.
+    ['Intro.\n**Calibration interval:** 18 months for SYN-ORBIT.', 'Calibration interval: 18 months', 'Calibration interval:** 18 months'],
+    ['| Item | Value |\n| --- | --- |\n| Interval | 18 months |', 'Interval 18 months', 'Interval | 18 months'],
+    // Letter case.
+    ['THE SYN-ORBIT INTERVAL IS 18 MONTHS.', 'The SYN-ORBIT interval is 18 months.', 'THE SYN-ORBIT INTERVAL IS 18 MONTHS.'],
+  ];
+  for (const [source, copied, expected] of cases) {
+    const found = looseSourceQuote(source, copied);
+    assert.equal(found, expected, copied);
+    assert.ok(source.includes(found!));
+  }
+  // An exact copy is returned unchanged, as before.
+  assert.equal(looseSourceQuote('The interval is 18 months.', 'interval is 18'), 'interval is 18');
+  // Words that are not in the source are still refused, however they are written.
+  for (const copied of ['合成儀器甲的校正週期為十九個月。', 'SYN-ORBIT的量測範圍為12 m', 'Calibration interval: 19 months', '', '  \n']) {
+    assert.equal(looseSourceQuote('合成儀器甲的校正週期為\n十八個月。ＳＹＮ－ＯＲＢＩＴ 的量測範圍為 １０ ｍ。**Calibration interval:** 18 months', copied), undefined, copied);
+  }
+});
+
+test('the AI repair finds its quote in the shown passages, with the exact source text and the right passage', () => {
+  const source = Array.from({ length: 20 }, (_, index) => ({ text: `Synthetic section ${index} on crates.` }));
+  source[15] = { text: '合成儀器甲的校正週期為\n十八個月，適用於全部ＳＹＮ－ＯＲＢＩＴ單元。' };
+  source[3] = { text: 'SYN-ORBIT overview.' };
+  const shown = repairPassages(source, ['ＳＹＮ－ＯＲＢＩＴ', '校正週期'], 3);
+  assert.ok(shown.some(({ index }) => index === 15));
+  // The model numbered the passages from 0 (15 is the second one shown) and joined the line break.
+  const located = locateRepair({ value: '十八個月', quote: '合成儀器甲的校正週期為十八個月', segment: 1 }, source, shown, { mapValue: true });
+  assert.deepEqual(located, { value: '十八個月', quote: '合成儀器甲的校正週期為\n十八個月', segment: 15 });
+  // The verbatim check the card uses accepts it.
+  assert.equal(checkProposal(located!, source.map(({ text }, index) => ({ text, locator: 'p' + index })) as never,
+    { kind: 'str', class: 'fact' }).evidence?.quote, '合成儀器甲的校正週期為\n十八個月');
+  // A text value written in half-width is replaced by the source's wording.
+  assert.equal(locateRepair({ value: 'SYN-ORBIT單元', quote: '適用於全部SYN-ORBIT單元', segment: 15 }, source, shown, { mapValue: true })?.value,
+    'ＳＹＮ－ＯＲＢＩＴ單元');
+  // A card title is looked up as the value.
+  assert.deepEqual(locateRepair({ value: 'SYN-ORBIT', quote: '', segment: 15 }, source, shown, { title: true }),
+    { value: 'ＳＹＮ－ＯＲＢＩＴ', quote: '', segment: 15 });
+  // Not in any shown passage: no proposal, even when the sentence is elsewhere in the source.
+  assert.equal(locateRepair({ value: '十九個月', quote: '校正週期為十九個月', segment: 15 }, source, shown), undefined);
+  const hidden = repairPassages(source, ['crates'], 0).filter(({ index }) => index !== 15);
+  assert.equal(locateRepair({ value: '十八個月', quote: '校正週期為十八個月', segment: 15 }, source, hidden), undefined);
+});
+
+test('the AI repair answer is read when the model wraps or loosely types its JSON', () => {
+  const expected = { value: '十八個月', quote: '校正週期為十八個月', segment: 15 };
+  for (const content of [
+    '{"value":"十八個月","quote":"校正週期為十八個月","segment":15}',
+    '```\n{"value":"十八個月","quote":"校正週期為十八個月","segment":15}\n```',
+    'Here is the correction:\n{"value":"十八個月","quote":"校正週期為十八個月","segment":"15"}\nIt is quoted from passage 15.',
+  ]) assert.deepEqual(repairProposal(content), expected, content);
+  assert.deepEqual(repairProposal('{"value":18,"quote":null,"segment":2}'), { value: '18', quote: '', segment: 2 });
+  for (const content of ['null', 'No correction is possible.', '{"value":"","quote":"x","segment":1}', '{"value":"x","quote":"y","segment":"one"}']) {
+    assert.throws(() => repairProposal(content), content);
+  }
+});
+
+test('a proposal is found inside prose that has braces of its own', () => {
+  assert.deepEqual(repairProposal('Using {segment} numbering: {"value":"18","quote":"interval is 18 months","segment":1} (see {note}).'),
+    { value: '18', quote: 'interval is 18 months', segment: 1 });
+  assert.deepEqual(repairProposal('Answer: {"value":"a}b","quote":"x \\"{y}\\"","segment":0}'), { value: 'a}b', quote: 'x "{y}"', segment: 0 });
+  assert.throws(() => repairProposal('No {usable} answer here.'));
 });

@@ -521,6 +521,17 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 @media (max-width: 740px) {
   .bi-builder .bi-header > .bi-choice-row > label { flex-basis: 100%; }
 }
+/* A frame narrower than a laptop window, as with OEP's right-hand panel open (1.0.63 field check: the header took two or
+   three lines, about 290 px): the header's selects share one line and their labels stay only as the selects' accessible
+   names; the selected option names the choice. */
+@media (min-width: 741px) and (max-width: 1100px) {
+  .bi-builder .bi-header label:has(> select) { position: relative; }
+  .bi-builder .bi-header label:has(> select) > span {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .bi-header > :is(.bi-choice-row, .bi-top-row, .bi-domain-row) { flex-basis: 16rem; }
+  .bi-builder .bi-header > :is(.bi-choice-row, .bi-top-row, .bi-domain-row) > label { flex-basis: 8rem; }
+}
 /* Knowledge-Base Application: the connection state, ⚙ (Knowledge Server connection) and 展開/收合 at the right end of
    the header line. */
 .bi-page-tools { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }

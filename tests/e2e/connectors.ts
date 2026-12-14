@@ -281,6 +281,24 @@ try {
       new RegExp(say['connectors.gmail-description'].slice(0, 12)));
     assert.ok(await browser.evaluate<boolean>(`[...document.querySelectorAll('[data-connector]')].every(card =>
       card.getBoundingClientRect().right <= 390 && card.querySelector('.settings-actions button')?.checkVisibility())`));
+    // Card titles in the page's language (1.0.63 field check: 「Google Calendar」 was not translated).
+    assert.deepEqual(await browser.evaluate<string[]>("[...document.querySelectorAll('[data-connector] h3')].map(heading => heading.textContent)"),
+      ['name-gmail', 'name-calendar', 'name-github', 'name-atlassian', 'name-notion'].map(key => say['connectors.' + key]));
+    assert.equal(say['connectors.name-calendar'], locale === 'zh-TW' ? 'Google 日曆' : 'Google Calendar');
+    // No device sign-in runs, so no 「等待你在 GitHub 授權…」 anywhere in the page (1.0.63 field check).
+    assert.equal(await browser.evaluate<boolean>(`document.documentElement.textContent.includes(${JSON.stringify(say['issueReport.waiting'])})`), false);
+    // A sign-in cancelled at the provider (1.0.63 field check on Jira and Notion): the server entry stays, and the card
+    // says 未連線 with only 連線, neither 中斷連線 nor the agent switches.
+    opened.length = 0;
+    await focusAndPress('[data-connector="notion"] [data-connector-action="connect"]');
+    await until(async () => opened[0], 15_000);
+    await browser.ready(`document.querySelector('[data-connector="notion"] [data-connector-badge]').textContent === ${JSON.stringify(say['connectors.state-pending'])}`);
+    await focusAndPress('[data-connector="notion"] [data-connector-action="cancel"]');
+    await browser.ready(`document.querySelector('[data-connector="notion"] [data-connector-badge]').textContent === ${JSON.stringify(say['connectors.state-not-connected'])}`);
+    assert.ok((await connector('notion')).serverId, 'the cancelled sign-in keeps the server entry');
+    assert.deepEqual(await browser.evaluate<string[]>("[...document.querySelectorAll('[data-connector=\"notion\"] [data-connector-action]')].map(button => button.dataset.connectorAction)"),
+      ['connect']);
+    assert.equal(await browser.evaluate<number>("document.querySelectorAll('[data-connector=\"notion\"] details[data-server]').length"), 0);
     // Connect Notion from the keyboard; the browser sign-in finishes and the card follows it.
     opened.length = 0;
     await focusAndPress('[data-connector="notion"] [data-connector-action="connect"]');

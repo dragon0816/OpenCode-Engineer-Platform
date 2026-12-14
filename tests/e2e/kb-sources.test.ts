@@ -809,6 +809,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         .catch(async error => { throw new Error('Service branch: ' + await browser.evaluate(`document.querySelector('${serviceRegion}').innerText`), { cause: error }); });
       assert.ok((await browser.evaluate<string[]>(`[...document.querySelectorAll('${serviceRegion} [name=service-branch-from] option')].map(option => option.value)`))
         .includes(serviceBranchName));
+      // 1.0.63 field check: 「從服務上的分支」 stays on the knowledge base's own branch after creating one, not the new branch.
+      assert.equal(await browser.evaluate(`document.querySelector('${serviceRegion} [name=service-branch-from]').value`), 'main');
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
       // (the en run sees the zh run's repository, listed first).
       await fill(browser, `${authorPicker} [name=service-mode]`, 'clone');
@@ -862,6 +864,37 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await readerBrowser.ready(loaded('.knowledge-attachment[data-attachment-target^="card:"]'), 30_000);
       assert.equal(await readerBrowser.evaluate(`document.querySelectorAll('.knowledge-attachment [data-attachment-action]').length`), 0, 'subscribers cannot change attachments');
       assert.equal(imageServer.requests.length, viewedFrom);
+
+      // 1.0.63 field check: 發布 on the workbench 審核 page (left menu 審核) said only 「已發布 v…」 and pushed nothing. It
+      // now saves, commits and pushes through the same `push-edition` source action as the builder, with the same line.
+      const workbenchReview = await submitDraft();
+      await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      if (await browser.evaluate('document.querySelector("#session-sidebar").hidden')) await click(browser, '#toggle-sidebar');
+      await click(browser, '#open-review');
+      const reviewEntry = `document.querySelector('[data-feature-focus="review-${workbenchReview}"]')`;
+      await browser.evaluate('document.querySelector("#review-bi-history").closest("details").open = true');
+      await browser.ready(`${reviewEntry}?.checkVisibility()`, 30_000);
+      await browser.evaluate(`${reviewEntry}.click()`);
+      const workbenchPublish = '#review-card-workspace [data-bi-review-publish].bi-primary';
+      await browser.ready(`document.querySelector('${workbenchPublish}')?.checkVisibility() && !document.querySelector('${workbenchPublish}').disabled`, 60_000);
+      await browser.evaluate('window.confirm = () => true');
+      await pointerClick(browser, workbenchPublish);
+      const workbenchLine = `document.querySelector('#review-card-workspace [data-review-publication] [role=status]')?.textContent ?? ''`;
+      await browser.ready(`new RegExp(${JSON.stringify(pushedText)}).test(${workbenchLine})`, 120_000).catch(async error => {
+        throw new Error('Workbench publish and push: ' + await browser.evaluate(`document.querySelector('#review-card-workspace .bi-publication')?.innerText`),
+          { cause: error });
+      });
+      const [, workbenchVersion, workbenchCommit] = new RegExp(pushedText).exec(await browser.evaluate<string>(workbenchLine))!;
+      assert.ok(Number(workbenchVersion) > Number(pushedVersion));
+      assert.equal(await browser.evaluate(`document.querySelector('#review-card-workspace [data-review-publish-retry]').hidden`), true);
+      const workbenchHead = await gitText('rev-parse', 'HEAD');
+      assert.equal(workbenchHead.slice(0, 7), workbenchCommit);
+      assert.equal(await gitText('status', '--porcelain'), '');
+      assert.equal(await gitText('log', '-1', '--format=%s'), `Publish v${workbenchVersion} of ${title}`);
+      // The push left the working copy in sync with the service branch (was 「ahead 1」 on 1.0.63).
+      assert.ok((await gitText('status', '--porcelain=v2', '--branch')).includes('# branch.ab +0 -0'));
+      await until(async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.commit === workbenchHead || undefined, 30_000);
+      await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       if (locale !== 'en') return;
       const route = '/api/plugins/oep.kb-sources';
       assert.equal((await readerAPI.post(route + '/disable', {})).status, 200);

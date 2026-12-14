@@ -15,7 +15,7 @@ Open {{path:1}} to review a BI card or Wiki article draft. Refresh the list if n
 
 Select an item to open its Details. Compare versions, read the change summary and check quotes at their source locations. For supported drafts, use draft Q&A or search to inspect the proposed content. Open Advanced to see the review identifier, previous and published versions, and draft JSON. Save revisions while the item is editable. Other states show the draft read-only.
 
-Choose the applicable decision after checking evidence. Approve or reject the item, or discard an article draft when offered. Publish after approval using the separate Publish action and check the resulting status. For published items, More may offer restoring an earlier version or reactivating a version.
+Choose the applicable decision after checking evidence. Approve or reject the item, or discard an article draft when offered. Publish after approval using the separate Publish action and check the resulting status. For a knowledge base kept on an OEP Knowledge Service, Publish also saves, commits and pushes the edition to the service, as in the Knowledge Base Application, and the line under the version says whether the push worked; choose Retry push after a network or sign-in problem (topic `knowledge-build`). For published items, More may offer restoring an earlier version or reactivating a version.
 
 Use the tab’s close button to close a single preview or **{{path:4}}** to close the panel. On a narrow screen, use the return button. Arrow keys switch detail tabs, and Esc closes the panel and returns focus.
 
@@ -25,6 +25,6 @@ Use the tab’s close button to close a single preview or **{{path:4}}** to clos
 
 選擇項目以開啟附加資料。比對版本、閱讀變更摘要，並在來源位置核對引文。若草稿提供問答或搜尋，可用來檢查提案內容。展開「進階」查看審核代號、前一版本、發布版本與草稿 JSON。只有可編輯狀態可儲存修訂，其他狀態的草稿為唯讀。
 
-核對證據後做出適用的決定。可核准或拒絕，有提供捨棄動作時也可捨棄文章草稿。核准後另按「發布」並檢查結果。依發布項目的狀態，「更多」可能提供回復前一版本或重新啟用。
+核對證據後做出適用的決定。可核准或拒絕，有提供捨棄動作時也可捨棄文章草稿。核准後另按「發布」並檢查結果。知識庫放在 OEP 知識庫服務時，「發布」也會像知識庫應用程式一樣儲存、提交並推送到服務，版本下方的一行會說明推送是否成功；網路或登入問題排除後，請按「重試推送」（說明主題 `knowledge-build`）。依發布項目的狀態，「更多」可能提供回復前一版本或重新啟用。
 
 可用分頁的關閉按鈕關閉單一預覽，或按 **{{path:4}}** 關閉整區。窄版可使用返回按鈕。方向鍵可切換附加資料分頁，Esc 會關閉附加資料並還原焦點。

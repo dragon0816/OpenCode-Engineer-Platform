@@ -1,8 +1,8 @@
 // The knowledge-base builders inside their Applications (docs/design/APPLICATION_SELF_CONTAINED_UI.md §4): Knowledge
-// Base 1.2.3 and BI Knowledge 1.9.3 carry the builder as their own page code and OEP shows it in the sandboxed frame.
+// Base 1.2.4 and BI Knowledge 1.9.4 carry the builder as their own page code and OEP shows it in the sandboxed frame.
 // Checks both locales, light and dark, a narrow screen, the ⚙ Knowledge Server settings, the Git token through OEP's
 // secret entry, per-viewer and per-session state, the side panels, the update notice of an older package, and that an
-// import alone replaces the page (KB 1.1.1 → 1.2.3, the rollback to 1.1.1, then 1.2.4).
+// import alone replaces the page (KB 1.1.1 → 1.2.4, the rollback to 1.1.1, then 1.2.5).
 // The builder's flows themselves are covered by tests/e2e/kb-sources.test.ts and bi-plugin.test.ts on the legacy
 // variants until 1.0.62; the builder code is the same source in both (plugins/shared-ui).
 import assert from 'node:assert/strict';
@@ -185,6 +185,24 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   header.stage1366 = await measureHeader(frame);
   await frameClick(frame, '#bi-builder-step-convert');
   await frame.dom('document.scrollingElement.scrollTop = 0');
+  // With OEP's right-hand panel open the frame is about 900 px wide; the header wrapped to two or three lines there
+  // (~290 px, 1.0.63 field check). The window is sized so that the frame is 900 px wide.
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366 - header.collapsed1366.width + 900, height: 768,
+    deviceScaleFactor: 1, mobile: false });
+  await delay(300);
+  header.collapsed900 = await measureHeader(frame);
+  await screenshot('kb-header-collapsed-900');
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
+  header.expanded900 = await measureHeader(frame);
+  await screenshot('kb-header-expanded-900');
+  // Visually hidden, not removed: display:none or visibility:hidden would drop the selects' accessible names.
+  assert.equal(await frame.dom(`(() => { const style = getComputedStyle(document.querySelector('${sourceKind}').labels[0].querySelector('span'));
+    return style.display !== 'none' && style.visibility !== 'hidden'; })()`), true);
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
+  // The labels stay the selects' accessible names when they are not shown.
+  assert.equal(await frame.dom(`document.querySelector('${sourceKind}').labels[0].querySelector('span').textContent`), '知識庫來源類型');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await delay(300);
   header.collapsed390 = await measureHeader(frame);
@@ -200,7 +218,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     assert.deepEqual(measured.covered, [], name);
     assert.ok(measured.scrollWidth <= measured.width + 1, name + ' ' + JSON.stringify(measured));
   }
-  for (const name of ['expanded1366', 'collapsed1366']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  for (const name of ['expanded1366', 'collapsed1366', 'expanded900', 'collapsed900']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  // Before the 1.0.64 fix the expanded header was 207 px at 900 px (two lines of choices).
+  for (const name of ['expanded900', 'collapsed900']) assert.ok(Math.abs(header[name].width - 900) <= 2, name + ' ' + JSON.stringify(header[name]));
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
   // ⚙ opens the Knowledge Server connection in the frame's own side panel; closing it returns the gear's state.
@@ -440,6 +460,16 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   const biHeader = await measureHeader(frame);
   assert.ok(biHeader.height <= 180 && biHeader.position === 'static' && !biHeader.covered.length, JSON.stringify(biHeader));
   await screenshot('bi-header-1366');
+  // The frame at about 900 px, as with OEP's right-hand panel open (1.0.63 field check).
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366 - biHeader.width + 900, height: 768, deviceScaleFactor: 1, mobile: false });
+  await delay(300);
+  const biHeader900 = await measureHeader(frame);
+  // 211 px before the 1.0.64 fix (知識庫, its buttons and 知識領域 on two lines).
+  await screenshot('bi-header-900');
+  assert.ok(Math.abs(biHeader900.width - 900) <= 2 && biHeader900.height <= 180 && !biHeader900.covered.length &&
+    biHeader900.scrollWidth <= biHeader900.width + 1, JSON.stringify(biHeader900));
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+  await delay(300);
   // 「專案 ▾」 is a menu button with the three project actions: ↓ opens it on the first item, End moves to the last,
   // Escape closes it and returns to the button.
   const menu = '#bi-builder-project-menu';
@@ -533,10 +563,10 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await browser.ready(`${notice}?.textContent === 'A newer version of this Application is available. Import it to get the newest page.'`);
   await selectLocale(browser, 'zh-TW');
 
-  // Importing 1.2.3 is the whole update: same OEP process, and the page now runs in its frame without the notice.
+  // Importing 1.2.4 is the whole update: same OEP process, and the page now runs in its frame without the notice.
   const current = await packKbSourcesPlugin();
   await importPackage(current.bytes);
-  assert.equal(await installedVersion(), '1.2.3');
+  assert.equal(await installedVersion(), '1.2.4');
   let frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   assert.equal(await browser.evaluate(`Boolean(${notice})`), false);
   assert.equal(await frame.dom(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔')`), true);
@@ -549,18 +579,18 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await openLegacy();
   await browser.ready(`${notice}?.checkVisibility()`);
 
-  // A UI-only fix (1.2.4, built here: a changed label in the page code) needs nothing but the import, also from the
-  // rolled-back 1.1.1. (The registry keeps 1.2.3 as a version already tried, so the way forward is a newer version.)
+  // A UI-only fix (1.2.5, built here: a changed label in the page code) needs nothing but the import, also from the
+  // rolled-back 1.1.1. (The registry keeps 1.2.4 as a version already tried, so the way forward is a newer version.)
   const ui = await buildBuilderUi({ multiSource: true });
   const script = ui['ui/main.js'].toString('utf8');
   assert.ok(script.includes('"輸入與轉檔"'));
   const fixed = packPlugin(join('plugins', 'kb-sources'), { ...ui, 'ui/main.js': Buffer.from(script.replaceAll('"輸入與轉檔"', '"輸入與轉檔（修正版）"')) },
-    manifest => ({ ...manifest, version: '1.2.4' }));
+    manifest => ({ ...manifest, version: '1.2.5' }));
   await importPackage(fixed.bytes);
-  assert.equal(await installedVersion(), '1.2.4');
+  assert.equal(await installedVersion(), '1.2.5');
   frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await frame.ready(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔（修正版）')`);
-  await screenshot('kb-sources-1.2.4-import');
+  await screenshot('kb-sources-1.2.5-import');
 });
 
 /** A leaf like the one `kb-server cert renew` writes with Gitea's `cert` command (see tests/contract/kb-marketplace.test.ts). */
