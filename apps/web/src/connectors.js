@@ -70,6 +70,10 @@ export function bindConnectors(view, projects) {
   }
 
   function card(connector, workspaces, helpUrl, openGrants) {
+    // Only a signed-in connector (or one whose sign-in expired) has anything to disconnect or grant. A sign-in that was
+    // cancelled, or whose provider page was closed, leaves the server entry behind; the card then says 未連線 and offers
+    // only 連線 (1.0.63 field check: it still showed 中斷連線 and the agent switches).
+    const linked = connector.state === 'connected' || connector.state === 'expired';
     const item = capabilityText('li', undefined, 'capability-card connector-card');
     item.dataset.connector = connector.id;
     item.dataset.connectorState = connector.state;
@@ -128,7 +132,7 @@ export function bindConnectors(view, projects) {
     } else scopes.append(capabilityText('p', message('connectors.scopes-service')));
     item.append(scopes);
 
-    if (connector.serverId && connector.enabled && workspaces.length) {
+    if (linked && connector.serverId && connector.enabled && workspaces.length) {
       const grants = mcpGrantList({ server: { id: connector.serverId, appliesToProjects: connector.appliesToProjects }, workspaces,
         projects: projects(), open: openGrants.has(connector.serverId), summary: message('connectors.grants'), idPrefix: 'connector-grant',
         onChange: (workspace, enabled, checkbox) => void grant(connector.serverId, workspace, enabled, checkbox) });
@@ -149,7 +153,7 @@ export function bindConnectors(view, projects) {
     if (connector.state === 'expired') actions.append(button(message('connectors.reconnect'), 'reconnect', true));
     if (connector.state === 'connected') actions.append(button(message('connectors.reconnect'), 'reconnect'));
     if (connector.state === 'pending') actions.append(button(message('connectors.cancel'), 'cancel'));
-    if (connector.serverId && connector.state !== 'pending') actions.append(button(message('connectors.disconnect'), 'disconnect'));
+    if (linked && connector.serverId) actions.append(button(message('connectors.disconnect'), 'disconnect'));
     if (actions.childElementCount) item.append(actions);
     return item;
   }
