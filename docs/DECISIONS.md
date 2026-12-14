@@ -7697,3 +7697,65 @@ is not changed here; it waits for the owner's decision.
   needing attention are submitted only once fixed; a card with both kinds of candidate counts as ready and is named in an
   extra sentence. The field report's two counts for one card in review were a card that was not submitted because it
   still needed attention.
+
+## 2026-12-14 · 發布 also pushes a knowledge base kept on an OEP knowledge service (owner decision, branch `t3/1063-publish-push`, release 1.0.63)
+
+Field test on 1.0.62: after 「已發布 v1」 the service was unchanged; the person had to find and press
+「將已審核版本儲存至來源」, 「提交」 and 「推送」. Owner decision 2026-12-14: for a knowledge base whose source is an OEP
+knowledge service (`binding.kind === 'service'`), 發布 updates the service by itself.
+
+- **What happens.** After the review is published, the Knowledge-Base builder calls `bi.source` with the new action
+  `push-edition` (`KnowledgeSources.pushEdition`): it saves the published edition to the working copy with the same code
+  as 「將已審核版本儲存至來源」 (`saveEdition`, shared by both), commits with `SourceGit.commit` and the message
+  `Publish v<n> of <knowledge base name on the service>` (no person's name; the edition revision instead of `v<n>` when
+  the number is unknown), and pushes with the same `openLab.authorAccess` + `SourceGit.push` as 「推送」, so the
+  fast-forward-only push, the credential and secret scans, the attachment companion branch and the identity checks all
+  apply unchanged. The whole call holds the source's busy lock, so the manual buttons cannot interleave. The 發布 stage
+  shows 「已發布 v1，正在儲存、提交並推送至知識庫伺服器…」 and then 「已發布 v1，已推送至知識庫伺服器（分支 main，提交
+  abc1234）。」 (`#kb-source-publication`, built by `bindSourceAuthor` and placed in the 發布 step). The manual buttons stay.
+- **Failures never undo the publish, never force, never discard.** The result names the step that stopped
+  (`publishStep`: check, save, commit, push), the branch and any commit made:
+  - branch moved ahead on the service (`git-diverged`, or `changed` while pushing): 「…尚未推送：…分支 main 已有別人推送的新提交。
+    本機的提交已保留…」 with 拉取 (or 合併遠端分支 + 提交) then 推送 in 建置來源; no retry button;
+  - not connected, sign-in expired, network, Git authentication and other push failures: the reason and 「重試推送」;
+  - other uncommitted changes in the working copy: stop before committing (`git-dirty` from the unchanged `stage`
+    check); the changes stay as they are and the manual buttons finish the job;
+  - merge in progress (`git-merging`) or HEAD not on a branch (`git-detached`): stop before saving
+    (`SourceGit.publishableBranch`, which reads `MERGE_HEAD` and `HEAD` without running Git).
+- **Resume by repetition.** Every step can be repeated, so 「重試推送」 calls `push-edition` again: `stage` returns at once
+  when the tree or HEAD already holds the edition, a clean tree is not committed again, and a branch already at the
+  commit is not pushed again. Nothing about the failed step is kept in the page, so the retry also works after a reload
+  through the manual buttons, and after the commit succeeded the message says it will not be committed again.
+- **Other sources.** `push-edition` refuses any binding that is not `service` (`invalid-input`), so a plain Git or folder
+  source can never be pushed by 發布. For a plain Git source the 發布 stage shows one line: the edition is not pushed yet,
+  use 「將已審核版本儲存至來源」, 「提交」 and 「推送」. Local and SharePoint folders show nothing new. BI Knowledge (single
+  source) is unchanged.
+- **Known limit.** A working copy that still holds an earlier edition saved but never committed counts as other
+  uncommitted changes, so publishing a newer edition stops there; committing (or discarding) it by hand clears it. OEP
+  does not replace an uncommitted tree on its own.
+- **Rejected:** keeping the three buttons and only showing a hint that a push is needed (the field test showed people do
+  not find the three steps; the owner asked for the push itself); pushing on every 「將已審核版本儲存至來源」 (saving is
+  also used to stage an edition without publishing it to subscribers, and a push per save would send unreviewed
+  intermediate states and duplicate commits); a second Git implementation in the page or the review endpoint (the
+  checks live in `SourceGit`, and the review endpoint also serves the workbench 審核 page, which has no progress line);
+  force-pushing or resetting on a moved branch (would overwrite someone else's edition).
+
+## 2026-12-14 · 發布 push review follow-up (branch `t3/1063-publish-push`, release 1.0.63)
+
+A review of "發布 also pushes a knowledge base kept on an OEP knowledge service" found five gaps; this entry amends it.
+
+- **Detached HEAD.** `SourceGit.status` reads `.git/HEAD` and reports `detached: true` without a branch instead of failing
+  (it ran `symbolic-ref`, which throws), so 建置來源 stays visible and 切換分支 / 建立並切換 recover. 拉取, 合併 and 推送
+  refuse with `git-detached` (their remote branch is named after the local one) and are disabled in the panel; 發布 shows
+  the detached message. Rejected: guessing a branch to push to (it could publish to the wrong branch).
+- **Push-time race.** When the edition push is rejected and the remote branch moved since OEP's last check, the push
+  re-reads it and reports `git-diverged` with the comparison (拉取 first), not `git-rejected` with 「重試推送」.
+- **Attachment race.** If the edition push succeeded but `oep-attachments/<branch>` moved meanwhile, `SourceGit.push`
+  reports `git-attachments-changed` (was `changed`); the 發布 line says the edition went through and offers 「重試推送」,
+  because pushing again merges with the newer bundle. Rejected: keeping `changed` (it showed the Pull message for a
+  branch that needs no pull).
+- **Page state.** The knowledge-base list stays usable during the automatic push. A push whose job is no longer the
+  pending one or whose knowledge base is no longer selected discards its result and reloads the status of the knowledge
+  base on screen; the 發布 line is cleared on a switch, and when the builder shows another edition of the same knowledge
+  base (another build in 建置紀錄). 「重試推送」 is disabled while the panel is busy. Rejected: locking the
+  knowledge-base list for the whole push (no new waits or gates).

@@ -1232,7 +1232,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   outActions.append(useLocallyButton, exportOffline, publishButton);
   const actionsList = element('ol');
   for (const [label, ...content] of [[message('biBuilder.review'), review], [message('jobs.approve'), progressLabel, approvalLink],
-    [message('biBuilder.publish'), publishReason, waysOut, outActions, publicationLink, localAssistants, publishStatus]]) {
+    [message('biBuilder.publish'), publishReason, waysOut, outActions, publicationLink, localAssistants, publishStatus,
+      ...(sourceAuthor ? [sourceAuthor.publication] : [])]]) {
     const step = element('li');
     step.append(element('strong', label), ...content);
     actionsList.append(step);
@@ -1602,13 +1603,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function publishCurrentReview() {
     if (!canPublish() && !canPromote() || signal.aborted) return;
+    let published;
     return perform(async () => {
       const id = reviewId();
       try { await request(reviewEndpoint, { data: { action: 'publish', id }, signal }); }
       finally { await refreshReview(true); }
       draw(await api.call('bi.status', { id: current.id }));
       setText(publishStatus, '');
-    }, { status: publishStatus });
+      const vault = selectedWorkspace();
+      if (reviewId() === id && current?.vault === vault && publication() && !localEdition()) {
+        published = { vault, revision: publication(), version: reviewProgress?.publicationVersion };
+      }
+    }, { status: publishStatus }).then(() => {
+      // Owner decision 2026-12-14: a knowledge base kept on an OEP knowledge service is pushed to it as part of 發布.
+      // The edition stays published whatever happens to the push; the result is shown under 發布.
+      if (published && !signal.aborted) return sourceAuthor?.published(published.vault, published.revision, published.version);
+    });
   }
 
   function useCurrentReviewLocally() {

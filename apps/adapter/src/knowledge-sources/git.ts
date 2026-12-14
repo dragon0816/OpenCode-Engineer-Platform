@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, rmdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { decodeText, detect } from '../../../../scripts/phase0/secret-scan.mjs';
 import { sensitiveKnowledgeText } from '../../../../packages/knowledge/src/portable.ts';
@@ -145,16 +145,37 @@ export class SourceGit {
     return { ...await this.tree(commit), commit };
   }
 
-  private async branch() { return gitBranch(await this.text(['symbolic-ref', '--short', 'HEAD'])); }
+  /** The branch HEAD is on, or undefined when HEAD is detached (a commit checked out directly). */
+  private branch() {
+    const head = readFileSync(join(this.gitDir, 'HEAD'), 'utf8').trim();
+    return head.startsWith('ref: refs/heads/') ? gitBranch(head.slice('ref: refs/heads/'.length)) : undefined;
+  }
 
+  /**
+   * The checkout's state. A detached HEAD is reported as `detached: true` without a branch, so the owner still sees the
+   * checkout and can switch to (or create) a branch to recover.
+   */
   async status(remote?: string) {
-    const [branch, commit, files, branches] = await Promise.all([
-      this.branch(), this.ref('HEAD'), this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all']),
+    const branch = this.branch();
+    const [commit, files, branches] = await Promise.all([
+      this.ref('HEAD'), this.run(['status', '--porcelain=v1', '-z', '--untracked-files=all']),
       this.text(['for-each-ref', '--format=%(refname:short)', 'refs/heads/']),
     ]);
     const merging = existsSync(join(this.gitDir, 'MERGE_HEAD'));
-    return { branch, commit, worktree: this.worktree, dirty: files.length > 0, merging, branches: branches ? branches.split(/\r?\n/) : [branch],
+    return { branch, detached: !branch, commit, worktree: this.worktree, dirty: files.length > 0, merging,
+      branches: branches ? branches.split(/\r?\n/) : branch ? [branch] : [],
       files: files.toString('utf8').split('\0').filter(Boolean), remote };
+  }
+
+  /**
+   * The branch an automatic publish commits to and pushes. It refuses a merge in progress (`git-merging`) and a HEAD
+   * that is not on a branch (`git-detached`), which need the owner's decision before anything is committed.
+   */
+  async publishableBranch() {
+    if (existsSync(join(this.gitDir, 'MERGE_HEAD'))) throw new SourceError('git-merging');
+    const branch = this.branch();
+    if (!branch) throw new SourceError('git-detached');
+    return branch;
   }
 
   private async clean() {
@@ -163,10 +184,19 @@ export class SourceGit {
     return status;
   }
 
+  /** A clean checkout on a branch: pulling, merging and pushing name the remote branch after the local one. */
+  private async cleanBranch() {
+    const status = await this.clean();
+    if (!status.branch) throw new SourceError('git-detached');
+    return { ...status, branch: status.branch };
+  }
+
   async stage(files: ReadonlyMap<string, Buffer>) {
     const { digest } = decodeFolder(files);
     const status = await this.status();
     if (status.merging) throw new SourceError('git-dirty');
+    // Saved work on a HEAD that is not on a branch could only be committed off any branch.
+    if (!status.branch) throw new SourceError('git-detached');
     if (status.dirty) {
       try {
         if (readFolder(this.worktree).digest === digest) return digest;
@@ -187,6 +217,7 @@ export class SourceGit {
   async commit(message: unknown, kbId: string) {
     if (typeof message !== 'string' || !message.trim() || message.length > 2000 || message.includes('\0')) throw new SourceError('git-message');
     const status = await this.status();
+    if (!status.branch) throw new SourceError('git-detached');
     if (!status.dirty && !status.merging) throw new SourceError('git-no-changes');
     if (status.merging && await this.text(['diff', '--name-only', '--diff-filter=U'])) throw new SourceError('git-merge-conflict');
     await this.run(['add', '--all', '--', '.']);
@@ -246,7 +277,7 @@ export class SourceGit {
   }
 
   async pull(remote: string, kbId: string, credential?: GitCredential) {
-    const { branch, commit } = await this.clean();
+    const { branch, commit } = await this.cleanBranch();
     const remoteCommit = await this.fetch(remote, branch, credential);
     const { edition } = await this.tree(remoteCommit);
     if (edition) this.checkIdentity(edition, kbId);
@@ -259,7 +290,7 @@ export class SourceGit {
   }
 
   async merge(remote: string, kbId: string, credential?: GitCredential) {
-    const { branch } = await this.clean();
+    const { branch } = await this.cleanBranch();
     const remoteCommit = await this.fetch(remote, branch, credential);
     const { edition } = await this.tree(remoteCommit);
     if (edition) this.checkIdentity(edition, kbId);
@@ -430,7 +461,7 @@ export class SourceGit {
    * leaves attachments bound to an edition the remote does not have.
    */
   async push(remote: string, kbId: string, credential?: GitCredential, companion?: CompanionBundle) {
-    const { branch, commit } = await this.clean();
+    const { branch, commit } = await this.cleanBranch();
     if (!commit) throw new SourceError('git-no-commit');
     const { edition } = await this.tree(commit);
     if (!edition) throw new SourceError('edition-required');
@@ -439,7 +470,14 @@ export class SourceGit {
     const plan = companion?.(edition, current?.attachments);
     if (plan) this.checkAttachments(plan.send, credential);
     await this.pushEdition(remote, branch, commit, kbId, credential);
-    if (plan?.files) await this.pushCompanion(remote, branch, plan.files, current?.commit, credential);
+    if (plan?.files) {
+      try { await this.pushCompanion(remote, branch, plan.files, current?.commit, credential); }
+      catch (error) {
+        // The edition is on the remote; only the attachments met someone else's newer bundle. Pushing again merges with it.
+        if (error instanceof SourceError && error.issue === 'changed') throw new SourceError('git-attachments-changed');
+        throw error;
+      }
+    }
     plan?.settle();
   }
 
@@ -468,7 +506,25 @@ export class SourceGit {
         if (this.signal?.aborted) throw verificationError;
         throw new SourceError('git-push-unknown');
       }
-      if (actual !== commit) throw error;
+      if (actual === commit) return;
+      // Someone else's push landed between the check above and this push: the same case as a remote already ahead.
+      if (actual && actual !== upstream) await this.remoteAhead(remote, branch, commit, credential);
+      throw error;
     }
+  }
+
+  /** Reports a remote branch that moved past `commit` as `git-diverged`, with the comparison when it can be read. */
+  private async remoteAhead(remote: string, branch: string, commit: string, credential?: GitCredential): Promise<never> {
+    let theirs: string;
+    let counts: { ahead: number; behind: number };
+    try {
+      theirs = await this.fetch(remote, branch, credential);
+      counts = await this.counts(commit, theirs);
+    } catch (error) {
+      if (this.signal?.aborted) throw error;
+      throw new SourceError('git-diverged');
+    }
+    if (counts.behind) await this.compare(commit, theirs, counts);
+    throw new SourceError('git-diverged');
   }
 }

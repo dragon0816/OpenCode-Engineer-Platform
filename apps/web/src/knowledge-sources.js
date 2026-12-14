@@ -28,7 +28,9 @@ const issues = {
   'git-message': message('kbSources.git-message'),
   'git-remote-not-empty': message('kbSources.git-remote-not-empty'),
   'git-dirty': message('kbSources.git-dirty'),
+  'git-detached': message('kbSources.git-detached'),
   'git-diverged': message('kbSources.git-diverged'),
+  'git-attachments-changed': message('kbSources.git-attachments-changed'),
   'git-merge-conflict': message('kbSources.git-merge-conflict'),
   'git-no-merge': message('kbSources.git-no-merge'),
   'git-no-commit': message('kbSources.git-no-commit'),
@@ -658,7 +660,7 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   const commitMessage = input('commit-message', 2000);
   const controls = node('div');
   controls.className = 'knowledge-pager';
-  let vault, revision, current, busy;
+  let vault, revision, current, busy, running;
   const save = button(message('kbSources.save-edition'), () => void run('save', { revision: revision ?? current?.revision }));
   save.id = 'kb-source-save';
   const commit = button(message('kbSources.commit'), () => void run('commit', { message: commitMessage.value }));
@@ -726,16 +728,104 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container, comparison);
   panel.append(heading, where, save, gitScope, feedback);
 
+  // The 發布 stage's line about the source (owner decision 2026-12-14): after 發布 of a knowledge base kept on an OEP
+  // knowledge service OEP saves, commits and pushes the edition itself; a plain Git source gets a one-line hint.
+  const publication = node('div');
+  publication.id = 'kb-source-publication';
+  publication.hidden = true;
+  const publicationStatus = status();
+  const retryPush = button(message('kbSources.publish-retry'), () => void pushPublished(pending));
+  retryPush.id = 'kb-source-publish-retry';
+  retryPush.hidden = true;
+  publication.append(publicationStatus, retryPush);
+  // pending: the publish still to push (or retry); shown: the edition the 發布 line is about.
+  let pending, shown;
+  // Issues that need the owner's decision in 建置來源; 「重試推送」 would stop at the same place.
+  const stops = new Set(['git-dirty', 'git-merging', 'git-detached', 'git-merge-conflict', 'git-diverged', 'changed', 'identity-changed',
+    'git-secret', 'attachment-secret']);
+  function publicationFailure(result, version) {
+    const fields = { version, branch: result.branch ?? current?.git?.branch ?? '' };
+    if (result.issue === 'git-diverged' || result.issue === 'changed') return message('kbSources.publish-behind', fields);
+    if (result.issue === 'git-dirty') return message('kbSources.publish-dirty', fields);
+    if (result.issue === 'git-merging' || result.issue === 'git-merge-conflict') return message('kbSources.publish-merging', fields);
+    if (result.issue === 'git-detached') return message('kbSources.publish-detached', fields);
+    if (result.issue === 'git-attachments-changed') return message('kbSources.publish-attachments-changed', fields);
+    let reason;
+    try { sourceResult(result); } catch (error) { reason = errorText(error); }
+    const lines = [result.publishStep === 'push' ? message('kbSources.publish-push-failed', { ...fields, reason }) :
+      message('kbSources.publish-stopped', { ...fields, reason })];
+    if (result.committed) lines.push(message('kbSources.publish-committed', { commit: result.committed.slice(0, 7) }));
+    return joinText(lines, '\n');
+  }
+  async function pushPublished(job) {
+    if (!job || job !== pending || signal.aborted) return;
+    while (busy && running) await running;
+    if (job !== pending || job.target !== vault || busy) return;
+    shown = job.edition;
+    retryPush.hidden = true;
+    publication.hidden = false;
+    if (!current) await run('status');
+    const kind = current?.binding?.kind;
+    if (job !== pending || job.target !== vault) return;
+    if (kind === 'git') {
+      setText(publicationStatus, message('kbSources.publish-git-hint', { version: job.version }));
+      return;
+    }
+    if (kind !== 'service') {
+      publication.hidden = true;
+      return;
+    }
+    setText(publicationStatus, message('kbSources.publish-pushing', { version: job.version }));
+    busy = true;
+    draw();
+    let failed, stale;
+    // Another knowledge base (or another build) was selected while the push ran, or 發布 ran again: the result is not
+    // about what the page shows now, so it is not written to the 發布 line.
+    const outdated = () => job !== pending || job.target !== vault || signal.aborted;
+    const done = (async () => {
+      try {
+        const result = await operation.run(stop => api.call('bi.source', { vault: job.target, action: 'push-edition', revision: job.edition,
+          ...(Number.isSafeInteger(job.version) && { version: job.version }) }, stop));
+        if (outdated()) { stale = true; return; }
+        if (result?.issue) {
+          failed = result;
+          setText(publicationStatus, publicationFailure(result, job.version));
+          retryPush.hidden = stops.has(result.issue);
+          return;
+        }
+        current = result;
+        const { branch, commit } = result.published;
+        setText(publicationStatus, message('kbSources.publish-pushed', { version: job.version, branch, commit: commit.slice(0, 7) }));
+        if (job === pending) pending = undefined;
+      } catch (error) {
+        if (outdated()) { stale = true; return; }
+        failed = { issue: 'operation-failed' };
+        setText(publicationStatus, message('kbSources.publish-push-failed', { version: job.version, reason: errorText(error) }));
+        retryPush.hidden = false;
+      } finally {
+        busy = false;
+        draw();
+        // update() could not load the newly selected knowledge base's status while the push held the panel busy.
+        if ((stale || !current) && vault && !signal.aborted) void run('status');
+      }
+    })();
+    running = done;
+    await done;
+    // The manual buttons show the state the automatic steps left behind.
+    if (failed && job === pending && job.target === vault && !signal.aborted) await run('status');
+  }
+
   function draw() {
     const git = current?.git;
     panel.hidden = !current;
     gitScope.hidden = !git;
-    save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging);
+    save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging) || Boolean(git && !git.branch);
+    retryPush.disabled = busy;
     if (!current) return;
     const { binding } = current;
     setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
     if (!git) return;
-    const fields = { branch: git.branch, commit: git.commit?.slice(0, 12) ?? '' };
+    const fields = { branch: git.branch ?? message('kbSources.detached-head'), commit: git.commit?.slice(0, 12) ?? '' };
     setText(details, git.merging ? message('kbSources.merging', fields) : git.dirty ?
       message('kbSources.dirty', fields) : message('kbSources.clean', fields));
     setText(checkout, git.worktree);
@@ -743,12 +833,12 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     changedFiles.hidden = !git.files.length;
     const selected = branches.value;
     branches.replaceChildren(...git.branches.map(name => optionText(name, name)));
-    branches.value = git.branches.includes(selected) ? selected : git.branch;
-    commit.disabled = busy || (!git.dirty && !git.merging) || !commitMessage.value.trim();
-    pull.disabled = push.disabled = merge.disabled = busy || git.dirty || git.merging || !git.remote;
+    branches.value = git.branches.includes(selected) ? selected : git.branch ?? git.branches[0] ?? '';
+    commit.disabled = busy || !git.branch || (!git.dirty && !git.merging) || !commitMessage.value.trim();
+    pull.disabled = push.disabled = merge.disabled = busy || git.dirty || git.merging || !git.remote || !git.branch;
     push.disabled ||= !git.commit;
     create.disabled = busy || git.dirty || git.merging || !git.commit || !newBranch.value.trim();
-    swap.disabled = busy || git.dirty || git.merging || branches.value === git.branch;
+    swap.disabled = busy || git.dirty || git.merging || !branches.value || branches.value === git.branch;
     abort.disabled = busy || !git.merging;
     refresh.disabled = busy;
     serviceBranch.container.hidden = binding.kind !== 'service';
@@ -757,9 +847,13 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   }
   for (const [el, event] of [[commitMessage, 'input'], [newBranch, 'input'], [branches, 'change']]) el.addEventListener(event, draw);
 
-  async function run(action, params) {
+  function run(action, params) {
     const target = vault;
-    if (!target || busy) return;
+    if (!target || busy) return Promise.resolve();
+    running = perform(target, action, params);
+    return running;
+  }
+  async function perform(target, action, params) {
     busy = true;
     draw();
     if (action !== 'status') setText(feedback, message('kbSources.working'));
@@ -793,8 +887,27 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
       if (vault !== target && !signal.aborted) void run('status');
     }
   }
-  return { panel, update(target, edition) {
+  return { panel, publication,
+    /**
+     * Called after 發布 succeeded: pushes `edition` (number `version`) to the knowledge base's OEP knowledge service, or
+     * shows the not-yet-pushed hint for a plain Git source. Other sources keep their behavior. Resolves when done.
+     */
+    published(target, edition, version) {
+      if (!target || !edition) return Promise.resolve();
+      pending = { target, edition, version };
+      // Set now, not after waiting for a running Git call: choosing another build meanwhile must cancel this push.
+      if (target === vault) shown = edition;
+      return pushPublished(pending);
+    },
+    update(target, edition) {
     revision = edition;
+    // Another build of the same knowledge base selected in 建置紀錄: the 發布 line was about the previous one's edition.
+    if (target !== vault || shown !== undefined && edition !== shown) {
+      pending = shown = undefined;
+      publication.hidden = true;
+      retryPush.hidden = true;
+      setText(publicationStatus, '');
+    }
     if (target !== vault) {
       vault = target;
       // A template has no source to report, so the previous knowledge base's binding is dropped here.

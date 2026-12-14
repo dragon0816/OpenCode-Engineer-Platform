@@ -455,6 +455,55 @@ test('a push checks the attachments it would send first, and never sends them fo
   assert.equal((await bundle()).revision, 'edition-1');
 });
 
+// Review follow-up: another publisher's push that lands between OEP's last check and its own push. On the edition
+// branch it is the remote-ahead case (Pull first), not a plain rejection; on the attachment branch, after the edition
+// went through, pushing again merges with the newer bundle, so it is reported as one that a retry fixes.
+test('a push that races another publisher names the remote as ahead, and an attachment race can be pushed again', async context => {
+  const { git, remote, attachments, save, publish, sources, vault, refs, bundle } = await publishedSource(context);
+  attachments.put(vault, 'edition-1', 'dashboard:', 'overview.html', page('Synthetic overview'), noImages);
+  await publish('edition-1', 1);
+  const runner = (sources as unknown as { git: GitRunner }).git;
+  const run = runner.run.bind(runner);
+  let race: { ref: string; landed?: string } | undefined;
+  const advance = async (ref: string) => {
+    const head = (await refs())[ref];
+    const tree = await git.text(['rev-parse', head + '^{tree}'], { gitDir: remote });
+    const other = await git.text(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-p', head, '-m', 'Elsewhere'],
+      { gitDir: remote });
+    await git.run(['update-ref', ref, other, head], { gitDir: remote });
+    return other;
+  };
+  runner.run = (async (args: string[], options?: Parameters<GitRunner['run']>[1]) => {
+    if (race && !race.landed && args.includes('push') && args.at(-1)?.endsWith(':' + race.ref)) race.landed = await advance(race.ref);
+    return run(args, options);
+  }) as GitRunner['run'];
+  const failure = (promise: Promise<unknown>) => promise.then(() => undefined, (error: unknown) => sourceFailure(error));
+
+  // The attachment branch moves while OEP pushes: the edition is on the remote, the newer bundle is kept, and pushing
+  // again adds this computer's page to it.
+  attachments.put(vault, 'edition-2', 'card:card-recent', 'recent.html', page('Synthetic new'), noImages);
+  await save('edition-2', 2);
+  race = { ref: 'refs/heads/oep-attachments/main' };
+  assert.deepEqual(await failure(sources.author(vault, 'push', {})), { issue: 'git-attachments-changed' });
+  const local = (await sources.author(vault, 'status', {}))?.git?.commit;
+  assert.equal((await refs())['refs/heads/main'], local);
+  assert.equal((await refs())['refs/heads/oep-attachments/main'], race.landed);
+  await sources.author(vault, 'push', {});
+  const merged = await bundle();
+  assert.equal(merged.revision, 'edition-2');
+  assert.deepEqual(targets(merged.attachments), ['card:card-recent', 'dashboard:']);
+
+  // The edition branch moves while OEP pushes: reported as diverged with the comparison, nothing is overwritten.
+  await save('edition-3', 3);
+  race = { ref: 'refs/heads/main' };
+  const attachmentHead = (await refs())['refs/heads/oep-attachments/main'];
+  const diverged = await failure(sources.author(vault, 'push', {}));
+  assert.equal(diverged?.issue, 'git-diverged', JSON.stringify(diverged));
+  assert.deepEqual([(diverged?.comparison as { ahead: number; behind: number }).ahead, (diverged?.comparison as { behind: number }).behind], [1, 1]);
+  assert.equal((await refs())['refs/heads/main'], race.landed);
+  assert.equal((await refs())['refs/heads/oep-attachments/main'], attachmentHead);
+});
+
 test('a subscriber reads companion bundles within the published limits and stays live when attached pages fail', async context => {
   const { root, closing } = scratch(context);
   const git = new GitRunner(join(root, 'git'));
