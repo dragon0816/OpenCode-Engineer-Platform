@@ -3438,6 +3438,9 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
     lint, typecheck, scan 0 hits; `npm test` 1485/1488 (3 skipped); application-builders 5/5; kb-sources 7/7 (the
     Marketplace test now presses 發布 and checks the subscriber received the pushed commit); bi-plugin 15/15;
     build:plugin:kb-sources and bi.
+    Review follow-up 2026-12-14 (DECISIONS "發布 push review follow-up"): detached HEAD status, push-time and attachment
+    races, knowledge-base switch during the push, Retry push while busy, build switch. Gates: lint, typecheck, scan 0 hits;
+    `npm test` 1486/1489 (3 skipped); application-builders 5/5; kb-sources 7/7; bi-plugin 15/15; build:plugin:kb-sources.
   - [ ] Field check (company test PC, Knowledge-Base 1.2.3 built from `t3/1063-publish-push`): 發布 on a knowledge base on
     the OEP knowledge service ends with 「已推送至知識庫伺服器（分支 …，提交 …）」 and a subscriber receives it; 重試推送
     after signing out of the Marketplace or unplugging the network; the 拉取 → 推送 message after another computer pushed

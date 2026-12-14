@@ -7739,3 +7739,23 @@ knowledge service (`binding.kind === 'service'`), 發布 updates the service by 
   intermediate states and duplicate commits); a second Git implementation in the page or the review endpoint (the
   checks live in `SourceGit`, and the review endpoint also serves the workbench 審核 page, which has no progress line);
   force-pushing or resetting on a moved branch (would overwrite someone else's edition).
+
+## 2026-12-14 · 發布 push review follow-up (branch `t3/1063-publish-push`, release 1.0.63)
+
+A review of "發布 also pushes a knowledge base kept on an OEP knowledge service" found five gaps; this entry amends it.
+
+- **Detached HEAD.** `SourceGit.status` reads `.git/HEAD` and reports `detached: true` without a branch instead of failing
+  (it ran `symbolic-ref`, which throws), so 建置來源 stays visible and 切換分支 / 建立並切換 recover. 拉取, 合併 and 推送
+  refuse with `git-detached` (their remote branch is named after the local one) and are disabled in the panel; 發布 shows
+  the detached message. Rejected: guessing a branch to push to (it could publish to the wrong branch).
+- **Push-time race.** When the edition push is rejected and the remote branch moved since OEP's last check, the push
+  re-reads it and reports `git-diverged` with the comparison (拉取 first), not `git-rejected` with 「重試推送」.
+- **Attachment race.** If the edition push succeeded but `oep-attachments/<branch>` moved meanwhile, `SourceGit.push`
+  reports `git-attachments-changed` (was `changed`); the 發布 line says the edition went through and offers 「重試推送」,
+  because pushing again merges with the newer bundle. Rejected: keeping `changed` (it showed the Pull message for a
+  branch that needs no pull).
+- **Page state.** The knowledge-base list stays usable during the automatic push. A push whose job is no longer the
+  pending one or whose knowledge base is no longer selected discards its result and reloads the status of the knowledge
+  base on screen; the 發布 line is cleared on a switch, and when the builder shows another edition of the same knowledge
+  base (another build in 建置紀錄). 「重試推送」 is disabled while the panel is busy. Rejected: locking the
+  knowledge-base list for the whole push (no new waits or gates).
