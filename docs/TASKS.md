@@ -3520,3 +3520,43 @@ checked against DECISIONS; product text fixed, the checker widened only for one 
   `test:release:determinism` 1/1, `build:plugin:bi`, `build:plugin:kb-sources`, `build:plugin:legacy`.
 - [ ] Company test PC: import Knowledge-Base 1.2.3 and BI Knowledge 1.9.3 and check the header on the laptop screen
   (collapsed and expanded), 「專案 ▾」 with a domain project, and the ⚙ address after leaving and reopening the page.
+
+## 2026-12-14 · Release 1.0.63
+
+Content since 1.0.62 (`git log da43c67..b3ab888 --first-parent`): 能力 → 連接器 (Gmail, Google Calendar, GitHub,
+Atlassian, Notion), the compact Knowledge-Base builder header, the knowledge-base field fixes from the 1.0.62 SOP run, and
+發布 pushing to the OEP knowledge service. Applications Knowledge-Base 1.2.3 and BI Knowledge 1.9.3 (manifests and the
+built `.oepapp` files checked). Release notes `docs/releases/1.0.63.md` (`38c5956`).
+
+- [x] Gates 2026-12-14 on main `38c5956` (fresh `OEP_DATA_DIR` per suite, `ELECTRON_RUN_AS_NODE` unset): lint, typecheck,
+  scan 0 hits, full `npm test` 1486 pass / 0 fail / 3 skipped (1489; the known agent-terminal EPERM flake did not occur),
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:bi-plugin` 15/15, `tests/e2e/connectors.ts`
+  pass (no npm script; run with node, also part of `test:e2e:mcp`), `test:release:determinism` 1/1. The first
+  kb-sources (0/5) and bi-plugin (0/1) runs failed only because `dist/plugins` lacked the built Applications
+  (`Knowledge-Base-legacy.oepapp`, BI plugin); after `build:plugin:legacy`, `build:plugin:bi` and
+  `build:plugin:kb-sources` both passed. Run the plugin builds before these two suites.
+- [x] Builds: `build:plugin:bi`, `build:plugin:kb-sources`, `build:desktop -- 1.0.63` (public) and the company build
+  with `--company-config` (company config present/valid; release payload scan and allowlist passed: 128 executables and
+  libraries).
+- [x] Release tests on the ZIP: `test:install` 1/1, `test:upgrade` 9/9, `test:plugins` 32/32 (`OEP_PREVIOUS_REF=aa80e76`),
+  kb-marketplace contract 17/17 with `OEP_TEST_ELECTRON` set to `OEP.exe` extracted from the 1.0.63 ZIP.
+- Artifacts (SHA-256, size in bytes):
+  - `OEP-1.0.63-windows-x64-desktop-setup.exe` 8aecf2c815dc837d520da00259c38c09f315bac9438d45913f854df693b57786, 476651468
+  - `OEP-1.0.63-windows-x64-desktop-company-setup.exe` 1750ca985c304f92c2810e566d16774575a847e3ca2d4d43e210847b2ebe28f4,
+    476651669 (internal distribution only)
+  - `OEP-1.0.63-windows-x64-desktop.zip` 4414b76d643a5a23018986946f5b6fc31a2130495de5fa3770e80a33fb7b6e89, 930902420
+  - `Knowledge-Base.oepapp` 1.2.3 4f37cf50a5a3d6298289b2d884fc3615dfbd6f733189c8d9059b5e03981ab024, 3560686
+  - `BI-Knowledge.oepapp` 1.9.3 67c35fef9a0d07ae6aa3f95c8894e8f0537769dc74ac1b1640e71d98e6acdab9, 3559431
+- [ ] The company build does not yet carry connector client values (Google OAuth client, OEP GitHub OAuth App): Gmail,
+  Google Calendar and GitHub cards say an administrator must set them up. A later build after the owner fills them in
+  needs a new version number.
+- [ ] Field checks on the company test PC with 1.0.63:
+  - [ ] upgrade 1.0.62 → 1.0.63 (data, settings, Gateway kept);
+  - [ ] import Knowledge-Base 1.2.3 and BI Knowledge 1.9.3;
+  - [ ] compact builder header (collapsed / expanded, 「專案 ▾」, ⚙ address kept);
+  - [ ] benchmark with at least one question answers with the default model (box unchecked);
+  - [ ] 請 AI 幫我修 on a long source;
+  - [ ] 送審 → 開啟審核 from the build page;
+  - [ ] 發布 pushes to the knowledge service automatically, and 重試推送 after a sign-out or network loss;
+  - [ ] 在服務上建立分支 from 建置來源;
+  - [ ] Jira (Atlassian) and Notion connector sign-in, a search in a chat, 中斷連線.
