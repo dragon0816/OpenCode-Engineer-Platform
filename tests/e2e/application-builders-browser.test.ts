@@ -196,6 +196,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   header.expanded900 = await measureHeader(frame);
   await screenshot('kb-header-expanded-900');
+  // Visually hidden, not removed: display:none or visibility:hidden would drop the selects' accessible names.
+  assert.equal(await frame.dom(`(() => { const style = getComputedStyle(document.querySelector('${sourceKind}').labels[0].querySelector('span'));
+    return style.display !== 'none' && style.visibility !== 'hidden'; })()`), true);
   await frameClick(frame, '#bi-builder-top-toggle');
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
   // The labels stay the selects' accessible names when they are not shown.
