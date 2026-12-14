@@ -199,7 +199,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frameClick(frame, '#bi-builder-top-toggle');
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
   // The labels stay the selects' accessible names when they are not shown.
-  assert.equal(await frame.dom(`document.querySelector('${sourceKind}').labels[0].textContent`), '知識庫來源類型');
+  assert.equal(await frame.dom(`document.querySelector('${sourceKind}').labels[0].querySelector('span').textContent`), '知識庫來源類型');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await delay(300);
   header.collapsed390 = await measureHeader(frame);
