@@ -63,12 +63,7 @@ export function dashboardProposal(value: Record<string, unknown>, context: { ava
 export function repairProposal(content: string) {
   let parsed: unknown;
   try { parsed = parseModelJson(content); }
-  catch {
-    const start = content.indexOf('{');
-    const end = content.lastIndexOf('}');
-    if (start === -1 || end <= start) throw new Error('No proposal');
-    parsed = JSON.parse(content.slice(start, end + 1));
-  }
+  catch { parsed = embeddedObject(content); }
   const body = record(parsed, 'candidate correction');
   const value = typeof body.value === 'number' && Number.isFinite(body.value) ? String(body.value) : body.value;
   const quote = body.quote ?? '';
@@ -109,4 +104,24 @@ export class BiAssist {
     }
   }
 
+}
+
+/** The first balanced `{…}` in `content` that parses as JSON, so braces in the model's prose around it do no harm. */
+function embeddedObject(content: string): unknown {
+  for (let start = content.indexOf('{'); start !== -1; start = content.indexOf('{', start + 1)) {
+    let depth = 0;
+    let quoted = false;
+    for (let index = start; index < content.length; index++) {
+      const character = content[index];
+      if (quoted) {
+        if (character === '\\') index++;
+        else if (character === '"') quoted = false;
+      } else if (character === '"') quoted = true;
+      else if (character === '{') depth++;
+      else if (character === '}' && --depth === 0) {
+        try { return JSON.parse(content.slice(start, index + 1)); } catch { break; }
+      }
+    }
+  }
+  throw new Error('No proposal');
 }

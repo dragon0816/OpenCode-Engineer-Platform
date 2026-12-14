@@ -114,3 +114,10 @@ test('the AI repair answer is read when the model wraps or loosely types its JSO
     assert.throws(() => repairProposal(content), content);
   }
 });
+
+test('a proposal is found inside prose that has braces of its own', () => {
+  assert.deepEqual(repairProposal('Using {segment} numbering: {"value":"18","quote":"interval is 18 months","segment":1} (see {note}).'),
+    { value: '18', quote: 'interval is 18 months', segment: 1 });
+  assert.deepEqual(repairProposal('Answer: {"value":"a}b","quote":"x \\"{y}\\"","segment":0}'), { value: 'a}b', quote: 'x "{y}"', segment: 0 });
+  assert.throws(() => repairProposal('No {usable} answer here.'));
+});
