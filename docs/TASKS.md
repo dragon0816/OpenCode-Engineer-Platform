@@ -3711,3 +3711,13 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   bi-plugin 15/15, repair 9/9). Packages in `Documents/OEP-ops/kb-app-rounds/1.2.8/`. Not pushed, not merged.
 - [ ] Company test PC (OEP 1.0.64): import 1.2.8 / 1.9.8; collapse the header and read the hint; open the Git tab and
   check the title shows only on the tab.
+
+## 2026-12-15 · BI Knowledge frozen at 1.9.8 (owner decision)
+
+- [x] DECISIONS "BI Knowledge frozen at 1.9.8". Import test no longer hard-codes Knowledge-Base versions (fix version =
+  current patch + 1000); `test:e2e:application-builders` 5/5, lint and typecheck pass.
+- [ ] Rounds from now: bump only `plugins/kb-sources/manifest.json` (next 1.2.9); leave BI at 1.9.8; keep BI behaviour
+  and tests unchanged.
+- [ ] Research task (separate): how releases ship the frozen BI 1.9.8 package; whether BI knowledge bases can continue
+  in Knowledge-Base, then decide removal.
+- [ ] Round 5: waiting for the owner's field feedback.

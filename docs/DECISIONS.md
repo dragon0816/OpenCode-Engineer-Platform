@@ -7935,3 +7935,20 @@ of the page but is rarely changed.
   (skips the status text a screen-reader user should hear first).
 - **Versions.** Built on the owner's go as Knowledge-Base 1.2.8 / BI Knowledge 1.9.8; the UI-only import check moves
   to 1.2.9.
+
+## 2026-12-15 · BI Knowledge frozen at 1.9.8 (owner decision 2026-12-15)
+
+- **Decision.** BI Knowledge (`oep.bi-knowledge`) stays at 1.9.8: no new BI versions; installed copies keep working.
+  Each Knowledge-Base Application round bumps only Knowledge-Base (next 1.2.9). `plugins/bi-knowledge/manifest.json`
+  is not changed.
+- **Why freeze first.** Whether BI knowledge bases can be continued in Knowledge-Base is not checked yet; removal is
+  decided after that check. Rejected: removing BI Knowledge in OEP 1.0.65 now (users with BI knowledge bases would lose
+  the builder before a path is known) and keeping both Applications versioned indefinitely (every shared page change
+  ships twice and needs testing twice).
+- **Shared page code.** The builder page is still bundled into both packages. A shared change must keep BI behaviour as
+  it is (the page already branches on `multiSource`); the BI tests (`test:e2e:bi-plugin`, the BI parts of
+  `test:e2e:application-builders`) keep passing. A frozen 1.9.8 release copy is not rebuilt from changed sources; how
+  releases ship it is a separate research task, so the build is not restructured yet.
+- **Import test.** The UI-only import check in `application-builders-browser.test.ts` reads Knowledge-Base's version
+  from its manifest and builds the fix as the current patch plus 1000 (today 1.2.1008), so it never collides with a
+  real round's version.
