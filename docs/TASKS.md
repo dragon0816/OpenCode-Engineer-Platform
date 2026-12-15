@@ -3698,3 +3698,12 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [ ] Company test PC (OEP 1.0.64): import 1.2.7 / 1.9.7; switch and create a branch in the Git tab and check both
   selects; open ⚙ or the Git tab at 1440×900 and check the header stays one line above the stage row.
 - [ ] OEP 1.0.65: retest C on the reported card.
+
+## 2026-12-15 · Round 4: collapsed start hint, Git panel title once (reviewer request, branch `t3/compact-kb-builder-header`)
+
+- [x] Collapsed header: start hint points at 展開 (`ce47c99`), en + zh-TW; checked in `application-builders-browser.test.ts`.
+- [x] Git panel: title only on the tab; heading visually hidden but focusable, fieldset named by `aria-label` (`1f5bb0b`);
+  checked in both the frame (`application-builders`) and the workbench (`kb-sources`).
+- [x] Gates 2026-12-15: lint, typecheck, scan 0 hits, the three builds, `test:e2e:application-builders` 5/5,
+  `test:e2e:kb-sources` 7/7 (after fixing the new check's locale), `test:e2e:bi-plugin` 15/15, repair contract 9/9.
+- [ ] Hold the `.oepapp` build (1.2.8 / 1.9.8) until the owner's field feedback on 1.2.7.

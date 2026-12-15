@@ -7919,3 +7919,19 @@ of the page but is rarely changed.
   document's version, date and author lines; changing the built-in instruction is an OEP core change.
 - **Versions.** Knowledge-Base 1.2.7 and BI Knowledge 1.9.7 carry A and B (shared page code); C is in the adapter and
   reaches users with OEP 1.0.65. The UI-only import check moves to 1.2.8.
+
+## 2026-12-15 · Round 4: collapsed start hint and the Git panel's single title (review of round 3 screenshots, branch `t3/compact-kb-builder-header`, not yet versioned)
+
+- **Start hint while collapsed.** The status line said 「請在上方選擇現有知識庫…」 while the choices were hidden. Collapsed
+  it now reads 「按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。」 (en: "Choose Expand to pick a knowledge
+  base, …"), and toggling the header swaps the wording when the line still shows the start hint (any other status is
+  left alone). Rejected: hiding the hint while collapsed (it is the only pointer to creating a knowledge base).
+- **Git panel title once.** 「Git 儲存庫」 showed on the tab, the panel heading and the fieldset legend. The tab keeps it.
+  The panel heading stays in the DOM, visually hidden (`.bi-quiet-heading`), because the frame's panels move focus to
+  it on open and screen readers announce it; while it has keyboard focus the panel body draws the focus ring. In the
+  side panel the fieldset has `aria-label` instead of a legend; the inline fieldset (no `openGit`) keeps its legend.
+  Only the Git panel opts in (`quietHeading` on its settings entry). Rejected: removing the heading (breaks the focus
+  target shared by every panel and the workbench contract) and moving the initial focus to the first Git control
+  (skips the status text a screen-reader user should hear first).
+- **Not built yet.** Per the reviewer, the `.oepapp` round waits for the owner's field feedback on 1.2.7; the next build
+  takes Knowledge-Base 1.2.8 / BI Knowledge 1.9.8 and moves the UI-only import check to 1.2.9.
