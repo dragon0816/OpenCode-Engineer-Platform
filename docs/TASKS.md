@@ -3718,6 +3718,24 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   current patch + 1000); `test:e2e:application-builders` 5/5, lint and typecheck pass.
 - [ ] Rounds from now: bump only `plugins/kb-sources/manifest.json` (next 1.2.9); leave BI at 1.9.8; keep BI behaviour
   and tests unchanged.
-- [ ] Research task (separate): how releases ship the frozen BI 1.9.8 package; whether BI knowledge bases can continue
-  in Knowledge-Base, then decide removal.
+- [x] Research task: how releases ship the frozen BI 1.9.8 package — vendored bytes (see 2026-12-16 below).
+- [ ] Whether BI knowledge bases can continue in Knowledge-Base, then decide removal.
 - [ ] Round 5: waiting for the owner's field feedback.
+
+## 2026-12-16 · BI frozen bytes, BI hidden from new installs, knowledge inbox in Knowledge-Base 1.2.9
+
+Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 2026-12-16.
+
+- [x] Vendor BI Knowledge 1.9.8 (`plugins/frozen/`), `packBiPlugin()` returns it; frozen package scan test; release
+  scan by recorded pdf.js digests; kb-sources payload test replaced by the frozen digest check.
+- [x] Legacy label (舊版/Legacy) for BI in the Applications list and navigation; Quick Start and colleague guide install
+  Knowledge-Base.
+- [x] Inbox routing by target owner (OEP core, needs OEP 1.0.65): package rule, intake decision, runtime owner and
+  status, schedule ownership, Telegram/Jobs wording.
+- [x] Knowledge-Base 1.2.9: declares the inbox intake; builder shows the inbox schedule and who holds it.
+- [x] Tests: `tests/contract/knowledge-inbox.test.ts` (package rule, shared intake, status, delegation to
+  Knowledge-Base), `tests/e2e/kb-inbox.test.ts` (`npm run test:e2e:kb-inbox`: Telegram text + PDF through a
+  Knowledge-Base schedule without BI; precedence with both; takeover after disabling the owner).
+- [x] Help: knowledge-build, telegram-intake, schedules-jobs, applications (en + zh-TW).
+- [ ] Gates (see below), then owner review; not pushed, not merged. Merge after `t3/compact-kb-builder-header`.
+- [ ] Company test PC with OEP 1.0.65: Telegram intake into a Knowledge-Base knowledge base with BI uninstalled.
