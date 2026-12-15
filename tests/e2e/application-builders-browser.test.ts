@@ -1,8 +1,9 @@
 // The knowledge-base builders inside their Applications (docs/design/APPLICATION_SELF_CONTAINED_UI.md §4): Knowledge
-// Base 1.2.8 and BI Knowledge 1.9.8 carry the builder as their own page code and OEP shows it in the sandboxed frame.
+// Base (its current version) and BI Knowledge 1.9.8 (frozen 2026-12-15) carry the builder as their own page code and OEP
+// shows it in the sandboxed frame.
 // Checks both locales, light and dark, a narrow screen, the ⚙ Knowledge Server settings, the Git token through OEP's
 // secret entry, per-viewer and per-session state, the side panels, the update notice of an older package, and that an
-// import alone replaces the page (KB 1.1.1 → 1.2.8, the rollback to 1.1.1, then 1.2.9).
+// import alone replaces the page (KB 1.1.1 → the current version, the rollback to 1.1.1, then a UI-only fix built here).
 // The builder's flows themselves are covered by tests/e2e/kb-sources.test.ts and bi-plugin.test.ts on the legacy
 // variants until 1.0.62; the builder code is the same source in both (plugins/shared-ui).
 import assert from 'node:assert/strict';
@@ -694,10 +695,12 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await browser.ready(`${notice}?.textContent === 'A newer version of this Application is available. Import it to get the newest page.'`);
   await selectLocale(browser, 'zh-TW');
 
-  // Importing 1.2.8 is the whole update: same OEP process, and the page now runs in its frame without the notice.
+  // Importing the current version is the whole update: same OEP process, and the page now runs in its frame without the
+  // notice. Read from the manifest, so a round's version bump needs no edit here.
+  const kbVersion = JSON.parse(readFileSync(join('plugins', 'kb-sources', 'manifest.json'), 'utf8')).version as string;
   const current = await packKbSourcesPlugin();
   await importPackage(current.bytes);
-  assert.equal(await installedVersion(), '1.2.8');
+  assert.equal(await installedVersion(), kbVersion);
   let frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   assert.equal(await browser.evaluate(`Boolean(${notice})`), false);
   assert.equal(await frame.dom(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔')`), true);
@@ -710,18 +713,21 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await openLegacy();
   await browser.ready(`${notice}?.checkVisibility()`);
 
-  // A UI-only fix (1.2.9, built here: a changed label in the page code) needs nothing but the import, also from the
-  // rolled-back 1.1.1. (The registry keeps 1.2.8 as a version already tried, so the way forward is a newer version.)
+  // A UI-only fix (built here: a changed label in the page code) needs nothing but the import, also from the rolled-back
+  // 1.1.1. (The registry keeps the current version as one already tried, so the way forward is a newer version.) Its
+  // patch number is the current one plus 1000, which no real round uses (rounds bump the patch by one).
+  const [major, minor, patch] = kbVersion.split('.').map(Number);
+  const fixVersion = `${major}.${minor}.${patch + 1000}`;
   const ui = await buildBuilderUi({ multiSource: true });
   const script = ui['ui/main.js'].toString('utf8');
   assert.ok(script.includes('"輸入與轉檔"'));
   const fixed = packPlugin(join('plugins', 'kb-sources'), { ...ui, 'ui/main.js': Buffer.from(script.replaceAll('"輸入與轉檔"', '"輸入與轉檔（修正版）"')) },
-    manifest => ({ ...manifest, version: '1.2.9' }));
+    manifest => ({ ...manifest, version: fixVersion }));
   await importPackage(fixed.bytes);
-  assert.equal(await installedVersion(), '1.2.9');
+  assert.equal(await installedVersion(), fixVersion);
   frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await frame.ready(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔（修正版）')`);
-  await screenshot('kb-sources-1.2.9-import');
+  await screenshot('kb-sources-ui-fix-import');
 });
 
 /** A leaf like the one `kb-server cert renew` writes with Gitea's `cert` command (see tests/contract/kb-marketplace.test.ts). */
