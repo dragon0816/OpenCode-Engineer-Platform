@@ -10,6 +10,8 @@ import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capabil
 import { exportCapability } from './capability-files.js';
 
 const find = (id) => document.getElementById(id);
+// Applications kept for existing installs but no longer offered to new ones (DECISIONS 2026-12-16).
+const legacyApplications = new Set(['oep.bi-knowledge']);
 const localized = (text) => () => text[getLocale()];
 const actionLabels = {
   install: message('applications.install'),
@@ -586,6 +588,11 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
           label.dataset.uiContent = '';
           entry.replaceChildren(label, element('small', statusLabels[plugin.status]));
         }
+        if (legacyApplications.has(plugin.id)) {
+          const legacy = element('small', message('applications.legacy'));
+          legacy.dataset.legacyApplication = plugin.id;
+          entry.append(' ', legacy);
+        }
         if (activePage?.id === page.id && activePage.digest === plugin.digest) entry.setAttribute('aria-current', 'page');
         section.append(entry);
       }
@@ -598,6 +605,13 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
         badge: capabilityBadge(statusLabels[plugin.status], tone),
         description: message('applications.list-info', { version: plugin.version, publisher: plugin.publisher }) });
       if (!plugin.compatible) row.append(element('p', message('applications.compatibility', { range: plugin.oepCompatibility, version: plugin.oepVersion })));
+      if (legacyApplications.has(plugin.id)) {
+        // BI Knowledge is frozen at 1.9.8 and no longer offered to new installs (DECISIONS 2026-12-16).
+        const badge = capabilityBadge(message('applications.legacy'), 'neutral');
+        badge.dataset.legacyApplication = plugin.id;
+        row.querySelector('.capability-card-header')?.append(badge);
+        row.append(element('p', message('applications.legacy-note')));
+      }
       const changeState = plugin.status === 'enabled' ? 'disable' : 'enable';
       const primary = plugin.status === 'integrity-failed'
         ? button(actionLabels['trust-current'], () => void change(plugin, 'trust-current'))

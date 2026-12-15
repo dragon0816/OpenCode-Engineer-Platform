@@ -193,6 +193,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // The page is the Application's own: the workbench shows no legacy builder and no update notice.
   assert.equal(await browser.evaluate('document.querySelector("#plugin-page-view #bi-builder-form")'), null);
   assert.equal(await browser.evaluate('document.querySelector(".application-update-notice")'), null);
+  assert.equal(await browser.evaluate(`document.querySelector('${kbEntry} [data-legacy-application]')`), null);
   assert.equal(await frame.dom('document.documentElement.lang'), 'zh-TW');
   await frame.ready(`document.querySelector('${sourceKind}')?.checkVisibility()`);
   assert.deepEqual(await frame.dom(`[...document.querySelector('#bi-builder-top-choices').querySelectorAll(':scope > label')]
@@ -575,6 +576,8 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   await browser.ready('document.readyState === "complete"');
   await selectLocale(browser, 'zh-TW');
   const frame = await openBuilder(browser, biEntry, 'oep.bi-knowledge');
+  // BI Knowledge is frozen and marked legacy where Applications are listed (DECISIONS 2026-12-16).
+  assert.equal(await browser.evaluate<string>(`document.querySelector('${biEntry} [data-legacy-application]')?.textContent`), '舊版');
   // BI Knowledge keeps its single-source page: 「來源」 and three stages, no source type and no ⚙ connection.
   assert.deepEqual(await frame.dom(`({
     steps: [...document.querySelectorAll('#bi-builder-steps button')].map(item => item.id),

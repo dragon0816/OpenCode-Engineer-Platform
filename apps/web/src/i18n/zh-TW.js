@@ -2230,6 +2230,8 @@ export default {
   'applications.permissions': '申請權限',
   'applications.override': '確認在相容範圍以外繼續。',
   'applications.compatibility': '此應用程式的相容範圍為 OEP {range}，目前版本為 {version}。',
+  'applications.legacy': '舊版',
+  'applications.legacy-note': '保留給以 BI 知識庫建立的知識庫使用。新的知識庫請用「知識庫（多來源）」建立。',
   'applications.selection-incompatible': '所選版本超出應用程式宣告的 OEP 相容範圍。',
   'applications.new-permission': '{label}（新增）',
   'applications.permission.data.read': '讀取應用程式工作區資料',
