@@ -3706,4 +3706,8 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   checked in both the frame (`application-builders`) and the workbench (`kb-sources`).
 - [x] Gates 2026-12-15: lint, typecheck, scan 0 hits, the three builds, `test:e2e:application-builders` 5/5,
   `test:e2e:kb-sources` 7/7 (after fixing the new check's locale), `test:e2e:bi-plugin` 15/15, repair contract 9/9.
-- [ ] Hold the `.oepapp` build (1.2.8 / 1.9.8) until the owner's field feedback on 1.2.7.
+- [x] Built on the owner's go (2026-12-15): Knowledge-Base 1.2.8, BI Knowledge 1.9.8 (`da73dcd`); UI-only import check
+  now 1.2.9. Round gates passed again (lint, typecheck, scan 0, three builds, application-builders 5/5, kb-sources 7/7,
+  bi-plugin 15/15, repair 9/9). Packages in `Documents/OEP-ops/kb-app-rounds/1.2.8/`. Not pushed, not merged.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.8 / 1.9.8; collapse the header and read the hint; open the Git tab and
+  check the title shows only on the tab.

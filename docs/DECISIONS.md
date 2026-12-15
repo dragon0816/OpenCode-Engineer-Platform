@@ -7933,5 +7933,5 @@ of the page but is rarely changed.
   Only the Git panel opts in (`quietHeading` on its settings entry). Rejected: removing the heading (breaks the focus
   target shared by every panel and the workbench contract) and moving the initial focus to the first Git control
   (skips the status text a screen-reader user should hear first).
-- **Not built yet.** Per the reviewer, the `.oepapp` round waits for the owner's field feedback on 1.2.7; the next build
-  takes Knowledge-Base 1.2.8 / BI Knowledge 1.9.8 and moves the UI-only import check to 1.2.9.
+- **Versions.** Built on the owner's go as Knowledge-Base 1.2.8 / BI Knowledge 1.9.8; the UI-only import check moves
+  to 1.2.9.
