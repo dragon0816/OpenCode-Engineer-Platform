@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import { approvedLink } from '../../../../packages/knowledge/src/bi/link-intake.ts';
 import type { Destination } from '../channels/transport.ts';
-import { intakeByteLimit, type IntakeRule } from './package.ts';
+import { inboxApplications, intakeByteLimit, type IntakeRule } from './package.ts';
 import { type IntakeStore, type IntakeCandidate, type IntakeContext, type IntakeInput, type IntakeRecord } from './intake-store.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
@@ -20,7 +20,6 @@ type Hooks = {
   notify?: (destination: Destination, receipt: IntakeReceipt) => void;
 };
 
-const reserved = 'oep.bi-knowledge';
 const ruleFingerprint = (rule: IntakeRule) => createHash('sha256').update(JSON.stringify(rule)).digest('hex');
 const validName = (name: string) => name.trim().length > 0 && name.length <= 200 && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(name);
 const webLink = (text: string) => /^https?:\/\//i.test(text);
@@ -93,10 +92,14 @@ export class IntakeDispatcher {
     return this.rules(context, pipeline).filter(({ rule }) => matchesInput(rule, input, item.text ?? ''));
   }
 
-  // Earlier BI versions and a missing BI installation use the same legacy inbox.
+  // The knowledge inbox (pipeline `bi`). A page or a schedule is checked against its own Application's rules. Telegram
+  // and delegation intake is shared by the inbox Applications (BI Knowledge, Knowledge-Base): any installed one's rule
+  // may accept it. Earlier versions that declare no intake, and no inbox Application at all, keep the legacy inbox.
   bi(context: IntakeContext, item: IntakeMatch) {
-    const declared = this.registry.list().find(({ id }) => id === (context.type === 'web' ? context.plugin : reserved))?.intake;
-    return !declared?.length || this.matching(context, item, 'bi').length > 0;
+    const own = context.type === 'web' || context.type === 'schedule' ? context.plugin : undefined;
+    const declared = this.registry.list().some(({ id, intake }) =>
+      (own ? id === own : Object.hasOwn(inboxApplications, id)) && intake?.length);
+    return !declared || this.matching(context, item, 'bi').some(({ plugin }) => !own || plugin === own);
   }
 
   accepts(context: IntakeContext, item: Item) {

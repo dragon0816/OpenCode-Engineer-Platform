@@ -136,7 +136,7 @@ import { receiveBiDocument } from './http/bi-documents.ts';
 import { applicationRoute, applicationsRoute, serveApplicationUi, servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { serveAgentPlugins } from './agent-plugins/http.ts';
 import { armBodyDeadline } from './http/body-deadline.ts';
-import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
+import { biPlugin, knowledgeInboxStatus, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
 import { PluginKnowledge } from './plugins/knowledge.ts';
@@ -508,11 +508,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     new SalesOrdersService(pluginRoot), office);
   telegram = (() => {
     try { return startTelegram(root, runtime, telegramEnabled, store, dispatcher, channelEnvironment, delegations, {
-      status: () => {
-        const plugin = plugins.list().find(({ id }) => id === biPlugin);
-        return plugin?.status === 'enabled' ? 'enabled' : plugin ? 'disabled' : 'missing';
-      },
-      available: () => Boolean(pluginRuntime?.scheduledAvailable()),
+      // BI Knowledge or Knowledge-Base runs the knowledge inbox, by the owner of the target (DECISIONS 2026-12-16).
+      status: target => pluginRuntime?.inboxStatus(target) ?? knowledgeInboxStatus(plugins.list()),
+      owner: target => pluginRuntime?.inboxOwner(target) ?? biPlugin,
+      available: target => Boolean(pluginRuntime?.scheduledAvailable(target)),
       run: (input, target, review, provenance, signal, options) => pluginRuntime.runScheduled(input, target, review, provenance, signal, options),
       conversionWarnings: review => pluginRuntime.scheduledConversionWarnings(review),
     }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL(), events, intake); }
@@ -753,7 +752,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
       markSecret, redact: runtime.redact },
     sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
-      picker: referencePicker ?? pickLocalReference, modelNotes: (aliases) => store.modelNotes(aliases) });
+      picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule, modelNotes: (aliases) => store.modelNotes(aliases) });
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
   const deactivatePlugin = plugins.onDeactivate;
   plugins.onDeactivate = (id) => {

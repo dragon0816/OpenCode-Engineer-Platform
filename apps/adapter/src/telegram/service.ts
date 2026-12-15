@@ -105,7 +105,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
   }
   const inboxStatus = () => ({ schedule: scheduler?.inbox() ?? null, resumable: router.bi.resumableIntakes() });
   function pausedInbox() {
-    const plugin = router.bi.pluginStatus();
+    const plugin = router.bi.pluginStatus(scheduler?.inbox()?.target);
     const count = plugin === 'enabled' ? 0 : router.bi.scheduledCount();
     return count ? { plugin, count } : null;
   }
@@ -206,7 +206,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
         return inboxStatus();
       },
       resume(vault: string) {
-        if (router.bi.pluginStatus() !== 'enabled') throw new Error('BI Application is unavailable');
+        if (router.bi.pluginStatus(vault) !== 'enabled') throw new Error('BI Application is unavailable');
         if (router.bi.resumableIntakes().some(({ target }) => target === '' || target === vault)) bi.resumeInbox(vault);
         return inboxStatus();
       },
@@ -268,7 +268,9 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
         case 'runNow': {
           if (!scheduler) break;
           const id = String(input.id);
-          if (id === biInboxSchedule && router.bi.pluginStatus() !== 'enabled') throw new Error('BI Application is unavailable');
+          if (id === biInboxSchedule && router.bi.pluginStatus(scheduler.inbox()?.target) !== 'enabled') {
+            throw new Error('BI Application is unavailable');
+          }
           const job = scheduler.runNow(id, clock());
           return bi.runOccurrence(job, stop.signal).then(() => scheduler.reconcile(clock()));
         }
