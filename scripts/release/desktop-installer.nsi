@@ -333,6 +333,8 @@ Function InitialGatewayChoice
 FunctionEnd
 
 Function ShowGatewayPreflight
+  ; Install or Back can be logged before the preflight timer sets the log path; an empty path would disable the log.
+  Call SetupLogPath
   System::Call 'kernel32::GetTickCount() i .s'
   Pop $PreflightPageOpened
   StrCpy $InstallConfirmed 0
