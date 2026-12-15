@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs';
+import { gunzipSync } from 'node:zlib';
+import { frozenBi, packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs';
 import { KnowledgeSources, publishMessage, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import { readFolder, retainedFolderGenerations, SourceError, writeEdition } from '../../apps/adapter/src/knowledge-sources/folder.ts';
 import { BiWorkspaces } from '../../apps/adapter/src/bi/workspaces.ts';
@@ -53,17 +54,19 @@ async function bind(sources: KnowledgeSources, input: Record<string, unknown>) {
 
 const expectIssue = (issue: string) => (error: unknown) => sourceFailure(error).issue === issue;
 
-test('both official packages install with separate identities and byte-identical Python payloads', async context => {
+test('both official packages install with separate identities and BI Knowledge is the frozen 1.9.8 package', async context => {
   const { root } = fixture(context);
-  // The release packages, each with the builder page it builds for itself (scripts/plugins/bi.mjs).
+  // The release packages (scripts/plugins/bi.mjs): Knowledge-Base is built from source; BI Knowledge is the vendored
+  // 1.9.8 release, byte for byte (DECISIONS 2026-12-16). This replaces the earlier check that both packages carried
+  // byte-identical Python workers: Knowledge-Base workers may now change, while BI's can no longer change at all.
   const bi = await packBiPlugin();
   const kb = await packKbSourcesPlugin();
+  assert.equal(bi.digest, frozenBi.sha256);
+  assert.equal(createHash('sha256').update(gunzipSync(readFileSync('plugins/frozen/' + frozenBi.file))).digest('hex'),
+    'ba3d28a739c129377bfdd9cd5a70a872f7f87a5d4f41900c8857610b4944fd8e');
+  assert.equal(bi.manifest.version, '1.9.8');
   usingWebStore(root, (web) => {
     const registry = web.pluginRegistry(root, '1.0.60');
-    for (const [path, bytes] of bi.payload) {
-      // The builder page differs on purpose (one source kind or several); everything else is shared byte for byte.
-      if (!path.endsWith('.json') && !path.startsWith('payload/ui/')) assert.deepEqual(kb.payload.get(path), bytes, path);
-    }
     for (const [artifact, id] of [[bi, 'oep.bi-knowledge'], [kb, 'oep.kb-sources']] as const) {
       const owner = 'synthetic-owner';
       const preview = registry.preview(artifact.bytes, owner);
