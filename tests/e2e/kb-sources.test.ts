@@ -1171,24 +1171,35 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   await click(browser, entry);
   await browser.ready(`document.querySelector('${sourceKind}')?.checkVisibility() && !document.querySelector('#bi-builder-schema').disabled`, 30_000);
 
-  // The top row collapses to a one-line summary with a keyboard toggle that reports its state, and stays collapsed
-  // after a reload; expanding it is remembered too.
+  // The top block collapses to the stage row alone (owner request 2026-12-15) with a keyboard toggle that reports its
+  // state and names the chosen options in its title, and stays collapsed after a reload; expanding it is remembered too.
   const toggle = '#bi-builder-top-toggle';
-  const topState = () => browser.evaluate<{ expanded: string; labels: boolean[]; summary: string | null; controls: string }>(`({
-    expanded: document.querySelector('${toggle}').getAttribute('aria-expanded'),
-    labels: [...document.querySelectorAll('#bi-builder-top-choices > label')].map(label => label.checkVisibility()),
-    summary: document.querySelector('#bi-builder-top-summary').checkVisibility() ? document.querySelector('#bi-builder-top-summary').textContent : null,
-    controls: document.querySelector('${toggle}').getAttribute('aria-controls'),
-  })`);
+  const topState = () => browser.evaluate<{ expanded: string; labels: boolean[]; header: boolean; tabs: boolean; stages: boolean;
+    inStages: boolean; summary: string | null; controls: string }>(`(() => {
+    const control = document.querySelector('${toggle}');
+    const collapsed = control.getAttribute('aria-expanded') === 'false';
+    return {
+      expanded: control.getAttribute('aria-expanded'),
+      labels: [...document.querySelectorAll('#bi-builder-top-choices > label')].map(label => label.checkVisibility()),
+      header: document.querySelector('#bi-builder-header').checkVisibility(),
+      tabs: document.querySelector('#bi-builder-tab-row').checkVisibility(),
+      stages: document.querySelector('#bi-builder-steps').checkVisibility(),
+      inStages: Boolean(control.closest('.bi-build-bar')),
+      summary: collapsed ? control.title : null,
+      controls: control.getAttribute('aria-controls'),
+    };
+  })()`);
   const expanded = await topState();
-  assert.deepEqual([expanded.expanded, expanded.labels, expanded.summary], ['true', [true, true, true], null]);
+  assert.deepEqual([expanded.expanded, expanded.labels, expanded.header, expanded.tabs, expanded.stages, expanded.inStages, expanded.summary],
+    ['true', [true, true, true], true, true, true, false, null]);
   assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-controls').split(' ')
     .every(id => document.getElementById(id))`), true, expanded.controls);
-  assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-label')`), '收合知識庫來源類型、知識庫與知識庫領域');
+  assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-label')`), '收合頁首，只留階段列');
   await screenshot('top-row-expanded-1440');
   await press(browser, toggle);
   await browser.ready(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'false'`);
-  assert.deepEqual(await topState(), { ...expanded, expanded: 'false', labels: [false, false, false], summary: '本機資料夾 · 文件筆記 · 全部領域' });
+  assert.deepEqual(await topState(), { ...expanded, expanded: 'false', labels: [false, false, false], header: false, tabs: false,
+    inStages: true, summary: '本機資料夾 · 文件筆記 · 全部領域' });
   assert.equal(await browser.evaluate(`document.activeElement === document.querySelector('${toggle}')`), true);
   await screenshot('top-row-collapsed-1440');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -1210,8 +1221,8 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   await openBuilder();
   assert.deepEqual((await topState()).labels, [true, true, true]);
 
-  // Create a local knowledge base in stage 1, where the source fields now are. The top row is collapsed meanwhile, and its
-  // summary then names the new knowledge base.
+  // Create a local knowledge base in stage 1, where the source fields now are. The top block is collapsed meanwhile, and
+  // the toggle's title then names the new knowledge base.
   await fill(browser, sourceKind, 'local');
   await press(browser, toggle);
   await browser.ready(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'false'`);
