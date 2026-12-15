@@ -3737,5 +3737,12 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
   Knowledge-Base), `tests/e2e/kb-inbox.test.ts` (`npm run test:e2e:kb-inbox`: Telegram text + PDF through a
   Knowledge-Base schedule without BI; precedence with both; takeover after disabling the owner).
 - [x] Help: knowledge-build, telegram-intake, schedules-jobs, applications (en + zh-TW).
-- [ ] Gates (see below), then owner review; not pushed, not merged. Merge after `t3/compact-kb-builder-header`.
+- [x] Gates: lint, typecheck, scan 0 hits; npm test 1499 (1495 pass, 3 skipped, 1 fail: the kbSources.clean/dirty/
+  merging/ready/ready-collapsed unused-key check, already failing on `t3/compact-kb-builder-header`); e2e kb-inbox 1/1,
+  application-builders 5/5, kb-sources 7/7, bi-plugin 15/15, delegation 4/4, scheduled-tasks 1/1; test:telegram 9/9;
+  test:plugins 32/32; test:desktop 73/73; release determinism 1/1; build:plugin:bi (frozen digest), kb-sources, legacy.
+- [ ] Owner review; not pushed, not merged. Merge after `t3/compact-kb-builder-header`.
+- [ ] Test fragility (not from this branch): `npm run build:help` writes `.phase0/help/v1.json`; with it present, the
+  test:telegram case "paired channel settings verify a third bot..." fails because the help matcher adds a
+  Settings → Input hint to the helper prompt. Delete the generated file before test:telegram, or make the test pin no help.
 - [ ] Company test PC with OEP 1.0.65: Telegram intake into a Knowledge-Base knowledge base with BI uninstalled.
