@@ -2171,9 +2171,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function drawChoices(previous) {
     const shown = choices.filter(listed);
     // Two knowledge bases with the same name (two copies of one repository made before 1.2.10) get a short id each.
+    // Knowledge-Base only: BI Knowledge is frozen at 1.9.8 and keeps its list as it was.
     const named = new Map();
     for (const item of shown) named.set(item.title, (named.get(item.title) ?? 0) + 1);
-    const caption = item => named.get(item.title) > 1 && item.vault ? item.title + ' · ' + item.vault.replace(/[^0-9a-f]/giu, '').slice(-6) : item.title;
+    const caption = item => multiSource && named.get(item.title) > 1 && item.vault ? item.title + ' · ' + item.vault.replace(/[^0-9a-f]/giu, '').slice(-6) : item.title;
     schema.replaceChildren(...shown.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
       message('biDocument.builtin') : caption(item), item.id)));
     if (shown.some(({ id }) => id === previous)) schema.value = previous;
