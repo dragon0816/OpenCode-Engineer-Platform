@@ -276,6 +276,19 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   header.expanded390 = await measureHeader(frame);
   await screenshot('kb-header-expanded-390');
+  // With the frame's side panel open (⚙ here) the builder gets about three fifths of the frame. Company test PC, 1.0.64:
+  // the expanded header took 294 px (three lines) at 1440×900 and 210 px at 1920×1080, 172 px with the panel closed.
+  for (const [width, height] of [[1440, 900], [1920, 1080]]) {
+    await browser.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await delay(300);
+    if (await frame.dom('document.querySelector("#frame-panels").hidden')) await frameClick(frame, serverGear);
+    await frame.ready('!document.querySelector("#frame-panels").hidden');
+    await delay(300);
+    header['panel' + width] = await measureHeader(frame);
+    await screenshot('kb-header-panel-' + width);
+  }
+  await frameClick(frame, '#frame-panel-tabs .close-tab');
+  await frame.ready('document.querySelector("#frame-panels").hidden');
   // Measured before the change on the same fixture: 338 px expanded and 313 px collapsed at 1366×768, sticky, with the
   // stage heading and the source fields hidden under it once scrolled.
   for (const [name, measured] of Object.entries(header)) {
@@ -288,6 +301,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // 900 px, 387 px at 390 px; expanded 169, 169 and 470 px, unchanged. After: 60 px at 1366 and 900 px (92 px while the
   // progress line shows its sentence, as in this fixture), 275 px at 390 px.
   for (const name of ['collapsed1366', 'collapsed900']) assert.ok(header[name].rows <= 60, name + ' ' + JSON.stringify(header[name]));
+  // With the right-hand panel open the header follows the builder's own width, not the window's (round 3, 2026-12-15).
+  // Before: 253 px at 1440×900 and 169 px at 1920×1080 expanded. After: 169 px at both.
+  for (const name of ['panel1440', 'panel1920']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
   for (const width of ['1366', '900', '390']) {
     assert.ok(header['collapsed' + width].height < header['expanded' + width].height, width + ' ' + JSON.stringify(header));
   }

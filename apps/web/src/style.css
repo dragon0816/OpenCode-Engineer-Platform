@@ -486,6 +486,13 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 /* The top block is compact and scrolls with the page: a sticky block took about half of a laptop-height frame and hid
    the content scrolled or focused under it (owner request 2026-12-13). */
 .bi-builder > .bi-command-bar { gap: var(--space-2); padding: var(--space-2) var(--space-3); }
+/* The top block lays out by its own width, not the window's: with the frame's side panel open the builder gets about
+   three fifths of the frame, and window-width breakpoints kept the wide layout in a ~690 px column (company test PC,
+   1.0.64: 294 px at 1440×900 with the panel open). Breakpoints below are the block's content width, about 100 px less
+   than the frame without the panel: 999 px matches the former 1100 px window width. Stacking the choices starts at
+   515 px (a phone), lower than the former 740 px window width, because the one-line header fits down to about 520 px
+   and a ~650 px column beside the panel should keep it. */
+.bi-command-bar { container: bi-top / inline-size; }
 .bi-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0; }
 .bi-header > .bi-choice-row { flex: 1 1 28rem; }
 .bi-header > .bi-page-tools { margin-inline-start: auto; }
@@ -522,25 +529,30 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
 .bi-collapsed-tools .bi-server-state { position: relative; }
-/* Collapsed in a frame narrower than a laptop window (OEP's right-hand panel open): each stage chip shows its state under
-   its name, so the five chips, 自動執行 and 展開 stay on one row. */
-@media (min-width: 741px) and (max-width: 1100px) {
-  .bi-command-bar[data-collapsed="true"] #bi-builder-steps button {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; gap: 0 var(--space-2); padding-block: 0;
+/* A top block narrower than a laptop window (a narrow frame, or the side panel open): each stage chip shows its state
+   under its name, so the five chips, 自動執行 (and, collapsed, 展開) stay on one row. */
+@container bi-top (min-width: 516px) and (max-width: 999px) {
+  .bi-command-bar #bi-builder-steps button {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; gap: 0 var(--space-2); padding: 0 var(--space-1);
     line-height: 1.1;
   }
-  .bi-command-bar[data-collapsed="true"] #bi-builder-steps .bi-step-number { grid-row: span 2; }
-  .bi-command-bar[data-collapsed="true"] #bi-builder-steps small:not(:empty)::before { content: none; }
+  .bi-command-bar #bi-builder-steps .bi-step-number { grid-row: span 2; }
+  .bi-command-bar #bi-builder-steps small:not(:empty)::before { content: none; }
 }
 .bi-page-tools > button, .bi-tab-row [role="tab"] { min-block-size: 2rem; padding-block: 0; }
 .bi-choice-row select { inline-size: 100%; }
-@media (max-width: 740px) {
+@container bi-top (max-width: 515px) {
   .bi-builder .bi-header > .bi-choice-row > label { flex-basis: 100%; }
 }
-/* A frame narrower than a laptop window, as with OEP's right-hand panel open (1.0.63 field check: the header took two or
-   three lines, about 290 px): the header's selects share one line and their labels stay only as the selects' accessible
-   names; the selected option names the choice. */
-@media (min-width: 741px) and (max-width: 1100px) {
+/* A top block narrower than a laptop window, as with the side panel open (1.0.63 and 1.0.64 field checks: the header
+   took two or three lines, about 290 px): the header's selects share one line and their labels stay only as the selects'
+   accessible names; the selected option names the choice. The connection state shows its dot; its words stay its
+   accessible name and tooltip. */
+@container bi-top (min-width: 516px) and (max-width: 999px) {
+  .bi-page-tools .bi-server-state { position: relative; }
+  .bi-page-tools .bi-server-caption {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
   .bi-builder .bi-header label:has(> select) { position: relative; }
   .bi-builder .bi-header label:has(> select) > span {
     position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
@@ -746,6 +758,9 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 #bi-builder-history li > span { margin-inline-start: .55rem; }
 @media (max-width: 740px) {
   .bi-split { grid-template-columns: minmax(0, 1fr); }
+}
+/* The stage chips and the progress line follow the top block's own width (see .bi-command-bar). */
+@container bi-top (max-width: 515px) {
   #bi-builder-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bi-progress { grid-template-columns: auto minmax(0, 1fr) auto auto; }
   .bi-progress:not(:has(> progress[value="0"])) p { grid-row: 2; grid-column: 1 / -1; }
