@@ -403,6 +403,14 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   assert.equal(await frame.dom(`document.querySelector('#kb-source-git-open').getAttribute('aria-expanded')`), 'true');
   assert.equal(await frame.dom('Boolean(document.activeElement?.closest("#frame-panels"))'), true);
   assert.equal(await frame.dom('document.querySelector("#frame-panels #kb-git-refresh").checkVisibility()'), true);
+  // The title is drawn once, on the tab (round 4); the focused heading and the group keep it as their accessible name.
+  assert.deepEqual(await frame.dom(`(() => {
+    const title = document.querySelector('#frame-panel-tabs [aria-selected=true]').textContent;
+    const drawn = [...document.querySelectorAll('#frame-panels *')].filter(node => node.childElementCount === 0 &&
+      node.textContent.trim() === title && node.checkVisibility() && node.getBoundingClientRect().width > 1);
+    return { drawn: drawn.length, heading: document.activeElement.textContent === title,
+      name: document.querySelector('#frame-panels #kb-source-git').getAttribute('aria-label') === title };
+  })()`), { drawn: 1, heading: true, name: true });
   await screenshot('kb-git-panel');
   await pressKey(browser, 'Escape');
   await frame.ready('document.querySelector("#frame-panels").hidden');

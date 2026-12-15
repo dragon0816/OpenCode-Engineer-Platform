@@ -915,13 +915,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     group.append(sourceAuthor.gitScope);
     settingsGroups.push(group);
     settingsRack.append(group);
-    settingsByStage.set('git', { group, label: message('kbSources.git'), triggers: [sourceAuthor.gitOpen],
+    // The tab already names it, so the panel's heading is only the focus target and the screen-reader heading.
+    settingsByStage.set('git', { group, label: message('kbSources.git'), triggers: [sourceAuthor.gitOpen], quietHeading: true,
       onOpen: () => sourceAuthor.gitPanel(true), onClose: () => sourceAuthor.gitPanel(false) });
   }
   function openStageSettings(stage, opener) {
-    const { group, onOpen, onClose, label, triggers } = settingsByStage.get(stage);
+    const { group, onOpen, onClose, label, triggers, quietHeading } = settingsByStage.get(stage);
     const preview = openPanel('bi-settings-' + stage, label, opener);
     if (preview.body.contains(group)) return;
+    preview.heading.classList.toggle('bi-quiet-heading', Boolean(quietHeading));
     preview.body.replaceChildren(group);
     for (const item of triggers) item.setAttribute('aria-expanded', 'true');
     void onOpen?.();

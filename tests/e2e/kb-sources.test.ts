@@ -446,6 +446,15 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await browser.ready('document.querySelector("#chat-files #kb-source-git")?.checkVisibility()');
   assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'true');
   assert.equal(await browser.evaluate('Boolean(document.activeElement?.closest("#chat-files"))'), true);
+  // 「Git 儲存庫」 (here in English) is drawn once, on the tab (round 4): the panel heading keeps its name for screen
+  // readers but takes no room, and the group has no legend, only its accessible name.
+  assert.deepEqual(await browser.evaluate(`(() => {
+    const scope = document.querySelector('#chat-files #kb-source-git');
+    const heading = scope.closest('.feature-preview').querySelector(':scope > h2');
+    const box = heading.getBoundingClientRect();
+    return { heading: heading.textContent, drawn: box.width > 1 || box.height > 1,
+      legend: Boolean(scope.querySelector(':scope > legend')), name: scope.getAttribute('aria-label') };
+  })()`), { heading: 'Git repository', drawn: false, legend: false, name: 'Git repository' });
   await closePanel(browser);
   assert.equal(await browser.evaluate('document.activeElement?.id'), 'kb-source-git-open');
   assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'false');

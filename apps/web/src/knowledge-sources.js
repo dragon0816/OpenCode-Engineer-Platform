@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { formatDate, getLocale, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
+import { formatDate, getLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 const endpoint = '/api/knowledge/sources';
 // An Application page with its own code (docs/design/APPLICATION_SELF_CONTAINED_UI.md §6.2) never sees a Git token: it
@@ -883,7 +883,9 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
     finally { serviceBusy = false; draw(); }
   }
   serviceName.addEventListener('input', () => draw());
-  gitScope.append(node('legend', message('kbSources.git')), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
+  // In the side panel the tab names the group (round 4): no legend there, the name stays for screen readers.
+  if (openGit) setAttribute(gitScope, 'aria-label', message('kbSources.git'));
+  gitScope.append(...(openGit ? [] : [node('legend', message('kbSources.git'))]), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
     gitFeedback, label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container,
     comparison);
   panel.append(heading, where, save, openGit ? gitLine : gitScope, feedback);
