@@ -169,6 +169,7 @@ Var GatewayChoiceTouched
 Var GatewayDefaultKnown
 Var GatewayChangingFocus
 Var InstallConfirmed
+Var GatewayInputReady
 Var PreflightProcess
 Var PreflightStarted
 Var PreflightPhase
@@ -332,6 +333,8 @@ Function InitialGatewayChoice
 FunctionEnd
 
 Function ShowGatewayPreflight
+  ; Install or Back can be logged before the preflight timer sets the log path; an empty path would disable the log.
+  Call SetupLogPath
   System::Call 'kernel32::GetTickCount() i .s'
   Pop $PreflightPageOpened
   StrCpy $InstallConfirmed 0
@@ -350,6 +353,9 @@ Function ShowGatewayPreflight
   ${If} $GatewayPrepared != 1
     ${NSD_CreateTimer} PollGatewayPreflight 100
   ${EndIf}
+  ; Input queued before the page is shown is not an activation of its Install control.
+  System::Call 'kernel32::GetTickCount() i .s'
+  Pop $GatewayInputReady
   nsDialogs::Show
 FunctionEnd
 
@@ -402,6 +408,10 @@ Function PollGatewayPreflight
   ${EndIf}
   ${If} $PreflightProcess == ""
     Call StartGatewayPreflight
+    ; Starting the worker blocks this page, for seconds on a slow PC. Input queued meanwhile
+    ; was not aimed at a page that could respond, so Install ignores it.
+    System::Call 'kernel32::GetTickCount() i .s'
+    Pop $GatewayInputReady
     Return
   ${EndIf}
   Call ObserveGatewayPreflightPhase
@@ -682,11 +692,23 @@ FunctionEnd
 
 Function LeaveGatewayPage
   ${NSD_KillTimer} PollGatewayPreflight
+  StrCpy $0 "left by Back"
+  Call LogGatewayPage
   Call SaveGatewayChoice
 FunctionEnd
 
 Function ClickGatewayInstall
   Pop $0
+  ; GetMessageTime is the time of the input that produced this click. Input from before the
+  ; page could respond, such as a click or key queued while the worker was being started,
+  ; must not confirm the installation.
+  System::Call 'user32::GetMessageTime() i .r2'
+  IntOp $2 $GatewayInputReady - $2
+  ${If} $2 > 0
+    StrCpy $0 "ignored an Install activation queued $2 ms before the page accepted input"
+    Call LogGatewayPage
+    Return
+  ${EndIf}
   ; A dialog can synthesize BN_CLICKED for Return. Only accept Return while Install has focus.
   System::Call 'user32::GetKeyState(i 0x0D) i .r0'
   IntOp $0 $0 & 0x8000
@@ -698,6 +720,12 @@ Function ClickGatewayInstall
   ${EndIf}
   ${If} $InstallConfirmed == 0
     StrCpy $InstallConfirmed 1
+    ${If} $0 != 0
+      StrCpy $0 "left by Install (Return)"
+    ${Else}
+      StrCpy $0 "left by Install (click or Space)"
+    ${EndIf}
+    Call LogGatewayPage
     Call CancelGatewayPreflight
     System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
   ${EndIf}

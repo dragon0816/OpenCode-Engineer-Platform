@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { zipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
 const windows = process.platform === 'win32';
@@ -431,6 +431,129 @@ test('preflight moves radio focus with its selection without counting the focus 
   assert.match(focus, /StrCpy \$GatewayChangingFocus 1[\s\S]+?SetFocus\(p r0\)[\s\S]+?StrCpy \$GatewayChangingFocus 0/);
   assert.match(body('TouchGatewayChoice'), /\$GatewayChangingFocus == 1\s+Return[\s\S]+?StrCpy \$GatewayChoiceTouched 1/);
 });
+
+test('Install ignores input queued before the Gateway page could respond and the log names how the page was left', () => {
+  const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+  const body = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];
+  assert.match(body('ShowGatewayPreflight'), /GetTickCount\(\) i \.s'\s+Pop \$GatewayInputReady\s+nsDialogs::Show/);
+  assert.match(body('PollGatewayPreflight'), /Call StartGatewayPreflight[\s\S]+?GetTickCount\(\) i \.s'\s+Pop \$GatewayInputReady\s+Return/);
+  const click = body('ClickGatewayInstall');
+  assert.match(click, /^\s+Pop \$0\s+(;[^\n]*\s+)+System::Call 'user32::GetMessageTime\(\) i \.r2'\s+IntOp \$2 \$GatewayInputReady - \$2\s+\$\{If\} \$2 > 0[\s\S]+?Call LogGatewayPage\s+Return/);
+  assert.ok(click.indexOf('GetMessageTime') < click.indexOf('InstallConfirmed'));
+  assert.match(click, /StrCpy \$InstallConfirmed 1[\s\S]+?left by Install[\s\S]+?Call LogGatewayPage[\s\S]+?Call CancelGatewayPreflight/);
+  assert.match(body('LeaveGatewayPage'), /"left by Back"\s+Call LogGatewayPage/);
+});
+
+// The NSIS 3.11 archive that build:desktop caches. The native wizard test needs it and is skipped without it.
+const nsisArchive = (() => {
+  const pin = JSON.parse(readFileSync('config/runtime.pin.json', 'utf8')).nsis as { version: string; sha256: string };
+  const path = join(process.env.OEP_RELEASE_CACHE || resolve('dist/.cache'), pin.sha256);
+  return existsSync(path) && sha256(readFileSync(path)) === pin.sha256 ? { path, version: pin.version } : undefined;
+})();
+
+test('the native Gateway page waits for Install when a click was queued while it was starting the worker',
+  { skip: !windows ? 'Windows only' : !nsisArchive ? 'NSIS archive not in the release cache (run build:desktop once or set OEP_RELEASE_CACHE)' : false,
+    timeout: 120_000 }, async () => {
+    const base = requireTestDataDir();
+    mkdirSync(base, { recursive: true });
+    const root = mkdtempSync(join(base, 'wizard-'));
+    try {
+      for (const [name, bytes] of Object.entries(unzipSync(readFileSync(nsisArchive!.path)))) {
+        if (name.endsWith('/')) continue;
+        mkdirSync(dirname(join(root, 'nsis', name)), { recursive: true });
+        writeFileSync(join(root, 'nsis', name), bytes);
+      }
+      const nsisRoot = join(root, 'nsis', 'nsis-' + nsisArchive!.version);
+      writeFileSync(join(root, 'payload.zip'), zipSync({ 'payload.txt': new TextEncoder().encode('synthetic') }));
+      let script = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+      const section = 'Section "-Install"\n';
+      const prepared = '  StrCpy $0 "worker files prepared"\n';
+      assert.ok(script.includes(section) && script.includes(prepared));
+      // The wizard stops where installation would begin and records whether Install confirmed it.
+      // A two-second pause stands in for the slow worker preparation measured on the company PC.
+      script = script.replace(section, section + '  FileOpen $9 "$EXEDIR\\left-page.txt" w\n  FileWrite $9 "confirmed=$InstallConfirmed"\n  FileClose $9\n  Quit\n')
+        .replace(prepared, '  Sleep 2000\n' + prepared);
+      writeFileSync(join(root, 'wizard.nsi'), script);
+      const compiled = spawnSync(join(nsisRoot, 'makensis.exe'), ['-V1', '-INPUTCHARSET', 'UTF8', '-DVERSION=0.0.0',
+        '-DPAYLOAD=' + join(root, 'payload.zip'), '-DPAYLOAD_SHA256=0', '-DMANIFEST_SHA256=0', '-DWINDOWS_SCRIPTS=' + resolve('scripts/windows'),
+        '-DOUTFILE=' + join(root, 'wizard-test.exe'), '-DICON=' + join(nsisRoot, 'Contrib/Graphics/Icons/modern-install.ico'), join(root, 'wizard.nsi')],
+      { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+      assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
+      for (const folder of ['local', 'data', 'temp']) mkdirSync(join(root, folder));
+      const driver = join(root, 'drive.ps1');
+      writeFileSync(driver, String.raw`param([string]$Exe, [string]$Temp)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Wizard {
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+}
+'@
+function Wait-Until([scriptblock]$Condition, [string]$What) {
+  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  while (-not (& $Condition)) { if ([DateTime]::UtcNow -gt $deadline) { throw "timed out waiting for $What" }; Start-Sleep -Milliseconds 50 }
+}
+function Get-SetupLog { (Get-ChildItem $Temp -Filter 'OEP-setup-*.log' | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '' }
+function Find-InstallButton {
+  $page = [IntPtr]::Zero
+  while (($page = [Wizard]::FindWindowEx($script:window, $page, '#32770', [NullString]::Value)) -ne [IntPtr]::Zero) {
+    $button = [IntPtr]::Zero
+    while (($button = [Wizard]::FindWindowEx($page, $button, 'Button', [NullString]::Value)) -ne [IntPtr]::Zero) {
+      # BS_PUSHBUTTON or BS_DEFPUSHBUTTON; the Gateway choices are radio buttons.
+      if (([Wizard]::GetWindowLong($button, -16) -band 0xF) -le 1) { return $button }
+    }
+  }
+  [IntPtr]::Zero
+}
+function Send-Click([IntPtr]$Button) {
+  [void][Wizard]::PostMessage($Button, 0x201, [IntPtr]1, [IntPtr]0x00050005)
+  [void][Wizard]::PostMessage($Button, 0x202, [IntPtr]0, [IntPtr]0x00050005)
+}
+$process = Start-Process $Exe -PassThru
+$marker = Join-Path (Split-Path $Exe) 'left-page.txt'
+try {
+  Wait-Until { $process.Refresh(); $process.MainWindowHandle -ne 0 } 'the wizard window'
+  $script:window = $process.MainWindowHandle
+  $next = [Wizard]::GetDlgItem($script:window, 1)
+  foreach ($page in 'welcome', 'components') {
+    Wait-Until { [Wizard]::IsWindowEnabled($next) } "Next on the $page page"
+    [void][Wizard]::PostMessage($script:window, 0x408, [IntPtr]1, [IntPtr]0)
+    Start-Sleep -Milliseconds 300
+  }
+  Wait-Until { (Get-SetupLog) -match 'gateway setup page: choices displayed' } 'the Gateway choices'
+  $install = Find-InstallButton
+  if ($install -eq [IntPtr]::Zero) { throw 'Install button not found' }
+  # The page is now busy starting the worker. This click waits in the queue until it is done.
+  Send-Click $install
+  Wait-Until { (Get-SetupLog) -match 'gateway setup page: worker launched' } 'the worker'
+  Start-Sleep -Milliseconds 1500
+  $early = [pscustomobject]@{ left = (Test-Path $marker) -or $process.HasExited; log = Get-SetupLog }
+  Send-Click $install
+  Wait-Until { Test-Path $marker } 'the page to be left by Install'
+  Start-Sleep -Milliseconds 300
+  [pscustomobject]@{ early = $early; marker = [IO.File]::ReadAllText($marker); log = Get-SetupLog } | ConvertTo-Json -Depth 3 -Compress
+} finally {
+  if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+}
+`);
+      const env: NodeJS.ProcessEnv = { ...process.env, LOCALAPPDATA: join(root, 'local'), OEP_DATA_DIR: join(root, 'data'), TEMP: join(root, 'temp'), TMP: join(root, 'temp') };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const driven = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', driver,
+        '-Exe', join(root, 'wizard-test.exe'), '-Temp', join(root, 'temp')], { encoding: 'utf8', timeout: 90_000, env, windowsHide: true });
+      const result = JSON.parse(driven.stdout.trim()) as { early: { left: boolean; log: string }; marker: string; log: string };
+      assert.equal(result.early.left, false, result.early.log);
+      assert.match(result.early.log, /gateway setup page: worker launched after \d+ ms\r?\ngateway setup page: ignored an Install activation queued \d+ ms before the page accepted input/);
+      assert.doesNotMatch(result.early.log, /cancelled|left by/);
+      assert.equal(result.marker.trim(), 'confirmed=1');
+      assert.match(result.log, /gateway setup page: left by Install \(click or Space\) after \d+ ms/);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    }
+  });
 
 test('the installer progress range for staging advances from inventory through copying and verification', () => {
   const script = readFileSync(setup, 'utf8');
