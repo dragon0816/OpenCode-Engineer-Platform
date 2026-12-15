@@ -3730,6 +3730,11 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   service start branch on a local-only branch; 新分支名稱 cleared; neutral loading state after 建立此知識庫.
 - [x] Unused translation keys fixed (`20fb423`).
 - [x] Knowledge-Base 1.2.10 (`479aacf`); BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [x] Gates 2026-12-16 (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:bi-plugin` 15/15 (after `1e5bd0d` kept the BI
+  list labels unchanged), repair 9/9, `web-i18n` 1/1. Full `npm test`: 1489 pass, 2 fail, 3 skipped on the final commit;
+  the two (`chat-workflow-preview`, `external-helpers`) pass alone (1/1, 10/10), and the full run one commit earlier
+  had 1491 pass, 0 fail. Package in `Documents/OEP-ops/kb-app-rounds/1.2.10/`.
 - [ ] Company test PC (OEP 1.0.64): import 1.2.10; connect to the service and check the default, the prefilled name and
   「開啟此知識庫」 on a repository already opened (switches, no second entry); collapse the header (stage row only);
   create a local-only branch and open 在服務上建立分支; create a knowledge base and watch the 建置來源 line.
