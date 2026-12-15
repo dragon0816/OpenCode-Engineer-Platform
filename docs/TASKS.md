@@ -3721,3 +3721,15 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [ ] Research task (separate): how releases ship the frozen BI 1.9.8 package; whether BI knowledge bases can continue
   in Knowledge-Base, then decide removal.
 - [ ] Round 5: waiting for the owner's field feedback.
+
+## 2026-12-16 · Round 5: existing server knowledge base first, 1.2.8 field findings (branch `t3/compact-kb-builder-header`)
+
+- [x] Stage 1: 「使用伺服器上已有的知識庫」 / 「在伺服器上建立新的知識庫」 radios, existing by default when the server lists
+  any; 知識庫名稱 prefilled, 「開啟此知識庫」; already-opened repository offered and switched to (`79c0410`, `89133e4`).
+- [x] 1.2.8 findings A–E (`89133e4`): collapsed header without guidance; no duplicate copy, equal names told apart;
+  service start branch on a local-only branch; 新分支名稱 cleared; neutral loading state after 建立此知識庫.
+- [x] Unused translation keys fixed (`20fb423`).
+- [x] Knowledge-Base 1.2.10 (`479aacf`); BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.10; connect to the service and check the default, the prefilled name and
+  「開啟此知識庫」 on a repository already opened (switches, no second entry); collapse the header (stage row only);
+  create a local-only branch and open 在服務上建立分支; create a knowledge base and watch the 建置來源 line.

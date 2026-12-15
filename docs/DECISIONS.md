@@ -7952,3 +7952,45 @@ of the page but is rarely changed.
 - **Import test.** The UI-only import check in `application-builders-browser.test.ts` reads Knowledge-Base's version
   from its manifest and builds the fix as the current patch plus 1000 (today 1.2.1008), so it never collides with a
   real round's version.
+
+## 2026-12-16 · Round 5: open an existing server knowledge base, and five 1.2.8 field findings (owner feedback 2026-12-16, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.10)
+
+- **Existing knowledge base first.** Owner: stage 1 for OEP Knowledge Service "always only creates a new one". The
+  「Git 設定方式」 select (初始化儲存庫 / 複製儲存庫) is replaced by two radio buttons in a fieldset 「伺服器上的知識庫」:
+  「使用伺服器上已有的知識庫」 (value `clone`) and 「在伺服器上建立新的知識庫」 (`init`), the same for plain Git. The service
+  default comes from the first repository list after connecting: existing when it lists any, new otherwise; a later
+  reload never changes the mode on screen, and the person's own choice always wins. Plain Git defaults to existing (no
+  list to ask). Radios rather than a select: both choices are visible, which is what the owner missed. Rejected: keeping
+  the select with new labels (the existing option stays hidden until opened) and separate stage-1 tabs (more page).
+- **Existing mode.** Repository and branch lists come first; the name field reads 「知識庫名稱」, starts as the repository's
+  name (for plain Git the last part of the address without `.git`) and can be changed; the button reads 「開啟此知識庫」,
+  and the hint under the fieldset explains it. The adapter already uses a request title before the repository's name
+  (`bi.create`: `title ?? snapshot title ?? repository name`), so this needs no OEP core change. The stage-1 copy of
+  「在服務上建立分支」 is dropped in the builder: it now showed next to the Git panel's control of the same name, and the
+  1.0.63 decision put that action with the selected knowledge base's Git panel.
+- **Already opened here.** The builder reads each local service knowledge base's binding once (`bi.source` status, the
+  only call that returns `serviceId` and `repositoryId`) and matches the chosen repository by service and repository
+  id, never by name. A match shows 「這個知識庫已在本機開啟為「X」。」 with 「切換到該知識庫」, and 「開啟此知識庫」 then switches
+  to it instead of cloning a second copy (1.2.8 field report: `X` twice in the list). Equal names in the 知識庫 list
+  (copies made before 1.2.10) get a short id each (`X · 1a2b3c`). Rejected: blocking the button (the switch is what the
+  person wants) and adding a binding list call to the adapter (OEP core, not an `.oepapp` round).
+- **知識庫 list purpose.** Left as is: the help page now says it lists the knowledge bases on this computer and the
+  templates for a new one; the label is hidden in narrow layouts, so a longer label would not help there.
+- **Collapsed header ≤ 60 px (1.2.8: 91.4 px).** The default guidance on the progress line (「請在上方選擇…」, 「請前往…」)
+  is marked with `data-guidance` (a MutationObserver compares the line with those messages in the current language);
+  collapsed, the progress line is left out while it holds only that guidance. A real status, progress or error still
+  shows. Rejected: dropping the guidance everywhere (it helps when expanded).
+- **從服務上的分支 on a local-only branch.** It showed the first service branch listed. Now: the checked-out branch when
+  the service has it, else the repository's default branch from the service list (read only in that case), else
+  `main`, else the first listed, with 「目前的分支「X」只在這台電腦上…」.
+- **新分支名稱** is cleared after 建立並切換 succeeds and when another knowledge base is selected (also the service branch
+  name).
+- **Right after 建立此知識庫.** The source panel showed the previous knowledge base's Git state under the new name until
+  the new status arrived (reproduced in `application-builders-browser.test.ts`), and the field report also saw
+  「Git 操作失敗」 for about 3 s. The panel now resets as soon as the new knowledge base is selected and shows
+  「正在讀取知識庫來源…」; reading the status never sets the failure marker, which is for Git actions the person started.
+  The failure itself did not reproduce here; the likely source is a status read failing in that window.
+- **Translation keys.** `kbSources.clean`, `.dirty` and `.merging` were built from a variable since round 2, which the
+  catalog check reports as unused; they are literal calls again (`20fb423`). Rounds now also run
+  `tests/contract/web-i18n.test.ts`.
+- **Version.** Knowledge-Base 1.2.10 (1.2.9 is the BI-freeze inbox branch); BI Knowledge stays at 1.9.8.
