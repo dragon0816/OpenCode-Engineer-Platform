@@ -3647,3 +3647,21 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   - [ ] 從服務上的分支 stays on the knowledge base's branch after 建立分支;
   - [ ] builder header stays one line with OEP's right-hand panel open;
   - [ ] real sign-in with each connector in the company environment (not done for 1.0.63).
+
+## 2026-12-15 · Collapsed builder header = stage row (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`)
+
+- [x] 建立知識庫 「收合」 hides the header line and the view tab row; the stage row stays with the connection dot and 展開
+  at its end. Focus stays on the toggle; from 儀表板/卡片 the stage row stays and a chip returns to 建置; the chosen
+  options are the toggle's title. Collapsed block at 1366×768: 169 → 60 px (92 px with the progress line); 900 px
+  169 → 60 px; 390 px 387 → 275 px; expanded unchanged. DECISIONS "Collapsed builder header is the stage row alone".
+- [x] Knowledge-Base 1.2.5, BI Knowledge 1.9.5. Not pushed, not merged.
+- [x] Gates on the branch 2026-12-15 (fresh `OEP_DATA_DIR` per suite under %TEMP%, `ELECTRON_RUN_AS_NODE` unset): lint
+  (1348 files), typecheck, scan 0 hits, `build:plugin:bi`, `build:plugin:kb-sources`, `build:plugin:legacy`, full
+  `npm test` 1489 pass / 1 fail / 3 skipped (the known `project-terminal.test.ts` Windows timing flake; 14/14 rerun
+  alone), `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7 (its collapse test now checks the stage-row
+  state), `test:e2e:bi-plugin` 15/15.
+- [x] Round 1 of the Knowledge-Base Application test loop (owner process 2026-12-15: each round ships only `.oepapp`
+  files for OEP 1.0.64; `oepCompatibility` is `>=1.0.60 <2.0.0`). Packages copied to
+  `Documents/OEP-ops/kb-app-rounds/1.2.5/` outside the repo. The help page change reaches users with the next OEP build.
+- [ ] Company test PC: import Knowledge-Base 1.2.5 and BI Knowledge 1.9.5; collapse on the laptop screen and with OEP's
+  right-hand panel open; collapse from 儀表板 and return with a stage chip.

@@ -7812,3 +7812,40 @@ obvious from the code:
   into the tab row (the tab row already holds 「專案 ▾」 and wraps first), and smaller fonts.
 - **Versions.** Knowledge-Base 1.2.4 and BI Knowledge 1.9.4 (1.2.3 / 1.9.3 shipped with 1.0.63); the UI-only import
   check in the builder test moves to 1.2.5.
+
+## 2026-12-15 · Collapsed builder header is the stage row alone (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.5, BI Knowledge 1.9.5)
+
+Owner feedback on 建立知識庫: 「收合」 was useless because it barely freed space. Collapsing only swapped the three
+choice selects for their one-line summary; the header line, the view tab row (建置/儀表板/卡片 + 「專案 ▾」) and the
+stage row all stayed, so the block was 169 px either way at 1366×768. This narrows the decision "Compact top block on
+the knowledge-base builder page" (2026-12-14), which had rejected folding the tabs into the collapsed state.
+
+- **Collapsed = the stage row.** Knowledge-Base only: `#bi-builder-header` and `#bi-builder-tab-row` get `hidden`; the
+  stage row (`.bi-build-bar`) stays and gains `.bi-collapsed-tools` at its right end, holding the connection state and
+  the 展開 toggle. Both are the same elements moved from the header line (no copies), so the connection state keeps its
+  `role=status`, and the toggle keeps its id, `aria-expanded` and `aria-controls` (now `bi-builder-header
+  bi-builder-tab-row`, the parts it hides). Collapsed, the state's words are visually hidden (still its accessible name)
+  and are also its `title`; only the dot shows. The progress line still shows only when it has something to say.
+  Expanded is unchanged. BI Knowledge has no toggle and is unchanged.
+- **Focus.** Moving a focused button blurs it, so `setTopCollapsed` refocuses the toggle when it had the focus.
+- **儀表板 / 卡片.** The stage row is normally hidden outside 建置. Collapsed, it stays visible in every view, so 展開 is
+  always reachable; a stage chip already switches to 建置 (`selectStep(…, true)`). Rejected: forcing 建置 on collapse
+  (it would throw away the view the user chose) and hiding the stage row there (nothing would be left to expand with).
+- **The one-line summary is gone from the page.** Its text (「本機資料夾 · 文件筆記 · 全部領域」) is now the toggle's
+  `title` while collapsed, so pointing at 展開 still says which knowledge base is open. `#bi-builder-top-summary` is
+  removed. Rejected: keeping it as a line of its own (that line is what the owner wants gone) and putting it in the stage
+  row (no room at 900 px).
+- **741–1100 px** (OEP's right-hand panel open, frame about 900 px). The five chips need about 710 px and only about
+  640 px are left beside 自動執行 and 展開, so the fifth chip wrapped (138 px). Collapsed in that range, each chip shows
+  its state under its name (a two-line chip in the same 36 px). Rejected: hiding the state words (the 2026-12-14
+  decision keeps words beside the colour), dropping the stage numbers (the owner names the chips by number), and
+  smaller fonts.
+- **Heights** in `application-builders-browser.test.ts` (synthetic fixture). Collapsed: 1366×768 169 → 60 px for the
+  stage block, 92 px with the progress line, which this fixture shows (「請在上方選擇現有知識庫…」); 900 px 169 → 60 px
+  (92 px with the progress line); 390 px 387 → 275 px. Expanded unchanged: 169, 169 and 470 px. The test asserts the stage
+  block ≤ 60 px at 1366 and 900 px and collapsed < expanded at all three widths, plus hidden parts, keyboard toggling
+  (Enter and Space) with focus kept, and the expanded height after toggling back. The stage chips' list items are 42 px
+  around 34 px buttons; left as is because changing it would also change the expanded block.
+- **Versions.** Knowledge-Base 1.2.5 and BI Knowledge 1.9.5 (both bundle the changed page; 1.2.4 / 1.9.4 shipped with
+  1.0.64); the UI-only import check in the builder test moves to 1.2.6. The remembered choice keeps its key
+  (`oep.kb-sources.topRowCollapsed`), so viewers who had collapsed it get the new collapsed state.
