@@ -348,6 +348,7 @@ const messages = {
   'plugin-disabled': '應用程式已停用。',
   'plugin-python-dependencies': '無法在 OEP 的 Python 3.12 環境驗證應用程式宣告的相依套件。請確認相依套件已由管理員安裝。',
   'plugin-runtime-forbidden': '目前的應用程式頁面或工作沒有這項操作的權限。',
+  'plugin-inbox-owned': 'Telegram 收件排程目前由另一個知識庫應用程式負責。請在該應用程式變更或暫停排程；停用或移除它後才能在這裡設定。',
   'plugin-event-undeclared': '這個應用程式沒有宣告此事件。',
   'plugin-event-input': '事件資料或信箱設定不符合限制。',
   'plugin-event-rate': '應用程式在過去一分鐘送出的事件已達上限。',

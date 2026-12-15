@@ -2277,6 +2277,7 @@ export default {
   'server.plugin-disabled': 'The Application is disabled.',
   'server.plugin-python-dependencies': 'OEP could not verify the declared dependencies in its Python 3.12 environment. Ask the administrator to install the declared packages.',
   'server.plugin-runtime-forbidden': 'This Application page or job does not have permission for the operation.',
+  'server.plugin-inbox-owned': 'Another knowledge base Application holds the Telegram inbox schedule. Change or pause it there, or disable or remove that Application to set it here.',
   'server.plugin-event-undeclared': 'This Application did not declare the event.',
   'server.plugin-event-input': 'The event data or mailbox settings are outside the allowed limits.',
   'server.plugin-event-rate': 'This Application has reached its event limit for the past minute.',

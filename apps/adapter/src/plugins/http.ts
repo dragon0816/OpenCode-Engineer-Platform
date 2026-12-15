@@ -29,6 +29,7 @@ export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   disabled: [409, 'plugin-disabled'],
   'python-dependencies': [422, 'plugin-python-dependencies'],
   'runtime-forbidden': [403, 'plugin-runtime-forbidden'],
+  'inbox-owned': [403, 'plugin-inbox-owned'],
   'runtime-input': [400, 'plugin-runtime-input'],
   'runtime-busy': [409, 'plugin-runtime-busy'],
   'event-undeclared': [403, 'plugin-event-undeclared'],

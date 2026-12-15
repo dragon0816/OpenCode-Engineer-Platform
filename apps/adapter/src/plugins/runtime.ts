@@ -574,7 +574,8 @@ export class PluginRuntime {
   private inboxScheduleOwner(grant: Grant, inbox: NonNullable<BiBuilder['inbox']>) {
     const schedule = (inbox.status() as { schedule?: { target?: string } | null } | null)?.schedule;
     const owner = schedule?.target ? this.inboxOwner(schedule.target) : undefined;
-    requirePlugin(!owner || owner === grant.id || !this.inboxEnabled(owner), 'runtime-forbidden');
+    // A distinct code, so the frozen BI 1.9.8 page (which shows the host's localized text) says why (DECISIONS 2026-12-16).
+    requirePlugin(!owner || owner === grant.id || !this.inboxEnabled(owner), 'inbox-owned');
   }
 
   private inboxState(inbox: NonNullable<BiBuilder['inbox']>, state: unknown) {
