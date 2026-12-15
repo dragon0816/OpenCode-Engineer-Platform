@@ -1052,10 +1052,12 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
     setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
     if (!git) return;
     const fields = { branch: git.branch ?? message('kbSources.detached-head'), commit: git.commit?.slice(0, 12) ?? '' };
-    const state = git.merging ? 'kbSources.merging' : git.dirty ? 'kbSources.dirty' : 'kbSources.clean';
-    setText(details, message(state, fields));
+    // Literal keys, so the catalog check (tests/contract/web-i18n.test.ts) sees them used.
+    const state = values => git.merging ? message('kbSources.merging', values) : git.dirty ? message('kbSources.dirty', values) :
+      message('kbSources.clean', values);
+    setText(details, state(fields));
     // A new repository has no commit yet: no double space where the commit would be.
-    const summary = message(state, { ...fields, commit: git.commit?.slice(0, 7) ?? '' });
+    const summary = state({ ...fields, commit: git.commit?.slice(0, 7) ?? '' });
     setText(gitSummary, () => resolveText(summary).replace(/\s+/g, ' '));
     setText(checkout, git.worktree);
     changedFiles.textContent = git.files.map(line => line.replace(/[\x00-\x1f\x7f]/g, ' ')).join('\n');
