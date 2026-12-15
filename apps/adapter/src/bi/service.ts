@@ -65,6 +65,8 @@ export type BiPluginStatus = 'enabled' | 'disabled' | 'missing';
 // owns it; without one the inbox uses Knowledge-Base when it can, else BI Knowledge (DECISIONS 2026-12-16).
 export type ScheduledPipeline = { status(target?: string): BiPluginStatus; available(target?: string): boolean;
   owner?(target?: string): string;
+  /** The Application to name in messages about this target, when naming it tells the owner which one to fix. */
+  named?(target?: string): string | undefined;
   conversionWarnings?: (review: string) => ConvertIssue[];
   run(input: DocumentInput, target: string, review: string, provenance: BiProvenance, signal: AbortSignal,
     options?: InboxBuild): Promise<string | undefined> };
@@ -366,9 +368,34 @@ export class BiService {
     }
   }
 
-  scheduledCount() {
-    return Number(this.storage.db.prepare(`SELECT count(*) AS count FROM bi_sources s
-      JOIN bi_source_ownership o ON o.source_id=s.id WHERE ${telegramSources} AND s.state='scheduled'`).get()?.count);
+  /**
+   * Which Application a source's inbox work waits for, and whether it can run: the source's own target, else the
+   * configured inbox target, else the schedule's target (DECISIONS 2026-12-16). `application` is set only when the
+   * message should name it.
+   */
+  inboxAvailability(id?: number) {
+    const row = id === undefined ? undefined : this.storage.db.prepare('SELECT target FROM bi_sources WHERE id=?').get(id);
+    const target = String(row?.target || '') || this.config('target') || this.scheduledTarget?.() || undefined;
+    return { plugin: this.pluginStatus(target), application: this.pipeline?.named?.(target) };
+  }
+
+  /**
+   * Telegram sources that wait for their Application, counted per target: scheduled ones and ones saved while it was
+   * unavailable. A target whose Application can run them is left out.
+   */
+  pausedInbox() {
+    const rows = this.storage.db.prepare(`SELECT s.target, count(*) AS count FROM bi_sources s
+      JOIN bi_source_ownership o ON o.source_id=s.id WHERE ${telegramSources} AND s.state IN ('scheduled','pending_plugin')
+      GROUP BY s.target`).all() as { target: string; count: number }[];
+    const paused = rows.map(({ target, count }) => {
+      const vault = target || this.config('target') || this.scheduledTarget?.() || undefined;
+      return { plugin: this.pluginStatus(vault), application: this.pipeline?.named?.(vault), count: Number(count) };
+    }).filter(({ plugin }) => plugin !== 'enabled');
+    if (!paused.length) return null;
+    const applications = new Set(paused.map(({ application }) => application));
+    return { plugin: paused.some(({ plugin }) => plugin === 'missing') ? 'missing' as const : 'disabled' as const,
+      count: paused.reduce((sum, { count }) => sum + count, 0),
+      ...applications.size === 1 && paused[0].application ? { application: paused[0].application } : {} };
   }
 
   resumableIntakes() {

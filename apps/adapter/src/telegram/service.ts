@@ -104,11 +104,8 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     router.bi.pipeline = pipeline;
   }
   const inboxStatus = () => ({ schedule: scheduler?.inbox() ?? null, resumable: router.bi.resumableIntakes() });
-  function pausedInbox() {
-    const plugin = router.bi.pluginStatus(scheduler?.inbox()?.target);
-    const count = plugin === 'enabled' ? 0 : router.bi.scheduledCount();
-    return count ? { plugin, count } : null;
-  }
+  // Every target with waiting sources counts, not only the schedule's (DECISIONS 2026-12-16).
+  const pausedInbox = () => router.bi.pausedInbox();
   function notifyPausedInbox() {
     const paused = pausedInbox();
     if (!paused) {
@@ -120,12 +117,13 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     const { accountId, agentId, bindingRevision } = connection.account;
     const locale = ledger.channelLocale(agentId);
     const messages = channelText(locale);
-    const availability = paused.plugin === 'disabled' ? messages.biDisabled : messages.biMissing;
+    const app = paused.application && messages.application[paused.application];
+    const availability = paused.plugin === 'disabled' ? messages.biDisabled(app) : messages.biMissing(app);
     inbox.transaction(() => {
       const admitted = inbox.db.prepare("INSERT OR IGNORE INTO bi_config VALUES ('scheduled-plugin-notice','1')").run();
       if (!admitted.changes) return;
       inbox.enqueueOutbound({ accountId, agentId, bindingRevision, conversationKey: topicKey(0),
-        effectKey: 'bi-plugin-paused-' + randomUUID(), locale, text: availability + ' ' + messages.biPaused(paused.count) });
+        effectKey: 'bi-plugin-paused-' + randomUUID(), locale, text: availability + ' ' + messages.biPaused(paused.count, app) });
     });
   }
   const active = new Map<string, Promise<void>>();

@@ -511,6 +511,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       // BI Knowledge or Knowledge-Base runs the knowledge inbox, by the owner of the target (DECISIONS 2026-12-16).
       status: target => pluginRuntime?.inboxStatus(target) ?? knowledgeInboxStatus(plugins.list()),
       owner: target => pluginRuntime?.inboxOwner(target) ?? biPlugin,
+      named: target => pluginRuntime?.inboxNamedOwner(target),
       available: target => Boolean(pluginRuntime?.scheduledAvailable(target)),
       run: (input, target, review, provenance, signal, options) => pluginRuntime.runScheduled(input, target, review, provenance, signal, options),
       conversionWarnings: review => pluginRuntime.scheduledConversionWarnings(review),

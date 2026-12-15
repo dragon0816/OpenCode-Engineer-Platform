@@ -129,9 +129,12 @@ export class TelegramRouter {
   }
 
   biReply(locale: ChannelLocale, id: number, state: string | undefined) {
-    const plugin = this.bi.pluginStatus();
+    // The source's own target decides which Application it waits for (DECISIONS 2026-12-16).
+    const { plugin, application } = this.bi.inboxAvailability(id);
     const messages = channelText(locale);
-    const prefix = plugin === 'missing' ? messages.biMissing + ' ' : plugin === 'disabled' ? messages.biDisabled + ' ' : '';
+    const app = application && messages.application[application];
+    const prefix = plugin === 'missing' ? messages.biMissing(app) + ' ' :
+      plugin === 'disabled' ? messages.biDisabled(app) + ' ' : '';
     const linkIssue = (state === 'blocked' || state === 'rejected') && this.bi.linkIssue(id);
     if (linkIssue) {
       const url = this.workbench?.();
@@ -143,7 +146,8 @@ export class TelegramRouter {
       const supplement = this.bi.supplementNeeded(id);
       const saved = supplement === 'required' ? messages.biSavedNeedsText(id) :
         supplement === 'optional' ? messages.biSavedOptionalText(id) : messages.biSaved(id);
-      const next = plugin === 'missing' ? messages.biAfterInstall : plugin === 'disabled' ? messages.biAfterEnable : messages.biContinue;
+      const next = plugin === 'missing' ? messages.biAfterInstall(app) : plugin === 'disabled' ? messages.biAfterEnable(app) :
+        messages.biContinue(app);
       return prefix + saved + ' ' + next;
     }
     const summary = intakeStatus(locale, id, state);

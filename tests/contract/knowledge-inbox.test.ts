@@ -135,3 +135,54 @@ test('a delegation to the BI assistant runs in Knowledge-Base when BI Knowledge 
   assert.ok(statuses.includes(target));
   assert.equal(bi.delegationSource('delegation-kb-1', 'run-kb-1')?.state, 'awaiting_review');
 });
+
+test('waiting Telegram sources count by their own target, and messages name the Application that owns it', async context => {
+  const folder = mkdtempSync(join(tmpdir(), 'oep-kb-inbox-'));
+  const inbox = new TelegramInbox(join(folder, 'telegram.sqlite'));
+  context.after(() => { inbox.db.close(); rmSync(folder, { recursive: true, force: true }); });
+  const biVault = 'bi-work-synthetic-bi';
+  const kbVault = 'kb-src-synthetic-kb';
+  // Knowledge-Base is enabled; BI Knowledge, which owns biVault, is disabled (or later removed).
+  let biState: 'enabled' | 'disabled' | 'missing' = 'disabled';
+  let schedule: string | undefined = biVault;
+  const owner = (vault?: string) => vault === biVault ? 'oep.bi-knowledge' : 'oep.kb-sources';
+  const pipeline: ScheduledPipeline = {
+    status: vault => owner(vault) === 'oep.bi-knowledge' ? biState : 'enabled',
+    available: () => true,
+    owner,
+    named: vault => vault ? owner(vault) : undefined,
+    async run() { throw new Error('No run is expected'); },
+  };
+  const bi = new BiService(inbox, undefined, undefined);
+  bi.pipeline = pipeline;
+  bi.pluginStatus = pipeline.status;
+  bi.scheduledTarget = () => schedule;
+  const add = (id: number, state: string, target: string) => {
+    inbox.db.prepare('INSERT INTO bi_sources(id,ref,state,reason,bytes,domain,target) VALUES (?,?,?,?,?,?,?)')
+      .run(id, 'synthetic-' + id + '.txt', state, '', Buffer.from(text.text), 'telegram', target);
+    inbox.db.prepare(`INSERT INTO bi_source_ownership VALUES (?,?,?,'telegram',?,?,?,NULL,NULL,NULL)`)
+      .run(id, 'telegram-bi-' + id, 'bi', 'telegram-bi', 'topic:0', 1);
+  };
+  add(1, 'scheduled', biVault);
+  add(2, 'pending_plugin', biVault);
+  add(3, 'scheduled', kbVault);
+  // A reply for a BI-owned source says BI Knowledge, even though Knowledge-Base (the untargeted owner) is enabled.
+  assert.deepEqual(bi.inboxAvailability(1), { plugin: 'disabled', application: 'oep.bi-knowledge' });
+  assert.deepEqual(bi.inboxAvailability(3), { plugin: 'enabled', application: 'oep.kb-sources' });
+  // Saved and scheduled BI sources both count; Knowledge-Base's own source is not paused.
+  assert.deepEqual(bi.pausedInbox(), { plugin: 'disabled', count: 2, application: 'oep.bi-knowledge' });
+  // Knowledge-Base took the schedule over (or it was removed): the BI sources still wait and are still reported.
+  for (const next of [kbVault, undefined]) {
+    schedule = next;
+    assert.deepEqual(bi.pausedInbox(), { plugin: 'disabled', count: 2, application: 'oep.bi-knowledge' });
+  }
+  biState = 'missing';
+  assert.deepEqual(bi.pausedInbox(), { plugin: 'missing', count: 2, application: 'oep.bi-knowledge' });
+  // A source without its own target follows the configured target, then the schedule's.
+  add(4, 'pending_plugin', '');
+  schedule = biVault;
+  assert.deepEqual(bi.inboxAvailability(4), { plugin: 'missing', application: 'oep.bi-knowledge' });
+  assert.equal(bi.pausedInbox()?.count, 3);
+  biState = 'enabled';
+  assert.equal(bi.pausedInbox(), null);
+});

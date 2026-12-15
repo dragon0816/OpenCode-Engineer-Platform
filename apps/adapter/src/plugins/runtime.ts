@@ -525,6 +525,17 @@ export class PluginRuntime {
     return knowledgeInboxStatus(this.registry.list(), vault ? [this.inboxOwner(vault)] : undefined);
   }
 
+  /**
+   * The Application a message about a target's inbox should name: its owner, when the other inbox Application is also
+   * installed and a generic "knowledge base Application" would not say which one to install or enable.
+   */
+  inboxNamedOwner(vault?: string) {
+    if (!vault) return;
+    const owner = this.inboxOwner(vault);
+    const other = owner === biPlugin ? kbSourcesPlugin : biPlugin;
+    return this.registry.list().some(plugin => plugin.id === other && inboxCapable(plugin)) ? owner : undefined;
+  }
+
   private inboxBuilder(id: string) { return id === kbSourcesPlugin ? this.multiSource : id === biPlugin ? this.bi : undefined; }
 
   scheduledAvailable(vault?: string) {
