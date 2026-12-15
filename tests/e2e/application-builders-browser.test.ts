@@ -216,6 +216,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // Collapsed is the stage row alone (owner request 2026-12-15): no header line and no view tab row; the connection dot
   // (its words as title and accessible name) and 展開 sit at the end of the stage row.
   assert.deepEqual(await topBlock(frame), collapsedBlock);
+  // With the choices hidden the start hint points at 展開 (round 4); expanded it names the choices at the top again.
+  const hint = () => frame.dom<string>(`document.querySelector('#bi-builder-status').textContent`);
+  assert.equal(await hint(), '按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。');
   // The toggle works by keyboard and keeps the focus while it moves between the header line and the stage row.
   await browser.evaluate(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').focus()`);
   await frame.dom(`document.querySelector('#bi-builder-top-toggle').focus()`);
@@ -224,6 +227,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   assert.equal(await frame.dom(`document.activeElement?.id`), 'bi-builder-top-toggle');
   assert.deepEqual(await topBlock(frame), expandedBlock);
   assert.equal((await measureHeader(frame)).height, header.expanded1366.height);
+  assert.equal(await hint(), '請在上方選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。');
   await pressKey(browser, ' ');
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
   assert.equal(await frame.dom(`document.activeElement?.id`), 'bi-builder-top-toggle');

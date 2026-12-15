@@ -1665,6 +1665,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function topCollapsed() { return commandBar.dataset.collapsed === 'true'; }
 
+  // The start hint points at 展開 while the choices it names are hidden.
+  function readyMessage() { return resolveText(message(topCollapsed() ? 'kbSources.ready-collapsed' : 'kbSources.ready')); }
+
   // Collapsed: only the stage row stays, with the connection dot and 展開 at its end. It stays visible in 儀表板 and 卡片
   // too, so 展開 is always reachable, and a stage chip returns to 建置.
   function setTopCollapsed(collapsed, remember) {
@@ -1685,6 +1688,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setText(topToggle, collapsed ? message('kbSources.top-expand') : message('kbSources.top-collapse'));
     setAttribute(topToggle, 'aria-label', collapsed ? message('kbSources.top-expand-label') : message('kbSources.top-collapse-label'));
     drawTopSummary();
+    if (feedback.textContent === resolveText(message(collapsed ? 'kbSources.ready' : 'kbSources.ready-collapsed'))) setText(feedback, readyMessage);
     if (!remember) return;
     try { localStorage.setItem(topRowStorage, String(collapsed)); } catch { /* The choice then lasts for this page only. */ }
   }
@@ -1851,7 +1855,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setText(produced, '');
     const target = selectedTarget();
     setText(feedback, target?.cardCount ? message('biBuilder.readyIngest') :
-      target?.working ? message('biBuilder.readyConvert') : multiSource ? message('kbSources.ready') : message('biBuilder.ready'));
+      target?.working ? message('biBuilder.readyConvert') : multiSource ? readyMessage : message('biBuilder.ready'));
     setText(elapsed, '');
     updateReportVisibility();
     drawHistory();

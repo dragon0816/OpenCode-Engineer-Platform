@@ -318,6 +318,7 @@ export default {
   'kbSources.knowledge-package-sensitive': "The edition may contain credentials. Review its contents before exporting.",
   'kbSources.operation-failed': "The knowledge source operation could not be completed.",
   'kbSources.ready': "Choose a knowledge base at the top, or create or import one with the source fields in Data input.",
+  'kbSources.ready-collapsed': "Choose Expand to pick a knowledge base, or create or import one with the source fields in Data input.",
   'kbSources.top-collapse': "Collapse",
   'kbSources.top-expand': "Expand",
   'kbSources.top-collapse-label': "Collapse the header to the stage row",

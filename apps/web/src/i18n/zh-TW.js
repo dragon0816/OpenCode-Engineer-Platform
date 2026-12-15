@@ -318,6 +318,7 @@ export default {
   'kbSources.knowledge-package-sensitive': "此版本可能含有憑證。請先檢查內容，再匯出。",
   'kbSources.operation-failed': "無法完成知識庫來源操作。",
   'kbSources.ready': "請在上方選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。",
+  'kbSources.ready-collapsed': "按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。",
   'kbSources.top-collapse': "收合",
   'kbSources.top-expand': "展開",
   'kbSources.top-collapse-label': "收合頁首，只留階段列",
