@@ -3741,6 +3741,12 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
   merging/ready/ready-collapsed unused-key check, already failing on `t3/compact-kb-builder-header`); e2e kb-inbox 1/1,
   application-builders 5/5, kb-sources 7/7, bi-plugin 15/15, delegation 4/4, scheduled-tasks 1/1; test:telegram 9/9;
   test:plugins 32/32; test:desktop 73/73; release determinism 1/1; build:plugin:bi (frozen digest), kb-sources, legacy.
+- [x] Review fixes (DECISIONS 2026-12-16 follow-up): per-target Telegram replies and paused counts with the
+  Application named when both are installed; `plugin-inbox-owned` refusal shown by the frozen BI page; e2e for BI-owned
+  targets (disabled, removed) and an untargeted link through the real Knowledge-Base pipeline; worker isolation
+  precheck; OCR guide and SDK rule text. Gates: lint, typecheck, scan 0 hits; npm test 1500 (1496 pass, 3 skipped,
+  1 fail: the same base-branch kbSources unused-key check); test:telegram 9/9, kb-inbox 2/2, knowledge-inbox contract
+  5/5, application-builders 6/6, kb-sources 7/7, delegation 4/4, scheduled-tasks 1/1, bi-plugin Telegram cases 2/2.
 - [ ] Owner review; not pushed, not merged. Merge after `t3/compact-kb-builder-header`.
 - [ ] Test fragility (not from this branch): `npm run build:help` writes `.phase0/help/v1.json`; with it present, the
   test:telegram case "paired channel settings verify a third bot..." fails because the help matcher adds a

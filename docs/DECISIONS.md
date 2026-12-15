@@ -7996,3 +7996,28 @@ of the page but is rarely changed.
 - **Messages.** Telegram, Schedules & Jobs and server texts say 「知識庫應用程式」/"knowledge base Application" instead
   of BI Knowledge. No new permission, approval or classification gates and no new time or turn limits: Knowledge-Base's
   added `intakeSources` permission is shown in the existing update preview like any permission change.
+
+## 2026-12-16 · Knowledge inbox review fixes: per-target replies and paused counts, named Application, frozen-page refusal
+
+Follow-up to the entry above after a review of `t3/bi-freeze-kb-inbox`.
+
+- **Per-target status everywhere.** Telegram replies (new files, `/supplement`, `/status`) use the status of the
+  source's own target, else the configured target, else the schedule's (`BiService.inboxAvailability`). The paused
+  notice and the Jobs notice count every waiting Telegram source (`scheduled` and `pending_plugin`) whose target's
+  Application cannot run, per target (`BiService.pausedInbox`), not only the schedule's target. Before, with
+  Knowledge-Base enabled, a BI-owned source with BI disabled got 「可在…繼續處理」, and BI sources stayed stuck without a
+  notice once Knowledge-Base took the schedule. Rejected: keeping one schedule-wide status (it is wrong whenever the two
+  Applications own different targets).
+- **Name the Application when both are installed.** When the other inbox Application is installed, the generic
+  「知識庫應用程式」 does not say which one to install or enable, so Telegram and Jobs name the owner (BI 知識庫 /
+  知識庫（多來源）; `PluginRuntime.inboxNamedOwner`). Untargeted intake keeps the generic text: either Application
+  can take it. Rejected: always naming BI Knowledge for BI-owned targets (a new user with neither installed should
+  install Knowledge-Base).
+- **Frozen BI page refusal.** BI 1.9.8 keeps 儲存排程/暫停排程 enabled while Knowledge-Base holds the schedule and
+  its code cannot change. The host now refuses with `plugin-inbox-owned` (403) and a localized message instead of the
+  generic `plugin-runtime-forbidden`. The 1.9.8 page shows a host message only when it contains Chinese and the page
+  is in Traditional Chinese, so in English it still shows its own generic failure text. Rejected: letting BI replace
+  the schedule (it would silently take over Knowledge-Base's) and an English message with Chinese text embedded.
+- **Worker isolation in e2e.** `test:e2e:kb-inbox` first starts one isolated worker (`tests/e2e/worker-isolation.ts`)
+  and fails at once with `isolation-unavailable` where Windows AppContainer and Job isolation cannot be created,
+  instead of timing out after 120 s (docs/OPERATIONS.md, 測試資料隔離).
