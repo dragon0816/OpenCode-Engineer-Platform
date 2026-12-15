@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { locateRepair, repairPassages } from '../../apps/adapter/src/bi/repair-passages.ts';
+import { locateRepair, repairPassages, writtenPrefix } from '../../apps/adapter/src/bi/repair-passages.ts';
 import { repairProposal } from '../../apps/adapter/src/bi/assist.ts';
 import { checkProposal } from '../../apps/adapter/src/bi/document-validation.ts';
 import { looseSourceQuote } from '../../packages/contracts/src/evidence.ts';
@@ -100,6 +100,31 @@ test('the AI repair finds its quote in the shown passages, with the exact source
   assert.equal(locateRepair({ value: '十九個月', quote: '校正週期為十九個月', segment: 15 }, source, shown), undefined);
   const hidden = repairPassages(source, ['crates'], 0).filter(({ index }) => index !== 15);
   assert.equal(locateRepair({ value: '十八個月', quote: '校正週期為十八個月', segment: 15 }, source, hidden), undefined);
+});
+
+test('a fact value that adds words after its quote is cut back to what the source says', () => {
+  // Company test PC, 1.0.64: the value 「可依序掃描多個路徑的指令」 for a passage with 「可依序掃描多個路徑」 was refused as
+  // unsupported (a fact's value must be written in its quote), and the page said 「AI 找不到可以核對的修正建議」.
+  const source = [{ text: 'Synthetic introduction.' }, { text: '合成工具 SYN-SCAN 可依序掃描多個路徑，並輸出合成報表。' }];
+  const segments = source.map(({ text }, index) => ({ text, locator: 'p' + index })) as never;
+  const shown = repairPassages(source, ['SYN-SCAN'], 1);
+  const proposal = { value: '可依序掃描多個路徑的指令', quote: '合成工具 SYN-SCAN 可依序掃描多個路徑', segment: 1 };
+  const fact = { kind: 'str', class: 'fact' } as const;
+  const before = locateRepair(proposal, source, shown, { mapValue: true });
+  assert.equal(checkProposal(before!, segments, fact).issue, 'unsupported-value');
+  const located = locateRepair(proposal, source, shown, { mapValue: true, verbatim: true });
+  assert.deepEqual(located, { value: '可依序掃描多個路徑', quote: '合成工具 SYN-SCAN 可依序掃描多個路徑', segment: 1 });
+  assert.equal(checkProposal(located!, segments, fact).evidence?.value, '可依序掃描多個路徑');
+  // A value the quote already says is kept as it is.
+  assert.equal(locateRepair({ ...proposal, value: '可依序掃描多個路徑' }, source, shown, { mapValue: true, verbatim: true })?.value,
+    '可依序掃描多個路徑');
+  // Never a cut inside a number or a Latin word, never a dropped digit, never most of the value dropped.
+  assert.equal(writtenPrefix('最大長度為 10 m', '最大長度為 100'), undefined);
+  assert.equal(writtenPrefix('最大長度為 10 m', '最大長度為 10 公尺以上'), undefined);
+  assert.equal(writtenPrefix('Supports scanning of paths', 'Supports scanning of pathways'), undefined);
+  assert.equal(writtenPrefix('合成工具可以掃描', '可以掃描所有路徑與子資料夾'), undefined);
+  // Loosely written (full-width letters) it still returns the source's own text.
+  assert.equal(writtenPrefix('使用ＳＹＮ－ＳＣＡＮ掃描', 'SYN-SCAN掃描的指令'), 'ＳＹＮ－ＳＣＡＮ掃描');
 });
 
 test('the AI repair answer is read when the model wraps or loosely types its JSON', () => {

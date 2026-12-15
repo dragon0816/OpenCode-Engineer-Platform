@@ -2297,7 +2297,9 @@ export class DocumentExtraction {
     AbortSignal.any([signal, this.stop.signal]), current);
     // The quote (for a title, the name) must be in one of the passages shown, written as the source writes it.
     const located = proposal && locateRepair(proposal, segments, nearest,
-      { title: !field, mapValue: !['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? '') });
+      { title: !field, mapValue: !['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? ''),
+        verbatim: Boolean(field) && !readingField(definition) && definition?.basis !== 'assessment' &&
+          !['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? '') });
     if (!located) return {};
     if (!field) return located.value.length <= 300 ? { proposal: located } : {};
     const result = checkProposal(located, segments, definition);
