@@ -3659,4 +3659,4 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] Owner registered OEP's GitHub OAuth App with Device Flow. The client ID is in `config/connectors.json` and `config/issue-report.json`, and GitHub's device-code endpoint accepted it.
 - [x] Tests: connectors and issue-report contract 21/21, `tests/e2e/connectors.ts` passes, `test:e2e:issue-report` 17/17, lint and typecheck pass.
 - [ ] Ships in OEP 1.0.65. On the company test PC, connect GitHub from Capabilities → Connectors with the device code, then send a test issue report and delete it from GitHub afterwards.
-- [ ] Google: waiting on the company Google Cloud OAuth client (owner question 2026-12-16: whether Gmail and Calendar can work without Google Cloud).
+- [-] Google (Gmail, Calendar): deferred by the owner on 2026-12-16. The cards keep showing Not set up until a company Google Cloud OAuth client is provided.
