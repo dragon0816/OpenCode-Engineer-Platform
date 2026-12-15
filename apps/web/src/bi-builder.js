@@ -1779,7 +1779,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     inboxSchedule = value;
     inboxElsewhere = Boolean(value && owner && owner !== (multiSource ? 'oep.kb-sources' : 'oep.bi-knowledge'));
     inboxOwner.hidden = !inboxElsewhere;
-    setText(inboxOwner, inboxElsewhere ? message(owner === 'oep.bi-knowledge' ? 'biBuilder.inboxOwnedByBi' : 'biBuilder.inboxOwnedByKb') : '');
+    setText(inboxOwner, !inboxElsewhere ? '' : owner === 'oep.bi-knowledge' ? message('biBuilder.inboxOwnedByBi') : message('biBuilder.inboxOwnedByKb'));
     resumableIntakes = resumable ?? [];
     if (value) {
       inboxTime.value = value.time;
