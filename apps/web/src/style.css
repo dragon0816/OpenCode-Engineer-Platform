@@ -662,6 +662,8 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-progress:has(> progress[value="0"]):has(> #bi-builder-status:empty):has(> #bi-builder-elapsed:empty):has(> #bi-builder-run-summary[hidden]) { display: none; }
 #bi-builder-elapsed { color: var(--muted); font-variant-numeric: tabular-nums; }
 .bi-progress > [hidden] { display: none; }
+/* Collapsed, the header is the stage row alone: the default guidance is left out, a real status still shows. */
+.bi-command-bar[data-collapsed="true"] .bi-progress:has(> progress[value="0"]):has(> #bi-builder-status[data-guidance]):has(> #bi-builder-elapsed:empty):has(> #bi-builder-run-summary[hidden]) { display: none; }
 /* The stages are single-line chips (number · name · state); they wrap on narrow screens instead of cutting text. */
 #bi-builder-steps { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
 #bi-builder-steps > li { flex: 1 1 auto; min-width: 0; }

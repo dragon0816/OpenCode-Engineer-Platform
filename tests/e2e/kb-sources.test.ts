@@ -927,6 +927,19 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
       await click(browser, `${authorPicker} [data-service-action=switch-opened]`);
       await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled`, 30_000);
+      // Company test PC, 1.2.8: 開啟此知識庫 on a repository already opened here made a second copy with the same name.
+      // It now switches to the copy that exists (matched by service and repository), and the list gains no entry.
+      const listedCount = await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`);
+      await fill(browser, '#bi-builder-schema', otherChoice);
+      await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
+      await click(browser, '#bi-builder-step-convert');
+      await browser.ready(`document.querySelector('${authorPicker} [data-service-action=switch-opened]')?.checkVisibility()`, 30_000);
+      await press(browser, '#bi-builder-create-workspace');
+      const switched = locale === 'en' ? `Switched to “${title}”, already open on this computer, instead of making a second copy.` : `已切換到本機已開啟的「${title}」，沒有再建立一份。`;
+      await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled &&
+        document.querySelector('#bi-builder-source-status')?.textContent === ${JSON.stringify(switched)}`, 30_000)
+        .catch(async error => { throw new Error('Open existing: ' + await browser.evaluate(`document.querySelector('#bi-builder-source-status')?.textContent`), { cause: error }); });
+      assert.equal(await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`), listedCount);
       // The knowledge base opens at its next stage, as when it is chosen in the list; back to stage 1 for the form.
       await click(browser, '#bi-builder-step-convert');
       await click(browser, serviceMode('init'));
@@ -1066,7 +1079,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       // The reopened page may still move to the stage of the knowledge base's latest build, so stage 1 is chosen until
       // 建置來源 stays on screen.
       await until(async () => {
-        if (await browser.evaluate<boolean>('Boolean(document.querySelector("#kb-source-author")?.checkVisibility())')) return true;
+        // The Git line, not just 建置來源: since 1.2.10 the section shows 「正在讀取知識庫來源…」 while the status loads.
+        if (await browser.evaluate<boolean>('Boolean(document.querySelector("#kb-source-git-line")?.checkVisibility())')) return true;
         await browser.evaluate('document.querySelector("#bi-builder-step-convert:enabled")?.click()');
         await delay(500);
         return undefined;
@@ -1818,9 +1832,23 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     scope.querySelector('#kb-git-refresh').click();
     await settle();
     steps.push(state());
+    // Company test PC, 1.2.8: 新分支名稱 kept its text after 建立並切換 succeeded, and carried it to another knowledge
+    // base. On a branch only on this computer, the start was the first service branch listed; now the service's default
+    // branch, with a note.
+    const newBranch = scope.querySelector('[name=new-branch]');
+    const note = scope.querySelector('#kb-source-service-branch-note');
+    fill(newBranch, 'local-only');
+    scope.querySelector('#kb-git-create').click();
+    await settle();
+    const localOnly = { ...state(), name: newBranch.value, note: note.hidden ? '' : note.textContent.includes('local-only') && note.textContent.includes('main') };
+    fill(newBranch, 'leftover');
+    author.update('kb-src-other', 'rev-1');
+    await settle();
+    const other = { name: newBranch.value };
     author.panel.remove();
-    return steps;
-  })()`), [{ local: 'main', from: 'main' }, { local: 'topic', from: 'topic' }, { local: 'main', from: 'main' }, { local: 'topic', from: 'main' }]);
+    return { steps, localOnly, other };
+  })()`), { steps: [{ local: 'main', from: 'main' }, { local: 'topic', from: 'topic' }, { local: 'main', from: 'main' }, { local: 'topic', from: 'main' }],
+    localOnly: { local: 'local-only', from: 'main', name: '', note: true }, other: { name: '' } });
 
   // Review follow-up: the knowledge-base list stays usable while the automatic push runs. Switching to another knowledge
   // base loads its 建置來源 once the push ends, and switching back does not show the earlier push's result on a 發布 line

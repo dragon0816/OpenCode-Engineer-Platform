@@ -220,6 +220,15 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // With the choices hidden the start hint points at 展開 (round 4); expanded it names the choices at the top again.
   const hint = () => frame.dom<string>(`document.querySelector('#bi-builder-status').textContent`);
   assert.equal(await hint(), '按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。');
+  // Company test PC, 1.2.8: the hint made the collapsed block 91 px. Collapsed, the guidance is left out and the block
+  // is the stage row alone; a real status still shows under it.
+  const progressShown = () => frame.dom<boolean>(`document.querySelector('.bi-progress').checkVisibility()`);
+  assert.equal(await progressShown(), false);
+  await frame.dom(`document.querySelector('#bi-builder-status').textContent = 'Synthetic status'`);
+  await frame.ready(`document.querySelector('.bi-progress').checkVisibility()`);
+  assert.ok((await measureHeader(frame)).height > header.collapsed1366.height);
+  await frame.dom(`document.querySelector('#bi-builder-status').textContent = ${JSON.stringify('按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。')}`);
+  await frame.ready(`!document.querySelector('.bi-progress').checkVisibility()`);
   // The toggle works by keyboard and keeps the focus while it moves between the header line and the stage row.
   await browser.evaluate(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').focus()`);
   await frame.dom(`document.querySelector('#bi-builder-top-toggle').focus()`);
@@ -304,8 +313,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   for (const name of ['expanded1366', 'collapsed1366', 'expanded900', 'collapsed900']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
   // Collapsed only the stage row stays (owner request 2026-12-15). Before: 169 px collapsed (as expanded) at 1366×768 and
   // 900 px, 387 px at 390 px; expanded 169, 169 and 470 px, unchanged. After: 60 px at 1366 and 900 px (92 px while the
-  // progress line shows its sentence, as in this fixture), 275 px at 390 px.
-  for (const name of ['collapsed1366', 'collapsed900']) assert.ok(header[name].rows <= 60, name + ' ' + JSON.stringify(header[name]));
+  // progress line shows its sentence, as in this fixture), 275 px at 390 px. Round 5 (1.2.8 field report: 91.4 px): the
+  // default guidance is left out while collapsed, so the whole block is the stage row.
+  for (const name of ['collapsed1366', 'collapsed900']) assert.ok(header[name].rows <= 60 && header[name].height <= 60, name + ' ' + JSON.stringify(header[name]));
   // With the right-hand panel open the header follows the builder's own width, not the window's (round 3, 2026-12-15).
   // Before: 253 px at 1440×900 and 169 px at 1920×1080 expanded. After: 169 px at both.
   for (const name of ['panel1440', 'panel1920']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
@@ -418,6 +428,31 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   assert.equal(await frame.dom('document.activeElement?.id'), 'kb-source-git-open');
   assert.equal(await frame.dom(`document.querySelector('#kb-source-git-open').getAttribute('aria-expanded')`), 'false');
 
+  // Company test PC, 1.2.8: right after 建立此知識庫 the Git line showed the previous knowledge base's commit with
+  // 「Git 操作失敗」 for about 3 s. While the new one loads the line is neutral: never the previous working copy under
+  // the new name, and no failure marker without a failed Git action.
+  const secondBare = join(root, 'second.git');
+  await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', '--initial-branch=main', secondBare]);
+  const firstWorktree = await frame.dom<string>(`document.querySelector('#kb-source-git p[data-ui-content]').textContent`);
+  await frame.dom(`(() => {
+    window.__gitLine = [];
+    const record = () => window.__gitLine.push([document.querySelector('#bi-builder-schema').selectedOptions[0]?.label ?? '',
+      document.querySelector('#kb-source-git p[data-ui-content]')?.textContent ?? '', document.querySelector('#kb-source-git-line').checkVisibility(),
+      document.querySelector('#kb-source-git-alert').checkVisibility(), document.querySelector('#kb-source-git-summary').textContent]);
+    new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  })()`);
+  await frameFill(frame, `${authorPicker} [name=remote]`, secondBare);
+  await frameClick(frame, `${authorPicker} [name=mode][value=init]`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic second Git knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge' &&
+    /^main (?:[0-9a-f]{7} )?· /.test(document.querySelector('#kb-source-git-summary').textContent) && document.querySelector('#kb-source-git-line').checkVisibility() &&
+    document.querySelector('#kb-source-git p[data-ui-content]').textContent !== ${JSON.stringify(firstWorktree)}`, 60_000);
+  await delay(4_000);
+  const gitLine = await frame.dom<[string, string, boolean, boolean, string][]>('window.__gitLine');
+  assert.deepEqual(gitLine.filter(([, , , alert]) => alert), []);
+  assert.deepEqual(gitLine.filter(([label, worktree, line]) => label === 'Synthetic second Git knowledge' && line && worktree === firstWorktree), []);
+
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');
   await frame.ready(`document.documentElement.lang === 'en' && document.querySelector('#bi-builder-top-choices label span').innerText.trim() === 'Knowledge source type'`);
@@ -515,6 +550,18 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   assert.notEqual(await selected(), 'Synthetic first knowledge');
   await frameFill(frame, sourceKind, 'local');
   await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second knowledge'`);
+  // Two knowledge bases with the same name can be told apart in the list (company test PC, 1.2.8: two entries 「X」).
+  await frameClick(frame, `${authorPicker} button`);
+  await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic first knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`[...document.querySelector('#bi-builder-schema').options].filter(option => option.label.startsWith('Synthetic first knowledge')).length === 2`, 60_000);
+  const twins = await frame.dom<string[]>(`[...document.querySelector('#bi-builder-schema').options].map(option => option.label).filter(label => label.startsWith('Synthetic first knowledge'))`);
+  assert.equal(new Set(twins).size, 2, JSON.stringify(twins));
+  assert.ok(twins.every(label => /^Synthetic first knowledge · [0-9a-f]{6}$/.test(label)), JSON.stringify(twins));
+  const second = await frame.dom<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.label === 'Synthetic second knowledge').value`);
+  await frameFill(frame, '#bi-builder-schema', second);
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second knowledge' && !document.querySelector('#bi-builder-schema').disabled`);
 
   // Convert, ingest and test (no questions), then 送審.
   await frameClick(frame, '#bi-builder-step-convert');

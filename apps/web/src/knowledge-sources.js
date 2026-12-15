@@ -878,7 +878,11 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   gitOpen.setAttribute('aria-expanded', 'false');
   gitOpen.setAttribute('aria-controls', gitScope.id);
   gitLine.append(gitSummary, gitAlert, gitOpen);
-  let gitFailed = false, gitPanelOpen = false;
+  let gitFailed = false, gitPanelOpen = false, loading = false;
+  // Shown while the status of a newly selected knowledge base loads, instead of the previous one's (1.2.8 field report).
+  const loadingLine = node('p', message('kbSources.git-loading'));
+  loadingLine.id = 'kb-source-loading';
+  loadingLine.hidden = true;
   // Set when the checked-out branch changed: 本機分支 then shows the new branch instead of keeping the earlier choice.
   let branchFollows = false;
   const controls = node('div');
@@ -903,7 +907,11 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   serviceFrom.name = 'service-branch-from';
   const serviceName = input('service-branch-name', 240);
   const serviceFeedback = status();
-  let serviceBusy = false;
+  // The branch checked out here is not on the service (a local-only branch): the start is the service's default branch.
+  const serviceNote = node('p');
+  serviceNote.id = 'kb-source-service-branch-note';
+  serviceNote.hidden = true;
+  let serviceBusy = false, serviceDefault;
   const serviceBranch = disclosure('kb-source-service-branch', message('kbSources.create-remote-branch'), () => void loadServiceBranches());
   serviceBranch.container.hidden = true;
   const serviceCreate = button(message('kbSources.create-remote-branch-submit'), () => void serviceRun(async () => {
@@ -917,7 +925,16 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   }));
   serviceCreate.id = 'kb-source-service-branch-create';
   serviceBranch.region.append(node('p', message('kbSources.remote-branch-hint')), label(message('kbSources.remote-branch-from'), serviceFrom),
-    label(message('kbSources.new-branch'), serviceName), serviceCreate, serviceFeedback);
+    serviceNote, label(message('kbSources.new-branch'), serviceName), serviceCreate, serviceFeedback);
+  // Company test PC, 1.2.8: on a local-only branch the start showed the first branch listed, unrelated to this knowledge
+  // base. Now: the checked-out branch when the service has it, else the service's default branch, with a note.
+  function startServiceBranch() {
+    const names = [...serviceFrom.options].map(option => option.value);
+    const branch = current?.git?.branch;
+    serviceFrom.value = [branch, serviceDefault, 'main', names[0]].find(name => name && names.includes(name)) ?? '';
+    serviceNote.hidden = !branch || !names.length || names.includes(branch);
+    setText(serviceNote, serviceNote.hidden ? '' : message('kbSources.remote-branch-local-only', { branch, start: serviceFrom.value }));
+  }
   async function loadServiceBranches(created = false) {
     const binding = current?.binding;
     if (binding?.kind !== 'service') return;
@@ -925,19 +942,25 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
       const { branches: listed } = sourceResult(await serviceRequest('branches', { serviceId: binding.serviceId,
         repositoryId: binding.repositoryId }, signal));
       if (current?.binding !== binding) return;
-      serviceFrom.replaceChildren(...listed.map(item => optionText(item.name, item.name)));
       const names = listed.map(item => item.name);
+      if (current.git?.branch && !names.includes(current.git.branch) && serviceDefault === undefined) {
+        try {
+          const { repositories } = sourceResult(await serviceRequest('repositories', { serviceId: binding.serviceId }, signal));
+          serviceDefault = repositories.find(item => item.id === binding.repositoryId)?.defaultBranch ?? '';
+        } catch { serviceDefault = ''; /* 'main', else the first one listed. */ }
+        if (current?.binding !== binding) return;
+      }
+      serviceFrom.replaceChildren(...listed.map(item => optionText(item.name, item.name)));
       // The branch this knowledge base is on stays the starting point, also right after a branch was created: the new
       // branch is listed but not chosen (1.0.63 field check), so the next branch again starts from the knowledge base's.
-      serviceFrom.value = [current.git?.branch, names[0]].find(name => name && names.includes(name)) ?? '';
+      startServiceBranch();
     };
     if (!created) await serviceRun(load, false);
     else await load();
   }
   function followBranch() {
     branchFollows = true;
-    const names = [...serviceFrom.options].map(option => option.value);
-    if (names.length) serviceFrom.value = [current?.git?.branch, names[0]].find(name => name && names.includes(name)) ?? '';
+    if (serviceFrom.options.length) startServiceBranch();
   }
   async function serviceRun(action, announce = true) {
     if (serviceBusy) return;
@@ -957,7 +980,7 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   gitScope.append(...(openGit ? [] : [node('legend', message('kbSources.git'))]), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
     gitFeedback, label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container,
     comparison);
-  panel.append(heading, where, save, openGit ? gitLine : gitScope, feedback);
+  panel.append(heading, where, loadingLine, save, openGit ? gitLine : gitScope, feedback);
 
   // The 發布 stage's line about the source (owner decision 2026-12-14): after 發布 of a knowledge base kept on an OEP
   // knowledge service OEP saves, commits and pushes the edition itself; a plain Git source gets a one-line hint.
@@ -1016,7 +1039,9 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
 
   function draw() {
     const git = current?.git;
-    panel.hidden = !current;
+    panel.hidden = !current && !loading;
+    loadingLine.hidden = Boolean(current) || !loading;
+    where.hidden = save.hidden = !current;
     gitScope.hidden = !git;
     gitLine.hidden = !openGit || !git;
     gitAlert.hidden = !gitFailed || gitPanelOpen;
@@ -1090,14 +1115,20 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
         setText(serviceFeedback, '');
       }
       if (action === 'commit') commitMessage.value = '';
+      // 建立並切換 done: the name is not offered again (company test PC, 1.2.8).
+      if (action === 'branch' && params?.create) newBranch.value = '';
       setText(report, action === 'status' ? '' : action === 'save' ? message('kbSources.saved') : message('kbSources.done'));
       if (action !== 'save') gitFailed = false;
+      if (action === 'status') loading = false;
       // A refreshed status clears both lines, as the single line did before the Git fieldset moved.
       if (action === 'status') setText(feedback, '');
     } catch (error) {
       if (target === vault && !signal.aborted) {
         setText(report, errorText(error));
-        if (action !== 'save') gitFailed = true;
+        // The marker on the line is for a Git action the person started; reading the status is not one (1.2.8: a status
+        // read right after 建立此知識庫 flagged a failure that corrected itself).
+        if (action !== 'save' && action !== 'status') gitFailed = true;
+        if (action === 'status') loading = false;
       }
     }
     finally {
@@ -1140,9 +1171,14 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
         serviceBranch.setOpen(false);
       }
       current = undefined;
+      loading = Boolean(target);
       comparison.hidden = true;
       gitFailed = false;
       setText(gitFeedback, '');
+      // Typed for the previous knowledge base: not carried over (company test PC, 1.2.8).
+      newBranch.value = serviceName.value = '';
+      serviceDefault = undefined;
+      serviceNote.hidden = true;
       void run('status');
     }
     draw();

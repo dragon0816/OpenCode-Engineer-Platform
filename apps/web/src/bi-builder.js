@@ -316,12 +316,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (busy) selectionPending = true;
     else loadSelection();
   });
-  let selectionPending = false;
+  let selectionPending = false, switchedNote;
   function loadSelection() {
     selectionPending = false;
     void perform(async () => {
       clearDocumentSource();
-      setText(sourceStatus, '');
+      setText(sourceStatus, switchedNote ?? '');
+      switchedNote = undefined;
       await loadSettings();
       await restoreRun();
       refreshInspection();
@@ -429,9 +430,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
   function openExisting(id) {
     if (busy || !choices.some(choice => choice.id === id)) return;
+    switchTo(id);
+    schema.focus();
+  }
+  // Selects a knowledge base in the top list; while the page is busy it loads once the page is idle.
+  function switchTo(id) {
     schema.value = id;
     schema.dispatchEvent(new Event('change'));
-    schema.focus();
   }
   // The name of an existing repository fills 知識庫名稱 until the person types their own.
   let titleSuggestion = '', openingShown;
@@ -1294,6 +1299,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const retryStage = button(message('biBuilder.retry'), 'retry-stage', () => selectStep(1, true));
   report.append(retryStage);
   for (const action of [createWorkspace, run, auto, ingestRun, testingRun, nextReview, submit, review]) action.classList.add('bi-primary');
+  // The default guidance (「請在上方選擇…」, 「請前往…」) is marked, so the collapsed header can leave it out and keep only
+  // the stage row; a real status, progress or error still shows (company test PC, 1.2.8: 91 px instead of ~60).
+  if (multiSource) {
+    const guidance = [message('kbSources.ready'), message('kbSources.ready-collapsed'), message('biBuilder.readyIngest'), message('biBuilder.readyConvert')];
+    const mark = () => feedback.toggleAttribute('data-guidance', guidance.some(text => resolveText(text) === feedback.textContent));
+    new MutationObserver(mark).observe(feedback, { childList: true, characterData: true, subtree: true });
+    mark();
+  }
   const statusRow = element('div');
   statusRow.className = 'bi-progress';
   statusRow.append(progressTitle, progress, feedback, elapsed, runSummary);
@@ -1834,6 +1847,18 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // A name the chosen source type hides is never submitted.
     const name = !location || location.needsTitle() || location.opening() ? title.value.trim() : '';
     const source = location?.read(name);
+    // 開啟此知識庫 for a repository already opened here switches to that copy instead of making a second one with the same
+    // name (company test PC, 1.2.8). Matched by service and repository, never by name.
+    if (source?.kind === 'service' && location.opening()) {
+      const opened = await findOpened(source.serviceId, source.repositoryId);
+      if (opened) {
+        // Shown once the switched-to knowledge base has loaded (loading clears this line).
+        switchedNote = message('kbSources.opened-switched', { title: opened.title });
+        setText(sourceStatus, switchedNote);
+        switchTo(opened.id);
+        return;
+      }
+    }
     const call = stop => api.call('bi.create', { title: name || undefined,
       schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
@@ -1862,6 +1887,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     schema.value = draft.schema = workspace.choice;
     rememberSelection();
+    // The source panel follows at once: not the previous knowledge base's Git state under the new name (1.2.8).
+    sourceAuthor?.update(selectedWorkspace());
     // choose() drew the domains and the collapsed top row's summary for the previous choice; draw them for the new one.
     drawDomains();
     title.value = draft.title = '';
@@ -2143,8 +2170,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function drawChoices(previous) {
     const shown = choices.filter(listed);
+    // Two knowledge bases with the same name (two copies of one repository made before 1.2.10) get a short id each.
+    const named = new Map();
+    for (const item of shown) named.set(item.title, (named.get(item.title) ?? 0) + 1);
+    const caption = item => named.get(item.title) > 1 && item.vault ? item.title + ' · ' + item.vault.replace(/[^0-9a-f]/giu, '').slice(-6) : item.title;
     schema.replaceChildren(...shown.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
-      message('biDocument.builtin') : item.title, item.id)));
+      message('biDocument.builtin') : caption(item), item.id)));
     if (shown.some(({ id }) => id === previous)) schema.value = previous;
     else if (topKind && previous) {
       // A remembered knowledge base that no longer exists falls back to a template, not the first one listed.
