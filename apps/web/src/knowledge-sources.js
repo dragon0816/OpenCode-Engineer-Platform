@@ -763,7 +763,12 @@ export function reviewPublicationPush() {
   };
 }
 
-export function bindSourceAuthor(api, signal, { bound } = {}) {
+/**
+ * 建置來源 of the selected knowledge base. With `openGit`, the 「Git 儲存庫」 fieldset (`gitScope`) is shown by the caller
+ * in a side panel (owner request 2026-12-15): 建置來源 keeps one compact line with the status and 「Git 儲存庫…」
+ * (`gitOpen`), and the caller reports the panel's state through `gitPanel(open)`.
+ */
+export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   const panel = node('section');
   panel.id = 'kb-source-author';
   panel.className = 'kb-source-fields';
@@ -783,6 +788,28 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   const branches = node('select');
   const newBranch = input('new-branch', 240);
   const commitMessage = input('commit-message', 2000);
+  // Git actions report inside the fieldset, so their result shows where they were started; 將已審核版本儲存至來源 keeps
+  // the panel's own status line.
+  const gitFeedback = status();
+  gitFeedback.id = 'kb-source-git-status';
+  // The compact line in 建置來源: status, a short marker after a failed Git action while the panel is closed, and the
+  // button that opens the panel.
+  const gitLine = node('div');
+  gitLine.id = 'kb-source-git-line';
+  gitLine.className = 'kb-source-git-line';
+  gitLine.hidden = true;
+  const gitSummary = node('span');
+  gitSummary.id = 'kb-source-git-summary';
+  const gitAlert = node('span', message('kbSources.git-failed-marker'));
+  gitAlert.id = 'kb-source-git-alert';
+  gitAlert.className = 'kb-source-git-alert';
+  gitAlert.hidden = true;
+  const gitOpen = button(message('kbSources.git-open'), event => openGit?.(event.currentTarget));
+  gitOpen.id = 'kb-source-git-open';
+  gitOpen.setAttribute('aria-expanded', 'false');
+  gitOpen.setAttribute('aria-controls', gitScope.id);
+  gitLine.append(gitSummary, gitAlert, gitOpen);
+  let gitFailed = false, gitPanelOpen = false;
   const controls = node('div');
   controls.className = 'knowledge-pager';
   let vault, revision, current, busy, running;
@@ -850,8 +877,9 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   }
   serviceName.addEventListener('input', () => draw());
   gitScope.append(node('legend', message('kbSources.git')), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
-    label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container, comparison);
-  panel.append(heading, where, save, gitScope, feedback);
+    gitFeedback, label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container,
+    comparison);
+  panel.append(heading, where, save, openGit ? gitLine : gitScope, feedback);
 
   // The 發布 stage's line about the source (owner decision 2026-12-14): after 發布 of a knowledge base kept on an OEP
   // knowledge service OEP saves, commits and pushes the edition itself; a plain Git source gets a one-line hint.
@@ -912,6 +940,8 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     const git = current?.git;
     panel.hidden = !current;
     gitScope.hidden = !git;
+    gitLine.hidden = !openGit || !git;
+    gitAlert.hidden = !gitFailed || gitPanelOpen;
     save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging) || Boolean(git && !git.branch);
     retryPush.disabled = busy;
     if (!current) return;
@@ -919,8 +949,11 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
     if (!git) return;
     const fields = { branch: git.branch ?? message('kbSources.detached-head'), commit: git.commit?.slice(0, 12) ?? '' };
-    setText(details, git.merging ? message('kbSources.merging', fields) : git.dirty ?
-      message('kbSources.dirty', fields) : message('kbSources.clean', fields));
+    const state = git.merging ? 'kbSources.merging' : git.dirty ? 'kbSources.dirty' : 'kbSources.clean';
+    setText(details, message(state, fields));
+    // A new repository has no commit yet: no double space where the commit would be.
+    const summary = message(state, { ...fields, commit: git.commit?.slice(0, 7) ?? '' });
+    setText(gitSummary, () => resolveText(summary).replace(/\s+/g, ' '));
     setText(checkout, git.worktree);
     changedFiles.textContent = git.files.map(line => line.replace(/[\x00-\x1f\x7f]/g, ' ')).join('\n');
     changedFiles.hidden = !git.files.length;
@@ -949,7 +982,9 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   async function perform(target, action, params) {
     busy = true;
     draw();
-    if (action !== 'status') setText(feedback, message('kbSources.working'));
+    // 儲存 reports on the panel's line; every Git action in the Git fieldset.
+    const report = action === 'save' ? feedback : gitFeedback;
+    if (action !== 'status') setText(report, message('kbSources.working'));
     try {
       const call = stop => api.call('bi.source', { vault: target, action, ...params }, stop);
       const result = ['commit', 'pull', 'push', 'merge'].includes(action) ? await operation.run(call) : await call();
@@ -972,15 +1007,28 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
         setText(serviceFeedback, '');
       }
       if (action === 'commit') commitMessage.value = '';
-      setText(feedback, action === 'status' ? '' : action === 'save' ? message('kbSources.saved') : message('kbSources.done'));
-    } catch (error) { if (target === vault && !signal.aborted) setText(feedback, errorText(error)); }
+      setText(report, action === 'status' ? '' : action === 'save' ? message('kbSources.saved') : message('kbSources.done'));
+      if (action !== 'save') gitFailed = false;
+      // A refreshed status clears both lines, as the single line did before the Git fieldset moved.
+      if (action === 'status') setText(feedback, '');
+    } catch (error) {
+      if (target === vault && !signal.aborted) {
+        setText(report, errorText(error));
+        if (action !== 'save') gitFailed = true;
+      }
+    }
     finally {
       busy = false;
       draw();
       if (vault !== target && !signal.aborted) void run('status');
     }
   }
-  return { panel, publication,
+  return { panel, publication, gitScope, gitOpen,
+    /** The caller's side panel with the Git fieldset opened or closed: the failure marker shows only while it is closed. */
+    gitPanel(open) {
+      gitPanelOpen = open;
+      draw();
+    },
     /**
      * Called after 發布 succeeded: pushes `edition` (number `version`) to the knowledge base's OEP knowledge service, or
      * shows the not-yet-pushed hint for a plain Git source. Other sources keep their behavior. Resolves when done.
@@ -1010,6 +1058,8 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
       }
       current = undefined;
       comparison.hidden = true;
+      gitFailed = false;
+      setText(gitFeedback, '');
       void run('status');
     }
     draw();

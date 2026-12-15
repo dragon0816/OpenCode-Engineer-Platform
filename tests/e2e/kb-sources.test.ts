@@ -199,6 +199,13 @@ async function topChoices(browser: Browser) {
 }
 
 // Closes the side panel (the ⚙ settings), which covers the page on a narrow screen.
+/** Opens 建置來源's 「Git 儲存庫」 side panel (owner request 2026-12-15), where the Git fieldset now is. */
+async function openGitPanel(browser: Browser) {
+  if (await browser.evaluate<boolean>('Boolean(document.querySelector("#chat-files #kb-source-git")?.checkVisibility())')) return;
+  await press(browser, '#kb-source-git-open');
+  await browser.ready('document.querySelector("#chat-files #kb-source-git")?.checkVisibility()');
+}
+
 async function closePanel(browser: Browser) {
   await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -328,6 +335,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await press(browser, '#bi-builder-create-workspace');
   await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()');
   assert.equal(await browser.evaluate('document.querySelector("#kb-source-git").checkVisibility()'), false);
+  assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-line").checkVisibility()'), false);
 
   await selectLocale(browser, 'en');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -363,7 +371,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await fill(browser, authorPicker + ' [name=remote]', remote);
   await fill(browser, '#bi-builder-title', 'Synthetic Git knowledge');
   await press(browser, '#bi-builder-create-workspace');
-  await browser.ready('document.querySelector("#kb-source-git")?.checkVisibility()');
+  await browser.ready('document.querySelector("#kb-source-git-line")?.checkVisibility()');
   const bindingFolder = join(root, 'writer', 'plugin-data', 'oep.kb-sources', 'sources');
   const bindings = readdirSync(bindingFolder).filter(name => name.startsWith(vaultPrefix)).map(name =>
     JSON.parse(readFileSync(join(bindingFolder, name), 'utf8')) as { vault: string; kind: string; kbId: string });
@@ -419,12 +427,36 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await fill(browser, sourceKind, 'git');
   await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
   await fill(browser, '#bi-builder-schema', byVault.get(gitBinding.vault)!.id);
+  // 建置來源 keeps one compact Git line; the 「Git 儲存庫」 fieldset opens in the side panel (owner request 2026-12-15).
+  // At 1366×768 with this Git knowledge base: 建置來源 560 → 165 px, the source block of stage 1 1037 → 642 px, the whole
+  // stage 1 section 1566 → 1172 px.
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+  await browser.ready('/^main (?:[0-9a-f]{7} )?· /.test(document.querySelector("#kb-source-git-summary")?.textContent ?? "")', 30_000);
+  await delay(300);
+  const sourceHeights = await browser.evaluate<Record<string, number>>(`Object.fromEntries(['#kb-source-author', '#bi-builder-sources-panel']
+    .map(selector => [selector, Math.round(document.querySelector(selector).getBoundingClientRect().height)]))`);
+  assert.ok(sourceHeights['#kb-source-author'] <= 200 && sourceHeights['#bi-builder-sources-panel'] <= 700, JSON.stringify(sourceHeights));
+  assert.equal(await browser.evaluate('document.querySelector("#kb-source-git").checkVisibility()'), false);
+  assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-alert").checkVisibility()'), false);
+  // The panel opens and closes by keyboard: Enter opens it with the focus inside, Escape closes it and gives the focus
+  // back to 「Git 儲存庫…」.
+  const gitOpen = '#kb-source-git-open';
+  assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'false');
+  await press(browser, gitOpen);
+  await browser.ready('document.querySelector("#chat-files #kb-source-git")?.checkVisibility()');
+  assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'true');
+  assert.equal(await browser.evaluate('Boolean(document.activeElement?.closest("#chat-files"))'), true);
+  await closePanel(browser);
+  assert.equal(await browser.evaluate('document.activeElement?.id'), 'kb-source-git-open');
+  assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'false');
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await openGitPanel(browser);
   await press(browser, '#kb-git-refresh');
   await press(browser, '#kb-source-save');
   await fill(browser, '#kb-source-git [name=commit-message]', 'Publish reviewed synthetic knowledge');
   await press(browser, '#kb-git-commit');
-  // The panel's own status line; 在服務上建立分支 has its own status inside the Git fieldset.
-  const pushStatus = 'document.querySelector("#kb-source-author > [role=status]")?.textContent';
+  // The Git fieldset's own status line (in the side panel); 在服務上建立分支 has its own status inside the fieldset.
+  const pushStatus = 'document.querySelector("#kb-source-git-status")?.textContent';
   await browser.ready('document.querySelector("#kb-git-push:enabled")?.checkVisibility()', 120_000).catch(async error => {
     throw new Error('Git commit status was ' + await browser.evaluate<string>(pushStatus), { cause: error });
   });
@@ -787,6 +819,7 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       const completed = locale === 'en' ? 'Git operation complete.' : 'Git 操作已完成。';
       await click(browser, '#bi-builder-step-convert');
       await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()', 30_000);
+      await openGitPanel(browser);
 
       // 「在服務上建立分支」 for the selected knowledge base, in 建置來源 next to 「建立並切換」 (field report on 1.0.62: only in
       // the 建立新知識庫 form, behind a <summary> pointer automation did not reach). A real button in the accessibility
@@ -963,12 +996,13 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         throw new Error('Authoring source: ' + await browser.evaluate(`JSON.stringify({ hidden: document.querySelector('#kb-source-author')?.hidden,
           schema: document.querySelector('#bi-builder-schema').value, status: document.querySelector('#bi-builder-source-status')?.textContent })`), { cause: error });
       });
+      await openGitPanel(browser);
       await press(browser, '#kb-git-refresh');
       await press(browser, '#kb-source-save', 60_000);
       await fill(browser, '#kb-source-git [name=commit-message]', 'Publish after UI removal');
       await press(browser, '#kb-git-commit', 60_000);
       await press(browser, '#kb-git-push', 60_000);
-      await browser.ready(`document.querySelector('#kb-source-author > [role=status]')?.textContent === ${JSON.stringify(completed)}`, 60_000);
+      await browser.ready(`document.querySelector('#kb-source-git-status')?.textContent === ${JSON.stringify(completed)}`, 60_000);
       await until(async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.stopped === true || undefined, 15_000);
       await until(async () => host.activeStreams === 0 || undefined, 40_000);
       assert.equal(reader.knowledge.reviewStore.snapshot(liveVault), undefined);
@@ -1612,6 +1646,54 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     panel: true, details: '未在任何分支上（detached HEAD） cccccccccccc · 工作樹乾淨', swap: true, pull: true, push: true, feedback: '',
     publication: '已發布 v1，但沒有自動推送：知識庫的工作副本目前不在任何分支上。請在「建置來源」切換到分支，再手動儲存、提交並推送。',
     retry: false, calls: ['status', 'push-edition', 'status'],
+  });
+
+  // With the Git fieldset in a side panel (owner request 2026-12-15), a failed Git action reports inside the fieldset, and
+  // the compact line shows a short marker while the panel is closed; a successful action clears it.
+  const marker = await browser.evaluate<Record<string, Record<string, unknown>>>(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    let fail = true;
+    const opened = [];
+    const api = { call: async (method, params) => {
+      if (params.action === 'pull' && fail) return { issue: 'git-offline' };
+      return { binding: { kind: 'git', sourceId: 'synthetic-marker', remote: 'https://kb.example.invalid/synthetic.git' }, revision: 'rev-1',
+        git: { branch: 'main', commit: 'd'.repeat(40), worktree: 'synthetic', dirty: false, merging: false, branches: ['main'], files: [],
+          remote: 'https://kb.example.invalid' } };
+    } };
+    const author = module.bindSourceAuthor(api, new AbortController().signal, { openGit: opener => opened.push(opener.id) });
+    document.body.append(author.panel, author.gitScope);
+    author.update('kb-src-marker', 'rev-1');
+    await settle();
+    const line = () => ({ summary: author.panel.querySelector('#kb-source-git-summary').textContent,
+      marker: !author.panel.querySelector('#kb-source-git-alert').hidden, inPanel: author.panel.contains(author.gitScope),
+      status: author.gitScope.querySelector('#kb-source-git-status').textContent, panelStatus: author.panel.lastElementChild.textContent });
+    const result = { start: line() };
+    author.panel.querySelector('#kb-source-git-open').click();
+    result.opened = opened;
+    author.gitScope.querySelector('#kb-git-pull').click();
+    await settle();
+    result.failed = line();
+    author.gitPanel(true);
+    result.panelOpen = line();
+    author.gitPanel(false);
+    fail = false;
+    author.gitScope.querySelector('#kb-git-pull').click();
+    await settle();
+    result.retried = line();
+    author.panel.remove();
+    author.gitScope.remove();
+    return result;
+  })()`);
+  const failure = String(marker.failed.status);
+  assert.ok(failure && failure !== 'Git 操作已完成。' && failure !== '處理中…', JSON.stringify(marker));
+  const clean = 'main ddddddd · 工作樹乾淨';
+  assert.deepEqual(marker, {
+    start: { summary: clean, marker: false, inPanel: false, status: '', panelStatus: '' },
+    opened: ['kb-source-git-open'],
+    failed: { summary: clean, marker: true, inPanel: false, status: failure, panelStatus: '' },
+    panelOpen: { summary: clean, marker: false, inPanel: false, status: failure, panelStatus: '' },
+    retried: { summary: clean, marker: false, inPanel: false, status: 'Git 操作已完成。', panelStatus: '' },
   });
 
   // Review follow-up: the knowledge-base list stays usable while the automatic push runs. Switching to another knowledge

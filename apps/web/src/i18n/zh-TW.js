@@ -102,6 +102,8 @@ export default {
   'kbSources.kind-local': "本機資料夾",
   'kbSources.sharepoint': "SharePoint（透過 OneDrive 同步）",
   'kbSources.git': "Git 儲存庫",
+  'kbSources.git-open': "Git 儲存庫…",
+  'kbSources.git-failed-marker': "Git 操作失敗，請開啟 Git 儲存庫查看",
   'kbSources.service': "OEP 知識庫服務",
   'kbSources.service-url-label': "伺服器位址",
   'kbSources.connect': "以我的市集帳號連線",

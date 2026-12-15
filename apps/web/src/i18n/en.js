@@ -102,6 +102,8 @@ export default {
   'kbSources.kind-local': "Local folder",
   'kbSources.sharepoint': "SharePoint (OneDrive-synced)",
   'kbSources.git': "Git repository",
+  'kbSources.git-open': "Git repository…",
+  'kbSources.git-failed-marker': "Git action failed; open Git repository for details",
   'kbSources.service': "OEP Knowledge Service",
   'kbSources.service-url-label': "Server address",
   'kbSources.connect': "Connect with my Marketplace account",

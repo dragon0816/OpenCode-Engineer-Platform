@@ -412,8 +412,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     stateChanged: state => { server.state = state; drawServerState(); },
   }) : undefined;
   // The selected knowledge base's service repository is the default of 服務上的知識庫 in the 複製儲存庫 form.
+  // Its 「Git 儲存庫」 fieldset opens in the side panel from 「Git 儲存庫…」 (owner request 2026-12-15).
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
     bound: binding => location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined),
+    openGit: opener => openStageSettings('git', opener),
   }) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
   sourceActions.append(createWorkspace);
@@ -906,8 +908,18 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     settingsByStage.set(id, { group, onOpen, label, triggers: [] });
     return settingsTrigger(id);
   }
+  // 建置來源's 「Git 儲存庫」 fieldset: in the rack like the other settings, so busy disables its fields as before.
+  if (sourceAuthor) {
+    const group = element('div', undefined, 'git-configuration');
+    group.className = 'bi-settings';
+    group.append(sourceAuthor.gitScope);
+    settingsGroups.push(group);
+    settingsRack.append(group);
+    settingsByStage.set('git', { group, label: message('kbSources.git'), triggers: [sourceAuthor.gitOpen],
+      onOpen: () => sourceAuthor.gitPanel(true), onClose: () => sourceAuthor.gitPanel(false) });
+  }
   function openStageSettings(stage, opener) {
-    const { group, onOpen, label, triggers } = settingsByStage.get(stage);
+    const { group, onOpen, onClose, label, triggers } = settingsByStage.get(stage);
     const preview = openPanel('bi-settings-' + stage, label, opener);
     if (preview.body.contains(group)) return;
     preview.body.replaceChildren(group);
@@ -916,6 +928,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     preview.signal.addEventListener('abort', () => {
       if (group.parentNode === preview.body) settingsRack.append(group);
       for (const item of triggers) item.setAttribute('aria-expanded', 'false');
+      onClose?.();
     }, { once: true });
   }
   function settingsTrigger(stage, id = stage, triggerLabel) {

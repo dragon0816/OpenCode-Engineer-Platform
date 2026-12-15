@@ -13,6 +13,7 @@ import { createServer as createHttpsServer, request as httpsRequest } from 'node
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
@@ -134,10 +135,11 @@ const expandedBlock = { ...collapsedBlock, header: true, tabs: true, views: true
   stateInStages: false, caption: true, expanded: 'true' };
 
 /** Presses a key on the element focused in the frame (the frame element has the page's focus). */
-async function pressKey(browser: Browser, key: 'Enter' | ' ') {
-  const code = key === 'Enter' ? 'Enter' : 'Space';
-  const windowsVirtualKeyCode = key === 'Enter' ? 13 : 32;
-  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, text: key === 'Enter' ? '\r' : key, windowsVirtualKeyCode });
+async function pressKey(browser: Browser, key: 'Enter' | ' ' | 'Escape') {
+  const code = key === ' ' ? 'Space' : key;
+  const windowsVirtualKeyCode = { 'Enter': 13, ' ': 32, 'Escape': 27 }[key];
+  const text = { 'Enter': '\r', ' ': ' ', 'Escape': undefined }[key];
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, ...(text && { text }), windowsVirtualKeyCode });
   await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
 }
 
@@ -355,6 +357,37 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     .catch(async error => { throw new Error('Create status: ' + await frame.dom('document.querySelector("#bi-builder-source-status")?.textContent'), { cause: error }); });
   await frame.ready('document.querySelector("#kb-source-author")?.checkVisibility()');
   assert.doesNotMatch(await frame.dom<string>('document.body.innerText'), /oep-pick:/);
+  // A local folder has no Git line.
+  assert.equal(await frame.dom('document.querySelector("#kb-source-git-line").checkVisibility()'), false);
+
+  // A Git knowledge base: 建置來源 shows one compact Git line, and 「Git 儲存庫…」 opens the Git fieldset in the frame's
+  // side panel by keyboard, with the focus inside; Escape closes it and gives the focus back (owner request 2026-12-15).
+  const bare = join(root, 'remote.git');
+  await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', '--initial-branch=main', bare]);
+  await frameFill(frame, sourceKind, 'git');
+  await frame.ready(`document.querySelector('${authorPicker} [name=mode]')?.checkVisibility()`);
+  await frameFill(frame, `${authorPicker} [name=mode]`, 'init');
+  await frameFill(frame, `${authorPicker} [name=remote]`, bare);
+  // The HTTPS user name typed for the token above belongs to the other remote.
+  await frameFill(frame, `${authorPicker} [name=username]`, '');
+  await frameFill(frame, '#bi-builder-title', 'Synthetic frame Git knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready('/^main (?:[0-9a-f]{7} )?· /.test(document.querySelector("#kb-source-git-summary")?.textContent ?? "") && document.querySelector("#kb-source-git-line").checkVisibility()', 60_000)
+    .catch(async error => { throw new Error('Git create status: ' + await frame.dom('JSON.stringify([document.querySelector("#bi-builder-source-status")?.textContent, document.querySelector("#kb-source-git-summary")?.textContent, document.querySelector("#kb-source-git-line")?.checkVisibility(), document.querySelector("#kb-source-author")?.innerText])'), { cause: error }); });
+  assert.equal(await frame.dom('document.querySelector("#kb-source-git").checkVisibility()'), false);
+  await screenshot('kb-git-line');
+  await browser.evaluate(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').focus()`);
+  await frame.dom(`document.querySelector('#kb-source-git-open').focus()`);
+  await pressKey(browser, 'Enter');
+  await frame.ready('document.querySelector("#frame-panels #kb-source-git")?.checkVisibility()');
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-git-open').getAttribute('aria-expanded')`), 'true');
+  assert.equal(await frame.dom('Boolean(document.activeElement?.closest("#frame-panels"))'), true);
+  assert.equal(await frame.dom('document.querySelector("#frame-panels #kb-git-refresh").checkVisibility()'), true);
+  await screenshot('kb-git-panel');
+  await pressKey(browser, 'Escape');
+  await frame.ready('document.querySelector("#frame-panels").hidden');
+  assert.equal(await frame.dom('document.activeElement?.id'), 'kb-source-git-open');
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-git-open').getAttribute('aria-expanded')`), 'false');
 
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');
