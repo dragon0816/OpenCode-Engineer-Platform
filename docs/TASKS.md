@@ -3665,3 +3665,16 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   `Documents/OEP-ops/kb-app-rounds/1.2.5/` outside the repo. The help page change reaches users with the next OEP build.
 - [ ] Company test PC: import Knowledge-Base 1.2.5 and BI Knowledge 1.9.5; collapse on the laptop screen and with OEP's
   right-hand panel open; collapse from 儀表板 and return with a stage chip.
+
+## 2026-12-15 · Round 2: 建置來源's Git block in the side panel (owner request 2026-12-15, branch `t3/compact-kb-builder-header`)
+
+- [x] 「Git 儲存庫」 fieldset moved to a side-panel tab opened from 「Git 儲存庫…」 on a compact status line in 建置來源;
+  Git results in the panel, failure marker on the line while the panel is closed. At 1366×768: 建置來源 560 → 165 px,
+  stage-1 source block 1037 → 642 px, stage 1 1566 → 1172 px. DECISIONS "建置來源's Git block moves into the side panel".
+- [x] Knowledge-Base 1.2.6, BI Knowledge 1.9.6. Not pushed, not merged.
+- [x] Gates 2026-12-15 (fresh `OEP_DATA_DIR` per suite under %TEMP%): lint, typecheck, scan 0 hits, `build:plugin:bi`,
+  `build:plugin:kb-sources`, `build:plugin:legacy`, `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7,
+  `test:e2e:bi-plugin` 15/15 (full `npm test` only before merge, per the owner's round process). Packages copied to
+  `Documents/OEP-ops/kb-app-rounds/1.2.6/`.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.6 / 1.9.6; open and close the Git tab with the keyboard; commit, pull and
+  push from the tab; a failing action (for example push while offline) with the tab closed shows the marker.

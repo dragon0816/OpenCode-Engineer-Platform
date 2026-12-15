@@ -7849,3 +7849,34 @@ the knowledge-base builder page" (2026-12-14), which had rejected folding the ta
 - **Versions.** Knowledge-Base 1.2.5 and BI Knowledge 1.9.5 (both bundle the changed page; 1.2.4 / 1.9.4 shipped with
   1.0.64); the UI-only import check in the builder test moves to 1.2.6. The remembered choice keeps its key
   (`oep.kb-sources.topRowCollapsed`), so viewers who had collapsed it get the new collapsed state.
+
+## 2026-12-15 · 建置來源's Git block moves into the side panel (owner request 2026-12-15, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.6, BI Knowledge 1.9.6)
+
+Owner request: on 建立知識庫, stage 1 輸入與轉檔, the 「Git 儲存庫」 fieldset of 建置來源 (status and working-copy path,
+commit message, 提交/拉取/推送/合併遠端分支/中止合併/重新整理 Git 狀態, branch list, new branch, 在服務上建立分支) took much
+of the page but is rarely changed.
+
+- **Side panel tab, not a disclosure.** The fieldset (`#kb-source-git`, unchanged inside) is a settings group in the
+  builder's settings rack, opened with `openStageSettings('git', …)` like 轉檔與 OCR 設定 and ⚙: a 「Git 儲存庫」 tab with
+  its own ×, in the frame's panels (Application) and in the workbench's right-hand area (legacy builder). The panel moves
+  focus to its heading; Escape or × closes it and returns focus to the opener. Rejected: a `<details>` in place (it
+  still pushes the stage down while open, and the owner asked for the panel used by the other settings).
+- **Compact line in 建置來源.** `#kb-source-git-line`: the state (branch, 7-character commit, clean / uncommitted /
+  merging; the panel keeps the 12-character commit and the working-copy path) and 「Git 儲存庫…」 (`#kb-source-git-open`,
+  `aria-expanded`, `aria-controls="kb-source-git"`). Ahead/behind counts are not shown: the `bi.source` status does not
+  report them, and adding them is an OEP core (adapter) change, against the Application-only rounds of 2026-12-15.
+- **Where results show.** Git actions (commit, pull, push, merge, abort, branch, refresh) now report in
+  `#kb-source-git-status` inside the fieldset, so the result is next to the button that started it. While the panel is
+  closed, a failed Git action also shows 「Git 操作失敗，請開啟 Git 儲存庫查看」 on the compact line; it hides while the
+  panel is open and clears with the next successful Git action or another knowledge base. 將已審核版本儲存至來源 stays in
+  建置來源 and keeps the section's own status line; a refreshed status still clears both lines, as the single line did.
+  Rejected: keeping one shared status line outside the panel (a commit error would appear where its button is not).
+- **Behaviour kept.** All buttons keep their ids and disabled rules (busy, dirty, merging, detached HEAD, no remote); the
+  group is in `settingsGroups`, so the page's busy state still disables its fields; the publish push path
+  (`pushPublished`, the workbench review page) is untouched. Without an `openGit` option `bindSourceAuthor` keeps the
+  fieldset inline (the direct module tests use that).
+- **Heights** at 1366×768 with a Git knowledge base (`kb-sources.test.ts`, synthetic fixture): 建置來源 560 → 165 px, the
+  stage-1 source block 1037 → 642 px, the whole stage-1 section 1566 → 1172 px.
+- **Versions.** Knowledge-Base 1.2.6 and BI Knowledge 1.9.6 (its bundle carries the same shared page code, so its build
+  changes); the UI-only import check moves to 1.2.7. Both work on OEP 1.0.64 (`oepCompatibility` `>=1.0.60 <2.0.0`).
+  The help page reaches users with the next OEP build.

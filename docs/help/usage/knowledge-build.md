@@ -31,11 +31,13 @@ The Knowledge Server connection is a setting of the whole page: choose **⚙** a
 
 The repository and branch list also lets you create a branch from an existing one. When the knowledge base is kept on an OEP Knowledge Service, **Publish** also updates the service: OEP saves the reviewed edition to the source, commits it with the message `Publish v<number> of <knowledge base>` and pushes it to the knowledge base's current branch. The Publish stage then says, for example, **Published v1 and pushed it to the knowledge server (branch main, commit abc1234).** Publishing the same review from the left menu **Review** pushes in the same way and shows the same line, with **Retry push**. After a push the working copy is in step with the service branch (`git status` no longer says the branch is ahead). The edition stays published even when the push does not succeed, and OEP never overwrites the server or discards your changes:
 
-- If someone else pushed to the branch first, choose **Pull** in **Authoring source** (or **Merge remote branch** and **Commit** when both sides have new commits), then **Push**.
+- If someone else pushed to the branch first, open **Git repository…** in **Authoring source** and choose **Pull** (or **Merge remote branch** and **Commit** when both sides have new commits), then **Push**.
 - If OEP is not connected, your sign-in has expired or the network is down, sign in or reconnect and choose **Retry push**. It continues from the step that failed; an edition already committed is not committed again.
-- If the working copy has other uncommitted changes, a merge is in progress or the working copy is not on a branch, OEP stops before committing and says why. Sort it out in **Authoring source** and finish with the buttons there.
+- If the working copy has other uncommitted changes, a merge is in progress or the working copy is not on a branch, OEP stops before committing and says why. Sort it out in **Git repository…** under **Authoring source** and finish with the buttons there.
 
 For a plain Git knowledge base, the Publish stage says that the edition is not pushed yet. Save the reviewed edition to the source, enter a commit message, then choose **Commit** and **Push**; these buttons are also available for an OEP Knowledge Service. Use **Pull** to retrieve changes on your current branch. Local and synced folders work as before.
+
+For a Git knowledge base or one kept on an OEP Knowledge Service, **Authoring source** shows one line with the working copy's state (branch, short commit, and whether the working tree is clean) and a **Git repository…** button. The button opens the **Git repository** tab in the panel on the right, with the commit message, **Commit**, **Pull**, **Push**, **Merge remote branch**, **Abort merge**, **Refresh Git status**, the branch list, **Create and switch** and **Create service branch**. The result of each Git action is shown in that tab. If an action fails while the tab is closed, the line also says **Git action failed**. Close the tab with **×** or Esc. **Save reviewed edition to source** stays in **Authoring source**.
 
 To create a knowledge base, fill in the stage 1 fields and choose **Create this knowledge base** (the menu entry **Build a knowledge base** only opens this page). The new knowledge base is then selected under **Knowledge base**. When you switch the source type and come back, the page returns to the knowledge base you chose last for that type; a type without one shows a template instead of an unrelated knowledge base. For a knowledge base kept on an OEP Knowledge Service, **Authoring source** offers **Create service branch** next to the local **Create and switch**: choose the service branch to start from, name the new branch and choose **Create branch**. The working copy on this computer does not switch, and the start branch stays on the knowledge base's own branch after a branch is created. In the **Clone repository** form, **Knowledge bases on the service** starts on the selected knowledge base, not on the first one listed.
 
@@ -55,11 +57,13 @@ Stage 3 **Benchmark** always asks the default model, or the model chosen in its 
 
 可從儲存庫和分支清單選擇既有分支，並在服務上建立新分支。知識庫放在 OEP 知識庫服務時，按 **發布** 也會一併更新服務：OEP 會將已審核版本儲存至來源、以 `Publish v<版本號> of <知識庫名稱>` 為訊息提交，並推送到知識庫目前的分支。發布階段接著會顯示，例如 **已發布 v1，已推送至知識庫伺服器（分支 main，提交 abc1234）。** 從左側選單 **審核** 發布同一份審核時，也會以相同方式推送並顯示同一行訊息與 **重試推送**。推送後，工作副本與服務上的分支一致（`git status` 不會再顯示分支領先）。推送沒有成功時，版本仍然是已發布；OEP 不會覆蓋伺服器上的內容，也不會丟掉你的變更：
 
-- 如果別人先推送到這個分支，請在 **建置來源** 按 **拉取**（兩邊都有新提交時，改按 **合併遠端分支** 再 **提交**），然後按 **推送**。
+- 如果別人先推送到這個分支，請在 **建置來源** 開啟 **Git 儲存庫…** 並按 **拉取**（兩邊都有新提交時，改按 **合併遠端分支** 再 **提交**），然後按 **推送**。
 - 如果尚未連線、登入已過期或網路中斷，請重新登入或連線後按 **重試推送**。它會從失敗的那一步繼續；已提交的版本不會再提交一次。
-- 如果工作副本還有其他尚未提交的變更、正在合併中，或不在任何分支上，OEP 會在提交前停下並說明原因。請在 **建置來源** 處理後，用那裡的按鈕完成。
+- 如果工作副本還有其他尚未提交的變更、正在合併中，或不在任何分支上，OEP 會在提交前停下並說明原因。請在 **建置來源** 的 **Git 儲存庫…** 處理後，用那裡的按鈕完成。
 
 一般 Git 知識庫在發布後，發布階段會提醒這個版本還沒有推送。請將已審核版本儲存至來源，輸入提交訊息，再按 **提交** 和 **推送**；OEP 知識庫服務也保留這些按鈕。按 **拉取** 可取得目前分支上的變更。本機資料夾與同步資料夾維持原本的做法。
+
+Git 知識庫或放在 OEP 知識庫服務的知識庫，**建置來源** 只顯示一行工作副本狀態（分支、提交編號前幾碼、工作樹是否乾淨）與 **Git 儲存庫…** 按鈕。按下後會在右側面板開啟 **Git 儲存庫** 分頁，裡面有提交訊息、**提交**、**拉取**、**推送**、**合併遠端分支**、**中止合併**、**重新整理 Git 狀態**、分支清單、**建立並切換** 與 **在服務上建立分支**。每個 Git 操作的結果都顯示在這個分頁裡；分頁關閉時若操作失敗，那一行也會顯示 **Git 操作失敗**。按 **×** 或 Esc 關閉分頁。**將已審核版本儲存至來源** 仍在 **建置來源**。
 
 要建立知識庫，請填好第 1 階段的欄位後按 **建立此知識庫**（選單中的 **建立知識庫** 只會開啟這個頁面）。建立後，**知識庫** 會選在新的知識庫。切換來源類型再切回來時，頁面會回到你最後為該類型選擇的知識庫；該類型還沒有選過時，會顯示範本，而不是不相關的知識庫。知識庫放在 OEP 知識庫服務時，**建置來源** 在本機的 **建立並切換** 旁提供 **在服務上建立分支**：選擇要從哪個服務分支開始、輸入新分支名稱，再按 **建立分支**。這台電腦上的工作副本不會切換；建立分支後，起始分支仍會停在知識庫目前的分支。在 **複製儲存庫** 表單中，**服務上的知識庫** 預設為目前選擇的知識庫，而不是清單中的第一個。
 
