@@ -84,11 +84,17 @@ function screenshots(browser: Browser) {
   };
 }
 
-/** The builder's top block (command bar) and the first content below it, measured inside the frame. */
+/**
+ * The builder's top block (command bar) and the first content below it, measured inside the frame. `rows` is the block
+ * without the progress line, which shows only while it has something to say.
+ */
 function measureHeader(frame: AppFrame) {
-  return frame.dom<{ height: number; position: string; covered: string[]; scrollWidth: number; width: number }>(`(() => {
+  return frame.dom<{ height: number; rows: number; position: string; covered: string[]; scrollWidth: number; width: number }>(`(() => {
     const bar = document.querySelector('.bi-command-bar');
     const box = bar.getBoundingClientRect();
+    const style = getComputedStyle(bar);
+    const last = [...bar.children].filter(node => node.checkVisibility() && !node.matches('.bi-progress')).at(-1);
+    const rows = last.getBoundingClientRect().bottom - box.top + parseFloat(style.paddingBlockEnd) + parseFloat(style.borderBlockEndWidth);
     // Nothing visible in the page may sit under the bar: probe the visible text blocks below it at their own top edge.
     const covered = [...document.querySelectorAll('#bi-builder-form :is(h3, p, label, [role=status], legend)')]
       .filter(node => !bar.contains(node) && node.checkVisibility() && node.textContent.trim())
@@ -100,9 +106,39 @@ function measureHeader(frame: AppFrame) {
         const hit = document.elementFromPoint(x, y);
         return hit && bar.contains(hit);
       }).map(node => (node.id || node.tagName) + ': ' + node.textContent.trim().slice(0, 40));
-    return { height: Math.round(box.height), position: getComputedStyle(bar).position, covered,
+    return { height: Math.round(box.height), rows: Math.round(rows), position: getComputedStyle(bar).position, covered,
       scrollWidth: document.documentElement.scrollWidth, width: innerWidth };
   })()`);
+}
+
+/** Which parts of the Knowledge-Base top block show, and where the toggle and the connection state sit. */
+function topBlock(frame: AppFrame) {
+  return frame.dom<Record<string, unknown>>(`(() => {
+    const visible = selector => Boolean(document.querySelector(selector)?.checkVisibility());
+    const toggle = document.querySelector('#bi-builder-top-toggle');
+    const state = document.querySelector('#bi-builder-server-state');
+    const caption = state.querySelector('.bi-server-caption');
+    return { header: visible('#bi-builder-header'), tabs: visible('#bi-builder-tab-row'), views: visible('#bi-builder-views'),
+      gear: visible('#bi-builder-server-settings'), stages: visible('#bi-builder-steps'), auto: visible('#bi-builder-auto'),
+      toggle: toggle.checkVisibility(), toggleInStages: Boolean(toggle.closest('.bi-build-bar')),
+      stateInStages: Boolean(state.closest('.bi-build-bar')), dot: visible('#bi-builder-server-state .bi-server-dot'),
+      caption: caption.getBoundingClientRect().width > 1, stateTitle: state.title !== '' && state.title === caption.textContent,
+      controls: toggle.getAttribute('aria-controls'), expanded: toggle.getAttribute('aria-expanded') };
+  })()`);
+}
+
+const collapsedBlock = { header: false, tabs: false, views: false, gear: false, stages: true, auto: true, toggle: true,
+  toggleInStages: true, stateInStages: true, dot: true, caption: false, stateTitle: true,
+  controls: 'bi-builder-header bi-builder-tab-row', expanded: 'false' };
+const expandedBlock = { ...collapsedBlock, header: true, tabs: true, views: true, gear: true, toggleInStages: false,
+  stateInStages: false, caption: true, expanded: 'true' };
+
+/** Presses a key on the element focused in the frame (the frame element has the page's focus). */
+async function pressKey(browser: Browser, key: 'Enter' | ' ') {
+  const code = key === 'Enter' ? 'Enter' : 'Space';
+  const windowsVirtualKeyCode = key === 'Enter' ? 13 : 32;
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, text: key === 'Enter' ? '\r' : key, windowsVirtualKeyCode });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
 }
 
 async function openKnowledgeBuild(browser: Browser) {
@@ -175,6 +211,31 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
   header.collapsed1366 = await measureHeader(frame);
   await screenshot('kb-header-collapsed-1366');
+  // Collapsed is the stage row alone (owner request 2026-12-15): no header line and no view tab row; the connection dot
+  // (its words as title and accessible name) and 展開 sit at the end of the stage row.
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
+  // The toggle works by keyboard and keeps the focus while it moves between the header line and the stage row.
+  await browser.evaluate(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').focus()`);
+  await frame.dom(`document.querySelector('#bi-builder-top-toggle').focus()`);
+  await pressKey(browser, 'Enter');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
+  assert.equal(await frame.dom(`document.activeElement?.id`), 'bi-builder-top-toggle');
+  assert.deepEqual(await topBlock(frame), expandedBlock);
+  assert.equal((await measureHeader(frame)).height, header.expanded1366.height);
+  await pressKey(browser, ' ');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
+  assert.equal(await frame.dom(`document.activeElement?.id`), 'bi-builder-top-toggle');
+  assert.equal((await measureHeader(frame)).height, header.collapsed1366.height);
+  // Collapsed from 儀表板 the stage row still shows (展開 stays reachable), and a stage chip returns to 建置.
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frameClick(frame, '#bi-builder-view-dashboard');
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.ready(`document.querySelector('#bi-builder-view-build').getAttribute('aria-selected') === 'true' &&
+    document.querySelector('#bi-builder-viewbody-build').checkVisibility()`);
+  await frame.dom('document.scrollingElement.scrollTop = 0');
   // Scrolled, and with a stage heading focused (which scrolls it into view), nothing hides under the block.
   await frame.dom('document.scrollingElement.scrollTop = 160');
   await delay(100);
@@ -192,6 +253,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await delay(300);
   header.collapsed900 = await measureHeader(frame);
   await screenshot('kb-header-collapsed-900');
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
   await frameClick(frame, '#bi-builder-top-toggle');
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   header.expanded900 = await measureHeader(frame);
@@ -207,6 +269,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await delay(300);
   header.collapsed390 = await measureHeader(frame);
   await screenshot('kb-header-collapsed-390');
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
   await frameClick(frame, '#bi-builder-top-toggle');
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   header.expanded390 = await measureHeader(frame);
@@ -219,6 +282,13 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     assert.ok(measured.scrollWidth <= measured.width + 1, name + ' ' + JSON.stringify(measured));
   }
   for (const name of ['expanded1366', 'collapsed1366', 'expanded900', 'collapsed900']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  // Collapsed only the stage row stays (owner request 2026-12-15). Before: 169 px collapsed (as expanded) at 1366×768 and
+  // 900 px, 387 px at 390 px; expanded 169, 169 and 470 px, unchanged. After: 60 px at 1366 and 900 px (92 px while the
+  // progress line shows its sentence, as in this fixture), 275 px at 390 px.
+  for (const name of ['collapsed1366', 'collapsed900']) assert.ok(header[name].rows <= 60, name + ' ' + JSON.stringify(header[name]));
+  for (const width of ['1366', '900', '390']) {
+    assert.ok(header['collapsed' + width].height < header['expanded' + width].height, width + ' ' + JSON.stringify(header));
+  }
   // Before the 1.0.64 fix the expanded header was 207 px at 900 px (two lines of choices).
   for (const name of ['expanded900', 'collapsed900']) assert.ok(Math.abs(header[name].width - 900) <= 2, name + ' ' + JSON.stringify(header[name]));
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });

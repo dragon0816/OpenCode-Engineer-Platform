@@ -507,15 +507,31 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-builder .bi-header > :is(.bi-top-row, .bi-domain-row) > label { flex-wrap: nowrap; }
 .bi-builder .bi-header > :is(.bi-top-row, .bi-domain-row) > label > select { flex: 1 1 8rem; min-width: 0; }
 /* Knowledge-Base Application: 知識庫來源類型, 知識庫 and 知識庫領域 side by side on the left of the header line; they
-   stack on narrow screens. Collapsed, a one-line summary (the page title) replaces the three controls. */
+   stack on narrow screens. Collapsed, the header line and the view tab row hide and only the stage row stays. */
 .bi-choice-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; min-width: 0; }
 .bi-builder .bi-header > .bi-choice-row > label { display: flex; flex: 1 1 14rem; flex-wrap: nowrap; align-items: center; gap: var(--space-2);
   min-width: 0; font-weight: 650; }
 .bi-header > .bi-choice-row > label > span { flex: none; font-size: var(--text-sm); white-space: nowrap; }
 .bi-builder .bi-header > .bi-choice-row > label > select { flex: 1 1 6rem; min-width: 0; min-block-size: 2rem; padding-block: 0; }
 .bi-header > .bi-choice-row > [hidden] { display: none; }
-#bi-builder-top-summary { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 650; }
 #bi-builder-top-toggle { white-space: nowrap; }
+/* Collapsed (owner request 2026-12-15): the connection dot and 展開 at the right end of the stage row. */
+.bi-collapsed-tools { display: flex; flex: none; align-items: center; gap: var(--space-2); margin-inline-start: auto; }
+.bi-collapsed-tools > button { min-block-size: 2.25rem; padding-block: 0; }
+.bi-collapsed-tools .bi-server-caption {
+  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.bi-collapsed-tools .bi-server-state { position: relative; }
+/* Collapsed in a frame narrower than a laptop window (OEP's right-hand panel open): each stage chip shows its state under
+   its name, so the five chips, 自動執行 and 展開 stay on one row. */
+@media (min-width: 741px) and (max-width: 1100px) {
+  .bi-command-bar[data-collapsed="true"] #bi-builder-steps button {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; gap: 0 var(--space-2); padding-block: 0;
+    line-height: 1.1;
+  }
+  .bi-command-bar[data-collapsed="true"] #bi-builder-steps .bi-step-number { grid-row: span 2; }
+  .bi-command-bar[data-collapsed="true"] #bi-builder-steps small:not(:empty)::before { content: none; }
+}
 .bi-page-tools > button, .bi-tab-row [role="tab"] { min-block-size: 2rem; padding-block: 0; }
 .bi-choice-row select { inline-size: 100%; }
 @media (max-width: 740px) {

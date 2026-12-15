@@ -1376,9 +1376,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   domainRow.className = 'bi-domain-row';
   // Knowledge-Base Application: one row of 知識庫來源類型, 知識庫 and 知識庫領域 at the very top; the buttons follow below.
   const choiceRow = topKind && element('div', undefined, 'top-choices');
-  // The row collapses to a one-line summary; the choice is remembered per viewer in this browser.
-  const topSummary = choiceRow && element('p', undefined, 'top-summary');
-  const topToggle = choiceRow && button('', 'top-toggle', () => setTopCollapsed(choiceRow.dataset.collapsed !== 'true', true));
+  // 收合 hides the header line and the view tab row, leaving only the stage row (owner request 2026-12-15); the choice is
+  // remembered per viewer in this browser.
+  const topToggle = choiceRow && button('', 'top-toggle', () => setTopCollapsed(!topCollapsed(), true));
   if (choiceRow) {
     choiceRow.className = 'bi-choice-row';
     const choiceFields = [['kind', field(message('kbSources.top-kind'), topKind)], ['schema', field(message('biBuilder.knowledgeBase'), schema)],
@@ -1386,14 +1386,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       label.id = 'bi-builder-top-' + name + '-field';
       return label;
     });
-    topSummary.hidden = true;
-    topToggle.setAttribute('aria-controls', choiceFields.map(({ id }) => id).join(' ') + ' ' + topSummary.id);
-    // The summary follows the selects in the page, so a language switch updates their option text before it.
-    choiceRow.append(...choiceFields, topSummary);
+    choiceRow.append(...choiceFields);
     for (const choice of [topKind, schema, domainScope]) choice.addEventListener('change', drawTopSummary);
-    let collapsed = false;
-    try { collapsed = localStorage.getItem(topRowStorage) === 'true'; } catch { /* Storage can be unavailable; start expanded. */ }
-    setTopCollapsed(collapsed, false);
     // 審核 and 發布 are stages 4 and 5; 管理領域 is the last item of the domain list.
     topRow.hidden = true;
   } else {
@@ -1418,6 +1412,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     dot.className = 'bi-server-dot';
     dot.setAttribute('aria-hidden', 'true');
     const caption = element('span');
+    caption.className = 'bi-server-caption';
     indicator.append(dot, caption);
     pageTools.append(indicator, gear, ...(topToggle ? [topToggle] : []));
     const group = element('div', undefined, 'server-configuration');
@@ -1439,10 +1434,19 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   header.className = 'bi-header';
   // BI Knowledge: its knowledge base row and domain row share the header line and wrap when narrow.
   header.append(...(choiceRow ? [choiceRow] : [topRow, domainRow]), ...(pageTools ? [pageTools] : []));
-  const tabRow = element('div');
+  const tabRow = element('div', undefined, 'tab-row');
   tabRow.className = 'bi-tab-row';
   tabRow.append(viewTabs, projectMenu.container);
   commandBar.append(header, tabRow, buildBar, statusRow);
+  // Collapsed, the connection state (its dot; the words stay its accessible name and title) and 展開 move to the right
+  // end of the stage row.
+  const collapsedTools = topToggle && element('div', undefined, 'collapsed-tools');
+  if (collapsedTools) {
+    collapsedTools.className = 'bi-collapsed-tools';
+    collapsedTools.hidden = true;
+    buildBar.append(collapsedTools);
+    topToggle.setAttribute('aria-controls', header.id + ' ' + tabRow.id);
+  }
   const historySection = element('details', undefined, 'history-section');
   historySection.className = 'bi-history';
   historySection.append(element('summary', message('biBuilder.history')), history);
@@ -1469,6 +1473,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let reviewTimer;
   let linkedVault;
   const ledger = new Map();
+  if (topToggle) {
+    let collapsed = false;
+    try { collapsed = localStorage.getItem(topRowStorage) === 'true'; } catch { /* Storage can be unavailable; start expanded. */ }
+    setTopCollapsed(collapsed, false);
+  }
   selectView('build');
   selectStep(0);
   // The connection state next to ⚙ is read at once, whatever the source type.
@@ -1497,6 +1506,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       state.checking ? message('kbSources.server-checking') : message('kbSources.server-disconnected');
     indicator.dataset.state = state.connected ? 'connected' : state.checking ? 'checking' : 'disconnected';
     setText(caption, text);
+    // Collapsed, only the dot shows; the words stay its accessible name and its tooltip.
+    setAttribute(indicator, 'title', text);
   }
 
   function publication() { return reviewProgress?.publication || current?.publication; }
@@ -1639,10 +1650,24 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function sourceNextStage() { return selectedTarget()?.cardCount ? 2 : 1; }
 
+  function topCollapsed() { return commandBar.dataset.collapsed === 'true'; }
+
+  // Collapsed: only the stage row stays, with the connection dot and 展開 at its end. It stays visible in 儀表板 and 卡片
+  // too, so 展開 is always reachable, and a stage chip returns to 建置.
   function setTopCollapsed(collapsed, remember) {
-    choiceRow.dataset.collapsed = String(collapsed);
-    for (const label of choiceRow.querySelectorAll(':scope > label')) label.hidden = collapsed;
-    topSummary.hidden = !collapsed;
+    const refocus = document.activeElement === topToggle;
+    commandBar.dataset.collapsed = String(collapsed);
+    header.hidden = tabRow.hidden = collapsed;
+    collapsedTools.hidden = !collapsed;
+    const indicator = server.ui?.indicator;
+    if (collapsed) collapsedTools.append(...(indicator ? [indicator] : []), topToggle);
+    else {
+      if (indicator) pageTools.prepend(indicator);
+      pageTools.append(topToggle);
+    }
+    buildBar.hidden = activeView !== 'build' && !collapsed;
+    // Moving a focused button blurs it; keyboard users stay on the toggle.
+    if (refocus) topToggle.focus();
     topToggle.setAttribute('aria-expanded', String(!collapsed));
     setText(topToggle, collapsed ? message('kbSources.top-expand') : message('kbSources.top-collapse'));
     setAttribute(topToggle, 'aria-label', collapsed ? message('kbSources.top-expand-label') : message('kbSources.top-collapse-label'));
@@ -1651,11 +1676,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     try { localStorage.setItem(topRowStorage, String(collapsed)); } catch { /* The choice then lasts for this page only. */ }
   }
 
-  // 「本機資料夾 · 文件筆記 · 全部領域」: the chosen option of each top-row select.
+  // Collapsed, the toggle's title names the chosen options, e.g. 「本機資料夾 · 文件筆記 · 全部領域」. The toggle follows
+  // the selects in the page, so a language switch updates their option text before the title.
   function drawTopSummary() {
-    if (!topSummary) return;
-    setText(topSummary, () => [topKind, schema, domainScope].map(choice => choice.selectedOptions[0]?.textContent.trim())
-      .filter(Boolean).join(' · '));
+    if (!topToggle) return;
+    setAttribute(topToggle, 'title', topCollapsed() ? () => [topKind, schema, domainScope]
+      .map(choice => choice.selectedOptions[0]?.textContent.trim()).filter(Boolean).join(' · ') : message('kbSources.top-collapse-label'));
   }
 
   function selectView(id, focus = false) {
@@ -1669,7 +1695,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     // The Knowledge-Base Application's source block lives inside stage 1, which hides and shows it.
     if (!multiSource) library.hidden = id !== 'build' || activeStep !== 0;
-    buildBar.hidden = id !== 'build';
+    buildBar.hidden = id !== 'build' && !(topToggle && topCollapsed());
     markActiveStage();
     refreshInspection();
     drawVerify();
