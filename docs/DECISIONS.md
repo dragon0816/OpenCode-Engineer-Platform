@@ -7812,3 +7812,36 @@ obvious from the code:
   into the tab row (the tab row already holds 「專案 ▾」 and wraps first), and smaller fonts.
 - **Versions.** Knowledge-Base 1.2.4 and BI Knowledge 1.9.4 (1.2.3 / 1.9.3 shipped with 1.0.63); the UI-only import
   check in the builder test moves to 1.2.5.
+
+## 2026-12-15 · Setup's Gateway page ignores input queued while it starts the preflight worker (branch `t3/fix-gateway-page-autoadvance`)
+
+Field report: the 1.0.63 → 1.0.64 company upgrade on the test PC went from the Gateway page to "Installing" about two
+seconds after the page appeared, with nobody touching it (the same was seen on the 1.0.63 upgrade). Not by design: the
+2026-12-03 entry requires interactive setup to wait until the person activates **Install**.
+
+- **Root cause.** `StartGatewayPreflight` runs on the wizard's only thread (from the first `PollGatewayPreflight`
+  tick). Extracting the worker scripts from the 450 MB setup took 2,016 ms on that PC, so the page was frozen while
+  already shown. `ClickGatewayInstall` accepted any `BN_CLICKED` that arrived afterwards, including one produced by input
+  queued during the freeze (its only check was Return without focus on Install). The field log matches exactly: worker
+  launched at 2,047 ms, then `gateway preflight wizard: 1938 ms (cancelled, last phase: worker-startup)` — `cancelled`
+  with setup continuing can only come from `ClickGatewayInstall` (a confirmed Cancel ends setup), and `Section -Install`
+  fails interactive setup unless `InstallConfirmed` is 1. Posting one click to Install during a two-second freeze
+  reproduces the same log and the installation. Not causes: the welcome and components pages are never skipped, an
+  embedded company config or a saved choice only preselects a radio button, the preflight timer never posts Next, and
+  `IsSilent` cannot be true with the wizard shown. Which input reached the frozen page on the company PC is not known.
+- **Fix.** The page records when it starts to accept input (`$GatewayInputReady`: just before `nsDialogs::Show`, and
+  again after the worker has been started). `ClickGatewayInstall` compares it with `GetMessageTime()`, the time of the
+  input behind the click, and ignores older input. The person then activates Install again. Silent setup does not show
+  the page and is unchanged.
+- **Log.** `gateway setup page: ignored an Install activation queued N ms before the page accepted input`,
+  `left by Install (Return)` / `left by Install (click or Space)`, and `left by Back`. Cancel keeps its
+  `(cancelled, …)` line.
+- **Test.** `desktop-installer.test.ts` compiles the real script with NSIS 3.11 from the release cache (skipped when
+  the archive is not cached), with a two-second pause standing in for the slow extraction and with the install section
+  replaced by a marker. A click queued during the pause leaves the page in place and logs the ignored activation; a
+  later click leaves by Install. On the previous script the test fails with the field's `cancelled, last phase:
+  worker-startup` line.
+- **Rejected.** A fixed grace period after the page appears (it would also drop a deliberate click on a fast PC and
+  still accept input queued during a longer freeze); disabling Install during the freeze (queued input is still
+  delivered when the page resumes, and the button would be enabled by then); moving the extraction to another thread
+  (NSIS `File` runs on the installer thread; a larger change, kept as a follow-up to shorten the 2-second freeze).
