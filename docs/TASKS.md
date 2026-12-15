@@ -3653,3 +3653,10 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   - [ ] 從服務上的分支 stays on the knowledge base's branch after 建立分支;
   - [ ] builder header stays one line with OEP's right-hand panel open;
   - [ ] real sign-in with each connector in the company environment (not done for 1.0.63).
+
+## 2026-12-16 · GitHub OAuth App client ID (owner)
+
+- [x] Owner registered OEP's GitHub OAuth App with Device Flow. The client ID is in `config/connectors.json` and `config/issue-report.json`, and GitHub's device-code endpoint accepted it.
+- [x] Tests: connectors and issue-report contract 21/21, `tests/e2e/connectors.ts` passes, `test:e2e:issue-report` 17/17, lint and typecheck pass.
+- [ ] Ships in OEP 1.0.65. On the company test PC, connect GitHub from Capabilities → Connectors with the device code, then send a test issue report and delete it from GitHub afterwards.
+- [ ] Google: waiting on the company Google Cloud OAuth client (owner question 2026-12-16: whether Gmail and Calendar can work without Google Cloud).

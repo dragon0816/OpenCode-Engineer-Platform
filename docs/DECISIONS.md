@@ -7845,3 +7845,19 @@ seconds after the page appeared, with nobody touching it (the same was seen on t
   still accept input queued during a longer freeze); disabling Install during the freeze (queued input is still
   delivered when the page resumes, and the button would be enabled by then); moving the extraction to another thread
   (NSIS `File` runs on the installer thread; a larger change, kept as a follow-up to shorten the 2-second freeze).
+
+## 2026-12-16 · OEP's GitHub OAuth App client ID is set in the repo config
+
+The owner registered OEP's GitHub **OAuth App** (not a GitHub App) with **Enable Device Flow**. No client secret was generated. Its public client ID now fills both `config/connectors.json` (`github.clientId`, Capabilities → Connectors) and `config/issue-report.json` (report an issue). Before it was written, GitHub's device-code endpoint accepted the ID.
+
+- Builds from 1.0.65 show the GitHub connector as **Not connected** instead of **Not set up**. A company config can still override the ID.
+- `tests/contract/issue-report.test.ts` now asserts the following:
+  - the shipped config is configured, with a well-formed ID;
+  - a placeholder file still means not configured. This was an explicit check for the case the old shipped file used to cover.
+- `tests/e2e/connectors.ts` expects GitHub to be `not-connected` before any company config is applied.
+
+**Rejected:**
+- A GitHub App. Its form requires a webhook URL and per-permission setup, and its user tokens expire. OEP's device-flow code targets OAuth Apps.
+- Keeping the placeholder and setting the ID only in the company config. The ID is public, and the same app serves the public issue report.
+
+Google (Gmail, Calendar) still needs the company's Google Cloud OAuth client (see `docs/help/usage/connectors-admin.md`).

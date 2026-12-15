@@ -1,6 +1,6 @@
 {
   "github": {
-    "clientId": "SET-GITHUB-OAUTH-APP-CLIENT-ID"
+    "clientId": "Ov23li40RALOqSqTCQm1"
   },
   "note": "Capabilities > Connectors. The client ID of OEP's GitHub OAuth App is public, not a secret. Register the app at GitHub > Settings > Developer settings > OAuth Apps > New OAuth App, tick Enable Device Flow, and put its Client ID above. No client secret is used or stored: OEP signs in with the device flow. The same OAuth App as config/issue-report.json may be used. A company config (oep-gateway.json, connectors.github.clientId) overrides this value. See docs/help/usage/connectors-admin.md."
 }

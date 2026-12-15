@@ -132,9 +132,13 @@ test('the client ID comes from config, a placeholder means not configured, and t
   const folder = mkdtempSync(join(resolve(process.env.OEP_DATA_DIR!), 'issue-config-'));
   try {
     const shipped = readIssueReportConfig(new URL('../../config/issue-report.json', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'));
-    assert.equal(shipped.configured, false);
+    // OEP's GitHub OAuth App (2026-12-16); its client ID is public. A placeholder still means not configured (below).
+    assert.equal(shipped.configured, true);
+    assert.match(shipped.clientId, /^(Ov23[A-Za-z0-9]{16}|[0-9a-f]{20})$/);
     assert.equal(shipped.repository, 'dragon0816/OpenCode-Engineer-Platform');
     assert.equal(readIssueReportConfig(join(folder, 'missing.json')).configured, false);
+    writeFileSync(join(folder, 'placeholder.json'), JSON.stringify({ repository: 'dragon0816/OpenCode-Engineer-Platform', clientId: 'SET-GITHUB-OAUTH-APP-CLIENT-ID' }));
+    assert.equal(readIssueReportConfig(join(folder, 'placeholder.json')).configured, false);
     assert.match(issueReportCredentialTarget('C:\\data\\one'), /^OEP\/GitHubIssues\/[a-f0-9]{16}$/);
     assert.notEqual(issueReportCredentialTarget('C:\\data\\one'), issueReportCredentialTarget('C:\\data\\two'));
   } finally { rmSync(folder, { recursive: true, force: true }); }

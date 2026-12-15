@@ -110,10 +110,11 @@ try {
   const connector = async (id: string) => (lastSeen = (await snapshot()).connectors.find((entry) => entry.id === id)!) as Connector;
   const act = (action: string, id: string) => call('/api/connectors', { action, id });
 
-  // Nothing configured: the Google cards and GitHub wait for an administrator; Notion and Atlassian need nothing.
+  // No company config: the Google cards wait for an administrator. GitHub uses OEP's own OAuth App client ID from
+  // config/connectors.json (set 2026-12-16), and Notion and Atlassian need nothing.
   let state = await snapshot();
   assert.deepEqual(state.connectors.map(({ id, state: value }) => [id, value]), [
-    ['gmail', 'not-configured'], ['google-calendar', 'not-configured'], ['github', 'not-configured'],
+    ['gmail', 'not-configured'], ['google-calendar', 'not-configured'], ['github', 'not-connected'],
     ['atlassian', 'not-connected'], ['notion', 'not-connected']]);
   assert.match(state.helpUrl, /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/blob\/main\/docs\/help\/usage\/connectors-admin\.md$/);
   const refused = await act('connect', 'gmail');
