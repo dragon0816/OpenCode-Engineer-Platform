@@ -410,7 +410,31 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     changed: controls, kind: topKind, kindChanged: filterByKind,
     openSettings: opener => openServerSettings(opener),
     stateChanged: state => { server.state = state; drawServerState(); },
+    findOpened: (serviceId, repositoryId) => findOpened(serviceId, repositoryId),
+    openExisting: id => openExisting(id),
   }) : undefined;
+  // 「使用伺服器上已有的知識庫」 (owner feedback 2026-12-16): a local knowledge base already bound to the chosen service
+  // repository is offered instead of a second copy. Bindings are read once per knowledge base (`bi.source` status).
+  const serviceBindings = new Map();
+  async function findOpened(serviceId, repositoryId) {
+    for (const item of choices.filter(choice => choice.sourceKind === 'service' && choice.vault)) {
+      if (!serviceBindings.has(item.vault)) {
+        try { serviceBindings.set(item.vault, (await api.call('bi.source', { vault: item.vault, action: 'status' }, signal))?.binding ?? null); }
+        catch { continue; /* Busy or gone: looked up again next time. */ }
+      }
+      const binding = serviceBindings.get(item.vault);
+      if (binding?.serviceId === serviceId && binding.repositoryId === repositoryId) return { id: item.id, title: item.title };
+    }
+    return undefined;
+  }
+  function openExisting(id) {
+    if (busy || !choices.some(choice => choice.id === id)) return;
+    schema.value = id;
+    schema.dispatchEvent(new Event('change'));
+    schema.focus();
+  }
+  // The name of an existing repository fills 知識庫名稱 until the person types their own.
+  let titleSuggestion = '', openingShown;
   // The selected knowledge base's service repository is the default of 服務上的知識庫 in the 複製儲存庫 form.
   // Its 「Git 儲存庫」 fieldset opens in the side panel from 「Git 儲存庫…」 (owner request 2026-12-15).
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
@@ -1787,11 +1811,28 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     controls();
   }
 
+  // Existing repository (「開啟此知識庫」) or a new one (「建立此知識庫」): the name field, button and hint follow the mode.
+  function drawOpening() {
+    const opening = location.opening();
+    titleField.hidden = !location.needsTitle() && !opening;
+    const suggestion = opening ? location.suggestedTitle() : '';
+    if (suggestion !== titleSuggestion) {
+      if (!title.value.trim() || title.value === titleSuggestion) title.value = draft.title = suggestion;
+      titleSuggestion = suggestion;
+    }
+    const shown = opening && location.kind();
+    if (shown === openingShown) return;
+    openingShown = shown;
+    setText(titleField.firstChild, opening ? message('kbSources.open-title') : message('biBuilder.title'));
+    setText(createWorkspace, opening ? message('kbSources.open-existing') : message('biBuilder.createWorkspace'));
+    setText(sourceHint, !opening ? message('kbSources.create-hint') : shown === 'git' ? message('kbSources.open-hint-git') : message('kbSources.open-hint'));
+  }
+
   async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
     // A name the chosen source type hides is never submitted.
-    const name = !location || location.needsTitle() ? title.value.trim() : '';
+    const name = !location || location.needsTitle() || location.opening() ? title.value.trim() : '';
     const source = location?.read(name);
     const call = stop => api.call('bi.create', { title: name || undefined,
       schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
@@ -1824,6 +1865,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // choose() drew the domains and the collapsed top row's summary for the previous choice; draw them for the new one.
     drawDomains();
     title.value = draft.title = '';
+    titleSuggestion = '';
+    location?.recheckOpened?.();
     initialDomains.value = '';
     clearDocumentSource();
     await loadSettings();
@@ -2191,7 +2234,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     useFolderPath.disabled = pickFolder.disabled || !folderPath.value.trim();
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     createWorkspace.disabled ||= location ? !location.usable() || location.needsTitle() && !title.value.trim() : !title.value.trim();
-    if (location) titleField.hidden = !location.needsTitle();
+    if (location) drawOpening();
     const sourceVault = selectedWorkspace();
     sourceAuthor?.update(sourceVault, current?.vault === sourceVault && !localEdition() ? publication() : undefined);
     saveDomain.disabled = busy || domainManager.hidden;

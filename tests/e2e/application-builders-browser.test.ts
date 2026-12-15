@@ -387,7 +387,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', '--initial-branch=main', bare]);
   await frameFill(frame, sourceKind, 'git');
   await frame.ready(`document.querySelector('${authorPicker} [name=mode]')?.checkVisibility()`);
-  await frameFill(frame, `${authorPicker} [name=mode]`, 'init');
+  await frameClick(frame, `${authorPicker} [name=mode][value=init]`);
   await frameFill(frame, `${authorPicker} [name=remote]`, bare);
   // The HTTPS user name typed for the token above belongs to the other remote.
   await frameFill(frame, `${authorPicker} [name=username]`, '');

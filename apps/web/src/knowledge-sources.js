@@ -209,6 +209,36 @@ function disclosure(id, caption, onOpen) {
   return { container, region, toggle, setOpen };
 }
 
+/**
+ * 「使用伺服器上已有的知識庫」 or 「在伺服器上建立新的知識庫」 as two radio buttons (owner feedback 2026-12-16: the select
+ * defaulted to 初始化儲存庫 and its Git words hid the way to an existing repository). Values stay 'clone' and 'init';
+ * `value`, `disabled` and the change listener work like the select they replace. `touched` is set by the person's own
+ * choice, so a default chosen later (from the repository list) does not override it.
+ */
+function modeChoice(name) {
+  const group = node('fieldset');
+  group.className = 'kb-mode-choice';
+  group.dataset.mode = name;
+  group.append(node('legend', message('kbSources.mode-legend')));
+  const radios = [['clone', message('kbSources.mode-existing')], ['init', message('kbSources.mode-new')]].map(([value, caption]) => {
+    const radio = Object.assign(node('input'), { type: 'radio', name, value });
+    const wrapper = node('label');
+    wrapper.append(radio, node('span', caption));
+    group.append(wrapper);
+    return radio;
+  });
+  radios[0].checked = true;
+  const choice = {
+    group, touched: false,
+    get value() { return radios.find(radio => radio.checked)?.value ?? 'clone'; },
+    set value(value) { for (const radio of radios) radio.checked = radio.value === value; },
+    set disabled(value) { for (const radio of radios) radio.disabled = value; },
+    addEventListener(type, handler) { for (const radio of radios) radio.addEventListener(type, handler); },
+  };
+  choice.addEventListener('change', () => { choice.touched = true; });
+  return choice;
+}
+
 function input(name, maxLength = 2048) {
   return Object.assign(node('input'), { name, maxLength, autocomplete: 'off', spellcheck: false });
 }
@@ -266,7 +296,7 @@ export function openMarketplaceSignIn(resume) {
  * keeps only the repository choice plus a line that points to ⚙ while not connected. `stateChanged` hears every
  * change of the connection state, for the indicator next to ⚙.
  */
-function servicePicker(id, importing, changed, { openSettings, stateChanged } = {}) {
+function servicePicker(id, importing, changed, { openSettings, stateChanged, findOpened, openExisting } = {}) {
   const separate = typeof openSettings === 'function';
   const panel = node('div');
   panel.hidden = true;
@@ -279,9 +309,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   // Repository and branch messages stay next to those lists when the connection lives behind ⚙.
   const stageFeedback = separate ? status() : feedback;
   const trustConfirmation = node('p', message('kbSources.confirm-system-trust'));
-  const mode = node('select');
-  mode.name = 'service-mode';
-  mode.append(optionText(message('kbSources.init'), 'init'), optionText(message('kbSources.clone'), 'clone'));
+  const mode = modeChoice('service-mode');
   const repository = node('select');
   repository.name = 'repository';
   const branch = node('select');
@@ -289,12 +317,20 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   const branchName = input('service-new-branch', 240);
   const branchActions = disclosure(id + '-service-branch', message('kbSources.create-remote-branch'));
   const picker = node('div');
-  const modeField = label(message('kbSources.git-mode'), mode);
   const catalog = node('div');
+  // The chosen repository is already a knowledge base on this computer: offer to switch to it instead of a second copy.
+  const opened = node('div');
+  opened.className = 'kb-service-opened';
+  opened.hidden = true;
+  const openedText = status();
+  let openedChoice;
+  const switchOpened = button(message('kbSources.opened-switch'), () => { if (openedChoice) openExisting?.(openedChoice.id); });
+  switchOpened.dataset.serviceAction = 'switch-opened';
+  opened.append(openedText, switchOpened);
   const operation = sourceStop(id + '-service-stop');
   let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace, checked = false;
   // The repository of the knowledge base selected on the page (see `prefer`), and whether the person chose another one.
-  let preferred, picked = false, listed = [];
+  let preferred, picked = false, listed = [], defaulted = false;
   const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
@@ -317,8 +353,10 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   create.dataset.serviceAction = 'create-branch';
   branchActions.region.append(label(message('kbSources.new-branch'), branchName), create);
   catalog.append(label(message('kbSources.repositories'), repository), label(message('kbSources.remote-branches'), branch), list);
-  if (!importing) catalog.append(branchActions.container);
-  picker.append(...(importing ? [] : [modeField]), catalog);
+  // In the builder a service branch is created from 建置來源's Git panel, for the knowledge base it belongs to (1.0.63);
+  // the stage-1 form opening an existing knowledge base does not offer a second control of the same name.
+  if (!importing) catalog.append(opened, ...(separate ? [] : [branchActions.container]));
+  picker.append(...(importing ? [] : [mode.group]), catalog);
   const connectFields = node('div');
   connectFields.className = 'kb-service-connect';
   connectFields.append(label(message('kbSources.service-url-label'), url), node('p', message('kbSources.service-hint')),
@@ -366,7 +404,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     connect.disabled = busy || !url.value.trim();
     trust.disabled = unpin.disabled = marketplace.disabled = connect.disabled;
     create.disabled = busy || !branchName.value.trim() || !branch.value;
-    for (const field of [url, mode, repository, branch, list, branchName, branchActions.toggle]) field.disabled = Boolean(busy);
+    for (const field of [url, mode, repository, branch, list, branchName, branchActions.toggle, switchOpened]) field.disabled = Boolean(busy);
     if (notConnected) notConnected.hidden = Boolean(connection) || !checked;
     stateChanged?.({ connected: Boolean(connection), checking: !checked, address: connection ? serviceAddress(connection.origin) : undefined });
     changed();
@@ -399,7 +437,19 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     }
     sourceResult(result);
     show(result.connection, result.connection?.trustedNow);
-    if (needsRepository()) await loadRepositories(signal);
+    if (!importing || needsRepository()) await loadRepositories(signal);
+  }
+
+  // Which local knowledge base, if any, is already bound to the chosen repository (see `findOpened` in the builder).
+  let openedCheck = 0;
+  async function checkOpened() {
+    const check = ++openedCheck;
+    const target = !importing && mode.value === 'clone' && connection && repository.value
+      ? await findOpened?.(connection.serviceId, repository.value).catch(() => undefined) : undefined;
+    if (check !== openedCheck) return;
+    openedChoice = target;
+    opened.hidden = !target;
+    setText(openedText, target ? message('kbSources.opened-already', { title: target.title }) : '');
   }
 
   async function loadBranches(signal, preferred) {
@@ -408,6 +458,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     const { branches } = sourceResult(await serviceRequest('branches', { serviceId: connection.serviceId, repositoryId: repository.value }, signal));
     branch.append(...branches.map(item => optionText(item.name, item.name)));
     if (branches.some(item => item.name === preferred)) branch.value = preferred;
+    void checkOpened();
   }
 
   // `out` is where an empty list is reported: stage 1 when it asked, the ⚙ panel after a sign-in.
@@ -419,6 +470,10 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     const { repositories } = sourceResult(await serviceRequest('repositories', { serviceId: connection.serviceId }, signal));
     const choices = listed = importing ? repositories : repositories.filter(item => item.kind === 'bi');
     repository.append(...choices.map(item => optionText(item.name, item.id)));
+    // Existing knowledge bases first (owner feedback 2026-12-16): the default is to use one when the server lists any.
+    // Only the first list sets it; a later reload (after creating one, say) never changes the mode on screen.
+    if (!importing && !mode.touched && !defaulted) mode.value = choices.length ? 'clone' : 'init';
+    defaulted = true;
     // The person's own choice stays; otherwise the selected knowledge base's repository, never just the first one
     // listed (field report on 1.0.62: 服務上的知識庫 showed another knowledge base than the one just created).
     const has = value => Boolean(value) && choices.some(item => item.id === value);
@@ -459,7 +514,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
         // Without a saved connection (a sign-in that did not finish, say), the field shows the address used last.
         if (!connection && !url.value) url.value = rememberedAddress();
       }
-      if (connection && needsRepository()) await loadRepositories(signal);
+      if (connection && (!importing || needsRepository())) await loadRepositories(signal);
     });
   }
 
@@ -489,7 +544,9 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   });
   mode.addEventListener('change', () => {
     draw();
+    // The lists are read again when the person turns to an existing knowledge base (a branch created meanwhile shows).
     if (needsRepository() && connection) void run(signal => loadRepositories(signal, stageFeedback), stageFeedback);
+    else void checkOpened();
   });
   return { panel, settings, load, show(visible) {
     panel.hidden = !visible;
@@ -502,7 +559,10 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     repository.value = repositoryId;
     void run(signal => loadBranches(signal, listed.find(item => item.id === repositoryId)?.defaultBranch), stageFeedback);
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
-  needsTitle: () => Boolean(connection) && !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { offer = undefined; }, read(title) {
+  needsTitle: () => Boolean(connection) && !needsRepository(),
+  opening: () => Boolean(connection) && !importing && mode.value === 'clone',
+  suggestedTitle: () => repository.selectedOptions[0]?.textContent.trim() ?? '',
+  recheckOpened: () => void checkOpened(), created: () => { initialization = undefined; }, clearSecret: () => { offer = undefined; }, read(title) {
     if (!importing && mode.value === 'init' && (!initialization || initialization.title !== title || initialization.serviceId !== connection?.serviceId)) {
       initialization = { title, serviceId: connection?.serviceId, id: crypto.randomUUID() };
     }
@@ -525,7 +585,7 @@ export function sourceKindSelect() {
  * the Knowledge Server connection is returned as `serverSettings` for the page's ⚙ panel (see `servicePicker`).
  */
 export function sourcePicker(id, choose, { importing = false, changed = () => {}, kind: external, kindChanged = () => {},
-  openSettings, stateChanged } = {}) {
+  openSettings, stateChanged, findOpened, openExisting } = {}) {
   const container = node('fieldset');
   container.id = id;
   container.className = 'kb-source-fields';
@@ -538,9 +598,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   const secret = input('token', 2560);
   secret.type = 'password';
   secret.autocomplete = 'new-password';
-  const mode = node('select');
-  mode.name = 'mode';
-  mode.append(optionText(message('kbSources.init'), 'init'), optionText(message('kbSources.clone'), 'clone'));
+  const mode = modeChoice('mode');
+  mode.addEventListener('change', () => changed());
   const pathFields = node('div');
   const libraryField = label(message('kbSources.library'), library);
   const actions = node('div');
@@ -571,9 +630,9 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   else credentials.append(label(message('kbSources.token'), secret));
   const sshHelp = node('details');
   sshHelp.append(node('summary', message('kbSources.ssh-help-title')), node('p', message('kbSources.ssh-help')));
-  if (!importing) git.append(label(message('kbSources.git-mode'), mode));
+  if (!importing) git.append(mode.group);
   git.append(label(message('kbSources.remote'), remote), label(message('kbSources.branch'), branch), credentials, sshHelp);
-  const service = servicePicker(id, importing, changed, { openSettings, stateChanged });
+  const service = servicePicker(id, importing, changed, { openSettings, stateChanged, findOpened, openExisting });
   container.append(node('legend', message('kbSources.source')), ...(external ? [] : [label(message('kbSources.source-type'), kind)]),
     pathFields, git, service.panel, feedback);
   function draw() {
@@ -605,7 +664,17 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   return { container, usable, read, created: service.created, kind: () => kind.value, serverSettings: service.settings, loadServer: service.load,
     preferRepository: service.prefer,
     setKind(value) { if (kind.value !== value) { kind.value = value; draw(); } }, clearSecret: () => { secret.value = ''; service.clearSecret(); },
-    needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
+    needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle(),
+    // Using an existing repository: the name is optional and starts as the repository's name (owner feedback 2026-12-16).
+    opening: () => !importing && (kind.value === 'git' && mode.value === 'clone' || kind.value === 'service' && service.opening()),
+    suggestedTitle: () => kind.value === 'service' ? service.suggestedTitle() : kind.value === 'git' ? repositoryName(remote.value) : '',
+    recheckOpened: service.recheckOpened };
+}
+
+/** 「https://host/team/sales-kb.git」 → 「sales-kb」: the default name of a knowledge base cloned from a Git address. */
+function repositoryName(address) {
+  const last = address.trim().replace(/[\\/]+$/u, '').split(/[\\/:]/u).at(-1) ?? '';
+  return last.replace(/\.git$/iu, '').slice(0, 100);
 }
 
 /** The 「設定權杖」 button of an Application page: OEP asks for the token in its own dialog and stores it. */

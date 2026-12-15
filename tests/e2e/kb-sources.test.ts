@@ -358,17 +358,22 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await new Promise<void>(resolve => remoteWaiting.listen(0, '127.0.0.1', resolve));
   context.after(() => { remoteWaiting.close(); });
   const remoteURL = `https://127.0.0.1:${(remoteWaiting.address() as AddressInfo).port}/synthetic.git`;
-  await fill(browser, authorPicker + ' [name=mode]', 'clone');
-  // Cloning takes the repository's name, so the name field is hidden and not submitted.
-  await browser.ready('!document.querySelector("#bi-builder-title").checkVisibility()');
+  // 「使用伺服器上已有的知識庫」 is the default for Git (owner feedback 2026-12-16); the name starts as the repository's.
+  assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=mode][value=clone]').checked`), true);
   await fill(browser, authorPicker + ' [name=remote]', remoteURL);
+  await browser.ready(`document.querySelector("#bi-builder-title").value === 'synthetic'`);
+  assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+    document.querySelector('#bi-builder-title').labels[0].textContent]`), ['Open this knowledge base', 'Knowledge base name']);
   await press(browser, '#bi-builder-create-workspace');
   await connected.promise;
   await click(browser, '#kb-build-stop');
   await browser.ready('document.querySelector("#bi-builder-source-status")?.textContent === "Git operation cancelled."');
   await disconnected.promise;
-  await fill(browser, authorPicker + ' [name=mode]', 'init');
+  await click(browser, authorPicker + ' [name=mode][value=init]');
   await fill(browser, authorPicker + ' [name=remote]', remote);
+  // The suggested name goes with the mode; a new knowledge base asks for its own.
+  assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-title').value, document.querySelector('#bi-builder-create-workspace').textContent,
+    document.querySelector('#bi-builder-title').labels[0].textContent]`), ['', 'Create this knowledge base', 'New knowledge base name']);
   await fill(browser, '#bi-builder-title', 'Synthetic Git knowledge');
   await press(browser, '#bi-builder-create-workspace');
   await browser.ready('document.querySelector("#kb-source-git-line")?.checkVisibility()');
@@ -622,6 +627,16 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       const readerBrowser = await chromium(join(root, 'r' + caseIndex));
       subtest.after(() => readerBrowser.close());
       const width = locale === 'zh-TW' ? 390 : 1440;
+      // Stage 1's form in both modes, for review (OEP_KB_FORM_SCREENSHOTS).
+      async function formShot(name: string) {
+        const shots = process.env.OEP_KB_FORM_SCREENSHOTS;
+        if (!shots) return;
+        mkdirSync(shots, { recursive: true });
+        await browser.evaluate(`document.querySelector('${authorPicker}').scrollIntoView({ block: 'start' })`);
+        await delay(300);
+        const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(shots, name + '.png'), Buffer.from(data, 'base64'));
+      }
       await browser.command('Page.navigate', { url: writer.app.pairURL() });
       await openKnowledge(browser);
       await selectLocale(browser, locale);
@@ -629,6 +644,29 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await click(browser, entry);
       await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await connectWriter(browser, authorPicker, locale);
+      // Owner feedback 2026-12-16: with knowledge bases on the server (the en run sees the zh run's), 「使用伺服器上已有的
+      // 知識庫」 is the default, the repository list comes first, the name starts as the chosen repository's and the
+      // button opens it. With none (the zh run), a new knowledge base is the default.
+      const serviceMode = (value: string) => `${authorPicker} [name=service-mode][value=${value}]`;
+      await browser.ready(`document.querySelector('${serviceMode(caseIndex ? 'clone' : 'init')}')?.checked`, 30_000);
+      if (caseIndex === 1) {
+        await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value !== '' && document.querySelector('#bi-builder-title').value ===
+          document.querySelector('${authorPicker} [name=repository]').selectedOptions[0].textContent.trim()`, 30_000);
+        assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+          document.querySelector('#bi-builder-title').labels[0].textContent, document.querySelector('#bi-builder-source-hint').textContent.startsWith('To open a knowledge base already on the server'),
+          document.querySelector('${authorPicker} [name=repository]').compareDocumentPosition(document.querySelector('#bi-builder-title')) & Node.DOCUMENT_POSITION_FOLLOWING,
+          [...document.querySelectorAll('${authorPicker} [data-mode=service-mode] label')].map(label => label.textContent)]`),
+          // 4: Node.DOCUMENT_POSITION_FOLLOWING, the name field after the repository list.
+          ['Open this knowledge base', 'Knowledge base name', true, 4,
+            ['Use a knowledge base already on the server', 'Create a new knowledge base on the server']]);
+        await formShot('kb-form-existing-en');
+        await click(browser, serviceMode('init'));
+        await browser.ready(`document.querySelector('#bi-builder-title').value === ''`);
+      }
+      assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+        document.querySelector('#bi-builder-title').labels[0].textContent]`),
+        locale === 'en' ? ['Create this knowledge base', 'New knowledge base name'] : ['建立此知識庫', '新知識庫名稱']);
+      await formShot('kb-form-new-' + locale);
       const title = 'Synthetic managed knowledge ' + caseIndex;
       await fill(browser, '#bi-builder-title', title);
       await press(browser, '#bi-builder-create-workspace');
@@ -855,12 +893,43 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       assert.equal(await browser.evaluate(`document.querySelector('${serviceRegion} [name=service-branch-from]').value`), 'main');
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
       // (the en run sees the zh run's repository, listed first).
-      await fill(browser, `${authorPicker} [name=service-mode]`, 'clone');
+      // The page opened again after the knowledge base was created, and its first list (one repository now) chose
+      // 「使用伺服器上已有的知識庫」. Choosing it again reads the lists again, with the branch just created.
+      assert.equal(await browser.evaluate(`document.querySelector('${serviceMode('clone')}').checked`), true);
+      await click(browser, serviceMode('init'));
+      await click(browser, serviceMode('clone'));
       await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value === ${JSON.stringify(binding.repositoryId)} &&
         [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(serviceBranchName)})`, 30_000)
-        .catch(async error => { throw new Error('Service repository default: ' + await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), { cause: error }); });
+        .catch(async error => { throw new Error('Service repository default: ' + await browser.evaluate(`JSON.stringify([document.querySelector('${authorPicker} [name=repository]').value,
+          [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value), document.querySelector('${authorPicker}').innerText])`), { cause: error }); });
       if (caseIndex === 1) assert.ok(await browser.evaluate<number>(`document.querySelector('${authorPicker} [name=repository]').options.length`) > 1);
-      await fill(browser, `${authorPicker} [name=service-mode]`, 'init');
+      // That repository is this knowledge base: switching to it is offered instead of a second copy (owner feedback
+      // 2026-12-16), and the switch selects it in the top 知識庫 list.
+      const openedText = locale === 'en' ? `This knowledge base is already open on this computer as “${title}”.` : `這個知識庫已在本機開啟為「${title}」。`;
+      await browser.ready(`document.querySelector('${authorPicker} .kb-service-opened [role=status]')?.textContent === ${JSON.stringify(openedText)} &&
+        document.querySelector('${authorPicker} [data-service-action=switch-opened]').checkVisibility()`, 30_000)
+        .catch(async error => { throw new Error('Opened offer: ' + await browser.evaluate(`document.querySelector('${authorPicker}').innerText`), { cause: error }); });
+      assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+        document.querySelector('#bi-builder-title').labels[0].textContent]`),
+        locale === 'en' ? ['Open this knowledge base', 'Knowledge base name'] : ['開啟此知識庫', '知識庫名稱']);
+      if (caseIndex === 0) {
+        // On the phone-width screen the Git panel covers the page: closed for the picture.
+        if (!await browser.evaluate<boolean>('document.querySelector("#chat-files").hidden')) {
+          await browser.evaluate('document.querySelector("#kb-git-refresh").focus()');
+          await closePanel(browser);
+        }
+        await formShot('kb-form-existing-zh-TW');
+      }
+      const ownChoice = await browser.evaluate<string>(`document.querySelector('#bi-builder-schema').value`);
+      const otherChoice = await browser.evaluate<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.value !== ${JSON.stringify(ownChoice)})?.value ?? ''`);
+      assert.ok(otherChoice);
+      await fill(browser, '#bi-builder-schema', otherChoice);
+      await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
+      await click(browser, `${authorPicker} [data-service-action=switch-opened]`);
+      await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled`, 30_000);
+      // The knowledge base opens at its next stage, as when it is chosen in the list; back to stage 1 for the form.
+      await click(browser, '#bi-builder-step-convert');
+      await click(browser, serviceMode('init'));
 
       const text = locale === 'en' ? ['Live updates', 'Last updated', 'Commit'] : ['即時更新', '上次更新', '提交'];
       await readerBrowser.ready(`${JSON.stringify(text)}.every(text => document.querySelector('#kb-live-sources').innerText.includes(text))`, 15_000).catch(async error => {
