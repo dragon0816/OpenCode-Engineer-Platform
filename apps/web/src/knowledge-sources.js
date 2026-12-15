@@ -810,6 +810,8 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   gitOpen.setAttribute('aria-controls', gitScope.id);
   gitLine.append(gitSummary, gitAlert, gitOpen);
   let gitFailed = false, gitPanelOpen = false;
+  // Set when the checked-out branch changed: 本機分支 then shows the new branch instead of keeping the earlier choice.
+  let branchFollows = false;
   const controls = node('div');
   controls.className = 'knowledge-pager';
   let vault, revision, current, busy, running;
@@ -862,6 +864,11 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
     };
     if (!created) await serviceRun(load, false);
     else await load();
+  }
+  function followBranch() {
+    branchFollows = true;
+    const names = [...serviceFrom.options].map(option => option.value);
+    if (names.length) serviceFrom.value = [current?.git?.branch, names[0]].find(name => name && names.includes(name)) ?? '';
   }
   async function serviceRun(action, announce = true) {
     if (serviceBusy) return;
@@ -959,7 +966,8 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
     changedFiles.hidden = !git.files.length;
     const selected = branches.value;
     branches.replaceChildren(...git.branches.map(name => optionText(name, name)));
-    branches.value = git.branches.includes(selected) ? selected : git.branch ?? git.branches[0] ?? '';
+    branches.value = !branchFollows && git.branches.includes(selected) ? selected : git.branch ?? git.branches[0] ?? '';
+    branchFollows = false;
     commit.disabled = busy || !git.branch || (!git.dirty && !git.merging) || !commitMessage.value.trim();
     pull.disabled = push.disabled = merge.disabled = busy || git.dirty || git.merging || !git.remote || !git.branch;
     push.disabled ||= !git.commit;
@@ -999,7 +1007,11 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
       }
       sourceResult(result);
       const before = current?.binding;
+      const previousBranch = current?.git?.branch;
       current = result;
+      // 建立並切換 or 切換分支 (or a switch made outside OEP and seen by a refresh): 本機分支 and the start branch of
+      // 在服務上建立分支 follow the branch now checked out (company test PC, 1.0.64: both kept the old branch until reload).
+      if (before && previousBranch !== result?.git?.branch) followBranch();
       if (!before || before.sourceId !== result?.binding?.sourceId) {
         bound?.(result?.binding);
         serviceBranch.setOpen(false);

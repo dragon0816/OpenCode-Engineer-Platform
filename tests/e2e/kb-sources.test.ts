@@ -1696,6 +1696,54 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     retried: { summary: clean, marker: false, inPanel: false, status: 'Git 操作已完成。', panelStatus: '' },
   });
 
+  // Company test PC, 1.0.64: after 建立並切換 or 切換分支, 本機分支 and the start branch of 在服務上建立分支 kept the old
+  // branch until the page was reopened. They follow the branch now checked out.
+  assert.deepEqual(await browser.evaluate(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    let branch = 'main';
+    const listed = new Set(['main']);
+    const api = { call: async (method, params) => {
+      if (params.action === 'branch') {
+        listed.add(params.branch);
+        branch = params.branch;
+      }
+      return { binding: { kind: 'service', sourceId: 'synthetic-follow', name: 'Synthetic' }, revision: 'rev-1',
+        git: { branch, commit: 'e'.repeat(40), worktree: 'synthetic', dirty: false, merging: false, branches: [...listed].sort(), files: [],
+          remote: 'https://kb.example.invalid' } };
+    } };
+    const author = module.bindSourceAuthor(api, new AbortController().signal);
+    document.body.append(author.panel);
+    author.update('kb-src-follow', 'rev-1');
+    await settle();
+    const scope = author.panel.querySelector('#kb-source-git');
+    const local = scope.querySelector('#kb-source-git select:not([name])');
+    // The service lists both branches (as after 在服務上建立分支), starting from the knowledge base's branch.
+    const from = scope.querySelector('[name=service-branch-from]');
+    from.append(new Option('main', 'main'), new Option('topic', 'topic'));
+    from.value = 'main';
+    const state = () => ({ local: local.value, from: from.value });
+    const steps = [state()];
+    const fill = (field, value) => { field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); };
+    fill(scope.querySelector('[name=new-branch]'), 'topic');
+    scope.querySelector('#kb-git-create').click();
+    await settle();
+    steps.push(state());
+    local.value = 'main';
+    local.dispatchEvent(new Event('change', { bubbles: true }));
+    scope.querySelector('#kb-git-swap').click();
+    await settle();
+    steps.push(state());
+    // A choice made in 本機分支 without switching is kept by a plain refresh.
+    local.value = 'topic';
+    local.dispatchEvent(new Event('change', { bubbles: true }));
+    scope.querySelector('#kb-git-refresh').click();
+    await settle();
+    steps.push(state());
+    author.panel.remove();
+    return steps;
+  })()`), [{ local: 'main', from: 'main' }, { local: 'topic', from: 'topic' }, { local: 'main', from: 'main' }, { local: 'topic', from: 'main' }]);
+
   // Review follow-up: the knowledge-base list stays usable while the automatic push runs. Switching to another knowledge
   // base loads its 建置來源 once the push ends, and switching back does not show the earlier push's result on a 發布 line
   // that belongs to nothing on screen; the status is loaded again instead.
