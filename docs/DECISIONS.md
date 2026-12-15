@@ -7880,3 +7880,42 @@ of the page but is rarely changed.
 - **Versions.** Knowledge-Base 1.2.6 and BI Knowledge 1.9.6 (its bundle carries the same shared page code, so its build
   changes); the UI-only import check moves to 1.2.7. Both work on OEP 1.0.64 (`oepCompatibility` `>=1.0.60 <2.0.0`).
   The help page reaches users with the next OEP build.
+
+## 2026-12-15 · Round 3: branch selects follow a switch, header sized by its own width, AI repair of a widened fact value (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.7, BI Knowledge 1.9.7)
+
+- **A · Branch selects follow a switch (Application).** After 建立並切換 or 切換分支, 本機分支 kept the branch selected
+  before and 在服務上建立分支's start branch kept the old branch until the page was reopened. Now a Git result whose
+  branch differs from the previous one (also a switch made outside OEP and seen by 重新整理 Git 狀態) sets both selects to
+  the branch checked out; when the service list does not have it, the start branch falls back to the first listed one.
+  A plain refresh with the same branch keeps a choice the user made in 本機分支 without switching. Rejected: always
+  resetting 本機分支 on every refresh (loses that choice) and reloading the service branch list after each local switch
+  (an extra service request; the list itself did not change).
+- **B · Header sized by its own width (Application).** With the frame's right-hand panel open the builder gets 3fr of
+  5fr, but the header breakpoints were window-width media queries, so at 1440×900 it used the wide layout in a narrow
+  column: labels wrapped and the stage chips took two rows (expanded header 253 px; 169 px at 1920×1080). The command bar
+  is now a size container (`container: bi-top / inline-size`) and the header rules that depend on room (hidden labels,
+  two-line stage chips, stacked choices, two-column chips) are container queries on its width. After: 169 px at
+  1440×900 and 1920×1080 with the panel open; 1366, 900 and 390 px without the panel unchanged (expanded 169, 169 and
+  470 px; collapsed stage block 60, 60 px, 275 px at 390). `application-builders-browser.test.ts` asserts ≤ 180 px for
+  both panel sizes. `.bi-split` (the page body) keeps its window media query. Rejected: lowering the media-query
+  breakpoints (would also squeeze the full-width page in a 1440 window) and measuring in script (`ResizeObserver`
+  toggling classes; CSS container queries are supported by the Electron/Chromium OEP ships).
+- **C · 「請 AI 幫我修」 on a fact value that adds words (OEP core, adapter; waits for OEP 1.0.65).** Report from the
+  company test PC: value 「可依序掃描多個路徑的指令」, passage 「可依序掃描多個路徑」, result 「AI 找不到可以核對的修正建議」.
+  Root cause: not the passage search or the quote. The AI quoted the passage correctly but returned the value with
+  「的指令」 added; a fact field requires the value inside its quote (`writtenValue`: `quote.includes(value)`), so the
+  proposal failed as `unsupported-value` and nothing was left to offer. Fix (`29764c0`): for verbatim fact fields
+  (not reading, assessment or typed int/float/date/enum/bool fields), `locateRepair` cuts the value back to its longest
+  prefix found in the passage (`writtenPrefix`), only at a Han character boundary, keeping at least 60 % of the value
+  and 4 characters, never right after a digit and never dropping digits (so 「10 公尺以上」 is not cut to 「10」); the repair
+  prompt also says to copy a fact value from its quote without adding words. Synthetic test in
+  `tests/contract/bi-repair-passages.test.ts`. Rejected: relaxing `writtenValue` for all fields (would accept invented
+  values everywhere) and dropping the quote check for repairs only (the review then shows a value its passage does not
+  state).
+- **D · A card from the document's version line (no change).** Extraction made a card from 「OEP 1.0.64」. The built-in
+  instruction is "Extract distinct, named entities that match the requested card type"; a product name with a version
+  is a named entity, so for a product-like card type this is the model's judgement within the rules, not a code defect.
+  It is rejected in review like any unwanted card. If it recurs, the knowledge base's own Skill can say to skip a
+  document's version, date and author lines; changing the built-in instruction is an OEP core change.
+- **Versions.** Knowledge-Base 1.2.7 and BI Knowledge 1.9.7 carry A and B (shared page code); C is in the adapter and
+  reaches users with OEP 1.0.65. The UI-only import check moves to 1.2.8.

@@ -3678,3 +3678,23 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   `Documents/OEP-ops/kb-app-rounds/1.2.6/`.
 - [ ] Company test PC (OEP 1.0.64): import 1.2.6 / 1.9.6; open and close the Git tab with the keyboard; commit, pull and
   push from the tab; a failing action (for example push while offline) with the tab closed shows the marker.
+
+## 2026-12-15 · Round 3: branch follow, header beside the panel, AI repair of a widened value (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`)
+
+- [x] A (Application): after 建立並切換 / 切換分支, 本機分支 and 在服務上建立分支's start branch follow the branch checked
+  out (`915149c`); regression check in `kb-sources.test.ts`.
+- [x] B (Application): header breakpoints are container queries on the command bar (`af842ec`). With the right-hand panel
+  open: 1440×900 253 → 169 px, 1920×1080 169 px; other sizes unchanged. Asserted ≤ 180 px.
+- [x] C (OEP core, adapter, `29764c0`): 「請 AI 幫我修」 accepts a fact value that adds Chinese words after its quote by cutting
+  it back to the quoted part. Root cause and limits in DECISIONS "Round 3". Reaches users with OEP 1.0.65, not the
+  `.oepapp` round.
+- [x] D: card from a version line 「OEP 1.0.64」 is the model's judgement under the built-in "named entities" instruction;
+  no change (DECISIONS "Round 3").
+- [x] Knowledge-Base 1.2.7, BI Knowledge 1.9.7 (`3bd0ac9`); UI-only import check now 1.2.8. Not pushed, not merged.
+- [x] Gates 2026-12-15 (fresh `OEP_DATA_DIR` per suite under %TEMP%): lint, typecheck, scan 0 hits, `build:plugin:bi`,
+  `build:plugin:kb-sources`, `build:plugin:legacy`, `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7,
+  `test:e2e:bi-plugin` 15/15, `tests/contract/bi-repair-passages.test.ts` 9/9. Packages copied to
+  `Documents/OEP-ops/kb-app-rounds/1.2.7/`. Full `npm test` still due before merge.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.7 / 1.9.7; switch and create a branch in the Git tab and check both
+  selects; open ⚙ or the Git tab at 1440×900 and check the header stays one line above the stage row.
+- [ ] OEP 1.0.65: retest C on the reported card.
