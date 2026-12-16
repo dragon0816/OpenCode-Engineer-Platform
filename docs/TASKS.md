@@ -3675,3 +3675,28 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] Tests: connectors and issue-report contract 21/21, `tests/e2e/connectors.ts` passes, `test:e2e:issue-report` 17/17, lint and typecheck pass.
 - [ ] Ships in OEP 1.0.65. On the company test PC, connect GitHub from Capabilities → Connectors with the device code, then send a test issue report and delete it from GitHub afterwards.
 - [-] Google (Gmail, Calendar): deferred by the owner on 2026-12-16. The cards keep showing Not set up until a company Google Cloud OAuth client is provided.
+
+## 2026-12-16 · GitHub Copilot as an external helper (owner request, branch `t3/copilot-provider`, target 1.0.65)
+
+- [x] Copilot (`copilot_cli`, label 「Copilot」) is the sixth helper. It includes: pinned `@github/copilot@1.0.119` npm install; sign-in with GitHub through the browser, a device code or a fine-grained token; status, recheck, sign-out (a new OEP Copilot profile) and enable/disable (default off); helper turns, the assistant model source and the project orchestrator choice; and Web migration 051. Design: `docs/design/PROPOSAL_COPILOT_HELPER.md`. Decision: `docs/DECISIONS.md` 2026-12-16.
+- [x] Clear "no Copilot entitlement" message (`external-cli-copilot-access`) in en and zh-TW. GitHub fine-grained tokens are masked like classic tokens.
+- [x] Help: `docs/help/usage/settings-providers.md` has a Copilot section in both languages.
+- [x] Kept unavailable, with the reasons given in the design note §5: web fetch and search; edits on project and allowed-folder turns (these turns are read-only); opening allowed single files; plugins and subagents; BI conversion; session resume.
+- [x] Review fixes (Gemini review of `fd75167`..`86e9b3b`; decision: `docs/DECISIONS.md` "Copilot helper review fixes"):
+  - the typecheck error in `tests/e2e/helper-install.test.ts` is fixed. The earlier note here said typecheck passed; it did not;
+  - Copilot project and allowed-folder turns are refused (`external-copilot-project-config`) when the folder has `.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`. `--add-dir` would load them as trusted configuration;
+  - the copy filters now drop `.agents`, `.github/extensions` and `.github/mcp.json` for Copilot, and `.mcp.json` for every helper;
+  - the read denies match Claude Code's blocked list plus `.copilot` and `.github/mcp.json`; `.copilot` is a blocked external-source name; the confidential-project hint names Copilot.
+- [x] Re-check follow-ups: OEP's Copilot home sets `ignoredSkillsLocations` to every drive root, so Copilot no longer reads Skills from the parent folders of the working copy (the user's own folders). The Copilot sign-in help in en and zh-TW says the sign-in is shared with terminal Copilot and that OEP's Sign out does not delete it.
+- [x] Tests (after the review fixes, fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset):
+  - lint, typecheck and `npm run scan` (0 hits) pass;
+  - `npm test`: 1510 tests, 1506 pass, 0 fail, 4 skipped;
+  - `test:e2e:external-helpers`: 45/45 and 11/11. The owner-cap timing test (`external-helpers.test.ts` ~line 863) passed. It uses only Codex, and the Copilot changes do not touch it;
+  - `tests/contract/copilot-helper.test.ts` and `tests/e2e/copilot-helper.test.ts`: 14/14.
+- [ ] `composer-assistant-settings` and `assistant-project-browser` could not run in this worktree: `.phase0/assets/unpacked/opencode.exe` is missing. Their Copilot list changes are untested; run them on a machine with the Phase 0 assets.
+- [ ] Live check with a real GitHub account that has Copilot (design note §6), on the company test PC with 1.0.65:
+  - sign in with the browser and with a device code;
+  - check that the account name is shown;
+  - run a plain turn and a project turn;
+  - sign out, then recheck;
+  - with an account that has no Copilot, check the entitlement message.

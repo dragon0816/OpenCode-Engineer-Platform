@@ -43,6 +43,16 @@ Each message starts a fresh ACP session. Assistants and projects in the same OEP
 
 OEP asks Antigravity to allow edits inside the working copy and deny shell commands, MCP, URL reads, browser execution, URL downloads and tool access to the profile subtree. OEP supplies an empty MCP list and selects the rejection option for permission requests. When the runtime rejects its settings, OEP retries with the workspace access restriction and tool deny rules. The runtime enforces those rules. Windows Jobs handle process cleanup, and OEP verifies changes to the copy.
 
+### Copilot
+
+Copilot uses your own GitHub account, which needs a GitHub Copilot subscription. In {{path:2}}, open **Copilot** and choose **Install** if OEP does not find it. OEP installs GitHub’s official Copilot CLI, version 1.0.119, with npm, which needs Node.js. You can also [install it yourself](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli). OEP checks the absolute path in `OEP_COPILOT_CLI_PATH`, then the npm install folder, then `PATH`. Then open **Manage sign-in** and choose **Sign in with GitHub**. Approve OEP’s sign-in in the browser on this computer. On another computer, choose **Use a GitHub device code**, open the page shown and enter the code. Under **Advanced** you can paste a fine-grained personal access token that has the Copilot Requests permission. Classic tokens (`ghp_`) do not work. After signing in, enable Copilot and select it as the assistant’s model source. Copilot is off until you enable it.
+
+When the account has no Copilot subscription, or your organization does not allow Copilot CLI, the reply says that the account cannot use Copilot. Check the subscription or ask your GitHub organization administrator. [Copilot CLI sign-in help](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/troubleshoot-copilot-cli-auth)
+
+Sign-in belongs to the OEP data folder. OEP gives Copilot its own settings folder, so your `~/.copilot` settings, instructions, skills, agents, plugins and MCP servers are not used. Settings and Doctor read the sign-in without making a model request. **Sign out** starts a new OEP Copilot profile after running Copilot work ends. Copilot keeps the token in Windows Credential Manager, which Copilot in your own terminal uses too: signing in or out there can affect OEP, and OEP’s **Sign out** does not delete the token. To revoke it, remove the authorization in your GitHub settings.
+
+Each message starts a new Copilot session. On a normal turn Copilot can view and edit files in the working copy only. On a project turn it reads the bound project folders in place and cannot change files. A project or allowed folder that contains Copilot Skills or agents (`.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`) is refused, because Copilot would load them as trusted settings. Use another helper or the Gateway for such a folder. OEP also tells Copilot to skip Skill folders anywhere else on disk, so the Skills in your own folders are not used either. A single allowed file is named in the message, and Copilot cannot open it. OEP turns off shell commands, web fetch, memory, GitHub’s built-in MCP servers, custom instructions and any process Copilot would start. Copilot cannot use web search, plugins or subagents in OEP. Choose **Auto** as the model, or keep the account default.
+
 In the provider’s search settings, choose the Gateway search option and local search fallback as needed. Test search there and open **{{path:3}}** to inspect recorded lookups.
 
 ## zh-TW
@@ -78,5 +88,15 @@ Gemini CLI 卡片偵測到這項停用錯誤時，也會提供 [Google 的 Antig
 每則訊息會建立新的 ACP 工作階段。同一個 OEP 資料目錄中的助理和專案共用 Antigravity 設定檔，因此 CLI 可能在專案之間保留狀態或記憶。支援時，OEP 會停用 CLI 提示歷史記錄。Google 公布的 CLI 設定未提供停用所有原生記憶或知識功能的開關。 [CLI 設定](https://antigravity.google/docs/cli-settings/)
 
 OEP 要求 Antigravity 允許編輯工作副本，封鎖 shell 命令、MCP、讀取網址、操作瀏覽器、下載和工具存取設定檔目錄。OEP 傳入空白的 MCP 清單，並在 ACP 權限要求中選取拒絕。如果 CLI 拒絕設定，OEP 會保留工作區存取限制與工具封鎖規則後重試。實際限制由 Antigravity CLI 執行。Windows Job 負責清理程序，OEP 會驗證副本中的變更。
+
+### Copilot
+
+Copilot 使用你自己的 GitHub 帳號，該帳號需有 GitHub Copilot 訂閱。在 {{path:2}} 開啟 **Copilot**，若 OEP 找不到程式，按 **安裝**。OEP 會用 npm 安裝 GitHub 官方 Copilot CLI 1.0.119 版，需要 Node.js。也可以[自行安裝](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)。OEP 依序檢查 `OEP_COPILOT_CLI_PATH` 指定的絕對路徑、npm 安裝資料夾及 `PATH`。接著開啟 **管理登入**，選擇 **使用 GitHub 帳號登入**，在這台電腦的瀏覽器核准登入。若要在其他電腦核准，選擇 **使用 GitHub 裝置代碼**，開啟顯示的網頁並輸入代碼。也可以在 **進階** 貼上具有 Copilot Requests 權限的細粒度個人存取權杖；傳統權杖（`ghp_` 開頭）無法使用。登入後啟用 Copilot，並將助理的模型來源設為 Copilot。啟用前 Copilot 不會執行。
+
+帳號沒有 Copilot 訂閱，或所屬組織不允許使用 Copilot CLI 時，回覆會說明此帳號無法使用 Copilot。請確認訂閱，或洽詢 GitHub 組織管理員。 [Copilot CLI 登入說明](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/troubleshoot-copilot-cli-auth)
+
+登入狀態屬於目前的 OEP 資料目錄。OEP 給 Copilot 獨立的設定資料夾，不會使用你 `~/.copilot` 裡的設定、指示、技能、代理、外掛或 MCP 伺服器。設定和 Doctor 讀取登入狀態時不會呼叫模型。**登出** 會在執行中的 Copilot 工作結束後改用新的 OEP Copilot 設定檔。權杖由 Copilot 存在 Windows 認證管理員，你自己終端機裡的 Copilot 也使用同一處：在那裡登入或登出可能影響 OEP，而 OEP 的 **登出** 不會刪除權杖。若要撤銷，請到 GitHub 設定中移除授權。
+
+每則訊息都會建立新的 Copilot 工作階段。一般對話中，Copilot 只能檢視和編輯工作副本內的檔案。專案對話中，Copilot 直接讀取綁定的專案資料夾，但不能修改檔案。專案或允許的資料夾若含有 Copilot 技能或代理（`.github/skills`、`.github/agents`、`.agents`、`.claude/skills`、`.claude/agents`、`.claude/commands` 或 `.copilot`），Copilot 會把它們當成可信任設定載入，因此會被拒絕；這類資料夾請改用其他幫手或 Gateway。OEP 也會讓 Copilot 略過磁碟上其他位置的技能資料夾，因此你自己資料夾中的技能也不會被使用。個別允許的單一檔案只會在訊息中列出名稱，Copilot 無法開啟。OEP 會關閉 shell 命令、網頁讀取、記憶、GitHub 內建 MCP 伺服器、自訂指示，以及 Copilot 自行啟動的任何程序。在 OEP 中 Copilot 無法使用網路搜尋、外掛或子代理。模型可選 **Auto**，或沿用帳號預設值。
 
 在供應商的搜尋設定依需求選擇 Gateway 搜尋與本機搜尋備援。可在此測試搜尋，也可開啟 **{{path:3}}** 查看查詢紀錄。

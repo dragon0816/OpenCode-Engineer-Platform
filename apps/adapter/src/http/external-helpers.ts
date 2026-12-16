@@ -18,6 +18,7 @@ const quoted: Record<HelperFailureCode | 'external-cli-failed' | 'external-cli-i
   'external-cli-model-error': 'external-cli-model-error-detail', 'external-cli-network': 'external-cli-network-detail',
   'external-cli-gemini-google-discontinued': 'external-cli-gemini-google-discontinued-detail',
   'external-cli-codex-sign-in': 'external-cli-codex-sign-in-detail',
+  'external-cli-copilot-access': 'external-cli-copilot-access-detail',
   'external-cli-failed': 'external-cli-failed-detail', 'external-cli-invalid-output': 'external-cli-invalid-output-detail',
 };
 export const externalError = (error: DelegationError) => {
@@ -53,12 +54,12 @@ export function helperAuth(input: Record<string, unknown>) {
   if (!isProvider(provider) || Object.keys(extra).length ||
       exchange !== undefined && (!id(exchange) || action !== 'cli' && action !== 'device') ||
       provider === 'antigravity_cli' && action !== 'logout' && (action !== 'cli' || !id(exchange)) ||
-      (provider === 'cursor_agent' || provider === 'gemini_cli') && action === 'cli' && !id(exchange)) throw invalidExternal();
+      (provider === 'cursor_agent' || provider === 'gemini_cli' || provider === 'copilot_cli') && action === 'cli' && !id(exchange)) throw invalidExternal();
   let request: HelperAuthAction;
   if (action === 'key' && typeof key === 'string' && geminiKeyFormat.test(key)) request = { action, key };
   else if ((action === 'cli' || action === 'logout') && key === undefined) request = { action };
   else if (provider === 'gemini_cli' && action === 'remove-key' && key === undefined) request = { action };
-  else if (provider === 'codex_cli' && action === 'device' && id(exchange) && key === undefined) request = { action };
+  else if ((provider === 'codex_cli' || provider === 'copilot_cli') && action === 'device' && id(exchange) && key === undefined) request = { action };
   else throw invalidExternal();
   return { provider, request, exchange: typeof exchange === 'string' ? exchange : undefined };
 }

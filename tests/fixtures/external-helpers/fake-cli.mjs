@@ -32,6 +32,9 @@ const reply = 'The sample source describes a public test page. [Source](https://
 if (provider === 'antigravity_cli') {
   const { fakeAntigravity } = await import('./fake-antigravity.mjs');
   await fakeAntigravity(flags, mode);
+} else if (provider === 'copilot_cli') {
+  const { fakeCopilot } = await import('./fake-copilot.mjs');
+  await fakeCopilot(cliFlags, mode);
 } else if (provider === 'grandchild') {
   if (mode === 'edit') writeFileSync('subagent.txt', 'Synthetic subagent change');
   setInterval(() => {}, 1000);

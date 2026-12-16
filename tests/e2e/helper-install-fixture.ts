@@ -16,6 +16,7 @@ export const success = { exit: 0, stdout: 'Synthetic installer completed', membe
 type Runner = typeof runHelperProcess;
 const versionOutput: Record<InstallableHelper, string> = {
   cursor_agent: cursorVersion, gemini_cli: '1.2.3', codex_cli: 'codex-cli 1.2.3', claude_code: '1.2.3 (Claude Code)',
+  copilot_cli: 'GitHub Copilot CLI 1.2.3.',
 };
 
 // Which helper a fake installer call installs, from its arguments.
@@ -24,6 +25,7 @@ export function installedBy(args: string[]): InstallableHelper {
   if (text.includes('@openai/codex') || text.includes('install-codex.ps1')) return 'codex_cli';
   if (text.includes('@anthropic-ai/claude-code') || text.includes('claude.ai/install.ps1')) return 'claude_code';
   if (text.includes('@google/gemini-cli')) return 'gemini_cli';
+  if (text.includes('@github/copilot')) return 'copilot_cli';
   return 'cursor_agent';
 }
 
@@ -51,6 +53,7 @@ export async function withHelperInstaller(options: { node?: boolean; appears?: b
           if (provider === 'cursor_agent') return { ...success, stdout: '{"status":"unauthenticated","isAuthenticated":false}' };
           if (provider === 'codex_cli') return { ...success, exit: 1, stdout: 'Not logged in' };
           if (provider === 'claude_code') return { ...success, exit: 1, stdout: '{"loggedIn":false,"authMethod":"none"}' };
+          if (provider === 'copilot_cli') return { ...success, exit: 1, stdout: '{"login":"signedOut"}' };
           return { ...success, exit: 1, stdout: '{"authType":"none"}' };
         },
         async run() { throw new Error('The install fixture only runs probes'); },

@@ -192,7 +192,7 @@ export class DelegationLedger {
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.lease_id IS NOT NULL) THEN 'busy'
       WHEN EXISTS(SELECT 1 FROM agent_work_items w WHERE w.agent_id=a.id AND w.state='queued') THEN 'queued'
       ELSE 'available' END AS status
-      FROM agents a WHERE a.role='specialist' AND (? = 0 OR ${agentKindSql('a')}<>'project') AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1)=1 AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))
+      FROM agents a WHERE a.role='specialist' AND (? = 0 OR ${agentKindSql('a')}<>'project') AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1)=1 AND (? OR a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli','external-copilot-cli'))
       ORDER BY a.created_at,a.id`).all(Number(forMain), Number(includeExternal));
   }
 
@@ -204,7 +204,7 @@ export class DelegationLedger {
   namedAssistants() {
     return (this.db.prepare(`SELECT a.id,a.name,COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=a.id),1) AS delegable
       FROM agents a WHERE a.role='specialist' AND a.state='active' AND ${agentKindSql('a')}<>'project'
-      AND a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli')
+      AND a.id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli','external-copilot-cli')
       ORDER BY a.created_at,a.id`).all() as { id: string; name: string; delegable: number }[])
       .map(({ id, name, delegable }) => ({ id, name: String(name), delegable: delegable === 1 }));
   }
@@ -213,7 +213,7 @@ export class DelegationLedger {
   checkTarget(id: string, external = false, forMain = true) {
     if (!this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND role='specialist' AND state='active' AND (? = 0 OR ${agentKindSql('agents')}<>'project')
       AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1
-      AND (? OR id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli'))`)
+      AND (? OR id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli','external-copilot-cli'))`)
       .get(id, Number(forMain), Number(external))) {
       throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
     }

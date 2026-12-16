@@ -18,6 +18,8 @@ const googleParameters = new Set([
   'access_type', 'client_id', 'code_challenge', 'code_challenge_method', 'prompt', 'redirect_uri', 'response_type', 'scope', 'state',
 ]);
 
+const githubParameters = new Set(['client_id', 'redirect_uri', 'scope', 'state', 'code_challenge', 'code_challenge_method']);
+
 function authorizationUrl(provider: Provider, value: string) {
   const url = URL.parse(value);
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return;
@@ -40,6 +42,19 @@ function authorizationUrl(provider: Provider, value: string) {
         [...params].some(([name]) => params.getAll(name).length !== 1 || !googleParameters.has(name)) ||
         redirect?.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(redirect.hostname) || !redirect.port ||
         redirect.pathname !== '/oauth2callback' || redirect.username || redirect.password || redirect.search || redirect.hash) return;
+    return url.href;
+  }
+  if (provider === 'copilot_cli') {
+    // Copilot CLI 1.0.119 prints "visit https://github.com/login/device and enter code XXXX-XXXX" for the device flow, and
+    // for the browser flow a GitHub authorization link whose callback is a loopback port on this computer.
+    if (url.origin !== 'https://github.com') return;
+    if (url.pathname === '/login/device') return url.search ? undefined : url.href;
+    const params = url.searchParams;
+    const redirect = URL.parse(params.get('redirect_uri') ?? '');
+    if (url.pathname !== '/login/oauth/authorize' || !params.get('state') || !params.get('client_id') ||
+        [...params].some(([name]) => params.getAll(name).length !== 1 || !githubParameters.has(name)) ||
+        redirect?.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(redirect.hostname) || !redirect.port ||
+        redirect.pathname !== '/callback' || redirect.username || redirect.password || redirect.search || redirect.hash) return;
     return url.href;
   }
   if (provider === 'codex_cli' && url.origin === 'https://auth.openai.com' && url.pathname === '/codex/device') {
@@ -83,6 +98,14 @@ export function loginOutput(provider: Provider, publish: LoginRelay['publish']) 
       const code = /^Matching code: (\d{3}) ?(\d{3})$/.exec(line);
       if (code) {
         prompt = { ...prompt, matchingCode: code[1] + ' ' + code[2] };
+        publish(prompt);
+      }
+      return;
+    }
+    if (provider === 'copilot_cli') {
+      const code = /\benter (?:the )?code:?\s+([A-Z\d]{4}-[A-Z\d]{4})\b/i.exec(line)?.[1];
+      if (prompt.url?.endsWith('/login/device') && code) {
+        prompt = { ...prompt, deviceCode: code.toUpperCase() };
         publish(prompt);
       }
       return;

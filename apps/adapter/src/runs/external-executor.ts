@@ -251,7 +251,8 @@ export class ExternalExecutor {
     if (provider === 'gemini_cli' && error.code === 'external-cli-gemini-google-discontinued') {
       this.#geminiGoogleSignInDiscontinued = true;
       this.#status.set(provider, { ...this.status(provider), geminiGoogleSignInDiscontinued: true });
-    } else if (provider === 'antigravity_cli' && error.code === 'external-cli-sign-in') {
+    } else if ((provider === 'antigravity_cli' || provider === 'copilot_cli') && error.code === 'external-cli-sign-in') {
+      // Copilot's status is read from its profile and cannot see a token GitHub revoked: the turn that found it says so.
       this.#ready.delete(provider);
       this.#status.set(provider, { ...this.status(provider), login: 'signedOut' });
     }

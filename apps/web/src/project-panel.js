@@ -11,6 +11,7 @@ const providers = {
   cursor_agent: { name: message('projectPanel.provider.cursor') },
   gemini_cli: { name: message('projectPanel.provider.gemini') },
   antigravity_cli: { name: message('projectPanel.provider.antigravity'), initial: 'A' },
+  copilot_cli: { name: message('projectPanel.provider.copilot'), initial: 'C' },
 };
 const counts = ({ added, removed }) => ({ added: formatNumber(added), removed: formatNumber(removed) });
 const gitRequest = (entry, data, signal) => request(`/api/agents/${entry.id}/project-git`,

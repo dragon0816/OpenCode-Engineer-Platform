@@ -14,8 +14,14 @@ const maxFiles = 256;
 const maxTreeBytes = 40 * MiB;
 // Keep project startup files, credential material and executable policy out of the copy. Gemini CLI also loads
 // environment variables from a .env file in the folder it runs in.
-const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.claude(?:\.|$)|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
+const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.claude(?:\.|$)|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|\.?mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
 const antigravityCustomization = /(?:^|\/)(?:\.agent[s]?|\.antigravity|\.gemini|agents(?:\.override)?\.md|gemini\.md)(?:\/|$)/i;
+// What Copilot CLI would load from the folder it runs in: its home folder, custom instructions, agents, Skills (also in
+// .agents and .claude, `copilot help skills`), hooks, prompts, extensions, MCP servers and repository settings
+// (`copilot help config`). None of it reaches Copilot's copy.
+const copilotCustomization = /(?:^|\/)(?:\.copilot|\.agents|\.github\/(?:copilot-instructions\.md|instructions|agents|skills|hooks|prompts|copilot|extensions|lsp\.json|mcp\.json))(?:\/|$)/i;
+const helperCustomization = (path: string, provider?: Snapshot['provider']) =>
+  provider === 'antigravity_cli' && antigravityCustomization.test(path) || provider === 'copilot_cli' && copilotCustomization.test(path);
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 export const externalInputsFolder = 'oep-inputs';
 
@@ -37,7 +43,7 @@ export function externalCopyInputs(snapshot: Snapshot, check: () => void) {
   const files = [];
   for (const entry of snapshot.manifest.inputs) {
     const workspace = entry.kind === 'workspace';
-    if (workspace && snapshot.provider === 'antigravity_cli' && antigravityCustomization.test(entry.name)) {
+    if (workspace && helperCustomization(entry.name, snapshot.provider)) {
       read(entry);
       if (entry.projection) read(entry.projection);
       continue;
@@ -83,14 +89,14 @@ function readChangedFile(directory: string, selection: Change) {
 /** Whether a relative path may be in a helper copy (see `blocked`): checkedCopyPath refuses the others. */
 export function copyPathAllowed(path: string, provider?: Snapshot['provider']) {
   const parts = path.split('/');
-  return !(reservedProjectMemoryPath.test(path) || provider === 'antigravity_cli' && antigravityCustomization.test(path) ||
+  return !(reservedProjectMemoryPath.test(path) || helperCustomization(path, provider) ||
     parts.length > 16 || parts.some((part) => !part || part === '.' || part === '..' || part.length > 120 || blocked.test(part) ||
       /^staging-/i.test(part)));
 }
 
 export function checkedCopyPath(root: string, path: string, provider?: Snapshot['provider']) {
   const parts = path.split('/');
-  if (reservedProjectMemoryPath.test(path) || provider === 'antigravity_cli' && antigravityCustomization.test(path) ||
+  if (reservedProjectMemoryPath.test(path) || helperCustomization(path, provider) ||
       parts.length > 16 || parts.some((part) => part.length > 120 || blocked.test(part) || /^staging-/i.test(part))) {
     throw new DelegationError(externalCopyUnsafe);
   }

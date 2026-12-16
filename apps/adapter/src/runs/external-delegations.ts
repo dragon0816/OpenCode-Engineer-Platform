@@ -181,7 +181,7 @@ export class ExternalDelegations {
     signal: AbortSignal) {
     const agent = this.store.agents().find(({ id }) => id === assistant);
     const provider = agent?.modelSource;
-    if (!agent || !isProvider(provider) || provider === 'gemini_cli' || provider === 'antigravity_cli' || agent.state !== 'active') {
+    if (!agent || !isProvider(provider) || provider === 'gemini_cli' || provider === 'antigravity_cli' || provider === 'copilot_cli' || agent.state !== 'active') {
       throw new DelegationError('external-disabled');
     }
     const settings = this.store.external.settings(provider);
@@ -236,7 +236,7 @@ export class ExternalDelegations {
 
   biConversion() {
     const list = () => this.store.agents().flatMap(({ id, name, modelSource, state }) =>
-      state === 'active' && isProvider(modelSource) && modelSource !== 'gemini_cli' && modelSource !== 'antigravity_cli'
+      state === 'active' && isProvider(modelSource) && modelSource !== 'gemini_cli' && modelSource !== 'antigravity_cli' && modelSource !== 'copilot_cli'
         ? [{ id, label: name, provider: modelSource }] : []);
     return { list, run: (assistant: string, prompt: string,
       input: { ref: string; bytes: Buffer; segments: { locator: string; text: string }[] }, signal: AbortSignal) => this.biHelperRun(assistant, {

@@ -19,8 +19,8 @@ const isInside = (root: string, path: string) => {
   return !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep);
 };
 export const reservedProjectMemoryPath = /(?:^|[\\/])\.oep(?:[\\/]|$)/i;
-export const blockedExternalName = /(?:^|\/)(?:\.(?:git|env|ssh|claude|codex)(?:[./]|$)|\.oep(?:\/|$)|(?:AGENTS|CLAUDE)\.md(?:\/|$)|\.mcp\.json$|(?:credentials|secrets)(?:[./]|$))|\.(?:pem|pfx|key)$/i;
-export const blockedExternalText = /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[\s"'=])(?:sk-(?:proj-|ant-)?[a-z\d_-]{24,}|gh[pousr]_[a-z\d]{30,})\b/i;
+export const blockedExternalName = /(?:^|\/)(?:\.(?:git|env|ssh|claude|codex|copilot)(?:[./]|$)|\.oep(?:\/|$)|(?:AGENTS|CLAUDE)\.md(?:\/|$)|\.mcp\.json$|(?:credentials|secrets)(?:[./]|$))|\.(?:pem|pfx|key)$/i;
+export const blockedExternalText = /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[\s"'=])(?:sk-(?:proj-|ant-)?[a-z\d_-]{24,}|gh[pousr]_[a-z\d]{30,}|github_pat_[a-z\d_]{40,})\b/i;
 const sourceVersion = (file: SnapshotFile): string =>
   sha256(canonical([file.sourceId, file.sha256, file.projection?.sha256 ?? null, file.parents.map(sourceVersion)]));
 

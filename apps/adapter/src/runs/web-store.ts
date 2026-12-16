@@ -14,7 +14,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { historyLimitDefaults, savedHistoryLimits } from '../opencode/turn-limits.ts';
 import type { HistoryLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
+import { agentOrchestrationVersion, antigravityCliVersion, copilotCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
   terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
@@ -31,7 +31,7 @@ import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './del
 import { migrateSubagentRuns, SubagentLedger, verifySubagentRuns } from './subagent-ledger.ts';
 import { agentKindSql, migrateAgentKinds, verifyAgentKinds, type AgentKind } from './agent-kinds.ts';
 import { migrateProjectComputers, verifyProjectComputers } from './project-computers.ts';
-import { migrateAgentModelSources, migrateAntigravityCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
+import { migrateAgentModelSources, migrateAntigravityCli, migrateCopilotCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import type { ModelSelection } from './helper-models.ts';
 import { migrateReferences, ReferenceLedger, verifyReferences } from './reference-ledger.ts';
@@ -303,6 +303,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < subagentRunsVersion) migrateSubagentRuns(db);
         if (!telegram && version < agentKindsVersion) migrateAgentKinds(db);
         if (!telegram && version < projectComputersVersion) migrateProjectComputers(db);
+        if (version < copilotCliVersion) migrateCopilotCli(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -596,7 +597,7 @@ export class WebStore extends Ledger {
     const rows = this.db.prepare(`SELECT id, role, builtin_key AS builtin, state, name, introduction, instructions,
       avatar IS NOT NULL AS hasAvatar, default_model_id AS defaultModel, reply_locale AS replyLocale,
       COALESCE((SELECT source FROM agent_model_sources WHERE agent_id=agents.id), 'gateway') AS modelSource,
-      config_revision AS revision${this.telegram ? '' : `, ${agentKindSql('agents')} AS kind`} FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli')
+      config_revision AS revision${this.telegram ? '' : `, ${agentKindSql('agents')} AS kind`} FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli','external-copilot-cli')
       ORDER BY builtin_key IS NULL, id<>'main', created_at, id`).all() as {
         id: string; role: 'orchestrator' | 'specialist'; builtin: 'main' | 'bi' | null; state: 'active' | 'archived';
         name: string; introduction: string; instructions: string; hasAvatar: number; defaultModel: string | null;

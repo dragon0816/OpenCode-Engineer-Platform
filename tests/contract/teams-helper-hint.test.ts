@@ -17,7 +17,7 @@ const teamsQuestions = ['Teams 最近有誰找我', '今天teams有那些新的�
 const ordinary = ['我們有三個teams', 'how many teams work on 5G', '幫我整理這份報告', 'Summarise the attached log'];
 
 test('a helper turn with a Teams question gets the Gateway note', () => {
-  for (const source of ['claude_code', 'codex_cli', 'cursor_agent', 'gemini_cli', 'antigravity_cli']) {
+  for (const source of ['claude_code', 'codex_cli', 'cursor_agent', 'gemini_cli', 'antigravity_cli', 'copilot_cli']) {
     for (const text of teamsQuestions) {
       assert.equal(teamsHelperHint({ text, source, ownerTurn: true, teams: on }), 'gateway', `${source}: ${text}`);
     }

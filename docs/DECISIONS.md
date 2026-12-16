@@ -7917,3 +7917,58 @@ The owner asked for AEP's weekly mail layout (`weekly_report/{chart,mail,effort}
   - Second round: names are NFC-normalised. Instruments are deduplicated by an NFKC + lower-case key, so NFD spellings and full-width letters (`ＳＸ－１００`) join `SX-100`. The display spelling is the first one counted this week; a workbook row without comments this week no longer sets it. A mail review over the chart bounds keeps the pie and text and drops only the bar chart, instead of failing the draft. The x-axis baseline runs under the widest bar.
 - **Not ported:** AEP splits a free-text Production field on `, ， ; / & +` and maps aliases. OEP keeps the connector's instrument list as it arrives (GitHub splits on `, ; newline`; Jira returns a list).
 - **Rejected:** Matplotlib or a canvas/font package (new dependency, and the pie is already dependency-free); an SVG image (Outlook desktop does not render SVG); bars as HTML table cells only (AEP's fallback; the owner asked for an image like AEP's); drawing names with a system font (not available to the adapter without a native dependency).
+
+## 2026-12-16 · GitHub Copilot as an external helper (owner request, branch `t3/copilot-provider`, target 1.0.65)
+
+- **Decision (owner).** Add GitHub Copilot as an AI provider with the same sign-in experience as Codex and Claude Code. This supersedes 「Copilot 暫緩」 in the 2026-11-22 Phase 3 owner decision above and in `docs/PHASE3_REQUIREMENTS.md` D2.
+- **How.** Copilot is the sixth helper (`copilot_cli`, label 「Copilot」) and uses the existing path: install, sign-in, status, recheck, enable/disable (default off), run records, cards, helper turns, the assistant model source and the project orchestrator choice. Web migration 051 rebuilds the CHECK-constrained helper tables, the same way 042 did for Antigravity. The full design, sources and test plan are in `docs/design/PROPOSAL_COPILOT_HELPER.md`.
+  - OEP installs the official CLI `@github/copilot`, pinned at **1.0.119**, through npm. It turns off Copilot's self-update and prefers the native `copilot.exe`.
+  - Sign-in uses Copilot's own `login --web-flow`, `login --device-code` or `login --with-token` (fine-grained token). OEP's existing relay shows only the GitHub link and code.
+  - Copilot has no status or sign-out command. Status is read from the profile's `config.json`, with no model call. Sign-out retires the OEP Copilot profile, as for Antigravity. The token stays in Windows Credential Manager, where Copilot keeps it; OEP never reads or deletes it.
+  - Each data folder has its own Copilot profile (`COPILOT_HOME`, cache, an empty `GH_CONFIG_DIR`). The owner's `COPILOT_*`, `GITHUB_COPILOT_*`, GitHub token and host variables are removed, and `COPILOT_ALLOW_PROCESS_SPAWN=0` is set for checks and turns.
+  - Each turn gets only the file tools, and denies shell, url, memory and the secret file names. Plain turns write only in the working copy. Project and allowed-folder turns read in place with `--add-dir` and `--deny-tool=write`.
+  - A new failure code `external-cli-copilot-access` explains, in both languages, that the GitHub account has no Copilot entitlement or an organization policy blocks the CLI.
+  - GitHub fine-grained tokens (`github_pat_…`) are now masked like classic tokens in run records, delegation summaries and helper input checks. A Copilot error could print one.
+- **Kept unavailable**, because Copilot cannot enforce what Codex and Claude Code enforce:
+  - web fetch and search: there is no private-network or redirect blocking;
+  - edits on project and allowed-folder turns: `--add-dir` is writable, and a Windows-path write deny could not be verified live;
+  - opening allowed single files: they are named in the prompt only;
+  - plugins and subagents, as for Gemini CLI, Cursor and Antigravity;
+  - BI conversion, which is frozen;
+  - session resume.
+- **Reason.** Owner request. Copilot fits the existing helper guarantees. Where a guarantee could not be enforced, the capability was left off rather than weakened (precedent: Antigravity, 2026-12-07).
+- **Rejected alternatives:**
+  - The GitHub Copilot language server or the Copilot SDK. These are not the official CLI, and they offer no device or web sign-in that OEP's flow can relay.
+  - Running Copilot with the owner's `~/.copilot`. Its hooks, MCP servers, custom instructions and trusted folders would apply to OEP turns.
+  - `--allow-all-tools` or `--allow-all-paths` to match Claude Code's edits on project turns, which would weaken the write restriction.
+  - Listing real model names by starting a signed-in session for each check, which costs a model session; the model choice is **Auto**.
+  - Deleting the Credential Manager entry on sign-out. OEP never touches real credential entries, and GitHub revocation is the reliable way.
+
+## 2026-12-16 · Copilot helper review fixes (branch `t3/copilot-provider`)
+
+A review of the Copilot helper found that Copilot 1.0.119 loads more configuration from a folder than the first design assumed. The CLI's own help says that `--add-dir` loads that folder's `.github/skills` and `.github/agents` as trusted configuration. It also finds skills in `.github/skills`, `.agents/skills` and `.claude/skills`, and `-p` runs skip only workspace MCP servers and repository hooks.
+
+- **Decision.** OEP refuses a Copilot project or allowed-folder turn when the folder has `.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`. The new failure code `external-copilot-project-config` says so in both languages. Other helpers are unchanged.
+- **Copy filters.** The working copy now also drops `.agents`, `.github/extensions` and `.github/mcp.json` for Copilot. `.mcp.json` is now dropped for every helper; before, the filter matched `mcp.json` only.
+- **Read denies.** Copilot's read denies now use Claude Code's full blocked list (including `.oep`, `AGENTS.md` and `CLAUDE.md`), plus `.copilot` and `.github/mcp.json`. `.copilot` is also a blocked name for external sources.
+- **Token store (not changed, owner decision needed).** With a fresh `COPILOT_HOME`, Copilot still keeps its token in the Windows user's credential store, which the person's own terminal Copilot also uses. Copilot 1.0.119 has a `storeTokenPlaintext` setting that writes the token into the profile's `config.json`. That would separate OEP's sign-in, but it stores the token in plain text in the data folder, and whether Copilot then skips the shared lookup is not verified. OEP keeps the shared store for now and documents it; the options are in `docs/design/PROPOSAL_COPILOT_HELPER.md` §7. Tests never read, write or delete real credential entries.
+- **Reason.** A bound project's skills and agent definitions would otherwise reach the model as trusted instructions. Refusing is the only option that keeps the guarantee without weakening other features.
+- **Rejected alternatives:**
+  - Copying the whole project into a filtered working copy for every turn. Projects can be large, and reads would no longer be of the live folder.
+  - Copilot's `ignoredSkillsLocations` setting. Its format is not documented for this version, and it does not cover agent definitions.
+  - Relying on `--available-tools` to make loaded skills harmless. Skills and agents still change the prompt.
+
+## 2026-12-16 · Copilot keeps the shared Windows credential store (owner decision)
+
+- **Decision (owner).** 「維持共用，說明清楚」: OEP's Copilot sign-in keeps using the Windows Credential Manager entry that Copilot shares with the person's own terminal Copilot. OEP does not enable `storeTokenPlaintext`. The design note (§2, §7) and the help page explain the sharing, and that OEP's Sign out does not remove the token.
+- **Reason.** The token stays encrypted under the Windows user's key. Plaintext storage was never verified to actually separate the token lookup.
+- **Rejected alternative.** `storeTokenPlaintext` in OEP's Copilot profile. It would store a GitHub token unencrypted in the data folder, and it would still need a live check with a real account.
+
+## 2026-12-16 · Copilot skips Skill folders on every drive; sign-in help names the shared token (branch `t3/copilot-provider`)
+
+- **Decision.** OEP's Copilot home gets a `settings.json` with `ignoredSkillsLocations` set to every drive root (`A:\` to `Z:\`). OEP writes it again when it is missing or changed. Copilot looks for Skills in the working folder and every parent up to a repository root. OEP's working copies sit under the user's profile with no repository root above them, so without this setting Copilot would read the Skills in the user's own folders and put their names and descriptions into the turn.
+- **How it was checked.** Pinned 1.0.119, synthetic Skills in a fake home and its parents, `copilot skill list`. With the setting, only Copilot's three built-in Skills are listed. A parent folder in the list also covers the folders below it. The same field reaches the `-p` session in the program, but it was not checked in a signed-in turn.
+- **Sign-in help.** The Copilot sign-in help in both languages now says the Windows Credential Manager sign-in is shared with Copilot in the person's own terminal, and that OEP's Sign out does not delete it (owner decision above: 「維持共用，說明清楚」).
+- **Rejected alternatives:**
+  - An empty `.git` folder in the working copy to stop the search. It works in `copilot skill list`, but it changes the edit area that OEP collects, and a repository root may change what else Copilot does.
+  - Listing only the drive of the working copy. Every drive root costs nothing and also covers a data folder moved to another drive.
