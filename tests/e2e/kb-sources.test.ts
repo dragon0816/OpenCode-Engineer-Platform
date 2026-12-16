@@ -919,6 +919,26 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         .catch(async error => { throw new Error('Branches after create: ' + await browser.evaluate(`JSON.stringify([...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value))`), { cause: error }); });
       assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), binding.repositoryId);
       assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-branch]').value`), 'main');
+      // Code review 2026-12-16: a branch that is made while another source type is shown reaches the list when
+      // 知識庫伺服器 is shown again. Here the type changes right after 建立 is pressed, before the service answers.
+      const kindBefore = await browser.evaluate<string>(`document.querySelector('${sourceKind}').value`);
+      const lateBranch = 'late-synthetic-' + caseIndex;
+      await fill(browser, `${serviceRegion} [name=service-branch-name]`, lateBranch);
+      await browser.evaluate(`(() => {
+        document.querySelector('#kb-source-service-branch-create').click();
+        const kind = document.querySelector('${sourceKind}');
+        kind.value = 'local';
+        kind.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent.includes(${JSON.stringify(lateBranch)})`, 30_000);
+      await fill(browser, sourceKind, kindBefore);
+      await browser.ready(`[...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(lateBranch)})`, 30_000)
+        .catch(async error => { throw new Error('Branches after another type: ' + await browser.evaluate(`JSON.stringify([...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value))`), { cause: error }); });
+      assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-branch]').value`), 'main');
+      // The other type opened another knowledge base and its stage; back on this one, 輸入與轉檔 shows the picker again.
+      await click(browser, '#bi-builder-step-convert');
+      await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`, 30_000);
+      await openGitPanel(browser);
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
       // (the en run sees the zh run's repository, listed first).
       // The page opened again after the knowledge base was created, and its first list (one repository now) chose

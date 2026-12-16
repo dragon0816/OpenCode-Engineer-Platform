@@ -517,10 +517,11 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
     }
   }
   // A branch was created or switched elsewhere on the page (the Git panel): the list is read again, keeping the choice
-  // (1.2.12 field test: after 在服務上建立分支, 服務上的分支 still listed only main). While busy, once it is done.
+  // (1.2.12 field test: after 在服務上建立分支, 服務上的分支 still listed only main). While busy, once it is done; while
+  // another source type is shown, when this one is shown again (code review 2026-12-16).
   function refreshBranches() {
-    branchesStale = busy;
-    if (busy || !connection || !repository.value || importing) return;
+    branchesStale = busy || panel.hidden;
+    if (branchesStale || !connection || !repository.value || importing) return;
     const keep = branch.value;
     void run(signal => loadBranches(signal, keep), stageFeedback);
   }
@@ -586,7 +587,9 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
   });
   return { panel, settings, load, show(visible) {
     panel.hidden = !visible;
-    if (visible) load();
+    if (!visible) return;
+    load();
+    if (branchesStale && !busy) refreshBranches();
   }, prefer(repositoryId) {
     // Called when the page selects another knowledge base: its repository becomes the default again.
     preferred = repositoryId;
@@ -713,7 +716,7 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
     opening: () => !importing && (kind.value === 'git' && mode.value === 'clone' || kind.value === 'service' && service.opening()),
     suggestedTitle: () => kind.value === 'service' ? service.suggestedTitle() : kind.value === 'git' ? repositoryName(remote.value) : '',
     recheckOpened: service.recheckOpened, clearOpened: service.clearOpened, openedTarget: service.openedTarget,
-    refreshBranches: () => { if (kind.value === 'service') service.refreshBranches(); } };
+    refreshBranches: () => service.refreshBranches() };
 }
 
 /** 「https://host/team/sales-kb.git」 → 「sales-kb」: the default name of a knowledge base cloned from a Git address. */
