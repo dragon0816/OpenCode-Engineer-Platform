@@ -47,12 +47,27 @@ function replaceText(path: string, contents: string) {
 }
 
 /**
- * The OEP Copilot profile of this data folder: its Copilot home, cache, an empty GitHub CLI folder (so Copilot does not
- * fall back to the owner's `gh` sign-in) and the variables that keep a run to OEP's controls.
+ * The settings of the OEP Copilot home. Copilot looks for Skills in `.github/skills`, `.agents/skills` and
+ * `.claude/skills` of the working folder and of every parent up to a repository root (`copilot help skills`). OEP's
+ * working copies sit in the data folder under the user's profile, with no repository root above them, so the search
+ * would reach the user's own folders and put the names and descriptions of their Skills into the turn.
+ * `ignoredSkillsLocations` takes folders whose Skills Copilot skips, the folders below them included (checked with the
+ * pinned 1.0.119 and synthetic Skills: `copilot skill list` then shows only Copilot's built-in Skills). Every drive root
+ * is listed, so no Skill folder on disk is read.
+ */
+export const copilotSettings = JSON.stringify({
+  ignoredSkillsLocations: [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(letter => letter + ':\\'),
+}, null, 2) + '\n';
+
+/**
+ * The OEP Copilot profile of this data folder: its Copilot home (with OEP's settings), cache, an empty GitHub CLI
+ * folder (so Copilot does not fall back to the owner's `gh` sign-in) and the variables that keep a run to OEP's controls.
  */
 export function copilotProfile(root: string, operation: 'probe' | 'login' | 'run' = 'run') {
   const profile = ensureCopyDirectory(root, profileName + profileGeneration(root));
   const home = ensureCopyDirectory(profile, 'home').root;
+  const settings = join(home, 'settings.json');
+  if (!plainFile(settings) || readFileSync(settings, 'utf8') !== copilotSettings) replaceText(settings, copilotSettings);
   const environment: Record<string, string> = {
     COPILOT_HOME: home,
     COPILOT_CACHE_HOME: ensureCopyDirectory(profile, 'cache').root,

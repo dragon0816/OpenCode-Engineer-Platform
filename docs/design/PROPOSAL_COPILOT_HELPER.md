@@ -77,7 +77,16 @@ The OEP Copilot profile is `<data>/copilot-profile[-<generation>]` with `home`, 
     `.claude/agents`, `.claude/commands` or `.copilot` is refused before Copilot starts
     (`external-copilot-project-config`, `copilotFolderConfiguration` in external-cli.ts). OEP never changes the owner's
     folder, and copying a whole project for each turn would drop the in-place reading every helper uses. The check runs
-    when the turn starts; a folder created during the turn is not seen.
+    when the turn starts; a folder created during the turn is not seen;
+  - the parent folders: OEP's working copies are in the data folder under the user's profile, with no repository root
+    above them, so the search for Skills would go on up to the user's own folders (seen with 1.0.119: `copilot skill
+    list` showed them as "Inherited skills"). OEP's Copilot home has a `settings.json` with `ignoredSkillsLocations` set
+    to every drive root (`A:\` to `Z:\`, `copilotSettings` in external-copilot.ts). Copilot skips the Skills of every
+    folder below an ignored location. Checked with the pinned 1.0.119 and synthetic Skills in a fake home and its
+    parents: `copilot skill list` then shows only Copilot's three built-in Skills. The same settings field is passed to
+    the `-p` session in the program, but this was not checked in a signed-in turn. Custom agents in parent folders have
+    no such setting. An agent runs only through the `task` tool or `--agent`, and OEP passes neither; that this keeps
+    their names and descriptions out of the turn was not checked live (§6 item 5).
 
 ## 4. Turns
 

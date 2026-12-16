@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperEnvironment, parsedCliResult } from '../../apps/adapter/src/runs/external-cli.ts';
-import { copilotPackage, copilotProfile, copilotSignIn, resetCopilotProfile } from '../../apps/adapter/src/runs/external-copilot.ts';
+import { copilotPackage, copilotProfile, copilotSettings, copilotSignIn, resetCopilotProfile } from '../../apps/adapter/src/runs/external-copilot.ts';
 import { copyPathAllowed } from '../../apps/adapter/src/runs/external-copy.ts';
 import { blockedExternalName } from '../../apps/adapter/src/runs/external-sources.ts';
 import en from '../../apps/web/src/i18n/en.js';
@@ -125,6 +125,14 @@ test('the OEP Copilot profile is under the data folder, starts no process except
   assert.equal(run.environment.COPILOT_ALLOW_PROCESS_SPAWN, '0');
   assert.equal(run.environment.COPILOT_AUTO_UPDATE, 'false');
   assert.equal(copilotProfile(root, 'login').environment.COPILOT_ALLOW_PROCESS_SPAWN, undefined);
+  // Copilot finds no Skill on any drive: every drive root is an ignored Skill location, and a changed file is rewritten.
+  const settings = join(run.home, 'settings.json');
+  const ignored = (JSON.parse(readFileSync(settings, 'utf8')) as { ignoredSkillsLocations: string[] }).ignoredSkillsLocations;
+  assert.equal(ignored.length, 26);
+  assert.ok(ignored.includes('C:\\') && ignored.includes('D:\\') && ignored.includes('Z:\\'));
+  writeFileSync(settings, '{"ignoredSkillsLocations":[]}');
+  copilotProfile(root, 'run');
+  assert.equal(readFileSync(settings, 'utf8'), copilotSettings);
   assert.deepEqual(copilotSignIn(run.home), { login: 'signedOut' });
   writeFileSync(join(run.home, 'config.json'), '// Synthetic\n{"firstLaunchAt":"2026-12-16T00:00:00.000Z"}');
   assert.deepEqual(copilotSignIn(run.home), { login: 'signedOut' });

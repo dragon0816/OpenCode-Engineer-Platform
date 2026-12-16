@@ -7907,3 +7907,12 @@ A review of the Copilot helper found that Copilot 1.0.119 loads more configurati
 - **Decision (owner).** 「維持共用，說明清楚」: OEP's Copilot sign-in keeps using the Windows Credential Manager entry that Copilot shares with the person's own terminal Copilot. OEP does not enable `storeTokenPlaintext`. The design note (§2, §7) and the help page explain the sharing, and that OEP's Sign out does not remove the token.
 - **Reason.** The token stays encrypted under the Windows user's key. Plaintext storage was never verified to actually separate the token lookup.
 - **Rejected alternative.** `storeTokenPlaintext` in OEP's Copilot profile. It would store a GitHub token unencrypted in the data folder, and it would still need a live check with a real account.
+
+## 2026-12-16 · Copilot skips Skill folders on every drive; sign-in help names the shared token (branch `t3/copilot-provider`)
+
+- **Decision.** OEP's Copilot home gets a `settings.json` with `ignoredSkillsLocations` set to every drive root (`A:\` to `Z:\`). OEP writes it again when it is missing or changed. Copilot looks for Skills in the working folder and every parent up to a repository root. OEP's working copies sit under the user's profile with no repository root above them, so without this setting Copilot would read the Skills in the user's own folders and put their names and descriptions into the turn.
+- **How it was checked.** Pinned 1.0.119, synthetic Skills in a fake home and its parents, `copilot skill list`. With the setting, only Copilot's three built-in Skills are listed. A parent folder in the list also covers the folders below it. The same field reaches the `-p` session in the program, but it was not checked in a signed-in turn.
+- **Sign-in help.** The Copilot sign-in help in both languages now says the Windows Credential Manager sign-in is shared with Copilot in the person's own terminal, and that OEP's Sign out does not delete it (owner decision above: 「維持共用，說明清楚」).
+- **Rejected alternatives:**
+  - An empty `.git` folder in the working copy to stop the search. It works in `copilot skill list`, but it changes the edit area that OEP collects, and a repository root may change what else Copilot does.
+  - Listing only the drive of the working copy. Every drive root costs nothing and also covers a data folder moved to another drive.

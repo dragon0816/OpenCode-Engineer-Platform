@@ -82,6 +82,11 @@ export async function fakeCopilot(flags, mode) {
   assert.equal(env.GH_CONFIG_DIR, join(dirname(home), 'gh'));
   assert.equal(env.COPILOT_AUTO_UPDATE, 'false');
   assert.equal(env.COPILOT_PLUGIN_DIR_ONLY, 'true');
+  // Copilot skips the Skills of every folder below an ignored location: OEP's settings name the root of every drive, so
+  // the search through the working folder's parents (up to the user's profile) finds none.
+  const ignored = JSON.parse(readFileSync(join(home, 'settings.json'), 'utf8')).ignoredSkillsLocations;
+  assert.ok(ignored.includes(process.cwd().slice(0, 2).toUpperCase() + '\\'), 'the working folder\'s drive is ignored');
+  assert.equal(ignored.length, 26);
   // The owner's own GitHub tokens and Copilot settings never reach the helper.
   for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GITHUB_TOKEN', 'COPILOT_PROVIDER_BASE_URL', 'COPILOT_MODEL',
     'GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS', 'GH_HOST']) assert.equal(env[name], undefined, name);
