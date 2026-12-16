@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inflateSync } from 'node:zlib';
+import { crc32, inflateSync } from 'node:zlib';
 import type { CompanyConnectors, CompanyOperation, RecordValue } from '../../apps/adapter/src/runs/company-connectors.ts';
+import * as chart from '../../apps/adapter/src/runs/company-weekly-chart.ts';
 import { colourAt, instrumentSlices, memberBars, memberBarsPng, order, unassigned } from '../../apps/adapter/src/runs/company-weekly-chart.ts';
 import { renderWeeklyDraft } from '../../apps/adapter/src/runs/company-weekly-mail.ts';
 import { prepareWeekly } from '../../apps/adapter/src/runs/company-weekly.ts';
@@ -43,6 +44,7 @@ function decode(png: Buffer) {
   while (at < png.length) {
     const length = png.readUInt32BE(at);
     const type = png.subarray(at + 4, at + 8).toString('ascii');
+    assert.equal(png.readUInt32BE(at + 8 + length), crc32(png.subarray(at + 4, at + 8 + length)), type + ' CRC');
     if (type === 'IDAT') data.push(png.subarray(at + 8, at + 8 + length));
     if (type === 'IEND') end = true;
     at += 12 + length;
@@ -169,4 +171,120 @@ test('weekly mail draft embeds the instrument pie and the member split chart', a
   const { split: _split, ...older } = mail;
   assert.deepEqual(renderWeeklyDraft(older).images.map(image => image.id).slice(0, 1), ['oep-weekly-byinstrument']);
   assert.ok(!renderWeeklyDraft(older).images.some(image => image.id === 'oep-weekly-members'));
+});
+
+// Review fixes (2026-12-16).
+
+test('weekly members are trimmed and whitespace-collapsed; a blank assignee is Unassigned', async () => {
+  const mail = await plan([
+    issue('SYN-1', 'Member A', ['SX-100']),
+    issue('SYN-2', ' Member  A ', ['SX-100']),
+    issue('SYN-3', '   ', ['SX-100']),
+    issue('SYN-4', 'UNASSIGNED', ['SX-100']),
+  ]);
+  assert.deepEqual(mail.breakdown.byAssignee, { 'Member A': 2, Unassigned: 2 });
+  assert.deepEqual(Object.keys(mail.split), ['Member A', 'Unassigned']);
+});
+
+test('weekly instruments differing in case or spacing are one instrument, and unassigned in any case is Unassigned', async () => {
+  const mail = await plan([
+    issue('SYN-1', 'Member A', ['SX 100', 'sx  100', ' SX 100 ']),
+    issue('SYN-2', 'Member B', ['sx 100', 'SX-200']),
+    issue('SYN-3', 'Member B', ['unassigned']),
+    issue('SYN-4', 'Member C', ['', '  ']),
+  ]);
+  assert.deepEqual(mail.breakdown.byInstrument, { 'SX 100': 2, 'SX-200': 1, Unassigned: 2 });
+  assert.deepEqual(mail.split, { 'Member A': { 'SX 100': 1 }, 'Member B': { 'SX 100': 1, 'SX-200': 1, Unassigned: 1 },
+    'Member C': { Unassigned: 1 } });
+  assert.equal(instrumentSlices(mail.breakdown.byInstrument).at(-1)?.colour, 0x898781);
+});
+
+test('the tick step and chart size are bounded for any input', () => {
+  assert.equal(typeof chart.step, 'function');
+  for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5]) assert.equal(chart.step(value), 1);
+  assert.equal(chart.step(7), 1);
+  assert.equal(chart.step(30), 5);
+  const tooMany = Array.from({ length: (chart.maxBars ?? 200) + 1 }, (_, index) =>
+    ({ name: 'Member ' + index, label: 'Member ' + index, renamed: false, total: 1, segments: [{ instrument: 'SX-100', count: 1, colour: colourAt(0) }] }));
+  assert.throws(() => memberBarsPng(tooMany), RangeError);
+  const odd = memberBarsPng([{ name: 'Member A', label: 'Member A', renamed: false, total: Number.NaN,
+    segments: [{ instrument: 'SX-100', count: Number.POSITIVE_INFINITY, colour: colourAt(0) }, { instrument: 'SX-200', count: 2, colour: colourAt(1) }] }]);
+  assert.ok(odd.width < 800 && odd.height < 200);
+  decode(odd.png);
+});
+
+test('every segment keeps at least one pixel of its own colour, even when sub-pixel wide', () => {
+  const instruments16 = Array.from({ length: 16 }, (_, index) => 'SX-' + (100 + index));
+  const totals = Object.fromEntries(instruments16.map((name, index) => [name, index ? 1 : 2000]));
+  const slices = instrumentSlices(totals);
+  const [bar] = memberBars([['Member A', 1]], { 'Member A': totals }, slices);
+  const image = decode(memberBarsPng([bar]).png);
+  const colours = new Set(slices.map(slice => rgb(slice.colour).join()));
+  const runs: string[] = [];
+  for (let x = 0; x < image.width; x++) {
+    const colour = image.pixel(x, 6 + 4 + 1).join();
+    if (colours.has(colour) && runs.at(-1) !== colour) runs.push(colour);
+  }
+  assert.equal(runs.length, 16);
+  assert.deepEqual(runs, bar.segments.map(segment => rgb(segment.colour).join()));
+});
+
+test('x-axis tick labels never overlap, even for six-digit limits', () => {
+  for (const total of [9, 87, 999_999, 1_234_567]) {
+    const bars = memberBars([['Member A', 1]], { 'Member A': { 'SX-100': total } }, instrumentSlices({ 'SX-100': total }));
+    const image = decode(memberBarsPng(bars).png);
+    // Columns with label ink on the tick-label row: runs of ink separated by gaps of at least 4 px are separate labels.
+    const y = 6 + 30 + 4 + 8 + 6;
+    const ink: number[] = [];
+    for (let x = 0; x < image.width; x++) if (image.pixel(x, y).join() === '137,135,129') ink.push(x);
+    const limit = Number(String(chart.step(total) * Math.ceil(total / chart.step(total))));
+    const widest = String(limit).length * 12 - 2;
+    let start = ink[0];
+    for (let index = 1; index <= ink.length; index++) {
+      if (index === ink.length || ink[index] - ink[index - 1] > 4) {
+        assert.ok(ink[index - 1] - start < widest + 2, `${total}: labels ran together at x=${start}`);
+        start = ink[index];
+      }
+    }
+  }
+});
+
+test('a long name starting with # is shortened, not listed as renamed; split: null draws no bar chart', () => {
+  const name = '#' + 'Member A'.repeat(3);
+  const bars = memberBars([[name, 1], ['Mémber B', 1]], { [name]: { 'SX-100': 1 }, 'Mémber B': { 'SX-100': 1 } },
+    instrumentSlices({ 'SX-100': 2 }));
+  assert.deepEqual(bars.map(bar => [bar.label, bar.renamed]), [[name.slice(0, 16) + '..', false], ['#2', true]]);
+  const draft = (split: unknown) => renderWeeklyDraft({ subject: 'S', text: '', tickets: 2, split,
+    breakdown: { byAssignee: { [name]: 1, 'Mémber B': 1 }, byInstrument: { 'SX-100': 2 } } });
+  assert.doesNotMatch(draft({ [name]: { 'SX-100': 1 }, 'Mémber B': { 'SX-100': 1 } }).html, /#Member AMember AM.. = /u);
+  assert.match(draft({ [name]: { 'SX-100': 1 }, 'Mémber B': { 'SX-100': 1 } }).html, /#2 = Mémber B/u);
+  const empty = draft(null);
+  assert.ok(!empty.images.some(image => image.id === 'oep-weekly-members'));
+  assert.doesNotMatch(empty.html, /Split per team member/u);
+  assert.ok(empty.images.some(image => image.id === 'oep-weekly-byinstrument'));
+});
+
+test('weekly mail escapes HTML in member and instrument names', () => {
+  const member = 'Member <A> & "B" \'C\'';
+  const instrument = 'SX-100 <b>&"\'';
+  const draft = renderWeeklyDraft({ subject: 'S', text: member, tickets: 1, split: { [member]: { [instrument]: 1 } },
+    breakdown: { byAssignee: { [member]: 1 }, byInstrument: { [instrument]: 1 } } });
+  assert.doesNotMatch(draft.html, /<A>|<b>&|& "|"B"|'C'/u);
+  assert.match(draft.html, /Member &lt;A&gt; &amp; &quot;B&quot; &#39;C&#39;/u);
+  assert.match(draft.html, /SX-100 &lt;b&gt;&amp;&quot;&#39;/u);
+  for (const image of draft.images) decode(Buffer.from(image.base64, 'base64'));
+});
+
+test('an empty week, or a week with no members, renders no charts', async () => {
+  const quiet = await plan([issue('SYN-1', 'Member A', ['SX-100'], false)]);
+  assert.equal(quiet.tickets, 0);
+  assert.deepEqual(quiet.split, {});
+  const draft = renderWeeklyDraft(quiet);
+  assert.deepEqual(draft.images, []);
+  assert.match(draft.html, /ticket count<\/b>, not hours/u);
+  assert.doesNotMatch(draft.html, /Tickets per team member|Split per team member/u);
+  const noMembers = renderWeeklyDraft({ subject: 'S', text: '', tickets: 1, split: {}, breakdown: { byAssignee: {}, byInstrument: { 'SX-100': 1 } } });
+  assert.deepEqual(noMembers.images.map(image => image.id), ['oep-weekly-byinstrument']);
+  const bars = memberBarsPng([]);
+  decode(bars.png);
 });

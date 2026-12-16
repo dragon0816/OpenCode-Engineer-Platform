@@ -32,15 +32,15 @@ function instrumentSection(draft: Record<string, unknown>, breakdown: Record<str
     '</td><td align="right">' + Math.round(slice.count * 100 / instrumentTickets) + '%</td></tr>').join('');
   const left = '<td valign="top" style="padding-right:24px"><div style="' + caption + '">' + xml(title) + '</div>' +
     '<img src="cid:oep-weekly-byinstrument" width="200" height="200" alt="' + xml(title) + '"/><table>' + pieLegend + '</table></td>';
-  const split = record(draft.split ?? {});
+  const split = draft.split == null ? undefined : record(draft.split);
   let right = '';
-  if (members.length && draft.split !== undefined) {
+  if (members.length && split) {
     const bars = memberBars(members, Object.fromEntries(Object.entries(split).map(([name, value]) => [name, counts(value)])), slices);
     const chart = memberBarsPng(bars);
     images.push({ id: 'oep-weekly-members', base64: chart.png.toString('base64') });
     const legend = slices.map(slice => '<span style="white-space:nowrap;margin-right:10px"><span style="color:' + hex(slice.colour) +
       '">&#9632;</span> ' + xml(slice.name) + '</span>').join(' ');
-    const renamed = bars.filter(bar => bar.label.startsWith('#') && bar.label !== bar.name)
+    const renamed = bars.filter(bar => bar.renamed)
       .map(bar => xml(bar.label) + ' = ' + xml(bar.name)).join(' &middot; ');
     right = '<td valign="top"><div style="' + caption + '">Split per team member</div><img src="cid:oep-weekly-members" width="' +
       chart.width + '" height="' + chart.height + '" alt="Split per team member"/><div style="font-size:11px;padding-top:6px">' + legend +

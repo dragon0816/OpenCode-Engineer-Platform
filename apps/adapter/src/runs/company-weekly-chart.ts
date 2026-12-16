@@ -135,11 +135,16 @@ function text(canvas: Canvas, value: string, x: number, y: number, colour: numbe
 const readableOn = (colour: number) =>
   0.299 * (colour >> 16) + 0.587 * (colour >> 8 & 0xff) + 0.114 * (colour & 0xff) < 150 ? white : 0x0b0b0b;
 
-export type MemberBar = { name: string; label: string; total: number; segments: { instrument: string; count: number; colour: number }[] };
+export type MemberBar = { name: string; label: string; renamed: boolean; total: number;
+  segments: { instrument: string; count: number; colour: number }[] };
+
+/** What one picture holds. The weekly plan reads at most 100 tickets of at most 15 instruments, so it never reaches either. */
+export const maxBars = 200;
+export const maxSegments = 2000;
 
 /**
  * One bar per member (in `members` order), stacked in pie order. A name the bitmap font cannot draw is labelled
- * `#<position>` in the picture; the mail spells those names out beside it.
+ * `#<position>` in the picture (`renamed`); the mail spells those names out beside it.
  */
 export function memberBars(members: [string, number][], split: Record<string, Record<string, number>>,
   slices: { name: string; colour: number }[]): MemberBar[] {
@@ -147,12 +152,15 @@ export function memberBars(members: [string, number][], split: Record<string, Re
     const counts = split[name] ?? {};
     const segments = slices.filter(slice => (counts[slice.name] ?? 0) > 0)
       .map(slice => ({ instrument: slice.name, count: counts[slice.name], colour: slice.colour }));
-    const label = !drawable(name) ? '#' + (index + 1) : name.length > 18 ? name.slice(0, 16) + '..' : name;
-    return { name, label, total: segments.reduce((sum, segment) => sum + segment.count, 0), segments };
+    const renamed = !drawable(name);
+    const label = renamed ? '#' + (index + 1) : name.length > 18 ? name.slice(0, 16) + '..' : name;
+    return { name, label, renamed, total: segments.reduce((sum, segment) => sum + segment.count, 0), segments };
   });
 }
 
-function step(maximum: number) {
+/** A 1-2-5 tick step giving at most eight intervals; 1 for anything that is not a positive finite number. */
+export function step(maximum: number) {
+  if (!Number.isFinite(maximum) || maximum <= 0) return 1;
   for (let size = 1; ; size *= 10) {
     for (const factor of [1, 2, 5]) if (maximum / (size * factor) <= 8) return size * factor;
   }
@@ -160,44 +168,67 @@ function step(maximum: number) {
 
 /** The horizontal stacked "Split per team member" chart: counts in segments, totals at bar ends, an instrument-tickets axis. */
 export function memberBarsPng(bars: MemberBar[]) {
+  if (bars.length > maxBars || bars.some(bar => bar.segments.length > maxSegments)) throw new RangeError('too many member bars or segments');
   const pitch = 30;
   const barHeight = 22;
   const top = 6;
   const plot = 360;
-  const maximum = Math.max(1, ...bars.map(bar => bar.total));
+  // Scaled from the segments themselves, ignoring counts that are not positive safe integers.
+  const valid = bars.map(bar => bar.segments.filter(segment => Number.isSafeInteger(segment.count) && segment.count > 0));
+  const totals = valid.map(segments => segments.reduce((sum, segment) => sum + segment.count, 0)).filter(total => total > 0);
+  const maximum = Math.max(1, ...totals);
   const tick = step(maximum);
   const limit = Math.ceil(maximum / tick) * tick;
-  const labelWidth = Math.max(textWidth('#00'), ...bars.map(bar => textWidth(bar.label))) + 12;
-  const left = labelWidth;
-  const width = left + plot + textWidth(String(limit)) + 16;
+  const left = Math.max(textWidth('#000'), ...bars.map(bar => textWidth(bar.label.slice(0, 18)))) + 12;
+  const at = (value: number) => left + Math.round(value * plot / limit);
+  // Pixel spans per segment. Each segment advances at least one pixel so a small one never paints over its
+  // neighbour; the white edge between segments (AEP's white bar edges) is kept only where a segment is 3 px or wider.
+  const spans = valid.map(segments => {
+    let end = left;
+    let count = 0;
+    return segments.map(segment => {
+      count += segment.count;
+      const from = end;
+      end = Math.max(from + 1, at(count));
+      return { ...segment, from, to: end };
+    });
+  });
+  const ends = spans.map(segments => segments.at(-1)?.to ?? left);
+  const width = Math.max(left + plot, ...ends) + 6 + Math.max(textWidth(String(limit)), ...totals.map(total => textWidth(String(total)))) + 10;
   const axis = top + bars.length * pitch + 4;
   const height = axis + 8 + textHeight + 10 + textHeight + 6;
   const canvas = new Canvas(width, height);
-  const at = (value: number) => left + Math.round(value * plot / limit);
-  for (let value = 0; value <= limit; value += tick) {
+  const labelGap = textWidth(String(limit)) + 8;
+  const every = Math.max(1, Math.ceil(labelGap / (tick * plot / limit)));
+  // Gridlines at every tick; labels only as often as the widest one fits, always including the last.
+  const shown: number[] = [];
+  for (let index = 0, value = 0; value <= limit; index++, value += tick) {
     canvas.rect(at(value), top, 1, axis - top, grid);
+    if (index % every === 0 || value === limit) shown.push(value);
+  }
+  if (shown.length > 1 && shown.at(-1) === limit && (limit - shown.at(-2)!) * plot / limit < labelGap) shown.splice(-2, 1);
+  for (const value of shown) {
     const label = String(value);
-    text(canvas, label, Math.min(width - textWidth(label), Math.max(0, at(value) - textWidth(label) / 2)), axis + 8, muted);
+    text(canvas, label, Math.min(width - textWidth(label), Math.max(0, at(value) - Math.round(textWidth(label) / 2))), axis + 8, muted);
   }
   canvas.rect(left, axis, plot + 1, 1, grid);
   const axisLabel = 'instrument-tickets';
   text(canvas, axisLabel, left + Math.round((plot - textWidth(axisLabel)) / 2), axis + 8 + textHeight + 10, muted);
   bars.forEach((bar, row) => {
     const y = top + row * pitch + (pitch - barHeight) / 2;
-    text(canvas, bar.label, left - 8 - textWidth(bar.label), y + (barHeight - textHeight) / 2, ink);
-    let start = 0;
-    for (const segment of bar.segments) {
-      const from = at(start);
-      const to = at(start + segment.count);
-      // A one-pixel white edge keeps two neighbouring segments apart, as AEP's white bar edges do.
-      canvas.rect(from + (start ? 1 : 0), y, Math.max(1, to - from - (start ? 1 : 0)), barHeight, segment.colour);
-      const label = String(segment.count);
-      if (textWidth(label) + 4 <= to - from) {
-        text(canvas, label, from + Math.round((to - from - textWidth(label)) / 2), y + (barHeight - textHeight) / 2, readableOn(segment.colour));
+    const label = bar.label.slice(0, 18);
+    text(canvas, label, left - 8 - textWidth(label), y + (barHeight - textHeight) / 2, ink);
+    spans[row].forEach((span, index) => {
+      const edge = index && span.to - span.from >= 3 ? 1 : 0;
+      canvas.rect(span.from + edge, y, span.to - span.from - edge, barHeight, span.colour);
+      const count = String(span.count);
+      if (textWidth(count) + 4 <= span.to - span.from - edge) {
+        text(canvas, count, span.from + edge + Math.round((span.to - span.from - edge - textWidth(count)) / 2),
+          y + (barHeight - textHeight) / 2, readableOn(span.colour));
       }
-      start += segment.count;
-    }
-    if (bar.total) text(canvas, String(bar.total), at(bar.total) + 6, y + (barHeight - textHeight) / 2, totalInk, true);
+    });
+    const total = spans[row].reduce((sum, span) => sum + span.count, 0);
+    if (total) text(canvas, String(total), ends[row] + 6, y + (barHeight - textHeight) / 2, totalInk, true);
   });
   return { png: canvas.png(), width, height };
 }
