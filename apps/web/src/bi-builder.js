@@ -695,12 +695,37 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // The stage page says where 執行擷取 sends the text, for the saved choice.
   const stageDestination = element('p', undefined, 'ingest-stage-destination');
   stageDestination.className = 'bi-destination';
+  // The same notice next to 轉檔 and 自動執行 on stage 1: conversion fixes the method for the run (Gemini review of
+  // KB 1.2.16). Shown while the saved method is an external helper.
+  const convertDestination = element('p', undefined, 'convert-destination');
+  convertDestination.className = 'bi-destination';
+  convertDestination.hidden = true;
   let extractionHelpers = [];
+  // Knowledge-Base: the helper of the saved (or chosen) method. A helper that was removed or turned off stays shown as
+  // unavailable, never replaced by another one the list happens to start with (Gemini review of KB 1.2.16).
+  let chosenAssistant = '';
+  function keepChosenHelper() {
+    if (!multiSource) return;
+    for (const option of [...ingestAssistant.options, ...extractor.options]) if (option.dataset.missing !== undefined) option.remove();
+    if (method.value !== 'assistant') return;
+    if (!extractionHelpers.some(({ id }) => id === chosenAssistant)) {
+      const kept = optionText(message('kbSources.helper-missing'), chosenAssistant);
+      const shown = optionText(message('kbSources.helper-missing'), helperChoice(chosenAssistant));
+      for (const option of [kept, shown]) {
+        option.disabled = true;
+        option.dataset.missing = '';
+      }
+      ingestAssistant.append(kept);
+      extractor.insertBefore(shown, extractor.querySelector('option[value=rules]'));
+    }
+    ingestAssistant.value = chosenAssistant;
+  }
+  const helperUnavailable = () => multiSource && method.value === 'assistant' && !extractionHelpers.some(({ id }) => id === chosenAssistant);
   const helperChoice = id => 'helper:' + id;
   function destinationNote(chosenMethod, assistantId) {
     if (chosenMethod !== 'assistant') return message('biDocument.gateway');
     const chosen = extractionHelpers.find(({ id }) => id === assistantId);
-    if (!chosen) return message('biDocument.assistantMissing');
+    if (!chosen) return multiSource ? message('kbSources.helper-unavailable') : message('biDocument.assistantMissing');
     return multiSource ? message('kbSources.helper-destination', { name: chosen.label, service: helperProviderName(chosen.provider) }) :
       message('biDocument.assistantDestination', { name: chosen.label, provider: helperAgentLabel(chosen) });
   }
@@ -709,6 +734,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     method.querySelector('option[value=assistant]').disabled = !extractionHelpers.length && !helper;
     modelField.hidden = helper;
     assistantField.hidden = !helper;
+    keepChosenHelper();
     if (multiSource) {
       const value = helper ? helperChoice(ingestAssistant.value) : method.value;
       if ([...extractor.options].some(option => option.value === value)) extractor.value = value;
@@ -720,6 +746,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (!multiSource) return;
     stageDestination.hidden = !settings;
     if (settings) setText(stageDestination, destinationNote(settings.ingest.method, settings.ingest.assistant));
+    convertDestination.hidden = settings?.ingest.method !== 'assistant';
+    if (!convertDestination.hidden) setText(convertDestination, destinationNote(settings.ingest.method, settings.ingest.assistant));
   }
   function drawExtractionHelpers(agents) {
     extractionHelpers = agents.filter(({ provider }) => provider !== 'gateway');
@@ -742,7 +770,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   extractor.addEventListener('change', () => {
     const value = extractor.value;
     method.value = value.startsWith('helper:') ? 'assistant' : value;
-    if (value.startsWith('helper:')) ingestAssistant.value = value.slice('helper:'.length);
+    if (value.startsWith('helper:')) chosenAssistant = ingestAssistant.value = value.slice('helper:'.length);
     drawIngestMethod();
   });
   drawIngestMethod();
@@ -943,6 +971,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }),
   };
   const save = stage => button(message('biBuilder.saveStage'), 'save-' + stage, () => perform(async () => {
+    // Knowledge-Base: an unavailable helper is never saved, nor silently replaced by another one.
+    if (stage === 'ingest' && helperUnavailable()) throw message('kbSources.helper-unavailable');
     applySettings(await api.call('bi.configure', { schema: schema.value, stage, value: inputs[stage](),
       domain: stage === 'convert' ? '' : packDomain }), stage);
     if (stage === 'testing') {
@@ -1199,7 +1229,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   pathActions.className = 'bi-actions bi-folder-path';
   pathActions.append(field(message('biBuilder.folderPath'), folderPath), useFolderPath);
   areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file), pickActions, pickedStatus,
-    pathActions, field(message('biDocument.url'), url), conversionOverride, convertActions, batchSection, deleteSources, sourceSplit, moreSources);
+    pathActions, field(message('biDocument.url'), url), conversionOverride, ...(multiSource ? [convertDestination] : []), convertActions, batchSection, deleteSources, sourceSplit, moreSources);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
@@ -2182,6 +2212,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     if (!stage || stage === 'ingest') {
       method.value = value.ingest.method;
+      chosenAssistant = value.ingest.assistant ?? '';
       if (value.ingest.assistant && extractionHelpers.some(({ id }) => id === value.ingest.assistant)) ingestAssistant.value = value.ingest.assistant;
       drawIngestMethod();
       drawStageDestination();
@@ -2515,7 +2546,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (result.conversionIssues?.length || result.helperIssue) validation.append(conversionCheckList(result));
     // Whether a helper can run is known when the run starts (OEP 1.0.64 tells the page no sign-in state): say where to
     // fix it. Knowledge-Base only.
-    if (multiSource && result.helperIssue && result.stage === 'ingest') validation.append(element('p', message('kbSources.helper-fix'), 'helper-fix'));
+    if (multiSource && result.helperIssue && result.stage === 'ingest') {
+      // The content itself cannot go to a helper (a key or token in it, or too much of it): Settings would not help.
+      const fix = result.helperIssue === 'external-secret' ? message('kbSources.helper-fix-secret') :
+        result.helperIssue === 'external-input-limit' ? message('kbSources.helper-fix-size') : message('kbSources.helper-fix');
+      validation.append(element('p', fix, 'helper-fix'));
+    }
     reviewConversionWarnings.replaceChildren(conversionCheckList(result, true));
     extractionReport.replaceChildren();
     if (result.repository) {

@@ -927,7 +927,7 @@ test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names
   const root = dataDirectory();
   const home = join(root, 'home-folder');
   const project = join(root, 'helper-project');
-  for (const path of [home, project, join(root, 'helper')]) mkdirSync(path, { recursive: true });
+  for (const path of [home, project, join(root, 'second-project'), join(root, 'helper')]) mkdirSync(path, { recursive: true });
   const fact = 'SYN-GAMMA torque limit is 4 newton metres.';
   const file = join(root, 'gamma-note.txt');
   writeFileSync(file, 'Gamma note\n\n' + fact + '\n');
@@ -1014,8 +1014,14 @@ test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names
   assert.equal(await frame.dom('document.querySelector("#bi-builder-ingest-stage-destination").checkVisibility()'), true);
   await frame.dom(`document.querySelector('#frame-panel-tabs .close-tab')?.click()`);
 
-  // Convert one file step by step; the run keeps the 擷取 settings saved before it started.
+  // Gemini review of KB 1.2.16, finding 3: conversion fixes the method for the run, so stage 1 says it too, next to
+  // 轉檔 and 自動執行.
   await frameClick(frame, '#bi-builder-step-convert');
+  await frame.ready(`document.querySelector('#bi-builder-convert-destination')?.checkVisibility()`, 30_000);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-convert-destination").textContent'), destination);
+  assert.equal(await frame.dom(`document.querySelector('#bi-builder-convert-destination').nextElementSibling.contains(document.querySelector('#bi-builder-run'))`), true);
+
+  // Convert one file step by step; the run keeps the 擷取 settings saved before it started.
   const { root: documentNode } = await frame.command<{ root: { nodeId: number } }>('DOM.getDocument');
   const { nodeId } = await frame.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentNode.nodeId, selector: '#bi-builder-file' });
   await frame.command('DOM.setFileInputFiles', { nodeId, files: [file] });
@@ -1030,7 +1036,12 @@ test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names
   await frame.ready(`document.querySelector('#bi-builder-helper-fix')?.checkVisibility()`, 120_000)
     .catch(async error => { throw new Error('Helper off: ' + await frame.dom('document.querySelector("#bi-builder-status").textContent'), { cause: error }); });
   assert.match(await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").parentElement.textContent'), /此外部幫手尚未啟用。/);
-  assert.match(await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").textContent'), /「設定」→「外部幫手」/);
+  // Gemini review of KB 1.2.16, finding 2: a failed extraction is not continued, and the method is fixed at conversion,
+  // so the fix ends with converting again (as done below), never 「執行擷取入庫」 again.
+  const helperFix = await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").textContent');
+  assert.match(helperFix, /「設定」→「外部幫手」/);
+  assert.match(helperFix, /回到「輸入與轉檔」重新轉檔/);
+  assert.doesNotMatch(helperFix, /執行擷取入庫/);
   assert.equal(helperChunks.length, 0);
 
   // Turned on again, the helper extracts the card; the quote is checked as for the Gateway, and no Gateway call extracts.
@@ -1049,6 +1060,52 @@ test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names
   assert.ok(helperChunks.some(text => text.includes(fact)), JSON.stringify(helperChunks));
   assert.equal(gatewayCalls.length, before);
   assert.equal(await frame.dom('Boolean(document.querySelector("#bi-builder-helper-fix")?.checkVisibility())'), false);
+
+  // Gemini review of KB 1.2.16, finding 4: content a helper may not take (a token in it) is not a Settings problem.
+  const keyed = join(root, 'delta-note.txt');
+  writeFileSync(keyed, 'Delta note\n\nSYN-DELTA warm-up time is 9 minutes.\n\nSynthetic token sk-ant-' + 'a'.repeat(30) + '\n');
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.command('DOM.setFileInputFiles', { nodeId: (await frame.command<{ nodeId: number }>('DOM.querySelector',
+    { nodeId: (await frame.command<{ root: { nodeId: number } }>('DOM.getDocument')).root.nodeId, selector: '#bi-builder-file' })).nodeId, files: [keyed] });
+  await frameClick(frame, '#bi-builder-run');
+  await frame.ready(`document.querySelector('#bi-builder-run-ingest')?.checkVisibility() && !document.querySelector('#bi-builder-run-ingest').disabled`, 120_000);
+  const chunksBefore = helperChunks.length;
+  await frameClick(frame, '#bi-builder-run-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-helper-fix')?.checkVisibility()`, 120_000)
+    .catch(async error => { throw new Error('Keyed source: ' + await frame.dom('document.querySelector("#bi-builder-status").textContent'), { cause: error }); });
+  const keyFix = await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").textContent');
+  assert.match(keyFix, /私密金鑰或存取權杖/);
+  assert.doesNotMatch(keyFix, /「設定」→「外部幫手」/);
+  assert.equal(helperChunks.length, chunksBefore);
+
+  // Gemini review of KB 1.2.16, finding 1: the saved helper is archived while another one exists. 擷取方法 shows it as
+  // no longer available instead of the other helper, and saving neither keeps it nor switches to the other one.
+  const agents = async () => (await json(await api.get('/api/agents'))) as { revision: string; agents: { id: string; revision: string }[] };
+  const { agent: second } = await json(await api.post('/api/agents', { name: 'Synthetic second helper', modelSource: 'codex_cli',
+    revision: (await agents()).revision, projectFolder: { path: join(root, 'second-project'), confirm: true } }), 201);
+  const archived = (await agents()).agents.find(({ id }) => id === agent.id)!;
+  await json(await api.post('/api/agents/' + agent.id, { action: 'archive', revision: archived.revision }));
+  // Saving the conversion defaults reads the helper list again, as opening the page does.
+  await frame.dom(`document.querySelector('#bi-builder-save-conversion-defaults').click()`);
+  await frame.ready(`[...document.querySelector('#bi-builder-extractor').options].some(option => option.value === ${JSON.stringify('helper:' + second.id)})`, 30_000);
+  await frameClick(frame, '#bi-builder-step-ingest');
+  await frameClick(frame, '#bi-builder-ingest-settings');
+  await frame.ready(`document.querySelector('#bi-builder-extractor')?.checkVisibility()`, 30_000);
+  const unavailable = '此擷取方法的外部幫手已無法使用（已在「智能體」移除或停用）。請改選其他擷取方法或外部幫手，再儲存。';
+  assert.deepEqual(await frame.dom(`(() => {
+    const extractor = document.querySelector('#bi-builder-extractor');
+    const shown = extractor.selectedOptions[0];
+    return [extractor.value, shown.textContent, shown.disabled, document.querySelector('#bi-builder-ingest-destination').textContent,
+      document.querySelector('#bi-builder-ingest-stage-destination').textContent];
+  })()`), ['helper:' + agent.id, '外部幫手（已無法使用）', true, unavailable, unavailable]);
+  await frameClick(frame, '#bi-builder-save-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-status')?.textContent === ${JSON.stringify(unavailable)}`, 30_000);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-ingest-stage-destination").textContent'), unavailable);
+  // Choosing the other helper and saving uses it.
+  await frameFill(frame, '#bi-builder-extractor', 'helper:' + second.id);
+  await frameClick(frame, '#bi-builder-save-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-ingest-stage-destination')?.textContent.includes('Synthetic second helper')`, 30_000);
+  assert.equal(await frame.dom(`[...document.querySelector('#bi-builder-extractor').options].some(option => option.disabled && option.value.startsWith('helper:'))`), false);
 });
 
 test('the BI Knowledge builder runs in its Application frame and renders a PDF with its own pdf.js', { timeout: 360_000 }, async context => {
