@@ -193,7 +193,7 @@ function maskUrl(match: string) {
   return (socket ? safe.replace(/^http/, 'ws') : safe) + tail;
 }
 
-const knownTokens = /\b(?:sk[-_]|gh[pousr]_|xox[baprs]-)[a-z0-9_-]+\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/gi;
+const knownTokens = /\b(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]+\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/gi;
 const bearer = /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
 // `Authorization: Basic dXNlcjpwYXNz`, `"Authorization": "Digest ..."`: the value after the scheme.
 const authorization = /\b(authorization["']?\s*[:=]\s*["']?(?:basic|bearer|digest|negotiate|ntlm|token|apikey)\s+)[A-Za-z0-9._~+/=-]{6,}/gi;

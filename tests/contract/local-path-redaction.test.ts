@@ -183,6 +183,13 @@ test('an API key header and a .env setting are masked inside code', () => {
     'next_token = lexer1.next()', 'total = count1-count2']) assert.ok(masked.includes(kept), kept);
 });
 
+test('a GitHub fine-grained token is masked like a classic one', () => {
+  // Copilot CLI signs in with fine-grained tokens; one printed in an error must not stay in a run record.
+  const token = 'github_pat_' + 'A1b2'.repeat(12);
+  assert.equal(summary(`Error: token ${token} could not be validated`), `Error: token ${credentialMarker} could not be validated`);
+  assert.equal(summary(`Signed in with ${token}.`), `Signed in with ${credentialMarker}.`);
+});
+
 test('JSON credentials are masked by their key, and a parser’s JSON is not', () => {
   const json = '{"client_id": "synthetic-app", "client_secret": "GOCSPX-syntheticsecret", "refresh_token": "1//synthetic-refresh", "api-key": "syntheticapikey", "password": "synthetic pass"}';
   assert.equal(summary(json), `{"client_id": "synthetic-app", "client_secret": "${credentialMarker}", "refresh_token": "${credentialMarker}", "api-key": "${credentialMarker}", "password": "${credentialMarker}"}`);

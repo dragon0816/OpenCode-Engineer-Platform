@@ -198,6 +198,7 @@ test('the last masking step catches what the helper input check calls a secret',
   const github = 'ghp_' + 'a1'.repeat(18);
   assert.equal(maskBlockedSecrets(`Use ${token} now`), 'Use 〔已遮蔽〕 now');
   assert.equal(maskBlockedSecrets(`"${github}"`), '"〔已遮蔽〕"');
+  assert.equal(maskBlockedSecrets(`Use ${'github_pat_' + 'A1b2'.repeat(12)} now`), 'Use 〔已遮蔽〕 now');
   assert.equal(maskBlockedSecrets(keyLine('BEGIN', 'EC ')), '〔已遮蔽〕');
   assert.equal(maskBlockedSecrets('An ordinary sentence about sk-learn.'), 'An ordinary sentence about sk-learn.');
 });
