@@ -439,9 +439,19 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
   await browser.ready('/^main (?:[0-9a-f]{7} )?· /.test(document.querySelector("#kb-source-git-summary")?.textContent ?? "")', 30_000);
   await delay(300);
-  const sourceHeights = await browser.evaluate<Record<string, number>>(`Object.fromEntries(['#kb-source-author', '#bi-builder-sources-panel']
-    .map(selector => [selector, Math.round(document.querySelector(selector).getBoundingClientRect().height)]))`);
-  assert.ok(sourceHeights['#kb-source-author'] <= 200 && sourceHeights['#bi-builder-sources-panel'] <= 700, JSON.stringify(sourceHeights));
+  // Measured in line heights, not pixels, so fonts that wrap a line more do not decide it (code review 2026-12-16: the
+  // panel was 642 to 714 px depending on the machine against a 700 px bound). Here 建置來源 is about 7 lines and the
+  // panel without the source picker about 17; the Git fieldset alone is about 26, so it back in the panel would make
+  // that about 43.
+  const sourceLines = await browser.evaluate<Record<string, number | boolean>>(`(() => {
+    const panel = document.querySelector('#bi-builder-sources-panel');
+    const style = getComputedStyle(panel);
+    const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+    const height = selector => document.querySelector(selector).getBoundingClientRect().height;
+    return { author: height('#kb-source-author') / line, rest: (height('#bi-builder-sources-panel') - height('#kb-build-source')) / line,
+      authorPx: height('#kb-source-author'), gitInPanel: Boolean(panel.querySelector('#kb-source-git')?.checkVisibility()) };
+  })()`);
+  assert.ok(!sourceLines.gitInPanel && Number(sourceLines.author) <= 14 && Number(sourceLines.rest) <= 24, JSON.stringify(sourceLines));
   assert.equal(await browser.evaluate('document.querySelector("#kb-source-git").checkVisibility()'), false);
   assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-alert").checkVisibility()'), false);
   // The panel opens and closes by keyboard: Enter opens it with the focus inside, Escape closes it and gives the focus
@@ -450,6 +460,9 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'false');
   await press(browser, gitOpen);
   await browser.ready('document.querySelector("#chat-files #kb-source-git")?.checkVisibility()');
+  // The fieldset moved to the side panel is the larger part: more than half again 建置來源's own line.
+  const movedGit = await browser.evaluate<number>(`document.querySelector('#chat-files #kb-source-git').getBoundingClientRect().height`);
+  assert.ok(movedGit > Number(sourceLines.authorPx) * 1.5, JSON.stringify({ movedGit, ...sourceLines }));
   assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'true');
   assert.equal(await browser.evaluate('Boolean(document.activeElement?.closest("#chat-files"))'), true);
   // 「Git 儲存庫」 (here in English) is drawn once, on the tab (round 4): the panel heading keeps its name for screen
