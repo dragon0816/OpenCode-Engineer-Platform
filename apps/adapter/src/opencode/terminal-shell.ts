@@ -135,10 +135,11 @@ const rooted = /^[\\/~]/;
 const parentPart = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 /**
  * A URL that is not a path. A `file://` URL names a path anywhere (`file:///C:/x`, `file://server/share`) and always
- * asks; npm's `file:<path>` is checked as the path after the colon.
+ * asks, also under a compound scheme (`git+file:///C:/repo`, review fix 2026-12-17); npm's `file:<path>` is checked as
+ * the path after the colon.
  */
-const url = /^(?!file:)[a-z][a-z\d+.-]*:\/\//i;
-const fileUrl = /^file:\/\//i;
+const url = /^(?!(?:[a-z][a-z\d+.-]*\+)?file:)[a-z][a-z\d+.-]*:\/\//i;
+const fileUrl = /^(?:[a-z][a-z\d+.-]*\+)?file:\/\//i;
 
 /**
  * Resolves a path written in a command against the line's current folder (parts relative to the project folder).

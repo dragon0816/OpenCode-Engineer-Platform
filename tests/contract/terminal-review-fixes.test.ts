@@ -283,3 +283,33 @@ test('with delayed expansion off, ! inside quotes reaches the program as written
     assert.equal(result.stdout.trim(), '"!OS! ^done"');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// Third review of 2026-12-17.
+
+test('file URLs under a compound scheme ask like file:// URLs; remote compound schemes do not', () => {
+  for (const line of ['npm install git+file:///C:/outside/repo', 'npm install hg+file://server/share/repo',
+    'pip install git+file:///C:/outside/repo', 'npm install --registry=git+file:///C:/x']) assert.equal(verdict(line), 'outside', line);
+  for (const line of ['npm install git+https://example.test/org/repo.git', 'pip install git+ssh://git@example.test/org/repo.git']) {
+    assert.equal(verdict(line), 'run', line);
+  }
+});
+
+test('terminal commands search only absolute PATH folders, and cmd.exe always skips AutoRun', { skip: process.platform !== 'win32', timeout: 60_000 }, async () => {
+  const root = folder('terminal-path-');
+  try {
+    writeFileSync(join(root, 'node.cmd'), '@echo planted-program-ran\r\n');
+    mkdirSync(join(root, 'tools'));
+    writeFileSync(join(root, 'tools', 'node.cmd'), '@echo planted-program-ran\r\n');
+    const path = ['.', 'tools', 'C:relative', ...(process.env.PATH ?? '').split(';')].join(';');
+    const environment = terminalFolderEnvironment({ PATH: path });
+    assert.deepEqual(environment.PATH!.split(';').filter(folder => ['.', 'tools', 'C:relative'].includes(folder)), []);
+    const result = await runTerminalFolder(root, { program: 'cmd', args: ['/c', 'node -e "console.log(`real-node`)"'], files: [],
+      highRisk: true, folder: true }, new AbortController().signal, text => text, { ...process.env, PATH: path });
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.doesNotMatch(result.stdout, /planted-program-ran/);
+    assert.match(result.stdout, /real-node/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+  const comspec = 'C:\\Windows\\System32\\cmd.exe';
+  assert.match(cmdShellLine(comspec, ['/c', 'npm test']), / \/d \/v:off \/s \/c "npm test"$/);
+  assert.match(cmdShellLine(comspec, ['/D', '/c', 'npm test']), / \/D \/v:off \/s \/c "npm test"$/);
+});

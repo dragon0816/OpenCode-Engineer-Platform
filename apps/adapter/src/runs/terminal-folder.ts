@@ -65,7 +65,17 @@ export function terminalFolderEnvironment(env: NodeJS.ProcessEnv = process.env) 
   // folder would run for `cd web && npm install`. With this variable it searches PATH only (review fix 2026-12-17).
   // `resolveProgram` never searches the current folder either: it takes only absolute PATH entries.
   result.NoDefaultCurrentDirectoryInExePath = '1';
-  return result;
+  return absoluteSearchPath(result);
+}
+
+/**
+ * `env` with only absolute folders on PATH, as `resolveProgram` searches it. cmd.exe searches a `.` or relative PATH entry
+ * against its current folder even with NoDefaultCurrentDirectoryInExePath (review fix 2026-12-17).
+ */
+export function absoluteSearchPath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const name = Object.keys(env).find(key => key.toUpperCase() === 'PATH');
+  if (!name) return env;
+  return { ...env, [name]: (env[name] ?? '').split(delimiter).filter(folder => folder && isAbsolute(folder)).join(delimiter) };
 }
 
 /** Finds a program on PATH the way Windows does, trying PATHEXT when the name has no extension. */
@@ -141,6 +151,8 @@ export function cmdShellLine(comspec: string, args: readonly string[]) {
   const at = args.findIndex(arg => /^\/[ck]$/i.test(arg));
   if (at < 0) return [windowsArgument(comspec), ...args.map(cmdWord)].join(' ');
   const switches = args.slice(0, at).filter(arg => !/^\/s$/i.test(arg));
+  // AutoRun commands from the registry never run first (review fix 2026-12-17).
+  if (!switches.some(arg => /^\/d$/i.test(arg))) switches.unshift('/d');
   // Delayed expansion stays off unless the line asks for it (a `/v` switch, which the cmd scope sends to the card): the
   // registry can turn it on for every cmd.exe, and the scope reads `!` inside quotes as plain text (review fix 2026-12-17).
   if (!switches.some(arg => /^\/v(?::|$)/i.test(arg))) switches.push('/v:off');
@@ -188,7 +200,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   if (refusedTerminalCommand(command.program, command.args)) throw new HttpError(403, 'terminal-command-refused');
   // `extra` carries the plugin variables of a command inside an enabled plugin's copy (CLAUDE_PLUGIN_ROOT and friends).
   // The Application SDK's oep-app command comes first on PATH (DECISIONS 2026-12-09).
-  const environment = withAppSdkPath({ ...terminalFolderEnvironment(env), ...extra });
+  const environment = absoluteSearchPath(withAppSdkPath({ ...terminalFolderEnvironment(env), ...extra }));
   signal.throwIfAborted();
   resolveTerminalSubfolder(folder, command.subfolder);
   const executable = resolveProgram(command.program, environment);
