@@ -3738,3 +3738,13 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [ ] Company test PC (OEP 1.0.64): import 1.2.10; connect to the service and check the default, the prefilled name and
   「開啟此知識庫」 on a repository already opened (switches, no second entry); collapse the header (stage row only);
   create a local-only branch and open 在服務上建立分支; create a knowledge base and watch the 建置來源 line.
+
+## 2026-12-16 · Round 6: 1.2.10 field findings (branch `t3/compact-kb-builder-header`)
+
+- [x] A: 建置來源 shows only 「正在建立知識庫…」 while a knowledge base is created.
+- [x] B: an existing repository starts at the server's default branch.
+- [x] C: several local copies are named with their short code and one is chosen to switch to.
+- [x] D: the 「已在本機開啟為…」 notice clears as soon as another knowledge base is selected.
+- [x] E: 「Git 操作失敗」 hidden text on 發布; root cause in `docs/DECISIONS.md` (marker text kept while hidden).
+- [x] Knowledge-Base 1.2.11; BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.11 and repeat the five checks.

@@ -7994,3 +7994,36 @@ of the page but is rarely changed.
   catalog check reports as unused; they are literal calls again (`20fb423`). Rounds now also run
   `tests/contract/web-i18n.test.ts`.
 - **Version.** Knowledge-Base 1.2.10 (1.2.9 is the BI-freeze inbox branch); BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Round 6: five 1.2.10 field findings (field report 2026-12-16, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.11)
+
+- **建置來源 while 建立此知識庫 runs.** The previous knowledge base stays selected until the new one exists (about 7 s
+  on the test PC), and the source panel showed its name and commit under 「正在建立知識庫…」. The builder now tells the
+  source panel that creation has started (`creating(true)`): the panel shows only 「正在建立知識庫…」 (the existing
+  `biBuilder.creatingWorkspace` text) and hides the location, the Git line and the Git controls until the new
+  knowledge base is selected or creation fails. Rejected: hiding the whole panel (the person loses the sign that
+  something is happening) and a new message key (the same words already exist).
+- **Branch of an existing repository.** Choosing a repository loaded its branches without a preferred one, so the
+  first name in alphabetical order was selected (`field-…-svc` before `main`). The start is now the page's own choice,
+  else the server's default branch for that repository (already in the repository list), else `main`, else the first
+  branch listed.
+- **Opened more than once here.** The match now returns every local copy of the repository. One copy keeps the plain
+  name; with two or more, each is named with its short code (`X · 61ef36`, the same code the 知識庫 list uses) and a
+  「本機的副本」 list chooses the copy that 「切換到該知識庫」 and 「開啟此知識庫」 switch to. Rejected: always switching to
+  the first copy (the field case: the person could not reach the second) and a list of buttons (one choice field
+  matches the rest of the form). The test found a second cause of a missing copy: the match read the selected copy's
+  status at the same moment as the 建置來源 panel, and the adapter refuses one of two reads of the same knowledge base
+  as busy, so either the copy was skipped or the panel stayed empty. The match now takes the selected copy's binding
+  from the panel's own read (`bound`), and a copy that is busy is checked again 1.5 s later (at most 10 times).
+  Rejected: more short retries in a row (the Git status read can take several seconds). The panel had the same gap on
+  its side: a refused status read left 建置來源 empty until the page was opened again. It now reads the status again
+  after 1 s (at most 3 times) and shows 「正在讀取知識庫來源…」 meanwhile.
+- **Notice after switching knowledge base.** The notice kept the previous match until the new check finished (about
+  1.3 s). Switching now clears it in the same step; the check then shows it again only if it still applies.
+- **「Git 操作失敗」 on the 發布 stage (root cause).** No Git action failed. The failure marker was built with its
+  text and only hidden. On stages where the 輸入與轉檔 panel is not displayed, the browser's `innerText` of that panel
+  falls back to `textContent`, which includes hidden text, so the hidden marker's words appeared in what was read from
+  the page. On stage 1 the panel is displayed and `innerText` skipped them, which is why only 發布 showed it. The marker
+  now has text only while it is shown. Status reads still never set it (round 5).
+- **Version.** Knowledge-Base 1.2.11 (no other branch uses it; 1.2.9 is the BI-freeze inbox branch, 1.2.10 round 5);
+  BI Knowledge stays at 1.9.8.
