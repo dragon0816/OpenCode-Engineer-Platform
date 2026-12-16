@@ -3800,4 +3800,8 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] The 700 px source block bound replaced by line-height checks (re-check 3 of 1.2.13 closed).
 - [ ] Known: a value quoted from a row's header line is accepted by the host (needs OEP core to reject).
 - [x] Knowledge-Base 1.2.14 (1.2.13 packed, not distributed, number not reused). Not pushed, not merged.
+- [x] 1.2.12 field test: 建置進度 neutral while creating; hidden reading line cleared; service branch list reloaded
+  after a branch change; spec-sheet Markdown test.
+- [ ] 1.2.12 field test: 「應用程式」 rail entry after 從檔案更新 not reproduced; OEP core if real (1.0.65); field data
+  needed (see `docs/DECISIONS.md`).
 - [ ] Company test PC: import 1.2.14.
