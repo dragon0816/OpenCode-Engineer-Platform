@@ -61,6 +61,10 @@ export function terminalFolderEnvironment(env: NodeJS.ProcessEnv = process.env) 
   for (const [name, value] of Object.entries(env)) {
     if (value !== undefined && passed.some(known => known.toLowerCase() === name.toLowerCase())) result[name] = value;
   }
+  // cmd.exe looks for a program in its current folder before PATH, so a `npm.cmd` or `node.exe` placed in a project
+  // folder would run for `cd web && npm install`. With this variable it searches PATH only (review fix 2026-12-17).
+  // `resolveProgram` never searches the current folder either: it takes only absolute PATH entries.
+  result.NoDefaultCurrentDirectoryInExePath = '1';
   return result;
 }
 
@@ -137,6 +141,9 @@ export function cmdShellLine(comspec: string, args: readonly string[]) {
   const at = args.findIndex(arg => /^\/[ck]$/i.test(arg));
   if (at < 0) return [windowsArgument(comspec), ...args.map(cmdWord)].join(' ');
   const switches = args.slice(0, at).filter(arg => !/^\/s$/i.test(arg));
+  // Delayed expansion stays off unless the line asks for it (a `/v` switch, which the cmd scope sends to the card): the
+  // registry can turn it on for every cmd.exe, and the scope reads `!` inside quotes as plain text (review fix 2026-12-17).
+  if (!switches.some(arg => /^\/v(?::|$)/i.test(arg))) switches.push('/v:off');
   const command = cmdCommandText(args.slice(at + 1));
   return [windowsArgument(comspec), ...switches.map(cmdWord), '/s', args[at], '"' + command + '"'].join(' ');
 }

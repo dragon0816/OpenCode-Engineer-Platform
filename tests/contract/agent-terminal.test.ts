@@ -196,13 +196,13 @@ test('a folder terminal releases the writer only after its detached child is gon
 
 test('cmd.exe as the program gets its switches as written and its command inside one pair of quotes', () => {
   const cmd = 'C:\\Windows\\System32\\cmd.exe';
-  // One argument after /c is the command as the caller wrote it.
-  assert.equal(cmdShellLine(cmd, ['/c', 'echo one & echo "two words"']), '"C:\\Windows\\System32\\cmd.exe" /s /c "echo one & echo "two words""');
-  assert.equal(cmdShellLine(cmd, ['/D', '/S', '/C', 'dir "C:\\Program Files"']), '"C:\\Windows\\System32\\cmd.exe" /D /s /C "dir "C:\\Program Files""');
+  // One argument after /c is the command as the caller wrote it. Delayed expansion is turned off (review fix 2026-12-17).
+  assert.equal(cmdShellLine(cmd, ['/c', 'echo one & echo "two words"']), '"C:\\Windows\\System32\\cmd.exe" /v:off /s /c "echo one & echo "two words""');
+  assert.equal(cmdShellLine(cmd, ['/D', '/S', '/C', 'dir "C:\\Program Files"']), '"C:\\Windows\\System32\\cmd.exe" /D /v:off /s /C "dir "C:\\Program Files""');
   // Several arguments are words. A word with a space, a quote or an operator character stays one argument; an operator
   // given as a word of its own stays an operator.
   assert.equal(cmdShellLine(cmd, ['/d', '/c', 'tool', 'a b', 'c&d', 'e"f', '', '&&', 'echo', 'done', '>', 'out.txt', '2>&1']),
-    '"C:\\Windows\\System32\\cmd.exe" /d /s /c "tool "a b" "c&d" "e""f" "" && echo done > out.txt 2>&1"');
+    '"C:\\Windows\\System32\\cmd.exe" /d /v:off /s /c "tool "a b" "c&d" "e""f" "" && echo done > out.txt 2>&1"');
   assert.equal(cmdShellLine(cmd, ['/q']), '"C:\\Windows\\System32\\cmd.exe" /q');
 });
 
