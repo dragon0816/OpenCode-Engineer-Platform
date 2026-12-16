@@ -8155,3 +8155,36 @@ of the page but is rarely changed.
   - After 在服務上建立分支, 輸入與轉檔's 服務上的分支 listed only main: the authoring source panel reports a branch
     created, switched or pushed, and the service picker reads its branches again, keeping its choice.
   - The spec-sheet Markdown that gave one overview card is covered by a test that converts it with the KB worker.
+
+## 2026-12-16 · Knowledge-Base 1.2.15: approval step, workbench tabs, automatic folder runs (owner feedback on KB 1.2.12, code review of 1.2.14, branch `t3/compact-kb-builder-header`)
+
+- **Approval is named as its own step (Knowledge-Base only).** The owner was stuck at 發布 with 「已決定 11／11 張 ·
+  剩餘 0 張」: deciding every card leaves the review `pending`; `publishBlock()` waits for `approved`, which only the
+  review's own 「核准」 (`approve-cards`) sets, and that button needs at least one accepted card. Now, with every card
+  decided, the step says so, 「開啟審核並核准」 is the highlighted action, the reason explains the last step, and stage 4
+  reads 「待核准」. After approval the page already enables 發布 (polling every 2.5 s and on closing the review) and the
+  stage row moves on (4 已完成, 5 可開始). Rejected: an approve button in the page through the frame bridge —
+  `reviews.action` allows only `progress`, `publish` and `use-locally`; adding approval is an OEP core change (1.0.65+)
+  and moves a trust decision out of OEP's own review surface. BI Knowledge (frozen) keeps its wording.
+- **Side-panel tabs like the workbench's (Knowledge-Base only).** Flat tabs, the active one on `--selected` with a
+  2 px `--focus` line, a small × beside each, a `--line` rule under the row and beside the panel (the old `--border`
+  token does not exist, so the line was GrayText). The values are the workbench tokens from the bundled `oep.css`
+  (the frame cannot read the host's styles). Tabs name their panels; arrows, Home, End and Delete work as in
+  `app.js addTab`. BI Knowledge keeps its tabs (`body[data-sources="multi"]` and a `framePanels` option).
+- **自動執行 on a folder or several files runs to 審核 (Knowledge-Base only).** The batch converts each file in step
+  mode (`runtime.ts` `bi.startbatch`, OEP core), so nothing ran after conversion, with or without failed files. The
+  page now continues as the stage buttons would (`bi.resume` for ingest and the benchmark, then `bi.submit`) with every
+  converted file and stops at 審核. Failed files are named in the message with a pointer to their reasons; no converted
+  file and an empty selection stop with their own message; any other stop names its stage. Works on OEP 1.0.64.
+  Rejected: an automatic mode for batches in OEP core (needs 1.0.65, and the page path already exists). No new
+  confirmation.
+- **Code review of 1.2.14 (worker 1.7.2).** Heading-only text is never dropped (row context only when every heading is
+  in the table's heading path; stacked headings form a path); `plan()` normalizes CR/CRLF and a leading BOM; lines
+  indented four columns outside a list are code, and fences after a list marker or with a list item's indent open and
+  close (a subset of CommonMark lists; a stray closing fence no longer swallows the rest). The service branch list is
+  marked stale on any branch change and read again when the service picker is shown.
+- **Owner questions (answers in the round report, no code).** The KB review cards and the workbench 審核 page are the
+  same review in the same store (the frame opens the workbench review through `nav.open`); Telegram intake reaches
+  Knowledge-Base only after `t3/bi-freeze-kb-inbox` is merged (it declares `intakeSources` for KB and routes the inbox
+  by target; it conflicts with this branch). Merging 審核 and 發布 into one stage was discussed, not done.
+- **Version.** Knowledge-Base 1.2.15, worker 1.7.2.

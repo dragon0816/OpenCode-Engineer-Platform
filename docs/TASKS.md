@@ -3811,3 +3811,15 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   3 skipped. Package in `Documents/OEP-ops/kb-app-rounds/1.2.14/` (3,595,975 bytes, SHA-256
   `381cccfa8b5fc5b71cb52c70cd2111ab5904367b002f6ee47d3e94bd51dfec30`).
 - [ ] Company test PC: import 1.2.14.
+
+## 2026-12-16 · Knowledge-Base 1.2.15: approval step, workbench tabs, automatic folder runs (branch `t3/compact-kb-builder-header`)
+
+- [x] Approval named as the last review step when every card is decided (「開啟審核並核准」, 「待核准」); test in
+  `application-builders-browser.test.ts` (decide, approve in the workbench review, 發布 enabled, stage row moves on).
+- [x] Side-panel tabs styled like the workbench's, with tab roles, arrows and Delete; visual and keyboard assertions.
+- [x] 自動執行 on a folder continues to 審核 past failed files; empty and all-failed selections stop with a message.
+- [x] Code review of 1.2.14: headings kept, CRLF/BOM normalized, indented code and list fences; branch list reloaded
+  when the service picker is shown again.
+- [ ] Owner discussion: merge 審核 and 發布 into one stage (not implemented).
+- [ ] Telegram intake for Knowledge-Base: merge `t3/bi-freeze-kb-inbox` (conflicts with this branch) and ship OEP 1.0.65.
+- [ ] Company test PC: import 1.2.15.
