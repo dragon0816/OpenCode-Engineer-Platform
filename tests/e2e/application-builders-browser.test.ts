@@ -438,7 +438,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     window.__gitLine = [];
     const record = () => window.__gitLine.push([document.querySelector('#bi-builder-schema').selectedOptions[0]?.label ?? '',
       document.querySelector('#kb-source-git p[data-ui-content]')?.textContent ?? '', document.querySelector('#kb-source-git-line').checkVisibility(),
-      document.querySelector('#kb-source-git-alert').checkVisibility(), document.querySelector('#kb-source-git-summary').textContent]);
+      document.querySelector('#kb-source-git-alert').checkVisibility(), document.querySelector('#kb-source-git-summary').textContent,
+      document.querySelector('#bi-builder-source-status')?.textContent ?? '', document.querySelector('#kb-source-loading')?.checkVisibility() ?
+        document.querySelector('#kb-source-loading').textContent : '']);
     new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
   })()`);
   await frameFill(frame, `${authorPicker} [name=remote]`, secondBare);
@@ -449,9 +451,19 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     /^main (?:[0-9a-f]{7} )?· /.test(document.querySelector('#kb-source-git-summary').textContent) && document.querySelector('#kb-source-git-line').checkVisibility() &&
     document.querySelector('#kb-source-git p[data-ui-content]').textContent !== ${JSON.stringify(firstWorktree)}`, 60_000);
   await delay(4_000);
-  const gitLine = await frame.dom<[string, string, boolean, boolean, string][]>('window.__gitLine');
+  const gitLine = await frame.dom<[string, string, boolean, boolean, string, string, string][]>('window.__gitLine');
   assert.deepEqual(gitLine.filter(([, , , alert]) => alert), []);
   assert.deepEqual(gitLine.filter(([label, worktree, line]) => label === 'Synthetic second Git knowledge' && line && worktree === firstWorktree), []);
+  // Company test PC, 1.2.10: for ~7 s of 「正在建立知識庫…」 the line still showed the previous knowledge base and its
+  // commit. While creating, 建置來源 says so instead, and no Git line shows.
+  const creating = gitLine.filter(([, , , , , status]) => status === '正在建立知識庫…');
+  assert.ok(creating.length > 0);
+  assert.deepEqual(creating.filter(([, , line]) => line), []);
+  assert.ok(creating.some(([, , , , , , loading]) => loading === '正在建立知識庫…'), JSON.stringify(creating.slice(0, 3)));
+  // 1.2.10 field report on 發布: the text of a hidden stage held 「Git 操作失敗」 although nothing failed. The marker
+  // carries its words only while it shows.
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes('Git 操作失敗')`), false);
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-git-alert').textContent`), '');
 
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');

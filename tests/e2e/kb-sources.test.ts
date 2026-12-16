@@ -333,7 +333,8 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await press(browser, authorPicker + ' button:first-child');
   await fill(browser, '#bi-builder-title', 'Synthetic local knowledge');
   await press(browser, '#bi-builder-create-workspace');
-  await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()');
+  // While it is created the panel shows only 「正在建立知識庫…」 (1.2.11): wait for the new knowledge base itself.
+  await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility() && !document.querySelector("#kb-source-loading").checkVisibility()');
   assert.equal(await browser.evaluate('document.querySelector("#kb-source-git").checkVisibility()'), false);
   assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-line").checkVisibility()'), false);
 
@@ -670,7 +671,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       const title = 'Synthetic managed knowledge ' + caseIndex;
       await fill(browser, '#bi-builder-title', title);
       await press(browser, '#bi-builder-create-workspace');
-      await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()', 60_000).catch(async error => {
+      // While it is created the panel shows only 「正在建立知識庫…」 (1.2.11): wait for the new knowledge base's Git line.
+      await browser.ready('document.querySelector("#kb-source-git-line")?.checkVisibility()', 60_000).catch(async error => {
         throw new Error('Managed workspace status: ' + await browser.evaluate('document.querySelector("#bi-builder-source-status")?.textContent'), { cause: error });
       });
       assert.equal(await browser.evaluate(`document.querySelector('${authorPicker}').scrollWidth <= document.querySelector('${authorPicker}').clientWidth + 1`), true);
@@ -889,6 +891,12 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         .catch(async error => { throw new Error('Service branch: ' + await browser.evaluate(`document.querySelector('${serviceRegion}').innerText`), { cause: error }); });
       assert.ok((await browser.evaluate<string[]>(`[...document.querySelectorAll('${serviceRegion} [name=service-branch-from] option')].map(option => option.value)`))
         .includes(serviceBranchName));
+      // A service branch that sorts before main, as 「field-1064-20261215-svc」 did on the company test PC (1.2.10).
+      const earlyBranch = 'field-synthetic-' + caseIndex + '-svc';
+      await fill(browser, `${serviceRegion} [name=service-branch-name]`, earlyBranch);
+      await pointerClick(browser, '#kb-source-service-branch-create');
+      const earlyCreated = locale === 'en' ? `Created the branch “${earlyBranch}” on the service.` : `已在服務上建立分支「${earlyBranch}」。`;
+      await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent === ${JSON.stringify(earlyCreated)}`, 30_000);
       // 1.0.63 field check: 「從服務上的分支」 stays on the knowledge base's own branch after creating one, not the new branch.
       assert.equal(await browser.evaluate(`document.querySelector('${serviceRegion} [name=service-branch-from]').value`), 'main');
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
@@ -903,6 +911,13 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         .catch(async error => { throw new Error('Service repository default: ' + await browser.evaluate(`JSON.stringify([document.querySelector('${authorPicker} [name=repository]').value,
           [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value), document.querySelector('${authorPicker}').innerText])`), { cause: error }); });
       if (caseIndex === 1) assert.ok(await browser.evaluate<number>(`document.querySelector('${authorPicker} [name=repository]').options.length`) > 1);
+      // Choosing the repository again lists its branches anew: the server's default branch (main) is preselected, not the
+      // branch that sorts first (1.2.10 field report).
+      await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').dispatchEvent(new Event('change', { bubbles: true }))`);
+      await browser.ready(`[...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(earlyBranch)}) &&
+        document.querySelector('${authorPicker} [name=repository]:enabled')`, 30_000);
+      assert.deepEqual(await browser.evaluate(`[document.querySelector('${authorPicker} [name=service-branch] option').value,
+        document.querySelector('${authorPicker} [name=service-branch]').value]`), [earlyBranch, 'main']);
       // That repository is this knowledge base: switching to it is offered instead of a second copy (owner feedback
       // 2026-12-16), and the switch selects it in the top 知識庫 list.
       const openedText = locale === 'en' ? `This knowledge base is already open on this computer as “${title}”.` : `這個知識庫已在本機開啟為「${title}」。`;
@@ -923,7 +938,17 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       const ownChoice = await browser.evaluate<string>(`document.querySelector('#bi-builder-schema').value`);
       const otherChoice = await browser.evaluate<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.value !== ${JSON.stringify(ownChoice)})?.value ?? ''`);
       assert.ok(otherChoice);
-      await fill(browser, '#bi-builder-schema', otherChoice);
+      // Company test PC, 1.2.10: the old 「已在本機開啟為…」 notice stayed about 1.3 s after the switch. It clears in the
+      // same task as the change (a fresh check may show it again afterwards for the knowledge base now selected).
+      assert.deepEqual(await browser.evaluate(`(() => {
+        const notice = () => document.querySelector('${authorPicker} .kb-service-opened')?.checkVisibility() ?? false;
+        const before = notice();
+        const field = document.querySelector('#bi-builder-schema');
+        field.value = ${JSON.stringify(otherChoice)};
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        return [before, notice()];
+      })()`), [true, false]);
       await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
       await click(browser, `${authorPicker} [data-service-action=switch-opened]`);
       await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled`, 30_000);
@@ -1098,6 +1123,46 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await until(async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.stopped === true || undefined, 15_000);
       await until(async () => host.activeStreams === 0 || undefined, 40_000);
       assert.equal(reader.knowledge.reviewStore.snapshot(liveVault), undefined);
+
+      // 1.2.10 field report: with two local copies of one repository (made before 1.2.10) the notice named only 「X」 and
+      // both buttons went to the first copy. The notice now names each copy with its code, as the 知識庫 list does, and
+      // switches to the one chosen. The second copy is made through the runtime, since the page no longer makes one.
+      if (caseIndex === 1) {
+        const template = await browser.evaluate<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.value !== ${JSON.stringify(knowledgeBase)})?.value ?? ''`);
+        await runtime('bi.create', { title, schema: template, allowModel: false,
+          source: { kind: 'service', serviceId: binding.serviceId, repositoryId: binding.repositoryId, branch: 'main', mode: 'clone' } });
+        await reopen();
+        // The reopened page may still move to the latest build's stage: stage 1 is chosen, and 「使用伺服器上已有的知識庫」
+        // chosen again (it reads the lists with both copies), until the copy choice shows.
+        const copiesField = `${authorPicker} [name=opened-copy]`;
+        await until(async () => {
+          if (await browser.evaluate<boolean>(`Boolean(document.querySelector('${copiesField}')?.checkVisibility() &&
+            document.querySelector('${copiesField}').options.length === 2)`)) return true;
+          await browser.evaluate(`(() => {
+            const init = document.querySelector('${serviceMode('init')}:enabled');
+            if (!init?.checkVisibility()) return document.querySelector('#bi-builder-step-convert:enabled')?.click();
+            if (document.querySelector('${authorPicker} [name=repository]').value === ${JSON.stringify(binding.repositoryId)}) return;
+            init.click();
+            document.querySelector('${serviceMode('clone')}').click();
+          })()`);
+          await delay(1500);
+          return undefined;
+        }, 45_000).catch(async error => { throw new Error('Copies: ' + await browser.evaluate(`document.querySelector('${authorPicker}').innerText`), { cause: error }); });
+        assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), binding.repositoryId);
+        const copies = await browser.evaluate<[string, string][]>(`[...document.querySelector('${copiesField}').options].map(option => [option.value, option.label])`);
+        const listed = await browser.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelector('#bi-builder-schema').options].map(option => [option.value, option.label]))`);
+        assert.equal(new Set(copies.map(([, label]) => label)).size, 2, JSON.stringify(copies));
+        for (const [id, label] of copies) {
+          assert.match(label, new RegExp('^' + title + ' · [0-9a-f]{6}$'));
+          assert.equal(listed[id], label);
+        }
+        assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} .kb-service-opened [role=status]').textContent`),
+          'This knowledge base is already open on this computer 2 times. Choose the copy to switch to:');
+        const [other] = copies.find(([id]) => id !== knowledgeBase)!;
+        await fill(browser, copiesField, other);
+        await click(browser, `${authorPicker} [data-service-action=switch-opened]`);
+        await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(other)}`, 30_000);
+      }
     });
   }
 });

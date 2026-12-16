@@ -228,6 +228,8 @@ export default {
   'kbSources.mode-new': "Create a new knowledge base on the server",
   'kbSources.opened-already': "This knowledge base is already open on this computer as “{title}”.",
   'kbSources.opened-switch': "Switch to it",
+  'kbSources.opened-already-many': "This knowledge base is already open on this computer {count} times. Choose the copy to switch to:",
+  'kbSources.opened-copy': "Copy on this computer",
   'kbSources.opened-switched': "Switched to “{title}”, already open on this computer, instead of making a second copy.",
   'kbSources.open-title': "Knowledge base name",
   'kbSources.open-existing': "Open this knowledge base",

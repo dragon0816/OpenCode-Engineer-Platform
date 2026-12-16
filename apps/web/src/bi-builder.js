@@ -307,6 +307,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceStatus.setAttribute('role', 'status');
   const schema = element('select', undefined, 'schema');
   schema.addEventListener('change', () => {
+    // 「已在本機開啟為…」 was about the previous selection: gone at once, checked again once the new one loads (1.2.10).
+    location?.clearOpened();
     draft.schema = schema.value;
     rememberSelection();
     if (!switchingKind) fallbackTemplate = false;
@@ -417,16 +419,31 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // 「使用伺服器上已有的知識庫」 (owner feedback 2026-12-16): a local knowledge base already bound to the chosen service
   // repository is offered instead of a second copy. Bindings are read once per knowledge base (`bi.source` status).
   const serviceBindings = new Map();
+  // Every local copy of the repository, as { id, label }: with several, each label carries the copy's short code, as in
+  // the 知識庫 list (1.2.10 field report: two copies, and the notice named only 「X」).
+  // The selected knowledge base's binding comes from the 建置來源 panel's own status read (`bound`): reading it here as
+  // well made one of the two reads fail as busy. Another copy can be busy for a few seconds too: the check runs again a
+  // little later, a limited number of times, so a second copy is not missed (1.2.11 tests).
+  let openedRetries = 0;
   async function findOpened(serviceId, repositoryId) {
+    const matches = [];
+    let missed = false;
+    const selected = choices.find(item => item.id === schema.value)?.vault;
     for (const item of choices.filter(choice => choice.sourceKind === 'service' && choice.vault)) {
+      if (!serviceBindings.has(item.vault) && item.vault === selected) { missed = true; continue; }
       if (!serviceBindings.has(item.vault)) {
         try { serviceBindings.set(item.vault, (await api.call('bi.source', { vault: item.vault, action: 'status' }, signal))?.binding ?? null); }
-        catch { continue; /* Busy or gone: looked up again next time. */ }
+        catch { missed = true; continue; /* Busy or gone. */ }
       }
       const binding = serviceBindings.get(item.vault);
-      if (binding?.serviceId === serviceId && binding.repositoryId === repositoryId) return { id: item.id, title: item.title };
+      if (binding?.serviceId === serviceId && binding.repositoryId === repositoryId) matches.push(item);
     }
-    return undefined;
+    if (!missed) openedRetries = 0;
+    else if (openedRetries < 10 && !signal?.aborted) {
+      openedRetries++;
+      setTimeout(() => location?.recheckOpened(), 1500);
+    }
+    return matches.map(item => ({ id: item.id, label: matches.length > 1 ? item.title + ' · ' + shortCode(item.vault) : item.title }));
   }
   function openExisting(id) {
     if (busy || !choices.some(choice => choice.id === id)) return;
@@ -443,7 +460,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // The selected knowledge base's service repository is the default of 服務上的知識庫 in the 複製儲存庫 form.
   // Its 「Git 儲存庫」 fieldset opens in the side panel from 「Git 儲存庫…」 (owner request 2026-12-15).
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
-    bound: binding => location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined),
+    bound: binding => {
+      if (binding?.vault) serviceBindings.set(binding.vault, binding);
+      location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined);
+    },
     openGit: opener => openStageSettings('git', opener),
   }) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
@@ -1851,21 +1871,29 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // name (company test PC, 1.2.8). Matched by service and repository, never by name.
     if (source?.kind === 'service' && location.opening()) {
       const opened = await findOpened(source.serviceId, source.repositoryId);
-      if (opened) {
+      // With several copies, the one chosen in the notice; otherwise the only one.
+      const target = opened.find(item => item.id === location.openedTarget()?.id) ?? opened[0];
+      if (target) {
         // Shown once the switched-to knowledge base has loaded (loading clears this line).
-        switchedNote = message('kbSources.opened-switched', { title: opened.title });
+        switchedNote = message('kbSources.opened-switched', { title: target.label });
         setText(sourceStatus, switchedNote);
-        switchTo(opened.id);
+        switchTo(target.id);
         return;
       }
     }
+    // 建置來源 says the knowledge base is being created, not the previous one's source and commit (1.2.10 field report).
+    sourceAuthor?.creating(true);
     const call = stop => api.call('bi.create', { title: name || undefined,
       schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
     try {
       result = sourceResult(source?.kind === 'git' || source?.kind === 'service' ? await sourceOperation.run(call) : await call());
+    } catch (error) {
+      sourceAuthor?.creating(false);
+      throw error;
     } finally { location?.clearSecret(); }
     if (result.imported) {
+      sourceAuthor?.creating(false);
       setText(sourceStatus, message('kbSources.imported'));
       openKnowledge(result.imported.id);
       return;
@@ -2174,7 +2202,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // Knowledge-Base only: BI Knowledge is frozen at 1.9.8 and keeps its list as it was.
     const named = new Map();
     for (const item of shown) named.set(item.title, (named.get(item.title) ?? 0) + 1);
-    const caption = item => multiSource && named.get(item.title) > 1 && item.vault ? item.title + ' · ' + item.vault.replace(/[^0-9a-f]/giu, '').slice(-6) : item.title;
+    const caption = item => multiSource && named.get(item.title) > 1 && item.vault ? item.title + ' · ' + shortCode(item.vault) : item.title;
     schema.replaceChildren(...shown.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
       message('biDocument.builtin') : caption(item), item.id)));
     if (shown.some(({ id }) => id === previous)) schema.value = previous;
@@ -2186,6 +2214,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     drawDomains();
     drawTemplates();
   }
+
+  // The short code that tells two copies with the same name apart (the end of the knowledge base's id).
+  function shortCode(vault) { return vault.replace(/[^0-9a-f]/giu, '').slice(-6); }
 
   function filterByKind() {
     if (choosing || !choices.length) return;

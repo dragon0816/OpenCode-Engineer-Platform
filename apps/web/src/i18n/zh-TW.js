@@ -228,6 +228,8 @@ export default {
   'kbSources.mode-new': "在伺服器上建立新的知識庫",
   'kbSources.opened-already': "這個知識庫已在本機開啟為「{title}」。",
   'kbSources.opened-switch': "切換到該知識庫",
+  'kbSources.opened-already-many': "這個知識庫已在本機開啟 {count} 份，請選擇要切換到哪一份：",
+  'kbSources.opened-copy': "本機的副本",
   'kbSources.opened-switched': "已切換到本機已開啟的「{title}」，沒有再建立一份。",
   'kbSources.open-title': "知識庫名稱",
   'kbSources.open-existing': "開啟此知識庫",
