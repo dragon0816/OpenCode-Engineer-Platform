@@ -712,6 +712,19 @@ function agentPathCard(context, run, assistant, readOnly, previous) {
  * 2026-12-16): the card shows the exact command, the folder and which part went past the scope, with Allow once and Deny.
  * Each sends a short turn; after Allow the assistant runs exactly that command once. There is no "always allow".
  */
+const agentCommandReasons = {
+  switch: () => t('chat.agent-command-reason.switch'),
+  unparsed: () => t('chat.agent-command-reason.unparsed'),
+  group: () => t('chat.agent-command-reason.group'),
+  expansion: () => t('chat.agent-command-reason.expansion'),
+  escape: () => t('chat.agent-command-reason.escape'),
+  redirect: () => t('chat.agent-command-reason.redirect'),
+  pipe: () => t('chat.agent-command-reason.pipe'),
+  outside: () => t('chat.agent-command-reason.outside'),
+  command: () => t('chat.agent-command-reason.command'),
+  set: () => t('chat.agent-command-reason.set'),
+};
+
 function agentCommandCard(context, run, assistant, readOnly, previous) {
   const { command, folder, reason, segment, decision } = run.agentCommandRequest;
   if (previous && previous.dataset.decision === (decision ?? '')) return previous;
@@ -723,7 +736,7 @@ function agentCommandCard(context, run, assistant, readOnly, previous) {
   const code = node('pre', command);
   code.dataset.agentCommand = '';
   card.append(question, code, node('p', message('chat.agent-command-folder', { folder })),
-    node('p', message('chat.agent-command-reason', { reason: t('chat.agent-command-reason.' + reason), segment })));
+    node('p', message('chat.agent-command-reason', { reason: (agentCommandReasons[reason] ?? agentCommandReasons.command)(), segment })));
   if (decision) {
     card.append(node('p', decision === 'allowed' ? message('chat.agent-command-allowed') : message('chat.agent-command-denied')));
     return card;
