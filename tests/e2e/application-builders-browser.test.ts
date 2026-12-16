@@ -136,10 +136,10 @@ const expandedBlock = { ...collapsedBlock, header: true, tabs: true, views: true
   stateInStages: false, caption: true, expanded: 'true' };
 
 /** Presses a key on the element focused in the frame (the frame element has the page's focus). */
-async function pressKey(browser: Browser, key: 'Enter' | ' ' | 'Escape') {
+async function pressKey(browser: Browser, key: 'Enter' | ' ' | 'Escape' | 'ArrowLeft' | 'ArrowRight' | 'Delete') {
   const code = key === ' ' ? 'Space' : key;
-  const windowsVirtualKeyCode = { 'Enter': 13, ' ': 32, 'Escape': 27 }[key];
-  const text = { 'Enter': '\r', ' ': ' ', 'Escape': undefined }[key];
+  const windowsVirtualKeyCode = { 'Enter': 13, ' ': 32, 'Escape': 27, 'ArrowLeft': 37, 'ArrowRight': 39, 'Delete': 46 }[key];
+  const text = { 'Enter': '\r', ' ': ' ', 'Escape': undefined, 'ArrowLeft': undefined, 'ArrowRight': undefined, 'Delete': undefined }[key];
   await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, ...(text && { text }), windowsVirtualKeyCode });
   await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
 }
@@ -422,6 +422,60 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     return { drawn: drawn.length, heading: document.activeElement.textContent === title,
       name: document.querySelector('#frame-panels #kb-source-git').getAttribute('aria-label') === title };
   })()`), { drawn: 1, heading: true, name: true });
+  // Owner request 2026-12-16: the frame's side-panel tabs look like the workbench's 「專案檔案 ×」 tab. Before: each tab
+  // and its × were separate bordered buttons, wrapped, with a dark GrayText line beside the panel (oep.css has no
+  // --border). With ⚙ open beside the Git panel there are two tabs.
+  await frameClick(frame, serverGear);
+  await frame.ready(`document.querySelectorAll('#frame-panel-tabs [role=tab]').length === 2`);
+  const look = await frame.dom<Record<string, unknown>>(`(() => {
+    const color = name => {
+      const probe = document.createElement('i');
+      probe.style.color = 'var(' + name + ')';
+      document.body.append(probe);
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    };
+    const css = (node, property) => getComputedStyle(node).getPropertyValue(property);
+    const row = document.querySelector('#frame-panel-tabs');
+    const items = [...row.children];
+    const active = items.find(item => item.querySelector('[aria-selected=true]'));
+    const other = items.find(item => item !== active);
+    const tab = active.querySelector('[role=tab]');
+    const close = active.querySelector('.close-tab');
+    const top = items[0].getBoundingClientRect().top;
+    return {
+      roles: items.map(item => item.getAttribute('role')),
+      rowLine: [css(row, 'border-bottom-width'), css(row, 'border-bottom-color') === color('--line')],
+      activeBackground: css(active, 'background-color') === color('--selected'),
+      otherBackground: css(other, 'background-color'),
+      accent: [css(active, 'border-bottom-width'), css(active, 'border-bottom-color') === color('--focus')],
+      otherAccent: css(other, 'border-bottom-color'),
+      borders: [css(tab, 'border-top-width'), css(close, 'border-top-width')],
+      closeInline: close.getBoundingClientRect().height <= tab.getBoundingClientRect().height,
+      oneRow: items.every(item => Math.abs(item.getBoundingClientRect().top - top) < 1),
+      panelLine: css(document.querySelector('#frame-panels'), 'border-left-color') === color('--line'),
+      controls: document.getElementById(tab.getAttribute('aria-controls'))?.getAttribute('aria-labelledby') === tab.id,
+      selected: tab.textContent,
+    };
+  })()`);
+  assert.deepEqual({ ...look, selected: undefined }, { roles: ['presentation', 'presentation'], rowLine: ['1px', true],
+    activeBackground: true, otherBackground: 'rgba(0, 0, 0, 0)', accent: ['2px', true], otherAccent: 'rgba(0, 0, 0, 0)',
+    borders: ['0px', '0px'], closeInline: true, oneRow: true, panelLine: true, controls: true, selected: undefined });
+  await screenshot('kb-frame-tabs');
+  // The tabs keep the keyboard: the arrows move between them with a focus ring, Delete closes one.
+  await frame.dom(`document.querySelector('#frame-panel-tabs [aria-selected=true]').focus()`);
+  await pressKey(browser, 'ArrowLeft');
+  await frame.ready(`document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.getAttribute('aria-selected') === 'true' &&
+    document.activeElement.textContent !== ${JSON.stringify(look.selected)}`);
+  assert.deepEqual(await frame.dom(`[getComputedStyle(document.activeElement).outlineStyle, getComputedStyle(document.activeElement).outlineWidth,
+    document.activeElement.matches(':focus-visible'), [...document.querySelectorAll('#frame-panel-tabs [role=tab]')].map(tab => tab.tabIndex)]`),
+  ['solid', '2px', true, [0, -1]]);
+  await pressKey(browser, 'ArrowRight');
+  await frame.ready(`document.activeElement?.textContent === ${JSON.stringify(look.selected)}`);
+  await pressKey(browser, 'Delete');
+  await frame.ready(`document.querySelectorAll('#frame-panel-tabs [role=tab]').length === 1 && document.querySelector('#frame-panels #kb-source-git')?.checkVisibility()`);
+  await frame.dom(`document.querySelector('#frame-panels #kb-source-git').closest('.feature-preview').querySelector('h2').focus()`);
   await screenshot('kb-git-panel');
   // Company test PC, 1.2.11 (150 % scaling, builder frame 1044 px): with the side panel open the stage row took two
   // lines and cut the chips' text. Measured at that frame width: the five stages and 自動執行 share one line.
@@ -757,6 +811,8 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   await browser.ready('document.readyState === "complete"');
   await selectLocale(browser, 'zh-TW');
   const frame = await openBuilder(browser, biEntry, 'oep.bi-knowledge');
+  // BI Knowledge is frozen at 1.9.8: its side-panel tabs keep their look (the workbench-style tabs are Knowledge-Base's).
+  assert.equal(await frame.dom('document.body.dataset.sources ?? null'), null);
   // BI Knowledge keeps its single-source page: 「來源」 and three stages, no source type and no ⚙ connection.
   assert.deepEqual(await frame.dom(`({
     steps: [...document.querySelectorAll('#bi-builder-steps button')].map(item => item.id),

@@ -14,3 +14,29 @@ body:has(#frame-panels:not([hidden])) { grid-template-columns: minmax(0, 3fr) mi
   #frame-panels { position: static; max-block-size: none; border-inline-start: 0; padding-inline-start: 0;
     border-block-start: 1px solid var(--border, GrayText); padding-block-start: var(--space-3, 1rem); }
 }
+/* Knowledge-Base (owner request 2026-12-16): the side-panel tabs look like the workbench's 「專案檔案 ×」 tab — flat, the
+   active one on a light background with an accent line under it, a small × beside each, and a line under the row.
+   The frame cannot read the host's styles, so the values are the workbench's tokens from oep.css (style.css .panel-tab).
+   BI Knowledge (frozen at 1.9.8) keeps its own tabs. */
+[data-sources="multi"] #frame-panels { border-inline-start-color: var(--line); padding-inline-start: var(--space-3); }
+[data-sources="multi"] #frame-panel-tabs {
+  flex-wrap: nowrap; gap: 0; margin-block: 0 var(--space-2); min-inline-size: 0; overflow-x: auto;
+  overscroll-behavior-inline: contain; border-block-end: 1px solid var(--line);
+}
+.frame-tab {
+  display: flex; align-items: center; flex: 0 1 auto; min-inline-size: 0; margin-block-end: -1px;
+  border-block-end: 2px solid transparent; border-radius: var(--radius-control) var(--radius-control) 0 0;
+}
+.frame-tab:has(> [aria-selected="true"]) { border-block-end-color: var(--focus); background: var(--selected); }
+#frame-panel-tabs .frame-tab > button { border: 0; background: transparent; box-shadow: none; }
+#frame-panel-tabs .frame-tab > [role="tab"] { min-inline-size: 0; padding: var(--space-2); font-weight: inherit; text-align: start; }
+#frame-panel-tabs .frame-tab > [aria-selected="true"] { font-weight: 650; }
+#frame-panel-tabs .frame-tab > button:focus-visible { outline-offset: -2px; }
+.frame-tab .close-tab {
+  flex: none; padding: var(--space-1) var(--space-2); margin-inline-end: var(--space-1); color: var(--muted); opacity: 0;
+}
+.frame-tab:is(:hover, :focus-within, :has(> [aria-selected="true"])) .close-tab { opacity: 1; }
+[data-sources="multi"] #file-preview > .feature-preview > h2 { margin-block: var(--space-1) var(--space-2); }
+@media (max-width: 52rem) {
+  [data-sources="multi"] #frame-panels { padding-inline-start: 0; }
+}

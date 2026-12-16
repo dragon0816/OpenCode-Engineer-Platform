@@ -44,7 +44,11 @@ try {
 
   area.replaceChildren();
   await bridge.ready();
-  await openBiBuilder(area, pageApi(), stop.signal, openReview, draft, framePanels(), openKnowledge, openProject,
+  // Knowledge-Base's side-panel tabs look and behave like the workbench's (owner request 2026-12-16); BI Knowledge is
+  // frozen at 1.9.8 and keeps its own.
+  if (__OEP_MULTI_SOURCE__) document.body.dataset.sources = 'multi';
+  await openBiBuilder(area, pageApi(), stop.signal, openReview, draft, framePanels(document, { workbenchTabs: __OEP_MULTI_SOURCE__ }),
+    openKnowledge, openProject,
     __OEP_MULTI_SOURCE__);
 } catch (error) {
   // Inside OEP the host shows its own message when the bridge fails; this text is for the SDK preview and older hosts.
