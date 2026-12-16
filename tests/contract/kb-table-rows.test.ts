@@ -225,6 +225,69 @@ test('the prompt asks for the row line as written, never the position or header 
   assert.doesNotMatch(prompt, /first \| to its last/);
 });
 
+// Review of the 1.2.14 round (2026-12-16): no text is dropped, input is normalized, indented code and list fences.
+const texts = (result: Plan) => parts(result).map(({ text }) => text);
+
+test('a heading after a table, or a stacked heading above one, is never dropped', () => {
+  // A heading that ends a segment after its table names nothing in that segment: it is sent as prose.
+  const after = plan(kbPayload, segments('| A | B |\n| --- | --- |\n| 1 | 2 |\n## Lost Section Heading', 'Body of the lost section.'));
+  assert.deepEqual(texts(after), ['Table row 1 of 1 (paragraph:1)\n| A | B |\n| 1 | 2 |', '## Lost Section Heading',
+    'Body of the lost section.']);
+  // In one segment with its body, too.
+  assert.ok(texts(plan(kbPayload, segments('| A | B |\n| --- | --- |\n| 1 | 2 |\n## Lost Section Heading\n\nBody.')))
+    .includes('## Lost Section Heading\n\nBody.'));
+  // Stacked headings above a table become its heading path.
+  const stacked = plan(kbPayload, segments('# Document Title\n## Specifications\n| A | B |\n| --- | --- |\n| 1 | 2 |'));
+  assert.deepEqual(texts(stacked), ['Table row 1 of 1 (under Document Title > Specifications; paragraph:1)\n| A | B |\n| 1 | 2 |']);
+  // Across segments, as a converted .md file is split at blank lines.
+  assert.equal(rows(plan(kbPayload, segments('# Document Title', '## Specifications', specTable)))[0].text.split('\n')[0],
+    'Table row 1 of 3 (under Document Title > Specifications; paragraph:3)');
+  // A heading the path does not keep (a sibling replaced it) is sent as prose.
+  const siblings = plan(kbPayload, segments('## First\n\n## Second\n| A | B |\n| --- | --- |\n| 1 | 2 |'));
+  assert.deepEqual(texts(siblings), ['## First\n\n## Second', 'Table row 1 of 1 (under Second; paragraph:1)\n| A | B |\n| 1 | 2 |']);
+});
+
+test('plan() reads CRLF line ends and a leading byte order mark', () => {
+  const crlf = '| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n```\r\n| X | Y |\r\n| --- | --- |\r\n| x | y |\r\n```\r\n' +
+    '| C | D |\r\n| --- | --- |\r\n| 3 | 4 |';
+  // The closing fence is found, so the table after the code block is a table and the one inside is not.
+  assert.deepEqual(rowLines(plan(kbPayload, segments(crlf))), ['| 1 | 2 |', '| 3 | 4 |']);
+  assert.deepEqual(rowLines(plan(kbPayload, segments(crlf.replaceAll('\r\n', '\r')))), ['| 1 | 2 |', '| 3 | 4 |']);
+  assert.ok(texts(plan(kbPayload, segments(crlf))).every(text => !text.includes('\r')));
+  // A byte order mark before a table, a heading or a fence.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('\uFEFF' + real))), ['| real-1 | yes |']);
+  assert.equal(rows(plan(kbPayload, segments('\uFEFF## Bom heading\n' + real)))[0].text.split('\n')[0],
+    'Table row 1 of 1 (under Bom heading; paragraph:1)');
+  assert.deepEqual(rowLines(plan(kbPayload, segments('\uFEFF```\n| A | B |\n| --- | --- |\n| ex | 1 |\n```', real))),
+    ['| real-1 | yes |']);
+});
+
+test('indented code is text, and fences in list items open and close', () => {
+  // Four spaces (or a tab) outside a list: code, sent whole as text.
+  const indented = '    | A | B |\n    | --- | --- |\n    | code | 1 |';
+  for (const code of [indented, indented.replaceAll('    ', '\t')]) {
+    const result = plan(kbPayload, segments(code, real));
+    assert.deepEqual(rowLines(result), ['| real-1 | yes |']);
+    assert.ok(texts(result).includes(code));
+  }
+  // A fence after a list marker, closed at the item's indent.
+  const marker = plan(kbPayload, segments('- ```\n  | A | B |\n  | --- | --- |\n  | ex | 1 |\n  ```', real));
+  assert.deepEqual(rowLines(marker), ['| real-1 | yes |']);
+  assert.deepEqual(rowLines(plan(kbPayload, segments('1. ```\n   | A | B |\n   | --- | --- |\n   | ex | 1 |\n   ```', real))),
+    ['| real-1 | yes |']);
+  // A fence with a list item's four-space continuation indent, across blank lines.
+  const continued = plan(kbPayload, segments('1. Item', '    ```', '    | A | B |\n    | --- | --- |\n    | ex | 1 |', '    ```', real));
+  assert.deepEqual(rowLines(continued), ['| real-1 | yes |']);
+  assert.deepEqual(texts(continued).slice(0, 4), ['1. Item', '    ```', '    | A | B |\n    | --- | --- |\n    | ex | 1 |', '    ```']);
+  // A table inside a list item is still a table.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('- Item', '    | A | B |\n    | --- | --- |\n    | listed | 1 |'))),
+    ['| listed | 1 |']);
+  // An unindented line ends the item and its fence; the bare closing fence then opens nothing that swallows the rest.
+  const sloppy = plan(kbPayload, segments('- ```\nunindented\n```', real));
+  assert.deepEqual(rowLines(sloppy), ['| real-1 | yes |']);
+  assert.ok(texts(sloppy).includes('- ```\nunindented\n```'));
+});
+
 test('BI Knowledge keeps its frozen 1.9.8 worker: same files, and a table still goes whole', () => {
   const files = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? (['ui', '__pycache__'].includes(entry.name) ? [] : files(join(folder, entry.name))) : [join(folder, entry.name)]);

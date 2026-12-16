@@ -98,8 +98,35 @@ def _parts(text):
 
 _SEPARATOR_CELL = re.compile(r"^:?-+:?$")
 _HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_FENCE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE = re.compile(r"^(`{3,}|~{3,})[ \t]*$")
+_LIST = re.compile(r"^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
+
+
+def _normalize(text):
+    """Line ends as \n and no leading byte order mark, so fences, headings and tables match."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text[1:] if text.startswith("\ufeff") else text
+
+
+def _indent(line):
+    """(columns of leading whitespace, a tab advancing to the next multiple of four; the rest of the line)."""
+    column = 0
+    for index, char in enumerate(line):
+        if char == " ":
+            column += 1
+        elif char == "\t":
+            column += 4 - column % 4
+        else:
+            return column, line[index:]
+    return column, ""
+
+
+def _heading(line, listed=False):
+    """(level, text) of an ATX heading, or None. Indented four columns outside a list, it is code."""
+    indent, rest = _indent(line)
+    match = (listed or indent < 4) and _HEADING.match(rest.strip())
+    return (len(rest) - len(rest.lstrip("#")), match.group(1)) if match else None
 
 
 def _split(line):
@@ -161,60 +188,103 @@ def _separator(line):
     return delimiters > 0 and all(_SEPARATOR_CELL.match(cell.replace(" ", "")) for cell in cells)
 
 
-def _fence(line):
-    """(character, length) of a code fence that the line opens, or None."""
-    match = _FENCE.match(line)
+def _fence(line, listed=False):
+    """(character, length, container column) of a code fence that the line opens, or None. As in CommonMark, a fence
+    may follow a list marker ("- ```") or carry a list item's continuation indent; elsewhere at most three columns."""
+    indent, rest = _indent(line)
+    marker = _LIST.match(line)
+    if marker:
+        container, rest = len(line[:marker.end()].expandtabs(4)), line[marker.end():]
+    elif listed:
+        container = indent
+    elif indent > 3:
+        return None
+    else:
+        container = 0
+    match = _FENCE.match(rest)
     if not match or (match.group(1)[0] == "`" and "`" in match.group(2)):
         return None
-    return match.group(1)[0], len(match.group(1))
+    return match.group(1)[0], len(match.group(1)), container
 
 
-def _starts_table(lines, number):
-    """A header line with at least one | and one non-empty cell, then a separator line with as many cells."""
-    if number + 1 >= len(lines) or _HEADING.match(lines[number].strip()) or _fence(lines[number]):
+def _starts_table(lines, number, listed=False):
+    """A header line with at least one | and one non-empty cell, then a separator line with as many cells. A line
+    indented four columns outside a list is code, not a header."""
+    if (number + 1 >= len(lines) or (not listed and _indent(lines[number])[0] > 3) or _heading(lines[number], listed)
+            or _fence(lines[number], listed)):
         return False
     cells, delimiters = _split(lines[number])
     return (delimiters > 0 and any(cells) and not _separator(lines[number]) and _separator(lines[number + 1])
             and len(_split(lines[number + 1])[0]) == len(cells))
 
 
-def _row(lines, number):
+def _row(lines, number, listed=False):
     line = lines[number]
-    if not line.strip() or _HEADING.match(line.strip()) or _fence(line) or _starts_table(lines, number):
+    if (not line.strip() or _heading(line, listed) or _fence(line, listed)
+            or _starts_table(lines, number, listed)):
         return False
     return _split(line)[1] > 0
 
 
 def _tables(lines, state):
-    """(header line, first row line, last line, heading) of each table. `state` carries the open code fence and the
-    last heading from one segment to the next (a .md file is split at blank lines)."""
+    """(header line, first row line, last line, heading path) of each table. `state` carries the open code fence,
+    the list context and the heading path from one segment to the next (a .md file is split at blank lines)."""
     tables = []
     number = 0
+    state["blank"] = True
     while number < len(lines):
         line = lines[number]
+        indent, rest = _indent(line)
         if state["fence"]:
-            close = _FENCE_CLOSE.match(line)
-            char, size = state["fence"]
+            char, size, container = state["fence"]
+            close = _FENCE_CLOSE.match(rest)
             # CommonMark: only the same character, at least as many times, closes a fence.
-            if close and close.group(1)[0] == char and len(close.group(1)) >= size:
+            if close and close.group(1)[0] == char and len(close.group(1)) >= size and indent <= container + 3:
                 state["fence"] = None
+            elif rest and indent < container:
+                # A list item's fence ends with the item: this line belongs outside it. Its later bare closing fence
+                # then closes nothing, rather than opening a fence that swallows the rest of the document.
+                state["fence"] = None
+                state["stray"] = (char, size)
+                continue
+            state["blank"] = not rest
+            state["text"] = state["text"] or bool(rest)
             number += 1
             continue
-        opened = _fence(line)
-        if opened:
+        if not rest:
+            state["blank"] = True
+            number += 1
+            continue
+        if _LIST.match(line):
+            state["list"] = True
+        elif indent == 0 and (state["blank"] or _heading(line) or _fence(line)):
+            state["list"] = False
+        state["blank"] = False
+        listed = state["list"]
+        opened = _fence(line, listed)
+        heading = not opened and _heading(line, listed)
+        stray, close = state["stray"], _FENCE_CLOSE.match(rest)
+        if opened and stray and close and close.group(1)[0] == stray[0] and len(close.group(1)) >= stray[1]:
+            state["stray"] = None
+        elif opened:
             state["fence"] = opened
+            state["stray"] = None
+        elif heading:
+            # Headings with only blank lines between them stack into a path ("Title > Section").
+            path = [] if state["text"] else [item for item in state["headings"] if item[0] < heading[0]]
+            state["headings"] = path + [heading]
+            state["text"] = False
             number += 1
             continue
-        heading = _HEADING.match(line.strip())
-        if heading:
-            state["heading"] = heading.group(1)
-        elif _starts_table(lines, number):
+        elif _starts_table(lines, number, listed):
             last = number + 1
-            while last + 1 < len(lines) and _row(lines, last + 1):
+            while last + 1 < len(lines) and _row(lines, last + 1, listed):
                 last += 1
-            tables.append((number, number + 2, last, state["heading"]))
+            tables.append((number, number + 2, last, [text for _, text in state["headings"]]))
+            state["text"] = True
             number = last + 1
             continue
+        state["text"] = True
         number += 1
     return tables
 
@@ -228,19 +298,21 @@ def _table_parts(text, state, locator):
     parts = []
     prose = []
 
-    def flush():
+    def flush(path):
         body = "\n".join(prose).strip()
         prose.clear()
-        # A heading alone is carried into each row part instead.
-        if body and not all(_HEADING.match(line.strip()) or not line.strip() for line in body.split("\n")):
+        headings = [_HEADING.match(line.strip()) for line in body.split("\n") if line.strip()]
+        # Headings alone right above a table are carried into its row parts when all of them are in its heading path;
+        # any other text, a heading the path lost included, is sent as prose.
+        if body and not (path is not None and all(headings) and all(match.group(1) in path for match in headings)):
             parts.extend((piece, False) for piece in _parts(body))
 
     position = 0
-    for header, first, last, heading in tables:
+    for header, first, last, path in tables:
         prose.extend(lines[position:header])
-        flush()
+        flush(path)
         rows = [line for line in lines[first:last + 1] if not _separator(line) and any(_split(line)[0])]
-        place = "; ".join(item for item in (heading and "under " + heading, locator) if item)
+        place = "; ".join(item for item in (path and "under " + " > ".join(path), locator) if item)
         for number, row in enumerate(rows, 1):
             context = f"Table row {number} of {len(rows)}" + (f" ({place})" if place else "")
             part = "\n".join((context, lines[header].strip(), row.strip()))
@@ -249,12 +321,12 @@ def _table_parts(text, state, locator):
             parts.append((part, True))
         position = last + 1
     prose.extend(lines[position:])
-    flush()
+    flush(None)
     return parts
 
 
 def _segment_parts(segments, rows):
-    state = {"fence": None, "heading": ""}
+    state = {"fence": None, "stray": None, "headings": [], "text": False, "list": False, "blank": True}
     for item in segments:
         text = item["text"]
         split = _table_parts(text, state, item.get("locator", "")) if rows else None
@@ -284,6 +356,7 @@ def _plan(segments, rows):
 
 
 def plan(segments):
+    segments = [dict(item, text=_normalize(item["text"])) for item in segments]
     chunks = _plan(segments, True)
     # Rows that need more excerpts than the existing limit fall back to whole tables, as before.
     if len(chunks) > MAX_CHUNKS:
