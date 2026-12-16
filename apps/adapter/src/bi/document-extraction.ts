@@ -22,7 +22,7 @@ import { stageReviewProposal } from '../http/review.ts';
 import { officeFileLimit, OfficeProjectionError, projectOfficeText, type OfficeFile, type OfficeFormat } from '../runs/attachments.ts';
 import { defaultOcr, documentFileLimit, documentOcr, ocrLocator } from './document-ocr.ts';
 import type { OcrOptions } from './document-ocr.ts';
-import { assistantCandidates, checkProposal, consolidate, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
+import { assistantCandidates, checkProposal, consolidate, modelCandidates, quoteAsValue, readingField, verifyCandidate } from './document-validation.ts';
 import { candidateDeletionKey, cardFingerprint, removeWorkingItems } from './working-deletions.ts';
 import type { BiWorkingDeletion } from '../../../../packages/knowledge/src/store.ts';
 import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
@@ -2286,6 +2286,8 @@ export class DocumentExtraction {
     if (!field && params.code !== 'invalid-name' || definition?.basis === 'metadata') return {};
     const prior = field ? candidate.proposals?.[field]?.[0] : undefined;
     const segments = this.convertedSegments(status);
+    const quoted = params.code === 'unsupported-value' && field ? quoteAsValue(prior, segments, definition) : undefined;
+    if (quoted) return { proposal: quoted };
     const rule = field && settings.ingest.labels[field];
     const nearest = repairPassages(segments, [candidate.name, field && candidate.fields[field], prior?.value, prior?.quote,
       rule || undefined], prior?.segment);

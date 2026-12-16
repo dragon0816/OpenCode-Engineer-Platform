@@ -143,6 +143,22 @@ export function checkProposal(proposal: Proposal, segments: Segment[],
     ...(segment.ocr && { ocr: segment.ocr }) } };
 }
 
+/**
+ * The repair of an `unsupported-value` on a written text field without the model: the proposal's own quote, when the
+ * source says it there, becomes the value (OEP 1.0.65). The quote is what the source says; the value had changed a word
+ * of it (1.2.11 field report: value 「synthetic bench signal widget」, quote 「fictional bench signal widget」; the model
+ * answered nothing and the page said 「AI 找不到可以核對的修正建議」 after about 160 s). Numbers, dates, choices, readings
+ * and assessments still go to the model, which reads them out of the quote.
+ */
+export function quoteAsValue(prior: Proposal | undefined, segments: Segment[], definition?: FieldDefinition) {
+  if (!prior?.quote || prior.segment === undefined || definition?.basis === 'metadata' || definition?.basis === 'assessment' ||
+    readingField(definition) || ['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? '')) return;
+  const { evidence } = checkProposal({ value: prior.quote, quote: prior.quote, segment: prior.segment, locator: prior.locator },
+    segments, definition);
+  if (!evidence || evidence.quote === prior.value) return;
+  return { value: evidence.quote, quote: evidence.quote, segment: prior.segment };
+}
+
 const quotationMarks = new Map([['「', '」'], ['『', '』'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"]]);
 
 function modelQuotation(text: string, proposed: string) {

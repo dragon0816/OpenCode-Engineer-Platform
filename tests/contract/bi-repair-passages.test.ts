@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { locateRepair, repairPassages, writtenPrefix } from '../../apps/adapter/src/bi/repair-passages.ts';
 import { repairProposal } from '../../apps/adapter/src/bi/assist.ts';
-import { checkProposal } from '../../apps/adapter/src/bi/document-validation.ts';
+import { checkProposal, quoteAsValue } from '../../apps/adapter/src/bi/document-validation.ts';
 import { looseSourceQuote } from '../../packages/contracts/src/evidence.ts';
 
 // 「請 AI 幫我修」 answered 「AI 找不到可以核對的修正建議」 although the right sentence was in the source (field report on
@@ -145,4 +145,20 @@ test('a proposal is found inside prose that has braces of its own', () => {
     { value: '18', quote: 'interval is 18 months', segment: 1 });
   assert.deepEqual(repairProposal('Answer: {"value":"a}b","quote":"x \\"{y}\\"","segment":0}'), { value: 'a}b', quote: 'x "{y}"', segment: 0 });
   assert.throws(() => repairProposal('No {usable} answer here.'));
+});
+
+test('an unsupported text value is repaired with its own quote, without the model', () => {
+  // Company test PC, 1.2.11: value 「synthetic bench signal widget」, quote 「fictional bench signal widget」. The AI repair
+  // answered nothing after about 160 s and the page said 「AI 找不到可以核對的修正建議」. The quote is what the source says,
+  // so it is the proposal (OEP 1.0.65); the person still confirms it.
+  const segments = [{ text: 'Synthetic introduction.', locator: 'p0' }, { text: 'Item: fictional bench signal widget, rev B.', locator: 'p1' }] as never;
+  const fact = { kind: 'str', class: 'fact' } as const;
+  const prior = { value: 'synthetic bench signal widget', quote: 'fictional bench signal widget', segment: 1 };
+  assert.equal(checkProposal(prior, segments, fact).issue, 'unsupported-value');
+  assert.deepEqual(quoteAsValue(prior, segments, fact), { value: 'fictional bench signal widget', quote: 'fictional bench signal widget', segment: 1 });
+  // A quote the source does not say, a number, and a value that already is the quote are left to the model.
+  assert.equal(quoteAsValue({ ...prior, quote: 'imaginary bench signal widget' }, segments, fact), undefined);
+  assert.equal(quoteAsValue(prior, segments, { kind: 'int', class: 'fact' } as never), undefined);
+  assert.equal(quoteAsValue({ ...prior, value: prior.quote }, segments, fact), undefined);
+  assert.equal(quoteAsValue(undefined, segments, fact), undefined);
 });
