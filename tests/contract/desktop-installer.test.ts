@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -1025,6 +1025,20 @@ Expand-Release $Archive $Destination $Hash
   } finally { fixture.cleanup(); }
 });
 
+// Lists the files already in an installed version folder in its release manifest and returns the manifest's SHA-256.
+function installedManifest(folder: string, version: string) {
+  mkdirSync(join(folder, 'config'), { recursive: true });
+  writeFileSync(join(folder, 'data.txt'), 'synthetic release ' + version);
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name)).map((path) => {
+      const bytes = readFileSync(path);
+      return { path: relative(folder, path).replaceAll('\\', '/'), size: bytes.length, sha256: sha256(bytes) };
+    });
+  const manifest = Buffer.from(JSON.stringify({ format: 1, platform: 'windows-x64', variant: 'desktop', version, files }));
+  writeFileSync(join(folder, 'config/release.manifest.json'), manifest);
+  return sha256(manifest);
+}
+
 for (const rolledBack of [false, true]) {
   test(rolledBack ? 'failed setup reports the stop and reopens the previous version after rollback'
     : 'setup reopens a stopped app through Explorer outside the setup process tree', { skip: !windows, timeout: 35_000 }, async (t) => {
@@ -1044,7 +1058,6 @@ for (const rolledBack of [false, true]) {
       const scripts = join(fixture.install, runningVersion, 'scripts/windows');
       mkdirSync(scripts, { recursive: true });
       const pointer = join(fixture.install, 'current.json');
-      writeFileSync(pointer, JSON.stringify({ version: previousVersion }));
       writeFileSync(join(scripts, 'Start-OEP.ps1'), [
         'param([string]$DataRoot)',
         '[IO.File]::WriteAllText((Join-Path $DataRoot started), $PWD.Path)',
@@ -1052,6 +1065,9 @@ for (const rolledBack of [false, true]) {
         'while (!(Test-Path (Join-Path $DataRoot stop)) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }',
         '[IO.File]::WriteAllText((Join-Path $DataRoot done), "")',
       ].join('\r\n'));
+      // The previous version is installed intact, so setup upgrades it instead of reinstalling.
+      writeFileSync(pointer, JSON.stringify({ version: previousVersion,
+        manifestSha256: installedManifest(join(fixture.install, previousVersion), previousVersion) }));
       // A small maintenance child reports the stop and leaves the final pointer and journal for setup.
       const scriptPath = 'scripts/windows/Upgrade-OEP.ps1';
       const child = Buffer.from([
