@@ -909,10 +909,18 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
 # Returns intact, pointer (current.json names no valid version), missing (no folder), manifest (absent or a different
 # release) or files (inventory differs).
 # Files the runtime adds to __pycache__ do not count, as in the upgrade check.
+# A version current.json may name: one string of three ASCII numbers that [version] accepts. Arrays, other digits,
+# surrounding whitespace and out-of-range parts are not a version.
+function Test-VersionTextOEP($Value) {
+    $parsed = $null
+    $Value -is [string] -and $Value -cmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -and [version]::TryParse($Value, [ref]$parsed)
+}
 function Get-InstalledStateOEP($InstallRoot, $Pointer) {
     $failure = $script:failure
-    try {
-        if ("$($Pointer.version)" -cnotmatch '^\d+\.\d+\.\d+$') { return 'pointer' }
+    # A failure the checks expect becomes a state. Anything else, such as a version folder that is a link
+    # (Root-OEP), propagates with its own reason instead of the earlier one.
+    $state = & {
+        if (!(Test-VersionTextOEP $Pointer.version)) { return 'pointer' }
         $target = Root-OEP (Join-Path $InstallRoot $Pointer.version)
         if (!(Test-Path -LiteralPath $target)) { return 'missing' }
         if (![IO.Directory]::Exists($target)) { return 'manifest' }
@@ -922,7 +930,9 @@ function Get-InstalledStateOEP($InstallRoot, $Pointer) {
         try { Verify-OEP $target $release.manifest.files 'config/release.manifest.json' -MetadataOnly -PreviewPythonCache }
         catch { return 'files' }
         'intact'
-    } finally { $script:failure = $failure }
+    }
+    $script:failure = $failure
+    $state
 }
 function Write-InstalledStateOEP([string]$Version, [string]$State) {
     if ($State -ceq 'pointer') { 'current.json names no valid version' }

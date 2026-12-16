@@ -167,7 +167,9 @@ test('setup reinstalls a version whose folder is missing or broken as a first in
     assert.match(calls().join('\n'), /^Upgrade-OEP /);
 
     // A record without a valid version is a broken installation: setup reinstalls it, and Install-OEP.ps1 agrees.
-    for (const record of ['{}', '{"version":"bad"}']) {
+    // Also an array, non-ASCII digits and a trailing newline, which look like a version to a loose pattern.
+    for (const record of ['{}', '{"version":"bad"}', JSON.stringify({ version: ['7.8.8'] }), JSON.stringify({ version: '\u0661.\u0662.\u0663' }),
+      JSON.stringify({ version: '7.8.8\n' })]) {
       reset();
       writeFileSync(join(fixture.install, 'current.json'), record);
       fixture.run(setupArgs);
@@ -180,6 +182,20 @@ test('setup reinstalls a version whose folder is missing or broken as a first in
       fixture.run([...setupArgs, '-Repair']);
       assert.match(calls().join('\n'), /^Install-OEP /);
     }
+
+    // A version folder that is a link fails with that reason, not an earlier one, and nothing behind it changes.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    const elsewhere = join(fixture.root, 'elsewhere');
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, 'keep.txt'), 'synthetic');
+    rmSync(join(fixture.install, '7.8.8'), { recursive: true });
+    symlinkSync(elsewhere, join(fixture.install, '7.8.8'), 'junction');
+    fixture.run(setupArgs, 1);
+    assert.match(readFileSync(fixture.log, 'utf8'), /路徑含有連結/);
+    assert.deepEqual(calls(), []);
+    assert.equal(readFileSync(join(elsewhere, 'keep.txt'), 'utf8'), 'synthetic');
+    rmSync(join(fixture.install, '7.8.8'));
 
     // A newer version stays protected from a downgrade even when its folder is gone.
     reset();

@@ -78,7 +78,7 @@ try {
     $target = Root-OEP (Join-Path $InstallRoot $manifest.version)
     if (!$PSCmdlet.ShouldProcess($target, '安裝 OEP')) { return }
     # Only the version current.json names, found broken above, is replaced. Another folder of this version must match.
-    $replaceBroken = $reinstall -and $current.version -ceq $manifest.version
+    $replaceBroken = $reinstall -and $state -cne 'pointer' -and $current.version -ceq $manifest.version
     if ([IO.Directory]::Exists($target) -and !$replaceBroken) { Verify-StagedRelease $release $target }
     if ($reinstall) {
         # Keep the desktop shortcut and logon start the broken installation had, as an upgrade does.

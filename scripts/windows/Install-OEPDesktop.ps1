@@ -469,12 +469,12 @@ try {
         if ($broken) {
             # The same guards as an upgrade: never a downgrade, and a repair only of the version it names.
             $current = Read-SetupJson $pointer
-            if ("$($current.version)" -cmatch '^\d+\.\d+\.\d+$' -and [version]$current.version -gt [version]$manifest.version) {
+            $named = Test-VersionTextOEP $current.version
+            if ($named -and [version]$current.version -gt [version]$manifest.version) {
                 Write-SetupFailure $(if ($zh) { "已安裝較新的 OEP $($current.version)。請使用回退工具回到舊版。" }
                     else { "OEP $($current.version) is already installed. Use rollback to return to an older version." })
                 exit 3
             }
-            $named = "$($current.version)" -cmatch '^\d+\.\d+\.\d+$'
             if ($Repair -and $named -and $current.version -cne $manifest.version) { Fail-OEP '同版本修復須使用原版發行套件。' 'current.json' }
             Write-SetupLog "Installing $($manifest.version) as a first installation, with its shortcuts."
         } elseif ($Repair) { Fail-OEP '找不到可修復的 OEP。' 'current.json' }
