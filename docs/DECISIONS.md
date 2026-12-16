@@ -8119,3 +8119,25 @@ of the page but is rarely changed.
     side panel, 1037 → 642 px) is also covered by the 200 px bound on 建置來源 and the hidden Git fieldset. A
     font-independent bound needs the owner's or orchestrator's OK.
 - **Version.** Knowledge-Base 1.2.13 (table rows plus the review fixes); BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Table parsing review and Knowledge-Base 1.2.14 (code review of 1.2.13, branch `t3/compact-kb-builder-header`)
+
+- **Markdown rules for table rows** (Knowledge-Base's `extract.py` only; BI stays at 1.9.8):
+  - A code fence stays open across segments (a `.md` file is split at blank lines), like the heading, and closes only
+    with the same character at least as long (CommonMark). Tables inside a fence are text.
+  - A `|` inside a code span (closed by a backtick run of the same length) or after an odd number of backslashes stays
+    in its cell; `\|` is an escaped backslash and then a delimiter.
+  - A table ends at an ATX heading, a fence, the start of another table (a header with a non-empty cell and a
+    separator) or a line without a delimiter. Rejected: GFM's rule that any following line is a row (a heading such as
+    「## Sec A | B」 or a second table became rows of the first).
+  - A separator needs a `|`, so a setext heading under 「| foo」 stays text.
+  - The prompt asks for the row's line exactly as written (rows without outer pipes included) and never the position
+    or header line.
+- **Known (not fixed): a quote of the header line is accepted.** The host checks a quote against the source segment
+  only, so a value quoted from the header line passes and its start points at the header. Rejecting it needs the
+  shared adapter code (OEP core); the prompt forbids it.
+- **Source block bound in line heights (orchestrator decision).** The 700 px bound in `kb-sources.test.ts` measured
+  642–714 px depending on fonts. It is replaced by: the Git fieldset not shown in the panel, 建置來源 ≤ 14 line
+  heights (about 7 here), the panel without the source picker ≤ 24 (about 17 here; the Git fieldset back in it would
+  add about 26), and the fieldset in the side panel more than 1.5 × 建置來源.
+- **Version.** Knowledge-Base 1.2.14, worker 1.7.1. 1.2.13 was packed but not distributed; its number is not reused.

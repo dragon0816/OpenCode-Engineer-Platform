@@ -3785,10 +3785,19 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] BI Knowledge unchanged at 1.9.8 (digest test, `test:e2e:bi-plugin`).
 - [x] Re-check 1: a busy status read is read again, not cached as unbound.
 - [x] Re-check 2: focus returns to the 知識庫 list after 切換到該知識庫 with the header open.
-- [ ] Re-check 3: the 700 px stage 1 bound depends on fonts (642 px here, 714 px elsewhere); not changed, decision open.
+- [x] Re-check 3: the 700 px stage 1 bound depended on fonts; replaced by line-height checks in 1.2.14.
 - [x] Gates 2026-12-16 on `2c58ef8` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
   `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
   15/15, repair 11/11, table rows 5/5, `web-i18n` 1/1, full `npm test` 1498 pass, 0 fail, 3 skipped. Package in
   `Documents/OEP-ops/kb-app-rounds/1.2.13/` (3,592,316 bytes, SHA-256
   `e2bccf2d99778ec91d27e7bf76b3ee52a5cd402f1581a6e3978f33ee17453a1e`).
-- [ ] Company test PC: import 1.2.13. Not pushed, not merged.
+- [x] 1.2.13 packed but superseded by 1.2.14 before distribution. Not pushed, not merged.
+
+## 2026-12-16 · Knowledge-Base 1.2.14: table parsing review (branch `t3/compact-kb-builder-header`)
+
+- [x] Fences carried across segments and closed per CommonMark; code spans and escapes in cells; table ends; setext
+  separators; prompt wording. Tests in `tests/contract/kb-table-rows.test.ts`.
+- [x] The 700 px source block bound replaced by line-height checks (re-check 3 of 1.2.13 closed).
+- [ ] Known: a value quoted from a row's header line is accepted by the host (needs OEP core to reject).
+- [x] Knowledge-Base 1.2.14 (1.2.13 packed, not distributed, number not reused). Not pushed, not merged.
+- [ ] Company test PC: import 1.2.14.
