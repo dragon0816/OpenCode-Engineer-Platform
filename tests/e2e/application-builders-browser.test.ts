@@ -503,8 +503,34 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     document.querySelector('#kb-source-git p[data-ui-content]').textContent === '' && !document.querySelector('#kb-source-git-line').checkVisibility()`, 30_000)
     .catch(async error => { throw new Error('Local folder: ' + await frame.dom(`document.querySelector('#kb-source-author').textContent`), { cause: error }); });
   assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes(${JSON.stringify(secondWorktree)})`), false);
+  // Code review 2026-12-16: a status that failed on every retry hid 建置來源 and its reason, and a switch away and back could
+  // run two retry chains for one knowledge base. Every status read fails here: one chain (the read and 3 retries), then
+  // the section stays with the reason.
+  await browser.evaluate(`(() => {
+    window.__statusFails = 0;
+    window.__realFetch = window.fetch;
+    window.fetch = (resource, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      if (body.includes('"action":"status"') && body.includes('"bi.source"')) {
+        window.__statusFails++;
+        return Promise.resolve(new Response(JSON.stringify({ error: 'synthetic', errorDetail: { code: 'plugin-runtime-failed' } }),
+          { status: 500, headers: { 'content-type': 'application/json' } }));
+      }
+      return window.__realFetch(resource, init);
+    };
+  })()`);
   await frameFill(frame, sourceKind, 'git');
   await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge'`, 30_000);
+  await frame.ready(`document.querySelector('#kb-source-author').checkVisibility() && document.querySelector('#kb-source-loading').checkVisibility() &&
+    document.querySelector('#kb-source-loading').textContent !== '正在讀取知識庫來源…' && document.querySelector('#kb-source-loading').textContent !== ''`, 30_000)
+    .catch(async error => { throw new Error('Failed status: ' + await frame.dom(`document.querySelector('#kb-source-author').innerText`), { cause: error }); });
+  await delay(2_500);
+  assert.equal(await browser.evaluate<number>('window.__statusFails'), 4);
+  await browser.evaluate('window.fetch = window.__realFetch');
+  await frameFill(frame, sourceKind, 'local');
+  await frameFill(frame, sourceKind, 'git');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge' &&
+    document.querySelector('#kb-source-git-line').checkVisibility()`, 30_000);
 
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');

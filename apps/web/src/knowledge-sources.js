@@ -914,7 +914,7 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   let gitFailed = false, gitPanelOpen = false, loading = false, creating = false;
   // A status read refused because another read of the same knowledge base was running is tried again (1.2.11 tests:
   // the panel otherwise stayed empty until the page was opened again).
-  let statusRetries = 0;
+  let statusRetries = 0, statusTimer, statusError = '';
   // Shown while the status of a newly selected knowledge base loads, instead of the previous one's (1.2.8 field report).
   const loadingLine = node('p', message('kbSources.git-loading'));
   loadingLine.id = 'kb-source-loading';
@@ -1076,9 +1076,10 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
   function draw() {
     const git = current?.git;
     // While 建立此知識庫 runs, the section shows that instead of the knowledge base that was selected before (1.2.10).
-    panel.hidden = !current && !loading && !creating;
-    loadingLine.hidden = !creating && (Boolean(current) || !loading);
-    setText(loadingLine, creating ? message('biBuilder.creatingWorkspace') : message('kbSources.git-loading'));
+    // A status that could not be read even after the retries stays on screen as the reason, not an empty section.
+    panel.hidden = !current && !loading && !creating && !statusError;
+    loadingLine.hidden = !creating && !statusError && (Boolean(current) || !loading);
+    setText(loadingLine, creating ? message('biBuilder.creatingWorkspace') : statusError || message('kbSources.git-loading'));
     where.hidden = save.hidden = !current || creating;
     gitScope.hidden = !git || creating;
     gitLine.hidden = !openGit || !git || creating;
@@ -1172,7 +1173,7 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
       if (action === 'branch' && params?.create) newBranch.value = '';
       setText(report, action === 'status' ? '' : action === 'save' ? message('kbSources.saved') : message('kbSources.done'));
       if (action !== 'save') gitFailed = false;
-      if (action === 'status') { loading = false; statusRetries = 0; }
+      if (action === 'status') { loading = false; statusRetries = 0; statusError = ''; }
       // A refreshed status clears both lines, as the single line did before the Git fieldset moved.
       if (action === 'status') setText(feedback, '');
     } catch (error) {
@@ -1183,11 +1184,16 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
         if (action !== 'save' && action !== 'status') gitFailed = true;
         if (action === 'status' && !current && statusRetries < 3) {
           statusRetries++;
-          setTimeout(async () => {
+          // One chain per selection: switching cancels it (code review 2026-12-16: two chains for the same knowledge base).
+          clearTimeout(statusTimer);
+          statusTimer = setTimeout(async () => {
             while (busy && running) await running;
             if (vault === target && !current && !signal.aborted) void run('status');
           }, 1000);
-        } else if (action === 'status') loading = false;
+        } else if (action === 'status') {
+          loading = false;
+          if (!current) statusError = errorText(error);
+        }
       }
     }
     finally {
@@ -1237,6 +1243,8 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
       current = undefined;
       loading = Boolean(target);
       statusRetries = 0;
+      clearTimeout(statusTimer);
+      statusError = '';
       creating = false;
       comparison.hidden = true;
       gitFailed = false;
