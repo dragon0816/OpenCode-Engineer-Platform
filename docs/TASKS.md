@@ -10,6 +10,15 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 助理終端機：子資料夾、300 秒與 cmd 同意卡片（2026-12-16，分支 `t3/terminal-npm`，預定 1.0.65）
+
+- [x] `oep_terminal` 的 `cwd: "folder"` 可指定專案內的 `subfolder`；`..`、磁碟機、UNC、裝置名稱、串流、離開專案的連結與 junction 一律拒絕。 [設計](design/PROPOSAL_TERMINAL_SHELL.md)
+- [x] 每個資料夾指令最多 300 秒；工具呼叫在 broker 80 秒期限前回覆 `running` 與目前輸出，同一個呼叫再送一次就接回同一個執行（broker 期限不變）。
+- [x] 逾時與失敗回傳目前為止的輸出（已遮蔽）與簡短建議。
+- [x] `cmd /c` 範圍：範圍內直接執行，超出範圍跳出「允許一次／拒絕」卡片（桌面與 Telegram 按鈕），提權與下載執行照舊拒絕，交辦與子智能體不會有卡片。 [決策紀錄](DECISIONS.md)
+- [ ] 擁有者決定：直接以 `program: "powershell"` 執行（Outlook 備援 Skill 使用中）是否也要走同意卡片；目前不需要。
+- [ ] 1.0.65 實機驗證：公司測試電腦請助理用 `npm create vite` 建立專案並在 `web` 子資料夾 `npm install`（冷快取），確認不再被 75 秒中斷；刻意請它刪除 `node_modules`，確認跳出卡片。
+
 ### 安裝精靈在 Gateway 頁自行開始安裝（2026-12-15，分支 `t3/fix-gateway-page-autoadvance`）
 
 - [x] 公司測試電腦 1.0.63 → 1.0.64 升級時，Gateway 頁出現約 2 秒後就自己進入「安裝中」。原因：此頁準備背景檢查時畫面卡住約 2 秒，期間排隊的輸入在恢復後被當成按下「安裝」。現在忽略畫面能回應之前排隊的輸入，紀錄寫明離開此頁的方式（安裝／上一步／被忽略的輸入）。原生精靈回歸測試在舊版會失敗、新版通過。 [決策紀錄](DECISIONS.md)

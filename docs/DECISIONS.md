@@ -7861,3 +7861,43 @@ The owner registered OEP's GitHub **OAuth App** (not a GitHub App) with **Enable
 - Keeping the placeholder and setting the ID only in the company config. The ID is public, and the same app serves the public issue report.
 
 Google (Gmail, Calendar) still needs the company's Google Cloud OAuth client (see `docs/help/usage/connectors-admin.md`).
+
+## 2026-12-16 · Agent terminal: subfolders, 300 s commands and an approval card for cmd lines past a set scope (owner decision, branch `t3/terminal-npm`)
+
+Field test on 1.0.64: asked to create projects with npm, the agent could not run in a subfolder and used
+`cmd /c "cd /d web && npm install && npm run build"` instead (so `del /f` and `rmdir /s /q` ran as well, although the tool
+said "no shell"); a cold-cache `npm install` (~85 s) was ended at 75 s; and the timeout came back empty with no guidance.
+Owner decisions of 2026-12-16, in the owner's words for the shell: 「承認 agent 可用的 cmd 指令，如果有超過定義的權限，需經跳出卡片要求使用者的同意」.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **Subfolder.** `cwd: "folder"` takes `subfolder` (relative). Refused before use: `..`, `.`, drives (also `C:x`), roots,
+  UNC and device paths, `:` (streams), device names, wildcards, control/bidi characters, trailing dot or space. At use the
+  real folder must exist, be a folder, and lie inside the real bound folder after links and junctions.
+- **300 s.** `timeoutSeconds` 5–300 for folder commands, default 75; the sandbox copy keeps 75. The broker's 80 s MCP
+  deadline stays (raising it broke delegation turns); a folder command runs on the turn's signal and a call answers
+  `running` with the output so far before the broker's deadline; the same call again re-attaches (the
+  `oep_request_secret` pattern). Commands still running when their turn ends are stopped. The empty field result was the
+  broker's own timeout (75 s plus overhead > 79 s), not the command's.
+- **Timeout and failure.** The output so far (redacted, capped) comes back with a short note: may have partly changed
+  files, check the folder, rerunning once is usually fine (npm cache), do not combine deleting with installing.
+- **cmd scope.** Runs without a card only when every part is cd/chdir/pushd/popd or mkdir inside the project, echo, dir,
+  type, where, set (read), or npm/npx/pnpm/yarn/node/corepack/git/python/py/pip/dotnet/oep-app with no argument outside
+  the project, joined by `&&`, `||`, `&`, with only `>nul`/`2>nul`/`2>&1` redirections. Everything else (delete, move,
+  rename, `>` to a file, pipes, `%…%`/`!…!`, `^`, `start`, `call`, `for`, `if`, other shells inside the line, outside
+  paths, unparseable text, cmd options other than `/d /s /q`) asks. Elevation and download-and-run stay refused before the
+  scope, card or not. Delegated, sub-agent, scheduled and agent-task turns have no folder command and no card.
+- **Card.** Reuses the outside-path consent card: `commandRequest` on the turn, `grantCommand`/`denyCommand` answer
+  turns saved with the decision in one transaction (409 on a second answer), attention entry `agent-command-request`.
+  Allow once runs exactly that program, arguments and subfolder once in the answer turn; Deny is told to the model and the
+  same command is not asked again in the conversation. No "always allow". **Telegram:** the reply carries Allow once /
+  Deny buttons (`oepcmd:`), as for outside paths; Telegram conversations are not visible on the desktop.
+- **This overrides** the 2026-12-10 note "`oep_terminal` does not ask" for cmd lines only, at the owner's request. No
+  other gate, permission, time or turn limit was added.
+- **Behaviour change.** Lines that worked before now ask, e.g. `echo x> file.txt`, `rmdir /s /q node_modules`. The
+  main-terminal e2e wrote its file with `echo … >`; it now writes it with `node -e` inside the scope.
+- **Not changed / open for the owner.** A program run directly (`program: "powershell"`, `"node"`, …) is outside the
+  cmd scope and runs as before; the Outlook fallback Skill depends on direct PowerShell. So the scope is a consent
+  boundary for shell lines, not a sandbox. Owner to confirm whether direct PowerShell should also ask. Chat terminal
+  cards (the owner's 「執行」) keep their 75 s default.
+- **Rejected.** Raising the broker/OpenCode deadline; a terminal-only MCP server; a `wait` argument or status tool; a card
+  for every cmd line; allowing every program inside cmd lines; "always allow".
