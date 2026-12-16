@@ -3414,6 +3414,7 @@ export default {
   'chat.agent-command-reason.outside': "用到專案資料夾以外的路徑",
   'chat.agent-command-reason.command': "執行了允許清單以外的命令（例如 del、rmdir、move、start、call、for、其他 shell）",
   'chat.agent-command-reason.set': "變更了環境變數",
+  'chat.agent-command-reason.shell': "啟動 PowerShell 或其他 shell／腳本程式，OEP 無法判讀其中的指令",
   'chat.helper-edits-reserved': "Codex 修改了 .agents 資料夾裡的 {count} 個檔案；這個資料夾由 OEP 保留給外掛的 Skill 使用，所以這些修改沒有保留：{paths}。",
   'chat.helper-edits-skipped': "OEP 略過了外部幫手的這些修改，其餘修改照常保留：{paths}。",
   'chat.helper-edit-folder': "這是資料夾，不是檔案",

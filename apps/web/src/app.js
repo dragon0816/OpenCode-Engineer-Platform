@@ -723,6 +723,7 @@ const agentCommandReasons = {
   outside: () => t('chat.agent-command-reason.outside'),
   command: () => t('chat.agent-command-reason.command'),
   set: () => t('chat.agent-command-reason.set'),
+  shell: () => t('chat.agent-command-reason.shell'),
 };
 
 function agentCommandCard(context, run, assistant, readOnly, previous) {

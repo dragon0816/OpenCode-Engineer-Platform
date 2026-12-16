@@ -3414,6 +3414,7 @@ export default {
   'chat.agent-command-reason.outside': "it names a path outside the project folder",
   'chat.agent-command-reason.command': "it runs a command outside the allowed list (for example del, rmdir, move, start, call, for, another shell)",
   'chat.agent-command-reason.set': "it changes an environment variable",
+  'chat.agent-command-reason.shell': "it starts PowerShell or another shell or script host, whose commands OEP does not read",
   'chat.helper-edits-reserved': "Codex changed {count} file(s) in the .agents folder, which OEP keeps for plugin Skills. These changes were not kept: {paths}.",
   'chat.helper-edits-skipped': "OEP left these helper edits out and kept the rest: {paths}.",
   'chat.helper-edit-folder': "a folder, not a file",

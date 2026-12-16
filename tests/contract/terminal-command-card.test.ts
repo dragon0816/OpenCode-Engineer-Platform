@@ -24,6 +24,11 @@ const readBack = { program: 'cmd', cwd: 'folder', args: ['/d', '/c', 'type card.
 const inScope = { program: 'cmd', cwd: 'folder', args: ['/d', '/c', 'mkdir web && cd web && echo in-scope-ran'] };
 const inSubfolder = { program: 'node', cwd: 'folder', subfolder: 'web', args: ['-e', 'console.log(require("path").basename(process.cwd()))'] };
 const elevated = { program: 'cmd', cwd: 'folder', args: ['/c', 'runas /user:Administrator cmd'] };
+// PowerShell named directly always asks, by any spelling of its name, except the Outlook Skill's helper (owner decision
+// 2026-12-17: 「PowerShell 一律跳卡片，Outlook 技能例外」).
+const powershell = { program: 'PowerShell.EXE', cwd: 'folder', args: ['-NoProfile', '-Command', 'Write-Output synthetic'] };
+const outlookHelper = { program: 'powershell', cwd: 'folder',
+  args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'oep-outlook-draft.ps1', '-LoadOnly'] };
 
 const runtimeFor = (root: string, alias: string, toolTickets: ToolTickets, script: Parameters<typeof projectSessionTransport>[2],
   toolBudgetMs?: number) =>
@@ -55,6 +60,11 @@ test('a cmd line past the scope waits for the owner: Allow once runs it once, De
     if (text.includes('[ASK]')) {
       record('ask', await invoke(terminalTool, outOfScope));
       record('ask', await invoke(terminalTool, readBack));
+      return 'Waiting for your answer on the card.';
+    }
+    if (text.includes('[PS]')) {
+      record('ps', await invoke(terminalTool, outlookHelper));
+      record('ps', await invoke(terminalTool, powershell));
       return 'Waiting for your answer on the card.';
     }
     if (text.includes('[SCOPE]')) {
@@ -103,6 +113,16 @@ test('a cmd line past the scope waits for the owner: Allow once runs it once, De
     assert.equal(refused.error, 'terminal-command-refused');
     assert.equal(missing.error, 'terminal-subfolder-missing');
     assert.equal(scopeTurn.run.agentCommandRequest, undefined);
+
+    // PowerShell: the Outlook helper runs without a card; any other PowerShell call waits for the owner.
+    const shells = await conversation();
+    const shellTurn = await shells.send('[PS] Use PowerShell');
+    const [helperRan, shellAsked] = results.get('ps')!;
+    assert.equal(helperRan.exitCode, 0, JSON.stringify(helperRan));
+    assert.equal(shellAsked.status, 'waiting-for-owner', JSON.stringify(shellAsked));
+    assert.equal(shellAsked.reason, 'shell');
+    assert.equal(shellTurn.run.agentCommandRequest.reason, 'shell');
+    assert.match(shellTurn.run.agentCommandRequest.command, /^PowerShell\.EXE -NoProfile -Command/);
 
     // Past the scope: a card, and nothing ran.
     const first = await conversation();

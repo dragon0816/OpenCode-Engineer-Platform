@@ -96,11 +96,11 @@ import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, refusedTerminalCommand, terminalTool, type TerminalCommand } from '../opencode/terminal-tools.ts';
-import { cmdArgument, cmdScope, cmdShell } from '../opencode/terminal-shell.ts';
-import { insideProjectFolder, resolveTerminalSubfolder, runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
+import { cmdArgument, folderCommandScope, programBase } from '../opencode/terminal-shell.ts';
+import { insideProjectFolder, resolveTerminalSubfolder, runTerminalFolder, terminalFailure, terminalOutputRedaction } from '../runs/terminal-folder.ts';
 import { TerminalRuns, terminalRunKey, type TerminalRunning } from '../runs/terminal-runs.ts';
 import { runProjectCardCommand } from '../runs/card-commands.ts';
-import { prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
+import { outlookHelperCommand, prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { conversationPathGrants, coveringGrant, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathGate, outsidePathTarget,
   type PathAccess, pathKey, pinnedGrantLocation, plainWindowsPath, projectRelative, readOutsidePath, samePath, withRealRoots,
@@ -387,10 +387,14 @@ const commandOneRequestNote = 'This turn already asked the owner about another c
 /** The command as the card shows it: the program and its arguments, quoted where they hold spaces or quotes. */
 export const terminalCommandText = (command: Pick<TerminalCommand, 'program' | 'args'>) =>
   [command.program, ...command.args.map(arg => !arg || /[\s"]/.test(arg) ? cmdArgument(arg) : arg)].join(' ');
-/** What an answer binds to: the program, its arguments and the folder, not the time limit. */
-export const terminalCommandKey = (command: Pick<TerminalCommand, 'program' | 'args' | 'subfolder'>) =>
-  createHash('sha256').update(JSON.stringify([command.program.toLowerCase().replace(/\.exe$/, ''), command.args,
-    command.subfolder ?? ''])).digest('hex');
+/**
+ * What an answer binds to: the program, its arguments, the subfolder and the folder the assistant is bound to (review
+ * fix 2026-12-17: an Allow given for one project never applies after the assistant was bound to another), not the time
+ * limit.
+ */
+export const terminalCommandKey = (command: Pick<TerminalCommand, 'program' | 'args' | 'subfolder'>, folder: string) =>
+  createHash('sha256').update(JSON.stringify([programBase(command.program), command.args, command.subfolder ?? '',
+    folder.toLowerCase()])).digest('hex');
 
 export const outsideWaitingNote = (access: PathAccess, channel: boolean) =>
   `OEP asked the owner to allow ${access === 'read' ? 'reading' : 'writing'} this path. End your turn now: tell the owner in one ` +
@@ -3246,7 +3250,8 @@ export class ChatService {
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
     // Folder commands of this turn that may outlast one tool call; stopped when the turn ends (owner decision 2026-12-16).
-    const terminalRuns = new TerminalRuns();
+    // The output of a command that still runs is redacted again as a whole before the assistant sees it.
+    const terminalRuns = new TerminalRuns(terminalOutputRedaction(this.runtime.redact));
     // The owner's Allow on a command card runs that command once, in the turn that carries the answer.
     let commandGrantUsed = false;
     let endBoundary: (() => void) | void = undefined;
@@ -4008,11 +4013,12 @@ export class ChatService {
               this.help?.observe(result.error);
               return result;
             }
-            // A cmd line past the scope waits for the owner's Allow on a card (owner decision 2026-12-16).
-            const verdict = cmdShell.test(command.program)
-              ? cmdScope(command.args, command.subfolder?.split('/') ?? [], insideProjectFolder(folder)) : undefined;
-            if (verdict?.kind === 'ask') {
-              const key = terminalCommandKey(command);
+            // A cmd line past the scope waits for the owner's Allow on a card (owner decision 2026-12-16), and so does
+            // PowerShell or another shell named directly, except the Outlook Skill's helper (owner decision 2026-12-17).
+            const verdict = folderCommandScope(command.program, command.args, command.subfolder?.split('/') ?? [],
+              insideProjectFolder(folder), () => main && outlookHelperCommand(folder, command));
+            if (verdict.kind === 'ask') {
+              const key = terminalCommandKey(command, folder);
               const turns = this.store.turns(session.id);
               if (turns.some(turn => turn.commandDenied?.key === key)) {
                 return { isError: true, error: 'terminal-command-denied', message: commandDeniedNote };
@@ -4500,7 +4506,8 @@ export class ChatService {
       appendFileSync(this.audit, `${JSON.stringify({ runID: run.id, sessionID, submissionID: run.submissionID, alias: run.alias,
         state, error, elapsedMs: Date.now() - run.createdAt, modelCalls, timing, artifact: result.artifact })}\n`);
     } finally {
-      terminalRuns.close();
+      // Commands still running are stopped, and the turn ends only when they have (Main's work folder has no lock).
+      await terminalRuns.closed();
       // Ends only this turn's boundary; other conversations' turns keep running.
       if (typeof endBoundary === 'function') endBoundary();
       else if (boundarySet) this.runtime.setTurnBoundary();

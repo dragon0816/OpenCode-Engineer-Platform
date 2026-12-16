@@ -58,18 +58,32 @@ export const commandReasons: Record<TerminalShellReason, { en: string; zh: strin
   command: { en: 'it runs a command outside the allowed list (for example del, rmdir, move, start, call, for, another shell)',
     zh: '執行了允許清單以外的命令（例如 del、rmdir、move、start、call、for、其他 shell）' },
   set: { en: 'it changes an environment variable', zh: '變更了環境變數' },
+  shell: { en: 'it starts PowerShell or another shell or script host, whose commands OEP does not read',
+    zh: '啟動 PowerShell 或其他 shell／腳本程式，OEP 無法判讀其中的指令' },
 };
 
 type CommandRequest = { command: string; folder: string; reason: TerminalShellReason; segment: string };
+
+/** Text of at most `limit` characters: as it is, or its start and its end around an ellipsis. */
+export function previewText(text: string, limit: number) {
+  if (text.length <= limit) return text;
+  const tail = Math.floor((limit - 3) / 2);
+  return (text.slice(0, limit - 3 - tail) + ' … ' + text.slice(-tail)).toWellFormed();
+}
 
 /** The question under a Telegram reply that asked to run a command, and its Allow once and Deny buttons. */
 export function commandRequestReply(locale: ChannelLocale, agent: string, runId: string, request: CommandRequest, text: string): ChannelReply {
   const en = locale === 'en';
   const reason = commandReasons[request.reason]?.[en ? 'en' : 'zh'] ?? '';
+  // A long command shows its start and its end, so a harmless start cannot push the part that matters, the folder or
+  // the reason out of the message (review fix 2026-12-17). The question always fits Telegram's 4,096 characters.
+  const command = previewText(request.command, 1_800);
+  const folder = previewText(request.folder, 400);
+  const segment = previewText(request.segment, 600);
   const question = en
-    ? `${agent} wants to run a command that needs your approval: ${request.command}\nFolder: ${request.folder}\nWhy: ${reason}: ${request.segment}\nAllow it once?`
-    : `${agent} 要執行需要您同意的指令：${request.command}\n資料夾：${request.folder}\n原因：${reason}：${request.segment}\n是否允許執行一次？`;
-  return { text: (text ? text.slice(0, Math.max(0, 3900 - question.length)) + '\n\n' : '') + question.slice(0, 3990),
+    ? `${agent} wants to run a command that needs your approval: ${command}\nFolder: ${folder}\nWhy: ${reason}: ${segment}\nAllow it once?`
+    : `${agent} 要執行需要您同意的指令：${command}\n資料夾：${folder}\n原因：${reason}：${segment}\n是否允許執行一次？`;
+  return { text: (text ? text.slice(0, Math.max(0, 3990 - question.length)) + '\n\n' : '') + question,
     buttons: [[{ text: en ? 'Allow once' : '允許一次', callbackData: `oepcmd:${runId}:1` }, { text: en ? 'Deny' : '拒絕', callbackData: `oepcmd:${runId}:0` }]] };
 }
 

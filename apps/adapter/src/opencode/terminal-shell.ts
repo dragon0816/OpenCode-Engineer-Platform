@@ -22,6 +22,20 @@ export function cmdCommandText(words: readonly string[]) {
 
 export const cmdShell = /^cmd(?:\.exe)?$/i;
 
+/**
+ * A program name as Windows finds it, for matching: the last part of a path, lower case, without the extension PATHEXT
+ * would add. `C:\Windows\System32\CMD.EXE`, `cmd.com` and `cmd` are all `cmd` (review fix 2026-12-17).
+ */
+export const programBase = (program: string) => program.replace(/^.*[\\/]/, '').toLowerCase().replace(/\.(?:exe|com|bat|cmd)$/, '');
+
+/**
+ * Shells and script hosts other than cmd.exe. OEP does not read what they run, so a direct call of one always waits for
+ * the owner's Allow on the card (owner decision 2026-12-17 for PowerShell: 「PowerShell 一律跳卡片，Outlook 技能例外」;
+ * the other shells for the same reason). The Outlook Skill's own helper script is the one exception (`outlookHelperCommand`).
+ */
+export const scriptHosts = new Set(['powershell', 'pwsh', 'powershell_ise', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'csh',
+  'tcsh', 'wsl', 'cscript', 'wscript', 'mshta', 'conhost', 'rundll32', 'regsvr32', 'forfiles']);
+
 /** Why a cmd line needs the owner's answer. Each code has a plain-language sentence on the card. */
 export type ShellReason = TerminalShellReason;
 export type ShellVerdict = { kind: 'run' } | { kind: 'ask'; reason: ShellReason; segment: string };
@@ -36,7 +50,8 @@ const programSuffix = /\.(?:exe|cmd|bat|com)$/i;
  */
 export type InsideCheck = (parts: readonly string[]) => boolean;
 
-type Segment = { words: string[]; text: string };
+/** One command of a line, and the operator before it (`''` for the first). */
+type Segment = { words: string[]; text: string; after: '' | '&' | '&&' | '||' };
 class Ask extends Error {
   readonly reason: ShellReason;
   readonly segment: string;
@@ -57,12 +72,13 @@ function segments(line: string): Segment[] {
   let word = '';
   let quoted = false;
   let start = 0;
+  let after: Segment['after'] = '';
   const endWord = () => { if (word) words.push(word); word = ''; };
   const endSegment = (end: number) => {
     endWord();
     const text = line.slice(start, end).trim();
     if (!words.length) throw new Ask('unparsed', text || line.trim());
-    result.push({ words, text });
+    result.push({ words, text, after });
     words = [];
   };
   for (let index = 0; index < line.length; index++) {
@@ -75,6 +91,7 @@ function segments(line: string): Segment[] {
       const double = line[index + 1] === char;
       if (char === '|' && !double) throw new Ask('pipe', line.slice(start).trim());
       endSegment(index);
+      after = double ? (char === '&' ? '&&' : '||') : '&';
       if (double) index++;
       start = index + 1;
       continue;
@@ -101,7 +118,19 @@ function segments(line: string): Segment[] {
 }
 
 const unquote = (word: string) => word.replace(/"/g, '');
-const device = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9\xb9\xb2\xb3]|lpt[0-9\xb9\xb2\xb3])(?:\.[^.]*)?$/i;
+/** Device names, also with any extension after them (`CON.tar.gz` opens the console too). */
+const device = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9\xb9\xb2\xb3]|lpt[0-9\xb9\xb2\xb3])(?:\..*)?$/i;
+/**
+ * Characters that separate the arguments of cmd.exe's own commands besides spaces: `type a,C:\x` reads `C:\x` as well,
+ * and so do `;`, `=` and some blank characters (review fix 2026-12-17). Quoted text keeps them.
+ */
+const builtinSeparator = /[,;=\v\f\xa0]/;
+const unquotedText = (word: string) => word.replace(/"[^"]*(?:"|$)/g, '');
+const builtins = new Set(['cd', 'chdir', 'pushd', 'popd', 'mkdir', 'md', 'dir', 'type', 'where']);
+const drive = /^[A-Za-z]:/;
+const rooted = /^[\\/~]/;
+const parentPart = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+const url = /^[a-z][a-z\d+.-]*:\/\//i;
 
 /**
  * Resolves a path written in a command against the line's current folder (parts relative to the project folder).
@@ -109,7 +138,7 @@ const device = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9\xb9\xb2\xb3
  * stream (`:`), a device name, or a part Windows would trim.
  */
 function resolve(current: readonly string[], value: string, wildcards = false): string[] | undefined {
-  if (!value || /^[A-Za-z]:/.test(value) || /^[\\/~]/.test(value)) return;
+  if (!value || drive.test(value) || rooted.test(value)) return;
   const parts = [...current];
   for (const part of value.split(/[\\/]+/)) {
     if (!part || part === '.') continue;
@@ -124,23 +153,59 @@ function resolve(current: readonly string[], value: string, wildcards = false): 
   return parts;
 }
 
-/** A program argument that names a path outside the project, also as the value of `--name=value`. URLs are not paths. */
-function outsideArgument(current: readonly string[], word: string, inside: InsideCheck) {
-  const candidates = [word];
+/**
+ * The parts of a program argument that may name a path (review fix 2026-12-17). `full` values are checked as paths
+ * against the real project folder: the argument itself and the value of `name=value`, `--name=value` or `--name:value`.
+ * `attached` values are what may follow a short option written together with it after several option letters
+ * (`-xoC:\out`); only their start is checked, because the rest of such a word need not be a path.
+ */
+function argumentValues(word: string) {
+  if (word.startsWith('--')) {
+    const value = /^--[^=:]+[=:](.*)$/s.exec(word)?.[1];
+    return { full: value ? [value] : [], attached: [] };
+  }
+  if (word.startsWith('-')) {
+    const attached: string[] = [];
+    for (let index = 2; index < word.length; index++) attached.push(word.slice(index));
+    // The usual shape is one option letter and its value (`-Cweb`, `-tsite`): that value is checked as a path in full.
+    const equals = word.indexOf('=');
+    return { full: [...word.length > 2 ? [word.slice(2)] : [], ...equals > 0 ? [word.slice(equals + 1)] : []], attached };
+  }
   const equals = word.indexOf('=');
-  if (equals > 0) candidates.push(word.slice(equals + 1));
-  return candidates.some(value => {
-    if (!value || /^[a-z][a-z\d+.-]*:\/\//i.test(value) || /^-/.test(value) && value === word && equals < 0) return false;
-    if (/^[A-Za-z]:/.test(value) || /^[\\/~]/.test(value)) return true;
-    if (!/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) return false;
+  return { full: equals > 0 ? [word, word.slice(equals + 1)] : [word], attached: [] };
+}
+
+/**
+ * A program argument that names a path outside the project from any folder the command may run in. A value that reads
+ * as a path inside the project is checked on the real folder too, so a junction inside the project that leads out
+ * (`node link\evil.js`) asks. A value that is no path (code, a version, a name with `:`) is left alone. URLs are not paths.
+ */
+function outsideArgument(folders: readonly (readonly string[])[], word: string, inside: InsideCheck) {
+  const { full, attached } = argumentValues(word);
+  const leaves = (value: string) => drive.test(value) || rooted.test(value);
+  if (attached.some(value => !url.test(value) && (leaves(value) || parentPart.test(value) && folders.some(current => {
     const target = resolve(current, value, true);
     return !target || !inside(target);
+  })))) return true;
+  return full.some(value => {
+    if (!value || url.test(value)) return false;
+    if (leaves(value)) return true;
+    return folders.some(current => {
+      const target = resolve(current, value, true);
+      if (!target) return parentPart.test(value);
+      return !inside(target);
+    });
   });
 }
 
 /**
  * Reads `cmd [/d] [/s] [/q] /c <line>` and says whether every command of the line is inside the scope. `start` is the
  * folder the line starts in (the command's subfolder), as parts relative to the project folder.
+ *
+ * The folder each command runs in is followed through cd, pushd and popd. cmd.exe runs the command after `&` or `||`
+ * also when a `cd` before it failed (a folder that does not exist), so the earlier folder still counts (review fix
+ * 2026-12-17): while every operator so far is `&&` the folder is known exactly; after the first `&` or `||`, a path must
+ * stay inside the project from every folder the line has reached.
  */
 export function cmdScope(args: readonly string[], start: readonly string[] = [], inside: InsideCheck = () => true): ShellVerdict {
   const at = args.findIndex(arg => /^\/c$/i.test(arg));
@@ -152,40 +217,51 @@ export function cmdScope(args: readonly string[], start: readonly string[] = [],
     if (!line.trim()) throw new Ask('unparsed', line);
     if (line.includes('^')) throw new Ask('escape', line.trim());
     if (/[%!]/.test(line)) throw new Ask('expansion', line.trim());
-    let current = [...start];
+    // `exact` is the folder of the next command while the line has only `&&` so far; `reached` is every folder it may be.
+    let exact: string[] | undefined = [...start];
+    const reached = new Map<string, string[]>();
+    const reach = (parts: string[]) => reached.set(JSON.stringify(parts.map(part => part.toLowerCase())), parts);
+    reach([...start]);
     const stack: string[][] = [];
-    for (const { words, text } of segments(line)) {
+    for (const { words, text, after } of segments(line)) {
+      if (after && after !== '&&') exact = undefined;
+      const folders = exact ? [exact] : [...reached.values()];
       const [first, ...rest] = words.map(unquote);
       const name = first.replace(/^@+/, '').toLowerCase();
       const ask = (reason: ShellReason): never => { throw new Ask(reason, text); };
-      const path = (value: string, wildcards = false) => {
+      const paths = (value: string, wildcards = false) => folders.map(current => {
         const target = resolve(current, value, wildcards);
         if (!target || !inside(target)) ask('outside');
         return target!;
-      };
+      });
+      if (builtins.has(name) && words.slice(1).some(word => builtinSeparator.test(unquotedText(word)))) ask('unparsed');
       if (name === 'cd' || name === 'chdir' || name === 'pushd') {
         const target = rest.filter(word => !/^\/d$/i.test(word)).join(' ');
         if (!target) {
           if (name === 'pushd') ask('unparsed');
           continue;
         }
-        const next = path(target);
-        if (name === 'pushd') stack.push(current);
-        current = next;
+        const next = paths(target);
+        for (const folder of next) reach(folder);
+        if (exact) {
+          if (name === 'pushd') stack.push(exact);
+          exact = next[0];
+        }
       } else if (name === 'popd') {
         if (rest.length) ask('unparsed');
-        current = stack.pop() ?? current;
+        // Every folder popd may return to was reached before.
+        if (exact) exact = stack.pop() ?? exact;
       } else if (name === 'mkdir' || name === 'md') {
         if (!rest.length) ask('unparsed');
-        for (const word of rest) path(word);
+        for (const word of rest) paths(word);
       } else if (/^echo(?:$|[.:])/.test(name)) {
         // Text only: operators and redirections were read above.
       } else if (name === 'dir' || name === 'type') {
-        for (const word of rest) if (!(name === 'dir' && /^\/[a-z:-]+$/i.test(word))) path(word, true);
+        for (const word of rest) if (!(name === 'dir' && /^\/[a-z:-]+$/i.test(word))) paths(word, true);
       } else if (name === 'where') {
         for (let index = 0; index < rest.length; index++) {
           const word = rest[index];
-          if (/^\/r$/i.test(word)) path(rest[++index] ?? ask('unparsed'));
+          if (/^\/r$/i.test(word)) paths(rest[++index] ?? ask('unparsed'));
           else if (/^\/[qft]$/i.test(word)) continue;
           else if (/[:\\/]/.test(word)) ask('outside');
         }
@@ -194,7 +270,7 @@ export function cmdScope(args: readonly string[], start: readonly string[] = [],
       } else {
         const program = name.replace(programSuffix, '');
         if (/[\\/:]/.test(name) || !shellPrograms.has(program)) ask('command');
-        for (const word of rest) if (outsideArgument(current, word, inside)) ask('outside');
+        for (const word of rest) if (outsideArgument(folders, word, inside)) ask('outside');
       }
     }
     return { kind: 'run' };
@@ -202,4 +278,20 @@ export function cmdScope(args: readonly string[], start: readonly string[] = [],
     if (error instanceof Ask) return { kind: 'ask', reason: error.reason, segment: error.segment.slice(0, 500) };
     throw error;
   }
+}
+
+/**
+ * Whether a folder command the assistant names directly needs the owner's Allow (review fix 2026-12-17, owner decision
+ * 2026-12-17): `cmd` by its line (`cmdScope`); PowerShell and every other shell or script host always, except the
+ * Outlook Skill's helper (`outlookHelper`, checked by the caller on the real file); any other program as before.
+ */
+export function folderCommandScope(program: string, args: readonly string[], start: readonly string[] = [],
+  inside: InsideCheck = () => true, outlookHelper: () => boolean = () => false): ShellVerdict {
+  const base = programBase(program);
+  if (base === 'cmd') return cmdScope(args, start, inside);
+  if (scriptHosts.has(base)) {
+    if (base === 'powershell' && outlookHelper()) return { kind: 'run' };
+    return { kind: 'ask', reason: 'shell', segment: [program, ...args].join(' ').slice(0, 500) };
+  }
+  return { kind: 'run' };
 }

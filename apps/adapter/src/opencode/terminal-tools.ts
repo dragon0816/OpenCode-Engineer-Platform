@@ -1,6 +1,7 @@
 import { win32 } from 'node:path';
 import { blockedExternalName } from '../runs/external-sources.ts';
 import { scopedPath } from '../runs/workspace.ts';
+import { programBase } from './terminal-shell.ts';
 import { objectRecord } from './tool-transport.ts';
 
 export const terminalTool = 'oep_terminal';
@@ -38,8 +39,8 @@ export type TerminalCommand = {
   subfolder?: string;
 };
 
-/** Windows device names that open a device instead of a file or folder, with or without an extension. */
-const reservedDevice = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.[^.]*)?$/i;
+/** Windows device names that open a device instead of a file or folder, also with extensions (`CON.tar.gz`). */
+const reservedDevice = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$/i;
 
 /**
  * The `subfolder` argument of a folder command, spelled as a plain relative folder of the project (owner decision
@@ -71,11 +72,13 @@ const powershell = /^(?:powershell|pwsh)(?:\.exe)?$/i;
  */
 export function refusedTerminalCommand(program: string, args: readonly string[]) {
   const text = args.join(' ');
-  const shell = cmdShell.test(program) ? args.findIndex(arg => /^\/[ck]$/i.test(arg)) : -1;
-  return elevation.has(program.toLowerCase().replace(/\.exe$/, '')) ||
+  // Matched by the name Windows runs: `CMD.EXE`, `cmd.com` and a full path are `cmd` (review fix 2026-12-17).
+  const base = programBase(program);
+  const shell = base === 'cmd' ? args.findIndex(arg => /^\/[ck]$/i.test(arg)) : -1;
+  return elevation.has(base) ||
     /(?:^|\s)-Verb(?::|\s+)['"]?RunAs\b/i.test(text) ||
     /\b(?:iex|Invoke-Expression)\b/i.test(text) ||
-    powershell.test(program) && args.some(arg => encodedCommand.test(arg)) ||
+    powershell.test(base) && args.some(arg => encodedCommand.test(arg)) ||
     shell >= 0 && refusedShellText(args.slice(shell + 1).join(' ')) ||
     /\|\s*(?:sh|bash|zsh|cmd|powershell|pwsh|python|py|node)(?:\.exe)?\b/i.test(text);
 }
@@ -190,7 +193,9 @@ export const terminalToolDefinition = {
     'program "cmd" with /c runs without asking only when every part is cd/pushd/popd inside the project, mkdir inside the project, ' +
     'echo, dir, type, where, set (read only), or npm, npx, pnpm, yarn, node, corepack, git, python, py, pip, dotnet or oep-app, ' +
     'joined by &&, || or &; anything else (del, rmdir, move, ren, > to a file, pipes, %VAR%, ^, start, call, for, other shells, ' +
-    'paths outside the project) shows the owner an approval card and waits for their answer. After a timeout or failure, check ' +
+    'paths outside the project) shows the owner an approval card and waits for their answer. program powershell, pwsh or another ' +
+    'shell or script host always shows the card, except the Outlook Skill\'s oep-outlook-draft.ps1 helper run exactly as the ' +
+    'Skill says; prefer npm, node, git or cmd for routine work. After a timeout or failure, check ' +
     'the folder, then rerunning the same command once is usually fine (npm reuses its cache); do not combine deleting files with ' +
     'installing in one command. Without cwd, or with cwd "project", run Python or read-only Git in an ' +
     'isolated copy of the project: Python accepts --version, -c with Python source, -m unittest, or a project .py file; list ' +

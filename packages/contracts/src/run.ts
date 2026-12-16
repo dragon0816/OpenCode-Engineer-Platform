@@ -143,7 +143,7 @@ export type WorkflowRound = {
 };
 
 /** Why a `cmd /c` line needs the owner's answer (owner decision 2026-12-16). */
-export type TerminalShellReason = 'switch' | 'unparsed' | 'group' | 'expansion' | 'escape' | 'redirect' | 'pipe' | 'outside' | 'command' | 'set';
+export type TerminalShellReason = 'switch' | 'unparsed' | 'group' | 'expansion' | 'escape' | 'redirect' | 'pipe' | 'outside' | 'command' | 'set' | 'shell';
 
 export type RunRecord = {
   id: string;
