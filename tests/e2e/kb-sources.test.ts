@@ -1454,14 +1454,15 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
     assert.match(markdown, /^## Operating range$/m);
     assert.match(markdown, /The synthetic gauge reads 7 millimetres\./);
 
-    // 擷取方法 offers 助理擷取 next to the Gateway; with no helper agent set up it cannot be chosen, and the note names
-    // where the text goes.
+    // 擷取方法 lists the external helpers themselves (owner decision 2026-12-16); with no helper agent set up the entry
+    // says where to set one up and cannot be chosen, and the note names where the text goes.
     await click(browser, '#bi-builder-step-ingest');
     await click(browser, '#bi-builder-ingest-settings');
     await browser.ready('document.querySelector("#chat-files #bi-builder-ingest-configuration")?.checkVisibility()');
-    assert.deepEqual(await browser.evaluate(`[...document.querySelector('#bi-builder-method').options].map(option => [option.value, option.disabled])`),
-      [['model', false], ['assistant', true], ['rules', false]]);
-    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-assistant").checkVisibility()'), false);
+    assert.deepEqual(await browser.evaluate(`[...document.querySelector('#bi-builder-extractor').options].map(option => [option.value, option.textContent, option.disabled])`),
+      [['model', 'Gateway 模型擷取', false], ['assistant', '外部幫手（請先在「智能體」設定 Codex、Claude Code 或 Cursor 助理）', true],
+        ['rules', '欄位標籤規則', false]]);
+    assert.equal(await browser.evaluate('Boolean(document.querySelector("#bi-builder-ingest-assistant")?.checkVisibility())'), false);
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-destination").textContent'),
       '執行擷取、基準測試與「請 AI 幫我修」會把轉換後的文字或相關段落傳送至已設定的 Gateway 模型。');
     await closePreview(browser);

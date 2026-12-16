@@ -25,6 +25,11 @@ const checkLabels = {
 };
 
 /** The label a helper has under 轉換助理 and 助理擷取: its agent name and the provider that receives the text. */
+/** The external service a helper sends its input to (Codex, Claude Code, Cursor). */
+export function helperProviderName(provider) {
+  return helperLabels[provider] ?? provider;
+}
+
 export function helperAgentLabel({ label, provider }) {
   return message('biConvert.helperAgent', { name: label, provider: helperLabels[provider] ?? provider });
 }

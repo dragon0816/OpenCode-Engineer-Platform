@@ -3,7 +3,8 @@ import { openBrowserLink, externalURL, openReader } from './document-preview.js'
 import { openKnowledgeExport } from './knowledge-export.js';
 import { bindSourceAuthor, sourceKindSelect, sourcePicker, sourceResult, sourceStop } from './knowledge-sources.js';
 import { biDocumentIssues } from './bi-documents.js';
-import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison, showOriginalSource } from './bi-convert.js';
+import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, helperProviderName, showConversionComparison,
+  showOriginalSource } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
 import { candidateCardCounts } from './bi-candidate-counts.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
@@ -688,27 +689,62 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const modelField = field(message('biBuilder.model'), model);
   const assistantField = field(message('biBuilder.extractionAssistant'), ingestAssistant);
   const ingestNote = element('p', message('biDocument.gateway'), 'ingest-destination');
+  // Knowledge-Base lists each external helper in 擷取方法 itself (owner decision 2026-12-16); the choice is saved as
+  // 助理擷取 with that helper, so OEP runs it on the existing helper path. BI Knowledge keeps its two lists.
+  const extractor = element('select', undefined, 'extractor');
+  // The stage page says where 執行擷取 sends the text, for the saved choice.
+  const stageDestination = element('p', undefined, 'ingest-stage-destination');
+  stageDestination.className = 'bi-destination';
   let extractionHelpers = [];
+  const helperChoice = id => 'helper:' + id;
+  function destinationNote(chosenMethod, assistantId) {
+    if (chosenMethod !== 'assistant') return message('biDocument.gateway');
+    const chosen = extractionHelpers.find(({ id }) => id === assistantId);
+    if (!chosen) return message('biDocument.assistantMissing');
+    return multiSource ? message('kbSources.helper-destination', { name: chosen.label, service: helperProviderName(chosen.provider) }) :
+      message('biDocument.assistantDestination', { name: chosen.label, provider: helperAgentLabel(chosen) });
+  }
   function drawIngestMethod() {
     const helper = method.value === 'assistant';
     method.querySelector('option[value=assistant]').disabled = !extractionHelpers.length && !helper;
     modelField.hidden = helper;
     assistantField.hidden = !helper;
-    const chosen = extractionHelpers.find(({ id }) => id === ingestAssistant.value);
+    if (multiSource) {
+      const value = helper ? helperChoice(ingestAssistant.value) : method.value;
+      if ([...extractor.options].some(option => option.value === value)) extractor.value = value;
+    }
     // The note names the provider that will receive the converted text.
-    setText(ingestNote, !helper ? message('biDocument.gateway') : chosen ?
-      message('biDocument.assistantDestination', { name: chosen.label, provider: helperAgentLabel(chosen) }) :
-      message('biDocument.assistantMissing'));
+    setText(ingestNote, destinationNote(method.value, ingestAssistant.value));
+  }
+  function drawStageDestination() {
+    if (!multiSource) return;
+    stageDestination.hidden = !settings;
+    if (settings) setText(stageDestination, destinationNote(settings.ingest.method, settings.ingest.assistant));
   }
   function drawExtractionHelpers(agents) {
     extractionHelpers = agents.filter(({ provider }) => provider !== 'gateway');
     const selected = ingestAssistant.value || settings?.ingest.assistant || '';
     ingestAssistant.replaceChildren(...extractionHelpers.map(agent => optionText(helperAgentLabel(agent), agent.id)));
     if (extractionHelpers.some(({ id }) => id === selected)) ingestAssistant.value = selected;
+    if (multiSource) {
+      const none = optionText(message('kbSources.no-helpers'), 'assistant');
+      none.disabled = true;
+      extractor.replaceChildren(optionText(message('biBuilder.modelMethod'), 'model'),
+        ...(extractionHelpers.length ? extractionHelpers.map(agent =>
+          optionText(message('kbSources.helper-method', { name: helperAgentLabel(agent) }), helperChoice(agent.id))) : [none]),
+        optionText(message('biBuilder.rulesMethod'), 'rules'));
+    }
     drawIngestMethod();
+    drawStageDestination();
   }
   method.addEventListener('change', drawIngestMethod);
   ingestAssistant.addEventListener('change', drawIngestMethod);
+  extractor.addEventListener('change', () => {
+    const value = extractor.value;
+    method.value = value.startsWith('helper:') ? 'assistant' : value;
+    if (value.startsWith('helper:')) ingestAssistant.value = value.slice('helper:'.length);
+    drawIngestMethod();
+  });
   drawIngestMethod();
   const duplicates = select('duplicates', { hold: message('biBuilder.holdDuplicates'), update: message('biBuilder.updateDuplicates') });
   const minEvidence = integer('min-evidence', 1, 100);
@@ -1170,7 +1206,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     scopeLines[0], schemaOrigin, schemaFields, importSchemas,
     field(message('biBuilder.schemaTemplate'), templates), field(message('biBuilder.schemaHistory'), showSchemaHistory),
     applyTemplate, schemaStatus, skillControls, skillOrigin, field(message('biBuilder.fieldRules'), fieldRules),
-    field(message('biBuilder.method'), method), modelField, assistantField,
+    ...(multiSource ? [field(message('biBuilder.method'), extractor), modelField] : [field(message('biBuilder.method'), method), modelField, assistantField]),
     field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
     ingestNote, saveIngest]);
   const ingestActions = element('div');
@@ -1206,7 +1242,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const ingestFileNote = element('p', message('kbSources.ingest-note'), 'ingest-file-note');
   ingestFiles.append(element('h4', message('kbSources.ingest-files'), 'ingest-files-title'), ingestFileNote, ingestFileActions,
     ingestFileList, ingestSelected);
-  areas[1].append(element('p', message('biBuilder.ingestHint')), ...(multiSource ? [ingestFiles] : []), candidateActions, candidateList,
+  areas[1].append(element('p', message('biBuilder.ingestHint')), ...(multiSource ? [stageDestination, ingestFiles] : []), candidateActions, candidateList,
     discardedGroup, extractionReport, ingestActions);
   const testingSettings = stageSettings('testing', message('biBuilder.testingSettings'), [
     scopeLines[1], field(message('biBuilder.savedQuestions'), savedQuestions),
@@ -2148,6 +2184,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       method.value = value.ingest.method;
       if (value.ingest.assistant && extractionHelpers.some(({ id }) => id === value.ingest.assistant)) ingestAssistant.value = value.ingest.assistant;
       drawIngestMethod();
+      drawStageDestination();
       skill.value = value.ingest.skill ?? '';
       drawSkillOrigin();
       drawSkillTabs();
@@ -2476,6 +2513,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (feedback.textContent !== resolveText(detail)) setText(feedback, detail);
     validation.replaceChildren();
     if (result.conversionIssues?.length || result.helperIssue) validation.append(conversionCheckList(result));
+    // Whether a helper can run is known when the run starts (OEP 1.0.64 tells the page no sign-in state): say where to
+    // fix it. Knowledge-Base only.
+    if (multiSource && result.helperIssue && result.stage === 'ingest') validation.append(element('p', message('kbSources.helper-fix'), 'helper-fix'));
     reviewConversionWarnings.replaceChildren(conversionCheckList(result, true));
     extractionReport.replaceChildren();
     if (result.repository) {

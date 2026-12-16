@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -24,6 +24,7 @@ import { packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs'
 import { packPlugin } from '../../scripts/plugins/package.mjs';
 import { close, listen } from '../fixtures/knowledge/kb-server.ts';
 import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
+import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { applicationFrame, type AppFrame } from './application-frame.ts';
@@ -42,7 +43,7 @@ const serverFields = '#kb-build-source-server';
 const remote = 'https://git.example.invalid/synthetic/knowledge.git';
 
 async function launch(root: string, local: string, knowledgeSourceCredentials: ReturnType<typeof memoryCredentials>,
-  { model, pick }: { model?: typeof fetch; pick?: () => string } = {}) {
+  { model, pick, helpers }: { model?: typeof fetch; pick?: () => string; helpers?: object } = {}) {
   mkdirSync(root, { recursive: true });
   const profile = join(root, 'profile');
   const audit = join(root, 'audit');
@@ -53,7 +54,7 @@ async function launch(root: string, local: string, knowledgeSourceCredentials: R
     aliases: [alias], fetch: model ?? (async () => { throw new Error('This fixture needs no network or model call'); }) }, () => alias, new ModelSeat());
   const runtime = { root, version: '1.0.60', alias, aliases: [alias], builtInAliases: [alias], aliasHealth: () => [],
     redact: (value: string) => value, knowledge, endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
-  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, helpers, undefined,
     async () => [pick?.() ?? local], { version: '1.0.60', knowledgeSourceCredentials });
   return { app, async close() { await app.close(); await knowledge.close(); } };
 }
@@ -873,6 +874,136 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   const { candidate } = await (await api.post('/api/knowledge/reviews', { action: 'compare', id: reviews[0].id })).json() as
     { candidate: { cards: { fields: Record<string, string> }[] } };
   assert.deepEqual(candidate.cards.map(card => card.fields.content).sort(), [...facts].sort());
+});
+
+test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names where the text goes, and flags a helper that cannot run', { timeout: 360_000 }, async context => {
+  // Owner decision 2026-12-16: 擷取方法 offers the external helpers themselves; confidential labels do not stop them;
+  // the page names the service that receives the text; the benchmark and 「請 AI 幫我修」 stay on the Gateway.
+  const root = dataDirectory();
+  const home = join(root, 'home-folder');
+  const project = join(root, 'helper-project');
+  for (const path of [home, project, join(root, 'helper')]) mkdirSync(path, { recursive: true });
+  const fact = 'SYN-GAMMA torque limit is 4 newton metres.';
+  const file = join(root, 'gamma-note.txt');
+  writeFileSync(file, 'Gamma note\n\n' + fact + '\n');
+  const find = (folder: string, name: string): string | undefined => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isFile() && entry.name === name) return path;
+      if (entry.isDirectory()) { const found = find(path, name); if (found) return found; }
+    }
+  };
+  const helperChunks: string[] = [];
+  // The fake helper answers from chunks.json, as a helper CLI would, in the candidates.json format OEP asks for.
+  const helper = memoryHelper(join(root, 'helper'), undefined, undefined, (work: string) => {
+    // OEP stages the inputs read-only under the work folder (oep-inputs/chunks.json).
+    const staged = find(work, 'chunks.json');
+    assert.ok(staged, 'chunks.json staged for the helper');
+    const { chunks } = JSON.parse(readFileSync(staged, 'utf8')) as { chunks: { id: string; text: string }[][] };
+    const segments = chunks.flat();
+    helperChunks.push(...segments.map(({ text }) => text));
+    const candidates = segments.filter(({ text }) => text.includes(fact)).map(({ id }) =>
+      ({ name: 'SYN-GAMMA', fields: { content: { value: fact, quote: fact, segment: id } } }));
+    writeFileSync(join(work, 'candidates.json'), JSON.stringify({ candidates }));
+    return 'Synthetic helper extraction';
+  });
+  const gatewayCalls: string[] = [];
+  const model: typeof fetch = async (_target, init) => {
+    gatewayCalls.push(String(init?.body).slice(0, 80));
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates: [] }) } }] });
+  };
+  const oep = await launch(join(root, 'oep'), home, memoryCredentials(), { model, helpers: {
+    executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }) } });
+  context.after(() => oep.close());
+  const api = await webAPI(oep.app.pairURL());
+  const json = async (response: Response, status = 200) => {
+    assert.equal(response.status, status, await response.clone().text());
+    return response.json();
+  };
+  const settingsRoute = '/api/settings/external-helpers';
+  const helperSettings = async () => (await json(await api.get(settingsRoute)) as { provider: string; revision: string }[])
+    .find(({ provider }) => provider === 'codex_cli')!;
+  const initial = await helperSettings();
+  await json(await api.post(settingsRoute, { provider: initial.provider, revision: initial.revision, enabled: true }));
+  const { agent } = await json(await api.post('/api/agents', { name: 'Synthetic extraction helper', modelSource: 'codex_cli',
+    revision: (await json(await api.get('/api/agents'))).revision, projectFolder: { path: project, confirm: true } }), 201);
+  const kb = await packKbSourcesPlugin();
+  const preview = await api.bytes('/api/applications/preview', 'Knowledge-Base.oepapp', Uint8Array.from(kb.bytes));
+  const consent = await preview.json();
+  assert.equal(preview.status, 200, JSON.stringify(consent));
+  assert.equal((await api.post('/api/applications/install', { token: consent.token, consent: true })).status, 200);
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: oep.app.pairURL() });
+  await browser.ready('document.readyState === "complete"');
+  await selectLocale(browser, 'zh-TW');
+  const frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
+  await frameFill(frame, sourceKind, 'local');
+  await frameClick(frame, `${authorPicker} button`);
+  await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic helper knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`document.querySelector("#bi-builder-source-status")?.textContent.includes('Synthetic helper knowledge')`, 60_000);
+  // The knowledge base's only domain is confidential: the owner chose to send it anyway (KB extraction only).
+  const schemaId = await frame.dom<string>('document.querySelector("#bi-builder-schema").value');
+  const runtime = async (method: string, params: object) => {
+    const page = await json(await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${kb.digest}`));
+    return json(await api.post('/api/plugins/oep.kb-sources/runtime', { method, params }, undefined, { 'x-oep-plugin': page.token }));
+  };
+  await runtime('bi.domain', { schema: schemaId, label: 'Synthetic restricted', confidential: true });
+
+  // 擷取方法 lists the helper by name between the Gateway and the field rules; the note names the external service.
+  await frameClick(frame, '#bi-builder-step-ingest');
+  await frameClick(frame, '#bi-builder-ingest-settings');
+  await frame.ready(`document.querySelector('#bi-builder-extractor')?.checkVisibility() && document.querySelector('#bi-builder-extractor').options.length === 3`, 30_000);
+  assert.deepEqual(await frame.dom(`[...document.querySelector('#bi-builder-extractor').options].map(option => [option.value, option.textContent, option.disabled])`),
+    [['model', 'Gateway 模型擷取', false], ['helper:' + agent.id, '外部幫手：Synthetic extraction helper（Codex）', false], ['rules', '欄位標籤規則', false]]);
+  assert.equal(await frame.dom('Boolean(document.querySelector("#bi-builder-method")?.checkVisibility())'), false);
+  const destination = '執行擷取會把轉換後的文字、欄位與擷取技能傳送至外部服務 Codex（助理「Synthetic extraction helper」），由該服務以你的帳號處理，' +
+    '不經過公司 Gateway；標為機密的資料也會傳送。每次助理執行最多 12 段，結果須通過與 Gateway 相同的逐字引文檢查。基準測試與「請 AI 幫我修」仍把相關段落傳送至已設定的 Gateway 模型。';
+  await frameFill(frame, '#bi-builder-extractor', 'helper:' + agent.id);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-ingest-destination").textContent'), destination);
+  await frameClick(frame, '#bi-builder-save-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-ingest-stage-destination')?.textContent === ${JSON.stringify(destination)}`, 30_000);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-ingest-stage-destination").checkVisibility()'), true);
+  await frame.dom(`document.querySelector('#frame-panel-tabs .close-tab')?.click()`);
+
+  // Convert one file step by step; the run keeps the 擷取 settings saved before it started.
+  await frameClick(frame, '#bi-builder-step-convert');
+  const { root: documentNode } = await frame.command<{ root: { nodeId: number } }>('DOM.getDocument');
+  const { nodeId } = await frame.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentNode.nodeId, selector: '#bi-builder-file' });
+  await frame.command('DOM.setFileInputFiles', { nodeId, files: [file] });
+  await frameClick(frame, '#bi-builder-run');
+  await frame.ready(`document.querySelector('#bi-builder-run-ingest')?.checkVisibility() && !document.querySelector('#bi-builder-run-ingest').disabled`, 120_000);
+
+  // The helper turned off in Settings: the run says why and where to fix it. Nothing reached the helper.
+  const off = await helperSettings();
+  await json(await api.post(settingsRoute, { provider: off.provider, revision: off.revision, enabled: false }));
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frameClick(frame, '#bi-builder-run-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-helper-fix')?.checkVisibility()`, 120_000)
+    .catch(async error => { throw new Error('Helper off: ' + await frame.dom('document.querySelector("#bi-builder-status").textContent'), { cause: error }); });
+  assert.match(await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").parentElement.textContent'), /此外部幫手尚未啟用。/);
+  assert.match(await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").textContent'), /「設定」→「外部幫手」/);
+  assert.equal(helperChunks.length, 0);
+
+  // Turned on again, the helper extracts the card; the quote is checked as for the Gateway, and no Gateway call extracts.
+  const on = await helperSettings();
+  await json(await api.post(settingsRoute, { provider: on.provider, revision: on.revision, enabled: true }));
+  const before = gatewayCalls.length;
+  // The failed run is converted again, as 「請檢查原因，再回到「輸入與轉檔」重試」 says.
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.command('DOM.setFileInputFiles', { nodeId: (await frame.command<{ nodeId: number }>('DOM.querySelector',
+    { nodeId: (await frame.command<{ root: { nodeId: number } }>('DOM.getDocument')).root.nodeId, selector: '#bi-builder-file' })).nodeId, files: [file] });
+  await frameClick(frame, '#bi-builder-run');
+  await frame.ready(`document.querySelector('#bi-builder-run-ingest')?.checkVisibility() && !document.querySelector('#bi-builder-run-ingest').disabled`, 120_000);
+  await frameClick(frame, '#bi-builder-run-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-run-testing')?.checkVisibility() && !document.querySelector('#bi-builder-run-testing').disabled`, 120_000)
+    .catch(async error => { throw new Error('Helper on: ' + await frame.dom('document.querySelector("#bi-builder-status").textContent'), { cause: error }); });
+  assert.ok(helperChunks.some(text => text.includes(fact)), JSON.stringify(helperChunks));
+  assert.equal(gatewayCalls.length, before);
+  assert.equal(await frame.dom('Boolean(document.querySelector("#bi-builder-helper-fix")?.checkVisibility())'), false);
 });
 
 test('the BI Knowledge builder runs in its Application frame and renders a PDF with its own pdf.js', { timeout: 360_000 }, async context => {
