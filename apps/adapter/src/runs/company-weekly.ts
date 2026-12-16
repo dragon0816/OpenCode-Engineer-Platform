@@ -1,5 +1,6 @@
 // Adapted from AEP weekly_report/{rules,plan,effort,mail,handlers}.py.
 import { badCompanyInput, record, rows, string, type CompanyConnectors, type RecordValue } from './company-connectors.ts';
+import { unassigned } from './company-weekly-chart.ts';
 
 const dayMs = 86_400_000;
 const day = (time: number) => new Date(time).toISOString().slice(0, 10);
@@ -105,6 +106,14 @@ export function issueComments(value: unknown, since: string, until: string, offs
   return parts.length ? string(parts.join('\n') + '\n', 16_000) : '';
 }
 
+const spaced = (value: unknown) => string(value ?? '', 120).normalize('NFC').replace(/\s+/gu, ' ').trim();
+// The key two spellings of one name share: compatibility forms (full-width letters) and case folded, locale-independent.
+const fold = (name: string) => name.normalize('NFKC').toLowerCase();
+// A blank name, or one spelled unassigned in any case, is the Unassigned bucket.
+const bucket = (value: unknown) => {
+  const name = spaced(value);
+  return !name || fold(name) === fold(unassigned) ? unassigned : name;
+};
 const normalize = (text: string) => text.split(/\r?\n/u).map(line => line.replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean).join('\n');
 
 export async function prepareWeekly(connectors: CompanyConnectors, profile: string, input: RecordValue, signal: AbortSignal) {
@@ -128,6 +137,9 @@ export async function prepareWeekly(connectors: CompanyConnectors, profile: stri
   const totals = new Map<string, number>();
   const accountTotals = new Map<string, number>();
   const instrumentTotals = new Map<string, number>();
+  const memberSplit = new Map<string, Map<string, number>>();
+  let counted = 0;
+  const instrumentNames = new Map<string, string>();
   const planned = [];
   let omitted = 0;
   for (const issue of rows(retrieved.items, window.limit, record)) {
@@ -140,13 +152,27 @@ export async function prepareWeekly(connectors: CompanyConnectors, profile: stri
       omitted++;
       continue;
     }
-    const assignee = string(issue.assignee ?? '', 120) || 'Unassigned';
+    const assignee = bucket(issue.assignee);
     const account = string(issue.account ?? issue.company ?? '', 120) || 'Unspecified';
-    const instruments = new Set(rows(issue.instruments ?? [], 15, item => string(item, 120)).filter(Boolean));
+    // As AEP effort.py: a ticket counts once under each instrument it names, and one naming none counts as Unassigned.
+    const listed = rows(issue.instruments ?? [], 15, spaced).filter(Boolean);
     if (comments) {
+      // Names that differ only in case, spacing, Unicode form or width are one instrument, spelled as first counted this week.
+      const named = new Set(listed.map(name => {
+        const folded = fold(name);
+        if (!instrumentNames.has(folded)) instrumentNames.set(folded, folded === fold(unassigned) ? unassigned : name);
+        return instrumentNames.get(folded)!;
+      }));
+      const instruments = named.size ? named : new Set([unassigned]);
+      counted++;
       totals.set(assignee, (totals.get(assignee) ?? 0) + 1);
       accountTotals.set(account, (accountTotals.get(account) ?? 0) + 1);
-      for (const instrument of instruments) instrumentTotals.set(instrument, (instrumentTotals.get(instrument) ?? 0) + 1);
+      const split = memberSplit.get(assignee) ?? new Map<string, number>();
+      memberSplit.set(assignee, split);
+      for (const instrument of instruments) {
+        instrumentTotals.set(instrument, (instrumentTotals.get(instrument) ?? 0) + 1);
+        split.set(instrument, (split.get(instrument) ?? 0) + 1);
+      }
     }
     const duplicate = Boolean(comments && normalize(old ?? '').includes(normalize(comments)));
     const url = string(issue.url ?? '', 1024);
@@ -162,10 +188,13 @@ export async function prepareWeekly(connectors: CompanyConnectors, profile: stri
   const breakdown = {
     byAssignee: Object.fromEntries(totals), byAccount: Object.fromEntries(accountTotals), byInstrument: Object.fromEntries(instrumentTotals),
   };
+  const split = Object.fromEntries([...memberSplit].map(([member, counts]) => [member, Object.fromEntries(counts)]));
   const recipients = rows(existing.draftRecipients ?? [], 20, item => string(item, 254));
-  const mail = input.draft_mail === true ? { subject: 'SDE Weekly Report ' + window.week, breakdown, recipients,
+  const mail = input.draft_mail === true ? { subject: 'SDE Weekly Report ' + window.week, breakdown, split, tickets: counted, recipients,
     text: [`${window.since} to ${window.until}`, ...Object.entries(breakdown).flatMap(([label, values]) =>
       [label, ...Object.entries(values).map(([name, count]) => `${name}: ${count}`)]),
+    'byMemberInstrument', ...Object.entries(split).map(([member, counts]) =>
+      member + ': ' + Object.entries(counts).map(([name, count]) => `${name} ${count}`).join(', ')),
     ...planned.map(item => `${item.key} ${item.summary} (${item.assignee})`)].join('\n') } : undefined;
   const summary = { week: window.week, since: window.since, until: window.until, sheet, seedSheet, received: seen.size,
     inserted: planned.filter(item => item.action === 'insert').length, updated: planned.filter(item => item.action === 'update').length,
