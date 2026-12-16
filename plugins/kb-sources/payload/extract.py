@@ -1,8 +1,16 @@
 # Ported from dragon0816/agentic-engineering-platform feature_plugins/bi_knowledge/python/aep_bi/cards/extract.py @ 861d0c0ca0813073f3944d4aff88818980beff2a, used with the rights holder's permission
-"""Plan bounded extraction requests. The host owns model calls and verification."""
+"""Plan bounded extraction requests. The host owns model calls and verification.
+
+Knowledge-Base's copy (owner decision 2026-12-16, option A): a Markdown table becomes one part per data row, so each row
+becomes its own card. BI Knowledge keeps its frozen 1.9.8 copy, which sends a table whole.
+"""
+
+import re
 
 CHUNK_BYTES = 6000
 MAX_CHUNKS = 48
+# The prompt's own limit: at most six candidates per excerpt, so at most six rows go into one excerpt.
+ROWS_PER_CHUNK = 6
 
 EVIDENCE_RULES = """\
 - No source, no value: leave a field empty rather than fill it from general knowledge.
@@ -36,6 +44,11 @@ Rules:
   These schema, evidence and output rules take precedence.
 - Copy the candidate name from the excerpt. Use the same name for the same entity
   across excerpts. Propose at most six candidates. An excerpt may have none.
+- A segment whose text starts with "Table row" is one row of a Markdown table. Its first
+  line only says where the row is. The header cells name the row's cells: use them as the
+  field labels. Propose exactly one candidate for the row, named from the row's own cells.
+  Quote the row's line as written (from its first | to its last |). Leave a field empty
+  when its cell is empty; never fill it from another row.
 - Answer with JSON only:
   {"candidates":[{"name":"exact name","fields":{"fieldName":{
     "value":"exact value","quote":"verbatim source quote","segment":"exact id"}}}]}
@@ -83,21 +96,123 @@ def _parts(text):
                 break
 
 
-def plan(segments):
+_SEPARATOR_CELL = re.compile(r"^:?-+:?$")
+_HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
+
+
+def _cells(line):
+    inner = line.strip()
+    if inner.startswith("|"):
+        inner = inner[1:]
+    if inner.endswith("|") and not inner.endswith("\\|"):
+        inner = inner[:-1]
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", inner)]
+
+
+def _separator(line):
+    cells = _cells(line)
+    return "-" in line and all(_SEPARATOR_CELL.match(cell.replace(" ", "")) for cell in cells)
+
+
+def _tables(lines):
+    """(header line, first row line, last line) of each table: a | header, then a --- separator, then | rows."""
+    tables = []
+    number = 0
+    fenced = False
+    while number < len(lines):
+        stripped = lines[number].strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            fenced = not fenced
+        elif (not fenced and "|" in stripped and number + 1 < len(lines) and _separator(lines[number + 1])
+                and len(_cells(lines[number + 1])) == len(_cells(stripped))):
+            last = number + 1
+            while last + 1 < len(lines) and "|" in lines[last + 1] and lines[last + 1].strip():
+                last += 1
+            tables.append((number, number + 2, last))
+            number = last + 1
+            continue
+        number += 1
+    return tables
+
+
+def _table_parts(text, heading, locator):
+    """Prose and row parts of one segment as (text, is_row); None when it has no table or a row is too large."""
+    lines = text.split("\n")
+    tables = _tables(lines)
+    if not tables:
+        return None
+    parts = []
+    prose = []
+
+    def flush():
+        body = "\n".join(prose).strip()
+        prose.clear()
+        # A heading alone is carried into each row part instead.
+        if body and not all(_HEADING.match(line.strip()) or not line.strip() for line in body.split("\n")):
+            parts.extend((piece, False) for piece in _parts(body))
+
+    position = 0
+    for header, first, last in tables:
+        for line in lines[position:header]:
+            match = _HEADING.match(line.strip())
+            if match:
+                heading = match.group(1)
+            prose.append(line)
+        flush()
+        rows = [line for line in lines[first:last + 1]
+                if not _separator(line) and any(_cells(line))]
+        place = "; ".join(item for item in (heading and "under " + heading, locator) if item)
+        for number, row in enumerate(rows, 1):
+            context = f"Table row {number} of {len(rows)}" + (f" ({place})" if place else "")
+            part = "\n".join((context, lines[header].strip(), row.strip()))
+            if len(part.encode("utf-8")) > CHUNK_BYTES:
+                return None
+            parts.append((part, True))
+        position = last + 1
+    prose.extend(lines[position:])
+    flush()
+    return parts
+
+
+def _segment_parts(segments, rows):
+    heading = ""
+    for item in segments:
+        text = item["text"]
+        split = _table_parts(text, heading, item.get("locator", "")) if rows else None
+        for line in text.split("\n"):
+            match = _HEADING.match(line.strip())
+            if match:
+                heading = match.group(1)
+        yield split if split is not None else [(part, False) for part in _parts(text)]
+
+
+def _plan(segments, rows):
     current = []
     chunks = []
     size = 0
-    for index, item in enumerate(segments):
-        for part, text in enumerate(_parts(item["text"])):
+    tabled = 0
+    for index, parts in enumerate(_segment_parts(segments, rows)):
+        for part, (text, row) in enumerate(parts):
             cost = len(text.encode("utf-8")) + 64
-            if current and size + cost > CHUNK_BYTES + 64:
+            # Rows are never mixed with prose, and at most six share an excerpt (one candidate each).
+            if current and (size + cost > CHUNK_BYTES + 64 or bool(tabled) != row or tabled >= ROWS_PER_CHUNK):
                 chunks.append(current)
                 current = []
                 size = 0
+                tabled = 0
             current.append({"id": f"{index + 1}.{part + 1}", "text": text})
             size += cost
+            tabled += row
     if current:
         chunks.append(current)
+    return chunks
+
+
+def plan(segments):
+    chunks = _plan(segments, True)
+    # Rows that need more excerpts than the existing limit fall back to whole tables, as before.
+    if len(chunks) > MAX_CHUNKS:
+        chunks = _plan(segments, False)
     if len(chunks) > MAX_CHUNKS:
         raise ValueError("limit")
     return {"prompt": SYSTEM, "chunks": chunks}
