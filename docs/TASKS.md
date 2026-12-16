@@ -3768,3 +3768,12 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   Package in `Documents/OEP-ops/kb-app-rounds/1.2.12/` (3,586,098 bytes, SHA-256
   `ea77b5ba493c0141d990f2b4ed07a8121115c826c98e11e44d8e4ff6f8abfd79`).
 - [ ] Company test PC: import 1.2.12 (on 1.0.64 the grant still lapses after 30 minutes; the message says to reopen).
+
+## 2026-12-16 · Review of round 7 (branch `t3/compact-kb-builder-header`)
+
+- [x] 1: AI repair takes a quote as the value only when it plausibly is the value (OEP core for 1.0.65, `fa73c76`).
+- [x] 2: 開啟此知識庫 waits for the selected knowledge base's binding; one status read per knowledge base at a time.
+- [ ] 3: stage chip rules scoped to Knowledge-Base: not changed (already in BI 1.9.8); owner/orchestrator to confirm.
+- [x] 4: 建置來源 status retry cancelled on switch; error stays visible after the last retry.
+- [x] 5: focus kept on 展開 or the 知識庫 list after 切換到該知識庫.
+- [ ] Decide on Knowledge-Base 1.2.13 after the 1.2.12 field test (no bump in this round). Not pushed, not merged.

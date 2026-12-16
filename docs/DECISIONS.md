@@ -8063,3 +8063,25 @@ of the page but is rarely changed.
   and the extraction prompt (`plugins/bi-knowledge/payload/extract.py`, vendored BI 1.9.8) has no rule for one card per
   table row. Changing the prompt needs the owner's OK because BI is frozen.
 - **Version.** Knowledge-Base 1.2.12 (no other branch uses it); BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Review of round 7: five review findings (branch `t3/compact-kb-builder-header`, no version bump, OEP core for 1.0.65)
+
+- **AI repair uses the quote only when it is the value (OEP core, `fa73c76`).** Round 7's shortcut took the whole quote
+  as the corrected value. A long sentence quoted for a short field (quote more than twice the prior value's length) now
+  goes to the model; the prompt says the value is the exact part of the quote that states it, and the checks refuse a
+  value that is not in the passage. A short quote, or a field with no value yet, is still proposed without the model.
+  Rejected: always calling the model (the round 7 failure: no answer after ~160 s for a value the quote already gives).
+- **「開啟此知識庫」 while bindings load.** The copy check no longer skips the selected knowledge base when 開啟此知識庫 is
+  pressed: it waits for the 建置來源 panel's read and reads it itself if needed (tried again while busy). The background
+  check (the notice) still skips it and runs again later. All `bi.source` status reads of the page (the panel's and the
+  checks') go through one in-flight read per knowledge base, so they never refuse each other as busy; the e2e found two
+  at once when the page opened while the list was still switching. Rejected: a lock in the adapter (it already refuses a
+  second read as busy, which is the failure).
+- **建置來源 status retries.** Switching knowledge bases cancels the pending retry; when the three retries fail, the panel
+  stays visible with the error instead of disappearing.
+- **Focus on 「切換到該知識庫」 with the header collapsed.** Focus moves to 展開 (the header toggle) before the button
+  hides, or to the top 知識庫 list when the header is open, so keyboard users are not dropped to the page body.
+- **Stage chips in the narrow-top layout (not changed).** The review asked to scope the 516–999 px chip rules to
+  `[data-sources="multi"]`. Those unscoped rules came with `3f79535`, which is already in BI Knowledge 1.9.8 (`da73dcd`);
+  scoping them now would change BI's frozen layout on its next rebuild. Round 7's one-line row is already scoped.
+- **Version.** No bump: Knowledge-Base stays 1.2.12 until the 1.2.12 field test decides whether 1.2.13 is needed.
