@@ -47,8 +47,6 @@ In the Knowledge Base Application, **Run automatically** with several files or a
 
 Deciding every card is not yet approval. When all cards are decided, the review step says **All N cards are decided**, **Open the review and approve** is highlighted and the review stage shows **Awaiting approval**. Choose **Approve** at the bottom of the review; publishing then turns on in the page. **Approve** needs at least one accepted card: if every card is excluded, accept one or reject the review. The panel on the right of the page uses the same tabs as the workbench: the arrow keys move between them and Delete closes one.
 
-In the Knowledge Base Application, **Extraction method** in the extraction settings lists each external helper set up under Agents (Codex, Claude Code or Cursor) next to **Gateway extraction** and **Field-label rules**. With a helper chosen, the note beside it and a line on the extraction stage name the external service that receives the converted text, the fields and the extraction Skill; text labelled confidential is sent too. The helper's results must pass the same verbatim-quote checks. The benchmark and **Ask AI to fix** still use the Gateway model. If the helper cannot run (not installed, disabled or signed out), the stage says why when the run starts: open **Settings → External Helpers**, choose **Check status**, then run the extraction again, or switch back to **Gateway extraction**. Choose the method before converting: a run keeps the settings saved when its conversion started.
-
 ## zh-TW
 
 使用 {{path:1}} 將來源整理成 BI 卡片或 Wiki 文章草稿。輸入或選擇知識庫代號，視需要載入既有知識庫，並選檔或貼上文字。將來源載入草稿。可在附加資料開啟唯讀來源，選取引用文字。
@@ -78,8 +76,6 @@ Git 知識庫或放在 OEP 知識庫服務的知識庫，**建置來源** 只顯
 在知識庫應用程式中，選取多個檔案或資料夾後按 **自動執行**，會先轉檔，再用所有轉檔成功的檔案繼續擷取與基準測試，直到 **送審**，並停在 **審核**。轉檔失敗的檔案不會納入；訊息會列出檔名，原因在 **輸入與轉檔** 的各檔案結果中。修正後再選取這些檔案轉檔即可。沒有任何檔案轉檔成功，或所選位置沒有可轉檔的檔案時，自動執行會停止並說明；其他停止情況會指出停在哪個階段，該階段會顯示原因與要按的按鈕。只有在 **送審** 按鈕會出現時才會送審：執行期間若基準測試設定有變更，會停在基準測試，請重新執行基準測試再送審。
 
 決定所有卡片還不等於核准。所有卡片都已決定時，審核步驟會顯示 **已決定全部 N 張卡片**，**開啟審核並核准** 會醒目顯示，審核階段標示 **待核准**。在審核最下方按 **核准**，頁面上的發布就會啟用。**核准** 需要至少採用一張卡片；若全部排除，請採用一張或退回審核。頁面右側面板的分頁與工作台相同：方向鍵可切換分頁，Delete 可關閉分頁。
-
-在知識庫應用程式的擷取設定中，**擷取方法** 會列出在「智能體」設定的每個外部幫手（Codex、Claude Code 或 Cursor），與 **Gateway 模型擷取**、**欄位標籤規則** 並列。選擇外部幫手後，旁邊的說明與擷取階段上的一行文字會寫出接收轉換後文字、欄位與擷取技能的外部服務；標為機密的資料也會傳送。外部幫手的結果仍須通過相同的逐字引文檢查。基準測試與 **請 AI 幫我修** 仍使用 Gateway 模型。外部幫手無法執行時（未安裝、未啟用或未登入），開始執行時此階段會說明原因：請到 **設定 → 外部幫手** 按 **重新檢查狀態**，再執行擷取，或改回 **Gateway 模型擷取**。請在轉檔前選好擷取方法：每次執行會沿用轉檔開始時已儲存的設定。
 
 在對應來源區的 {{path:2}}，依結構版本及必要欄位安裝 Schema 並建立草稿範本。若已有候選 JSON，可使用該區提供的 JSON 送審。要變更 BI 卡片，可新增或選擇卡片、指定適用的動作，並填寫標題和欄位。選取來源文字後可採用為引文。
 
