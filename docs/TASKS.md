@@ -3828,3 +3828,18 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   `Documents/OEP-ops/kb-app-rounds/1.2.15/` (3,607,452 bytes, SHA-256
   `52e7edea8ece99a5a4d41d53e185b630082f30b201157a2987ad8c9d519a45d8`; KB 1.2.15, worker 1.7.2). Not pushed, not merged.
 - [ ] Company test PC: import 1.2.15.
+
+## 2026-12-16 · Knowledge-Base 1.2.16: external helpers in 擷取方法 (branch `t3/compact-kb-builder-header`)
+
+- [x] 擷取方法 lists the external helpers; destination notes beside the choice and on the ingest stage; helper
+  problems reported with the Settings fix when the run starts; benchmark and 「請 AI 幫我修」 stay on the Gateway.
+  Test with the in-memory helper CLI in `application-builders-browser.test.ts`.
+- [ ] Gemini review of 1.2.15: findings go into 1.2.16 when they arrive.
+- [ ] Plan for OEP 1.0.65 (core, separate commits; after 1.2.16 is reviewed unless the 1.0.65 merge window comes
+  first):
+  1. Helper readiness (installed, enabled, signed in) in `bi.catalog` / `bi.convertoptions` agents, so 擷取方法 lists
+     only ready helpers and names the fix for the others.
+  2. The benchmark and 「請 AI 幫我修」 on the chosen helper (new helper operations next to `bi-extraction` in
+     `external-delegations.ts`), with the same quote checks; the page notes updated.
+  3. Copilot as a helper once `t3/copilot-provider` is merged.
+- [ ] Company test PC: import 1.2.16.

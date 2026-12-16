@@ -8188,3 +8188,26 @@ of the page but is rarely changed.
   Knowledge-Base only after `t3/bi-freeze-kb-inbox` is merged (it declares `intakeSources` for KB and routes the inbox
   by target; it conflicts with this branch). Merging 審核 and 發布 into one stage was discussed, not done.
 - **Version.** Knowledge-Base 1.2.15, worker 1.7.2.
+
+## 2026-12-16 · Knowledge-Base 1.2.16: external helpers in 擷取方法 (owner decision 2026-12-16, branch `t3/compact-kb-builder-header`)
+
+- **Owner decision, quoted.** Asked whether external-helper extraction should keep the confidential block, the owner
+  chose 「全部都可以送」 (all data may be sent). Asked for the full or the small version first: 「先做小版，完整版之後再進
+  1.0.65」.
+- **Scope of the exception.** For Knowledge-Base extraction only, this supersedes the 2026-11-22 rule 「外部代理…只可送
+  公開資料，以機密標記在送出前阻擋」: a confidential label (knowledge base, domain or source) does not stop a helper from
+  receiving the converted text. The rest of OEP keeps the old rule. The secret-text check and the input size limit of
+  the helper run stay, as do the verbatim-quote checks, the six-candidate limit per chunk and validation.
+- **What 1.2.16 does (Knowledge-Base page only, OEP 1.0.64).** 擷取方法 lists each external helper by name (Codex,
+  Claude Code, Cursor, as set up under Agents) between Gateway extraction and the field rules. The choice is saved as
+  `method: 'assistant'` with that helper, so OEP runs it on the existing helper path (isolated settings and home,
+  staged read-only inputs, no MCP grants, no search). The note beside the choice and a line on the ingest stage name
+  the external service, say that text labelled confidential is sent too, and say that the benchmark and 「請 AI 幫我修」
+  still go to the Gateway. OEP 1.0.64 gives the page no sign-in state, so a helper that cannot run is reported when
+  the run starts (the helper's reason, then where to fix it under 設定 → 外部幫手). BI Knowledge keeps its two lists.
+- **Known (existing behaviour, not changed).** A run keeps the 擷取 settings saved before its conversion started; a
+  method changed after converting applies from the next conversion.
+- **Later, for OEP 1.0.65 (core, separate commits).** Helper readiness in the catalog and bridge so the list shows only
+  ready helpers; the benchmark and 「請 AI 幫我修」 on the chosen helper; Copilot once `t3/copilot-provider` is merged.
+  Rejected for now: doing these in 1.2.16 (they need adapter changes the 1.0.64 bridge cannot reach).
+- **Version.** Knowledge-Base 1.2.16, worker 1.7.2 (no worker change).
