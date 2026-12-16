@@ -1502,6 +1502,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   buildBar.append(stageNav, auto);
   const commandBar = element('div');
   commandBar.className = 'bi-command-bar';
+  // Knowledge-Base only styles (BI Knowledge is frozen at 1.9.8 and keeps its layout).
+  if (multiSource) commandBar.dataset.sources = 'multi';
   const header = element('div', undefined, 'header');
   header.className = 'bi-header';
   // BI Knowledge: its knowledge base row and domain row share the header line and wrap when narrow.
@@ -1883,17 +1885,23 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     // 建置來源 says the knowledge base is being created, not the previous one's source and commit (1.2.10 field report).
     sourceAuthor?.creating(true);
+    // So do the top 知識庫 list and the build lines (1.2.11 field report: the previous name for about 7 s, its 「已發布」
+    // summary for about 12 s). The new list replaces the placeholder; a failure puts the previous state back.
+    const template = schema.value;
+    const putBack = showCreating();
     const call = stop => api.call('bi.create', { title: name || undefined,
-      schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
+      schema: template, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
     try {
       result = sourceResult(source?.kind === 'git' || source?.kind === 'service' ? await sourceOperation.run(call) : await call());
     } catch (error) {
       sourceAuthor?.creating(false);
+      putBack();
       throw error;
     } finally { location?.clearSecret(); }
     if (result.imported) {
       sourceAuthor?.creating(false);
+      putBack();
       setText(sourceStatus, message('kbSources.imported'));
       openKnowledge(result.imported.id);
       return;
@@ -1902,6 +1910,23 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const { workspace, choices } = result;
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceCreated', { title: workspace.title }));
+  }
+
+  function showCreating() {
+    if (!multiSource) return () => {};
+    const placeholder = optionText(message('biBuilder.creatingWorkspace'), '');
+    const kept = { value: schema.value, produced: produced.textContent, feedback: feedback.textContent };
+    schema.prepend(placeholder);
+    schema.value = '';
+    setText(produced, '');
+    setText(feedback, message('biBuilder.creatingWorkspace'));
+    return () => {
+      if (!placeholder.isConnected) return;
+      placeholder.remove();
+      schema.value = kept.value;
+      setText(produced, kept.produced);
+      setText(feedback, kept.feedback);
+    };
   }
 
   async function selectWorkspace(workspace, choices) {

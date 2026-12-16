@@ -2283,7 +2283,7 @@ export default {
   'server.plugin-rollback-unavailable': 'No verified version is available to roll back to.',
   'server.plugin-disabled': 'The Application is disabled.',
   'server.plugin-python-dependencies': 'OEP could not verify the declared dependencies in its Python 3.12 environment. Ask the administrator to install the declared packages.',
-  'server.plugin-runtime-forbidden': 'This Application page or job does not have permission for the operation.',
+  'server.plugin-runtime-forbidden': 'This Application page or job does not have permission for the operation. If the page has been open for a long time, go to Capabilities and come back to open it again.',
   'server.plugin-event-undeclared': 'This Application did not declare the event.',
   'server.plugin-event-input': 'The event data or mailbox settings are outside the allowed limits.',
   'server.plugin-event-rate': 'This Application has reached its event limit for the past minute.',

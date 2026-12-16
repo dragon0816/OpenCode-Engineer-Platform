@@ -913,7 +913,11 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       if (caseIndex === 1) assert.ok(await browser.evaluate<number>(`document.querySelector('${authorPicker} [name=repository]').options.length`) > 1);
       // Choosing the repository again lists its branches anew: the server's default branch (main) is preselected, not the
       // branch that sorts first (1.2.10 field report).
-      await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').dispatchEvent(new Event('change', { bubbles: true }))`);
+      // 1.2.11 field report: choosing another repository drew the previous notice disabled for a frame. It goes first.
+      assert.equal(await browser.evaluate(`(() => {
+        document.querySelector('${authorPicker} [name=repository]').dispatchEvent(new Event('change', { bubbles: true }));
+        return document.querySelector('${authorPicker} .kb-service-opened').checkVisibility();
+      })()`), false);
       await browser.ready(`[...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(earlyBranch)}) &&
         document.querySelector('${authorPicker} [name=repository]:enabled')`, 30_000);
       assert.deepEqual(await browser.evaluate(`[document.querySelector('${authorPicker} [name=service-branch] option').value,
@@ -1044,6 +1048,47 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       assert.ok((await gitText('status', '--porcelain=v2', '--branch')).includes('# branch.ab +0 -0'));
       await until(async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.commit === workbenchHead || undefined, 30_000);
       await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+
+      // 1.2.11 field report: after 發布 in the review workbench and 關閉卡片審核, every builder call (the Git panel's
+      // 「重新整理 Git 狀態」 too) said 「目前的應用程式頁面或工作沒有這項操作的權限。」 and the Git line kept the old commit until
+      // the page was opened again. The page's grant had lapsed: it lasted 30 minutes from opening, however busy the page.
+      // OEP 1.0.65 renews a grant in use, and a call refused for a lapsed grant gets a new grant and runs again. The lapse
+      // is simulated here by ending the page's grant; the refresh then shows the commit the workbench pushed.
+      await reopen();
+      await until(async () => {
+        if (await browser.evaluate<boolean>('Boolean(document.querySelector("#kb-source-git-line")?.checkVisibility())')) return true;
+        await browser.evaluate('document.querySelector("#bi-builder-step-convert:enabled")?.click()');
+        await delay(500);
+        return undefined;
+      }, 30_000);
+      await browser.evaluate(`(() => {
+        window.__grants = [];
+        const send = window.fetch;
+        window.fetch = (resource, init) => {
+          const headers = new Headers(init?.headers);
+          const token = headers.get('x-oep-plugin');
+          if (token && !window.__grants.includes(token)) window.__grants.push(token);
+          if (token) window.__headers = Object.fromEntries(headers);
+          return send(resource, init);
+        };
+      })()`);
+      await openGitPanel(browser);
+      await press(browser, '#kb-git-refresh');
+      await browser.ready('!document.querySelector("#kb-git-refresh").disabled', 30_000);
+      assert.equal(await browser.evaluate(`(async () => {
+        const response = await fetch('/api/applications/oep.kb-sources/runtime/revoke',
+          { method: 'POST', headers: { ...window.__headers, 'x-oep-plugin': window.__grants[0] }, body: '{}' });
+        return response.status;
+      })()`), 200);
+      await press(browser, '#kb-git-refresh');
+      await browser.ready(`!document.querySelector("#kb-git-refresh").disabled &&
+        document.querySelector('#kb-source-git-line').textContent.includes(${JSON.stringify(workbenchCommit)})`, 30_000)
+        .catch(async error => { throw new Error('Refresh after a lapsed grant: ' + await browser.evaluate(`JSON.stringify([
+          document.querySelector('#kb-source-git-status')?.textContent, document.querySelector('#kb-source-git-line')?.textContent, window.__grants.length])`),
+          { cause: error }); });
+      assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-status").textContent'), '');
+      assert.equal(await browser.evaluate<number>('window.__grants.length'), 2);
+      await closePanel(browser);
       if (locale !== 'en') return;
       const route = '/api/plugins/oep.kb-sources';
       assert.equal((await readerAPI.post(route + '/disable', {})).status, 200);

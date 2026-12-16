@@ -2283,7 +2283,7 @@ export default {
   'server.plugin-rollback-unavailable': '沒有通過驗證且可回退的版本。',
   'server.plugin-disabled': '應用程式已停用。',
   'server.plugin-python-dependencies': '無法在 OEP 的 Python 3.12 環境驗證應用程式宣告的相依套件。請確認相依套件已由管理員安裝。',
-  'server.plugin-runtime-forbidden': '目前的應用程式頁面或工作沒有這項操作的權限。',
+  'server.plugin-runtime-forbidden': '目前的應用程式頁面或工作沒有這項操作的權限。若這個頁面已開啟很久，請到「能力」再回到這個頁面重新開啟。',
   'server.plugin-event-undeclared': '這個應用程式沒有宣告此事件。',
   'server.plugin-event-input': '事件資料或信箱設定不符合限制。',
   'server.plugin-event-rate': '應用程式在過去一分鐘送出的事件已達上限。',

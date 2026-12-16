@@ -423,6 +423,24 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
       name: document.querySelector('#frame-panels #kb-source-git').getAttribute('aria-label') === title };
   })()`), { drawn: 1, heading: true, name: true });
   await screenshot('kb-git-panel');
+  // Company test PC, 1.2.11 (150 % scaling, builder frame 1044 px): with the side panel open the stage row took two
+  // lines and cut the chips' text. Measured at that frame width: the five stages and 自動執行 share one line.
+  const hostWidth = await browser.evaluate<number>('window.innerWidth');
+  const frameWidth = await browser.evaluate<number>(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').getBoundingClientRect().width`);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: Math.round(hostWidth - frameWidth + 1044), height: 900, deviceScaleFactor: 1, mobile: false });
+  await frame.ready('Math.abs(window.innerWidth - 1044) <= 1');
+  await frame.ready('document.querySelector("#frame-panels #kb-source-git")?.checkVisibility()');
+  const stageRow = await frame.dom(`(() => {
+    const items = [...document.querySelectorAll('#bi-builder-steps > li, #bi-builder-auto')].filter(item => item.checkVisibility());
+    const [first] = items.map(item => item.getBoundingClientRect());
+    const bar = document.querySelector('.bi-build-bar');
+    return { items: items.length, oneLine: items.every(item => { const box = item.getBoundingClientRect(); return box.top < first.bottom && box.bottom > first.top; }),
+      overflow: bar.scrollWidth > bar.clientWidth + 1, panelOpen: document.querySelector('#frame-panels').checkVisibility() };
+  })()`);
+  assert.deepEqual(stageRow, { items: 6, oneLine: true, overflow: false, panelOpen: true });
+  await frame.dom('document.querySelector(".bi-command-bar").scrollIntoView()');
+  await screenshot('kb-stage-row-1044');
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: hostWidth, height: 900, deviceScaleFactor: 1, mobile: false });
   await pressKey(browser, 'Escape');
   await frame.ready('document.querySelector("#frame-panels").hidden');
   assert.equal(await frame.dom('document.activeElement?.id'), 'kb-source-git-open');
@@ -434,13 +452,15 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   const secondBare = join(root, 'second.git');
   await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', '--initial-branch=main', secondBare]);
   const firstWorktree = await frame.dom<string>(`document.querySelector('#kb-source-git p[data-ui-content]').textContent`);
+  const firstLabel = await frame.dom<string>(`document.querySelector('#bi-builder-schema').selectedOptions[0].label`);
   await frame.dom(`(() => {
     window.__gitLine = [];
     const record = () => window.__gitLine.push([document.querySelector('#bi-builder-schema').selectedOptions[0]?.label ?? '',
       document.querySelector('#kb-source-git p[data-ui-content]')?.textContent ?? '', document.querySelector('#kb-source-git-line').checkVisibility(),
       document.querySelector('#kb-source-git-alert').checkVisibility(), document.querySelector('#kb-source-git-summary').textContent,
       document.querySelector('#bi-builder-source-status')?.textContent ?? '', document.querySelector('#kb-source-loading')?.checkVisibility() ?
-        document.querySelector('#kb-source-loading').textContent : '']);
+        document.querySelector('#kb-source-loading').textContent : '', document.querySelector('#bi-builder-summary')?.textContent ?? '',
+      document.querySelector('#bi-builder-status')?.textContent ?? '']);
     new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
   })()`);
   await frameFill(frame, `${authorPicker} [name=remote]`, secondBare);
@@ -451,7 +471,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     /^main (?:[0-9a-f]{7} )?· /.test(document.querySelector('#kb-source-git-summary').textContent) && document.querySelector('#kb-source-git-line').checkVisibility() &&
     document.querySelector('#kb-source-git p[data-ui-content]').textContent !== ${JSON.stringify(firstWorktree)}`, 60_000);
   await delay(4_000);
-  const gitLine = await frame.dom<[string, string, boolean, boolean, string, string, string][]>('window.__gitLine');
+  const gitLine = await frame.dom<[string, string, boolean, boolean, string, string, string, string, string][]>('window.__gitLine');
   assert.deepEqual(gitLine.filter(([, , , alert]) => alert), []);
   assert.deepEqual(gitLine.filter(([label, worktree, line]) => label === 'Synthetic second Git knowledge' && line && worktree === firstWorktree), []);
   // Company test PC, 1.2.10: for ~7 s of 「正在建立知識庫…」 the line still showed the previous knowledge base and its
@@ -460,10 +480,31 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   assert.ok(creating.length > 0);
   assert.deepEqual(creating.filter(([, , line]) => line), []);
   assert.ok(creating.some(([, , , , , , loading]) => loading === '正在建立知識庫…'), JSON.stringify(creating.slice(0, 3)));
+  // Company test PC, 1.2.11: the top 知識庫 list kept the previous knowledge base for about 7 s and the build lines its
+  // 「已發布」 summary for about 12 s. While creating, the list says 「正在建立知識庫…」 and the summary is empty.
+  assert.deepEqual(creating.filter(([label]) => label === firstLabel), []);
+  const beforeNew = creating.filter(([label]) => label !== 'Synthetic second Git knowledge');
+  assert.ok(beforeNew.length > 0);
+  assert.ok(beforeNew.every(([label, , , , , , , summary, status]) => label === '正在建立知識庫…' && summary === '' &&
+    status === '正在建立知識庫…'), JSON.stringify(beforeNew.slice(0, 3)));
   // 1.2.10 field report on 發布: the text of a hidden stage held 「Git 操作失敗」 although nothing failed. The marker
   // carries its words only while it shows.
   assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes('Git 操作失敗')`), false);
   assert.equal(await frame.dom(`document.querySelector('#kb-source-git-alert').textContent`), '');
+  // Company test PC, 1.2.11: after switching to a local-folder knowledge base, the hidden Git block still held the
+  // previous knowledge base's branch, commit and working copy. A section that does not show keeps none of its text.
+  const secondWorktree = await frame.dom<string>(`document.querySelector('#kb-source-git p[data-ui-content]').textContent`);
+  assert.ok(secondWorktree);
+  await frameFill(frame, sourceKind, 'local');
+  await frame.ready(`[...document.querySelector('#bi-builder-schema').options].some(option => option.label === 'Synthetic frame knowledge')`);
+  const localChoice = await frame.dom<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.label === 'Synthetic frame knowledge').value`);
+  if (await frame.dom<string>(`document.querySelector('#bi-builder-schema').value`) !== localChoice) await frameFill(frame, '#bi-builder-schema', localChoice);
+  await frame.ready(`document.querySelector('#kb-source-git-summary').textContent === '' &&
+    document.querySelector('#kb-source-git p[data-ui-content]').textContent === '' && !document.querySelector('#kb-source-git-line').checkVisibility()`, 30_000)
+    .catch(async error => { throw new Error('Local folder: ' + await frame.dom(`document.querySelector('#kb-source-author').textContent`), { cause: error }); });
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes(${JSON.stringify(secondWorktree)})`), false);
+  await frameFill(frame, sourceKind, 'git');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge'`, 30_000);
 
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');

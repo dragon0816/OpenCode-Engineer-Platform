@@ -538,6 +538,13 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   }
   .bi-command-bar #bi-builder-steps .bi-step-number { grid-row: span 2; }
   .bi-command-bar #bi-builder-steps small:not(:empty)::before { content: none; }
+  /* One line whatever the chips hold (1.2.11 field report: a 1044 px builder with the side panel open wrapped the stage
+     row onto two lines): the chips share the width and a long name or state ends in an ellipsis. */
+  .bi-command-bar[data-sources="multi"] .bi-build-bar { flex-wrap: nowrap; }
+  .bi-command-bar[data-sources="multi"] .bi-build-bar > nav { flex: 1 1 0; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps { flex-wrap: nowrap; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps > li { flex: 1 1 0; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > :not(.bi-step-number) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 .bi-page-tools > button, .bi-tab-row [role="tab"] { min-block-size: 2rem; padding-block: 0; }
 .bi-choice-row select { inline-size: 100%; }

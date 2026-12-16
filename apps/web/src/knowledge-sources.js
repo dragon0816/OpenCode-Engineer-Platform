@@ -557,11 +557,16 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
   });
   branchName.addEventListener('input', draw);
   branch.addEventListener('change', draw);
+  // The notice is about the repository chosen before: it goes before the lists are read, so it never shows disabled
+  // for a frame while they load (1.2.11 field report, about 9 ms).
+  const dropOpened = () => { openedCheck++; showOpened([]); };
   repository.addEventListener('change', () => {
     picked = true;
+    dropOpened();
     void run(loadBranches, stageFeedback);
   });
   mode.addEventListener('change', () => {
+    dropOpened();
     draw();
     // The lists are read again when the person turns to an existing knowledge base (a branch created meanwhile shows).
     if (needsRepository() && connection) void run(signal => loadRepositories(signal, stageFeedback), stageFeedback);
@@ -579,6 +584,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
       return;
     }
     repository.value = repositoryId;
+    dropOpened();
     void run(signal => loadBranches(signal, listed.find(item => item.id === repositoryId)?.defaultBranch), stageFeedback);
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
   needsTitle: () => Boolean(connection) && !needsRepository(),
@@ -1081,7 +1087,18 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
     gitAlert.hidden = !alerting;
     save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging) || Boolean(git && !git.branch);
     retryPush.disabled = busy;
-    if (!current) return;
+    // A hidden section keeps no text of the knowledge base selected before (1.2.11 field report: a local folder showed
+    // none of it, but the page still held the previous one's location and Git state).
+    if (!git) {
+      for (const field of [details, gitSummary, checkout]) setText(field, '');
+      changedFiles.textContent = '';
+      changedFiles.hidden = true;
+      branches.replaceChildren();
+    }
+    if (!current) {
+      setText(where, '');
+      return;
+    }
     const { binding } = current;
     setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
     if (!git) return;
@@ -1224,6 +1241,8 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
       comparison.hidden = true;
       gitFailed = false;
       setText(gitFeedback, '');
+      setText(feedback, '');
+      setText(serviceFeedback, '');
       // Typed for the previous knowledge base: not carried over (company test PC, 1.2.8).
       newBranch.value = serviceName.value = '';
       serviceDefault = undefined;
