@@ -175,6 +175,33 @@ test('setup reinstalls a version whose folder is missing or broken as a first in
   } finally { fixture.cleanup(); }
 });
 
+test('setup logs an elevated run, and the wizard asks before installing with Cancel as the default', { skip: !windows }, () => {
+  const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+  assert.match(nsis, /^RequestExecutionLevel user$/m);
+  assert.match(nsis, /LangString ElevatedWarning \$\{LANG_TRADCHINESE\} "OEP 只需一般權限安裝。以系統管理員身分執行可能讓 OEP 無法開啟。請關閉後直接雙擊安裝檔重新執行。/);
+  assert.match(nsis, /LangString ElevatedWarning \$\{LANG_ENGLISH\} "OEP only needs normal user rights to install\. Running setup as administrator can stop OEP from opening\./);
+  const init = nsis.match(/^Function \.onInit\r?\n([\s\S]*?)^FunctionEnd$/m)![1];
+  assert.match(init, /\$\{If\} \$ExtractTo == ""\s+Call WarnElevated/);
+  const warn = nsis.match(/^Function WarnElevated\r?\n([\s\S]*?)^FunctionEnd$/m)![1];
+  assert.match(warn, /\$\{If\} \$\{Silent\}[\s\S]+?Call AppendSetupLog\s+Return/);
+  assert.match(warn, /MessageBox MB_OKCANCEL\|MB_ICONEXCLAMATION\|MB_DEFBUTTON2 "\$\(ElevatedWarning\)" IDOK/);
+  assert.match(warn, /cancelled setup[\s\S]+?Quit/);
+  assert.match(nsis.match(/^Function CheckElevation\r?\n([\s\S]*?)^FunctionEnd$/m)![1], /GetTokenInformation\(p r1, i 20,/);
+
+  const fixture = setupFixture();
+  try {
+    const release = syntheticRelease('7.8.9');
+    release.install(fixture.install);
+    const args = ['-CheckOnly', '-ReleaseVersion', release.version, '-ManifestSha256', release.digest];
+    fixture.env.OEP_TEST_ELEVATED = 'same';
+    fixture.run(args);
+    assert.match(readFileSync(fixture.log, 'utf8'), /warning: setup is running elevated \(as administrator\) for the same account as the desktop\. OEP only needs normal user rights\./);
+    fixture.env.OEP_TEST_ELEVATED = 'other';
+    fixture.run(args);
+    assert.match(readFileSync(fixture.log, 'utf8'), /elevated \(as administrator\) for another account than the desktop; OEP is installed in that account's profile/);
+  } finally { fixture.cleanup(); }
+});
+
 test('a tail without share-write cannot fail setup or hide the package failure reason', { skip: !windows }, () => {
   const fixture = setupFixture();
   try {
@@ -657,6 +684,107 @@ try {
       assert.doesNotMatch(result.early.log, /cancelled|left by/);
       assert.equal(result.marker.trim(), 'confirmed=1');
       assert.match(result.log, /gateway setup page: left by Install \(click or Space\) after \d+ ms/);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    }
+  });
+
+test('an elevated wizard warns before installing, Cancel is the default and ends setup, and a silent install only logs it',
+  { skip: !windows ? 'Windows only' : !nsisArchive ? 'NSIS archive not in the release cache (run build:desktop once or set OEP_RELEASE_CACHE)' : false,
+    timeout: 180_000 }, async () => {
+    const base = requireTestDataDir();
+    mkdirSync(base, { recursive: true });
+    const root = mkdtempSync(join(base, 'elevated-'));
+    try {
+      for (const [name, bytes] of Object.entries(unzipSync(readFileSync(nsisArchive!.path)))) {
+        if (name.endsWith('/')) continue;
+        mkdirSync(dirname(join(root, 'nsis', name)), { recursive: true });
+        writeFileSync(join(root, 'nsis', name), bytes);
+      }
+      const nsisRoot = join(root, 'nsis', 'nsis-' + nsisArchive!.version);
+      writeFileSync(join(root, 'payload.zip'), zipSync({ 'payload.txt': new TextEncoder().encode('synthetic') }));
+      let script = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+      const section = 'Section "-Install"\n';
+      const check = 'Function CheckElevation\n  StrCpy $Elevated 0\n';
+      assert.ok(script.includes(section) && script.includes(check));
+      // The token check is stubbed as elevated. Installation stops where it would begin and leaves a marker.
+      script = script.replace(check, 'Function CheckElevation\n  StrCpy $Elevated 1\n  Return\n')
+        .replace(section, section + '  FileOpen $9 "$EXEDIR\\install-started.txt" w\n  FileClose $9\n  Quit\n');
+      writeFileSync(join(root, 'elevated.nsi'), script);
+      const compiled = spawnSync(join(nsisRoot, 'makensis.exe'), ['-V1', '-INPUTCHARSET', 'UTF8', '-DVERSION=0.0.0',
+        '-DPAYLOAD=' + join(root, 'payload.zip'), '-DPAYLOAD_SHA256=0', '-DMANIFEST_SHA256=0', '-DWINDOWS_SCRIPTS=' + resolve('scripts/windows'),
+        '-DOUTFILE=' + join(root, 'elevated-test.exe'), '-DICON=' + join(nsisRoot, 'Contrib/Graphics/Icons/modern-install.ico'), join(root, 'elevated.nsi')],
+      { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+      assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
+      for (const folder of ['local', 'data', 'temp']) mkdirSync(join(root, folder));
+      const driver = join(root, 'drive.ps1');
+      writeFileSync(driver, String.raw`param([string]$Exe, [string]$Temp, [ValidateSet('enter','ok','silent')][string]$Answer)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Warning {
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+}
+'@
+function Wait-Until([scriptblock]$Condition, [string]$What) {
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  while (-not (& $Condition)) { if ([DateTime]::UtcNow -gt $deadline) { throw "timed out waiting for $What" }; Start-Sleep -Milliseconds 50 }
+}
+function Get-SetupLog { (Get-ChildItem $Temp -Filter 'OEP-setup-*.log' | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '' }
+$marker = Join-Path (Split-Path $Exe) 'install-started.txt'
+if ($Answer -eq 'silent') {
+  $process = Start-Process $Exe -ArgumentList '/S' -PassThru
+  Wait-Until { $process.HasExited } 'the silent installer'
+  return [pscustomobject]@{ exit = $process.ExitCode; started = (Test-Path $marker); log = Get-SetupLog } | ConvertTo-Json -Compress
+}
+$process = Start-Process $Exe -PassThru
+try {
+  Wait-Until { $process.Refresh(); $process.MainWindowHandle -ne 0 } 'the warning'
+  $box = $process.MainWindowHandle
+  $class = [Text.StringBuilder]::new(64)
+  [void][Warning]::GetClassName($box, $class, 64)
+  # DM_GETDEFID: the high word is DC_HASDEFID, the low word the default button.
+  $default = [int64][Warning]::SendMessage($box, 0x400, [IntPtr]::Zero, [IntPtr]::Zero) -band 0xFFFF
+  if ($Answer -eq 'enter') {
+    # Enter chooses the default button.
+    [void][Warning]::PostMessage($box, 0x100, [IntPtr]0x0D, [IntPtr]0x001C0001)
+    [void][Warning]::PostMessage($box, 0x101, [IntPtr]0x0D, [IntPtr]0xC01C0001)
+    Wait-Until { $process.HasExited } 'setup to end'
+    $exit = $process.ExitCode
+  } else {
+    [void][Warning]::PostMessage($box, 0x111, [IntPtr]1, [IntPtr]::Zero)
+    Wait-Until { (Get-SetupLog) -match 'chose to continue' } 'the choice to continue'
+    $exit = $null
+  }
+  [pscustomobject]@{ class = $class.ToString(); default = $default; exit = $exit; started = (Test-Path $marker); log = Get-SetupLog } | ConvertTo-Json -Compress
+} finally {
+  if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+}
+`);
+      const env: NodeJS.ProcessEnv = { ...process.env, LOCALAPPDATA: join(root, 'local'), OEP_DATA_DIR: join(root, 'data'), TEMP: join(root, 'temp'), TMP: join(root, 'temp') };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const drive = async (answer: string) => {
+        rmSync(join(root, 'temp'), { recursive: true, force: true });
+        mkdirSync(join(root, 'temp'));
+        const driven = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', driver,
+          '-Exe', join(root, 'elevated-test.exe'), '-Temp', join(root, 'temp'), '-Answer', answer], { encoding: 'utf8', timeout: 90_000, env, windowsHide: true });
+        return JSON.parse(driven.stdout.trim()) as { class?: string; default?: number; exit: number | null; started: boolean; log: string };
+      };
+      const cancelled = await drive('enter');
+      assert.equal(cancelled.class, '#32770');
+      assert.equal(cancelled.default, 2, 'Cancel (IDCANCEL) is the default button');
+      assert.equal(cancelled.exit, 2);
+      assert.equal(cancelled.started, false);
+      assert.match(cancelled.log, /setup is running elevated \(as administrator\); the person cancelled setup at the warning/);
+      const continued = await drive('ok');
+      assert.equal(continued.started, false, 'OK continues to the wizard pages');
+      assert.match(continued.log, /the person chose to continue at the warning/);
+      const silent = await drive('silent');
+      assert.equal(silent.started, true, silent.log);
+      assert.match(silent.log, /warning: setup is running elevated \(as administrator\)\. OEP only needs normal user rights\./);
+      assert.doesNotMatch(silent.log, /cancelled|chose to continue/);
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
     }

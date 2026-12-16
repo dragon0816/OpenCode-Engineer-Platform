@@ -253,6 +253,18 @@ function Test-SetupAlreadyInstalled {
     (Test-SetupJournalSettled) -and !(Test-SetupBrokenInstall)
 }
 
+# The wizard asked before installing. Here the log records it, for silent installs too.
+function Write-SetupElevation {
+    $elevation = Get-ElevationOEP
+    if (!$elevation) { return }
+    $account = switch ($elevation) {
+        'same' { 'the same account as the desktop' }
+        'other' { 'another account than the desktop; OEP is installed in that account''s profile' }
+        default { 'an account that could not be compared with the desktop' }
+    }
+    Write-SetupLog "warning: setup is running elevated (as administrator) for $account. OEP only needs normal user rights."
+}
+
 function Start-InstalledOEP {
     $current = Read-SetupJson $pointer
     [void](Version-OEP $current.version)
@@ -383,6 +395,7 @@ try {
         Separate-OEP $InstallRoot $DataRoot
         $pointer = Join-Path $InstallRoot 'current.json'
         if ($LaunchInstalled) { Start-InstalledOEP; exit 0 }
+        Write-SetupElevation
         $alreadyInstalled = Test-SetupAlreadyInstalled
         if ($alreadyInstalled -and !$SetupDirectory) {
             Write-SetupProgress 'already-installed'

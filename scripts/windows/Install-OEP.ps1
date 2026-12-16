@@ -59,6 +59,19 @@ try {
             return
         }
     }
+    if (!$SetupProgress -and (Get-ElevationOEP)) {
+        # Setup asked in its own window already. Run directly, ask here, defaulting to cancel.
+        Write-Warning (Get-ElevationWarningOEP)
+        $interactive = ($env:OEP_MAINTENANCE_TEST -eq '1' -and $env:OEP_TEST_ELEVATED) -or
+            ([Environment]::UserInteractive -and ![Console]::IsInputRedirected)
+        if ($interactive) {
+            [Console]::Out.Write('輸入 Y 仍要繼續，直接按 Enter 取消。Type Y to continue anyway, or press Enter to cancel: ')
+            if ("$([Console]::In.ReadLine())".Trim() -cnotin @('Y', 'y')) {
+                Write-Output '已取消安裝。Installation cancelled.'
+                exit 2
+            }
+        }
+    }
     $target = Root-OEP (Join-Path $InstallRoot $manifest.version)
     if (!$PSCmdlet.ShouldProcess($target, '安裝 OEP')) { return }
     # Only the version current.json names, found broken above, is replaced. Another folder of this version must match.

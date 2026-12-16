@@ -927,6 +927,29 @@ function Write-InstalledStateOEP([string]$Version, [string]$State) {
     if ($State -ceq 'missing') { "current.json names $Version but its folder is missing" }
     else { "current.json names $Version but its folder failed verification ($State)" }
 }
+# OEP is per-user and needs no administrator rights. A setup that runs elevated still works for the same account,
+# but anything it starts (the built-in gateway) keeps running elevated, and for another administrator account
+# %LOCALAPPDATA% is that account's profile. Tests stub the check with OEP_TEST_ELEVATED (same or other).
+function Get-ElevationOEP {
+    if ($env:OEP_MAINTENANCE_TEST -eq '1' -and $env:OEP_TEST_ELEVATED) { return $env:OEP_TEST_ELEVATED }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if (!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        return $null
+    }
+    # Compare with the account that owns this session's desktop (Explorer). Only the comparison is logged.
+    try {
+        $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        $shell = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe' AND SessionId = $session" | Select-Object -First 1
+        $owner = if ($shell) { (Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid }
+        if (!$owner) { return 'unknown' }
+        if ($owner -ceq $identity.User.Value) { 'same' } else { 'other' }
+    } catch { 'unknown' }
+}
+function Get-ElevationWarningOEP {
+    "OEP 只需一般權限安裝。以系統管理員身分執行可能讓 OEP 無法開啟。請關閉後直接雙擊安裝檔重新執行。`n" +
+        'OEP only needs normal user rights to install. Running setup as administrator can stop OEP from opening. ' +
+        'Close setup and double-click the installer to run it again.'
+}
 function Verify-StagedRelease($Release, $Target) {
     $manifestName = 'config/release.manifest.json'
     Verify-OEP $Target $Release.manifest.files $manifestName -MetadataOnly

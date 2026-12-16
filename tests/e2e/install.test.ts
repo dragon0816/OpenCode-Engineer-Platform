@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -117,6 +118,14 @@ test('a version folder that is missing is reinstalled with its shortcuts, and an
     fixture.run('Upgrade-OEP', ['-Source', source], /目錄遺失或損毀，無法備份與回退。請重新執行安裝程式/);
     assert.ok(!existsSync(join(fixture.install, 'upgrade.journal.json')));
 
+    // Run as administrator (stubbed): the warning asks first and Enter cancels.
+    const elevated = spawnSync(fixture.powershell, ['-NoProfile', '-File', 'scripts/windows/Install-OEP.ps1',
+      '-InstallRoot', fixture.install, '-DataRoot', fixture.data, '-Source', source],
+    { encoding: 'utf8', input: '\n', timeout: 120_000, env: { ...fixture.env, OEP_TEST_ELEVATED: 'same' } });
+    assert.equal(elevated.status, 2, elevated.stdout + elevated.stderr);
+    assert.match(elevated.stderr + elevated.stdout, /OEP 只需一般權限安裝。以系統管理員身分執行可能讓 OEP 無法開啟。/);
+    assert.match(elevated.stdout, /Installation cancelled/);
+    assert.ok(!existsSync(folder));
     assert.equal(readdirSync(fixture.data).length, 0, 'the data folder is never touched');
   } finally { fixture.cleanup(); }
 });

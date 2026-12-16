@@ -74,6 +74,8 @@ Page custom ShowGatewayPreflight ConfirmGatewayInstall
 
 LangString WelcomeText ${LANG_TRADCHINESE} "這會在你的帳號安裝或升級 OEP ${VERSION} 桌面版，不需要系統管理員權限。$\r$\n$\r$\n既有的 OEP 資料與設定（%LOCALAPPDATA%\OEP）會保留。升級前會自動備份，失敗時會自動回退。$\r$\n$\r$\n若升級或修復時 OEP 正在執行，安裝程式會在完成後重新開啟 OEP。"
 LangString WelcomeText ${LANG_ENGLISH} "This installs or upgrades the OEP ${VERSION} desktop app for your account. No administrator rights are needed.$\r$\n$\r$\nExisting OEP data and settings (%LOCALAPPDATA%\OEP) are kept. Upgrades back up first and roll back automatically on failure.$\r$\n$\r$\nIf OEP is running during an upgrade or repair, setup reopens it when finished."
+LangString ElevatedWarning ${LANG_TRADCHINESE} "OEP 只需一般權限安裝。以系統管理員身分執行可能讓 OEP 無法開啟。請關閉後直接雙擊安裝檔重新執行。$\r$\n$\r$\n按「確定」仍要繼續安裝，按「取消」結束。"
+LangString ElevatedWarning ${LANG_ENGLISH} "OEP only needs normal user rights to install. Running setup as administrator can stop OEP from opening. Close setup and double-click the installer to run it again.$\r$\n$\r$\nSelect OK to install anyway, or Cancel to stop."
 LangString RunText ${LANG_TRADCHINESE} "開啟 OEP"
 LangString RunText ${LANG_ENGLISH} "Open OEP"
 LangString InstalledText ${LANG_TRADCHINESE} "OEP 已安裝。"
@@ -178,6 +180,7 @@ Var ComponentsOpened
 Var ComponentsShowMs
 Var ArchiveStarted
 Var SetupLogDisabled
+Var Elevated
 
 Function .onInit
   ${GetParameters} $R0
@@ -194,6 +197,47 @@ Function .onInit
   ${AndIf} $R1 == ""
     StrCpy $Repair "-Repair"
   ${EndIf}
+  ${If} $ExtractTo == ""
+    Call WarnElevated
+  ${EndIf}
+FunctionEnd
+
+; OEP is per-user (RequestExecutionLevel user). "Run as administrator" still elevates setup, and what setup starts
+; then runs elevated too (DECISIONS 2026-12-16). Ask first, defaulting to Cancel. Silent installs only log it,
+; here and in Install-OEPDesktop.ps1.
+Function CheckElevation
+  StrCpy $Elevated 0
+  ; TOKEN_QUERY on the pseudo handle of this process; TokenElevation is class 20.
+  System::Call 'advapi32::OpenProcessToken(p -1, i 8, *p .r1) i .r0'
+  ${If} $0 != 0
+    System::Call 'advapi32::GetTokenInformation(p r1, i 20, *i .r2, i 4, *i .r3) i .r0'
+    ${If} $0 != 0
+    ${AndIf} $2 != 0
+      StrCpy $Elevated 1
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r1)'
+  ${EndIf}
+FunctionEnd
+
+Function WarnElevated
+  Call CheckElevation
+  ${If} $Elevated != 1
+    Return
+  ${EndIf}
+  Call SetupLogPath
+  ${If} ${Silent}
+    Push "warning: setup is running elevated (as administrator). OEP only needs normal user rights.$\r$\n"
+    Call AppendSetupLog
+    Return
+  ${EndIf}
+  MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(ElevatedWarning)" IDOK elevatedContinue
+  Push "setup is running elevated (as administrator); the person cancelled setup at the warning$\r$\n"
+  Call AppendSetupLog
+  SetErrorLevel 2
+  Quit
+  elevatedContinue:
+  Push "setup is running elevated (as administrator); the person chose to continue at the warning$\r$\n"
+  Call AppendSetupLog
 FunctionEnd
 
 Section "$(AppSection)" SecApp
