@@ -14,6 +14,7 @@
 
 - [x] Outlook 週報草稿改成 AEP 的版面：先列每位成員的 ticket 數；左邊是依儀器分的圓餅圖（標題含「N instrument-tickets from M tickets」、每種儀器的數量與比例），右邊新增「Split per team member」橫條圖（每位成員一條、依儀器分段標數量、條尾標總數、x 軸 instrument-tickets、顏色與圓餅圖相同）。計算方式與 AEP 相同：多儀器的 ticket 每種各算一次，沒有儀器或指派人的計為 Unassigned。純 TypeScript 繪圖，沒有新增套件。合成資料測試 `tests/contract/company-weekly-chart.test.ts`。 [決策紀錄](DECISIONS.md#2026-12-16--sde-weekly-mail-per-member-split-chart-beside-the-instrument-pie-owner-approved-for-1065-branch-t3weekly-member-chart)
 - [x] 審查修正（2026-12-16，同分支）：成員與儀器名稱先去頭尾空白並合併連續空白；儀器名稱不分大小寫視為同一種，顯示本週第一次出現的寫法；任何大小寫的 unassigned 都歸入灰色的 Unassigned。圖表對異常數值與數量設上限，避免當機或畫面過大。很小的區段至少佔 1 像素，不會蓋掉相鄰區段。x 軸刻度數字放不下時隔一個顯示。以 # 開頭的長英文名稱不再被誤列為代號；split 為 null 時不畫橫條圖。修正後再補測試：HTML 特殊字元、沒有資料的一週、沒有成員。每項修正都有在舊程式會失敗的測試。
+- [x] 第二輪審查修正（2026-12-16）：Unicode 寫法不同（組合字元、全形字 ＳＸ－１００）的同一儀器合併計算；顯示寫法以本週第一張計入的 ticket 為準；成員多到超出單張圖上限時（實際週報不會發生），草稿仍會產生，保留圓餅圖與文字、只省略橫條圖；x 軸線延伸到最長的橫條下方。
 - [ ] 擁有者在 1.0.65 公司測試電腦以真實資料產生一次草稿，確認成員名稱在圖中可讀（若名稱是中文，圖中會顯示 #1、#2，完整名稱在圖下方）。
 
 ### 安裝精靈在 Gateway 頁自行開始安裝（2026-12-15，分支 `t3/fix-gateway-page-autoadvance`）
