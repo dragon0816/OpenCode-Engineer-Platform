@@ -155,7 +155,9 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         return;
       }
       const grant = runtime.authorize(id, owner, header(request, 'x-oep-plugin'));
-      if (get && page === 'events' && digest) runtime.stream(grant, digest, response);
+      // The host's keep-alive for a page on screen: authorizing moved the grant's expiry on.
+      if (!get && page === 'renew' && digest === undefined) send(response, 200, {});
+      else if (get && page === 'events' && digest) runtime.stream(grant, digest, response);
       else if (get && page === 'panels' && digest) send(response, 200, runtime.panel(grant, digest));
       else if (get && page === 'pdf' && digest) {
         const data = runtime.originalPDF(grant, digest);

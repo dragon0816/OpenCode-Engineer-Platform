@@ -234,6 +234,7 @@ export class PluginRuntime {
     const grant = this.grants.get(token);
     requirePlugin(grant && grant.id === plugin && grant.ui && grant.expires > Date.now(), 'runtime-forbidden');
     this.active(grant);
+    this.touch(token, grant);
     const name = grant.ui.root + path;
     const type = uiTypes[uiExtension(path)];
     const listed = grant.plugin.manifest.files.find(file => file.path === name);
@@ -253,7 +254,19 @@ export class PluginRuntime {
     const grant = this.grants.get(token);
     requirePlugin(grant && grant.id === plugin && grant.owner === owner && grant.expires > Date.now(), 'runtime-forbidden');
     this.active(grant);
+    this.touch(token, grant);
     return grant;
+  }
+
+  /**
+   * A page in use keeps its grant: each authorized request moves the expiry 30 minutes on and makes the grant the last one
+   * the 16-grant limit would retire. A fixed expiry ended a builder page left open for 30 minutes with
+   * `plugin-runtime-forbidden` on every call (1.2.11 field report, review publish then 關閉卡片審核).
+   */
+  private touch(token: string, grant: Grant) {
+    grant.expires = Date.now() + expiresAfter;
+    this.grants.delete(token);
+    this.grants.set(token, grant);
   }
 
   private active(grant: Grant) {
