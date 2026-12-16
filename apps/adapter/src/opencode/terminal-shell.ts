@@ -34,7 +34,10 @@ export const programBase = (program: string) => program.replace(/^.*[\\/]/, '').
  * the other shells for the same reason). The Outlook Skill's own helper script is the one exception (`outlookHelperCommand`).
  */
 export const scriptHosts = new Set(['powershell', 'pwsh', 'powershell_ise', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'csh',
-  'tcsh', 'wsl', 'cscript', 'wscript', 'mshta', 'conhost', 'rundll32', 'regsvr32', 'forfiles']);
+  'tcsh', 'wsl', 'cscript', 'wscript', 'mshta', 'conhost', 'rundll32', 'regsvr32', 'forfiles',
+  // Windows programs that run other commands or code given to them (review fix 2026-12-17). dotnet covers builds.
+  'cmstp', 'installutil', 'ftp', 'bitsadmin', 'schtasks', 'explorer', 'syncappvpublishingserver', 'pcalua', 'wmic', 'hh',
+  'msbuild', 'msiexec', 'odbcconf', 'regasm', 'regsvcs', 'msxsl', 'scriptrunner', 'at']);
 
 /** Why a cmd line needs the owner's answer. Each code has a plain-language sentence on the card. */
 export type ShellReason = TerminalShellReason;
@@ -130,7 +133,12 @@ const builtins = new Set(['cd', 'chdir', 'pushd', 'popd', 'mkdir', 'md', 'dir', 
 const drive = /^[A-Za-z]:/;
 const rooted = /^[\\/~]/;
 const parentPart = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
-const url = /^[a-z][a-z\d+.-]*:\/\//i;
+/**
+ * A URL that is not a path. A `file://` URL names a path anywhere (`file:///C:/x`, `file://server/share`) and always
+ * asks; npm's `file:<path>` is checked as the path after the colon.
+ */
+const url = /^(?!file:)[a-z][a-z\d+.-]*:\/\//i;
+const fileUrl = /^file:\/\//i;
 
 /**
  * Resolves a path written in a command against the line's current folder (parts relative to the project folder).
@@ -154,42 +162,51 @@ function resolve(current: readonly string[], value: string, wildcards = false): 
 }
 
 /**
- * The parts of a program argument that may name a path (review fix 2026-12-17). `full` values are checked as paths
- * against the real project folder: the argument itself and the value of `name=value`, `--name=value` or `--name:value`.
- * `attached` values are what may follow a short option written together with it after several option letters
- * (`-xoC:\out`); only their start is checked, because the rest of such a word need not be a path.
+ * The parts of a program argument that may name a path (review fixes 2026-12-17). Each is checked as a path against
+ * the real project folder:
+ * - the argument without a leading `@` (a response file: `dotnet build @C:\x.rsp`);
+ * - the value of `name=value`, `--name=value`, `--name:value`, `/name:value` (`/p:OutDir=C:\x`) and `key:value`
+ *   (`OutDir:C:\x`, `-f:link`): what follows each `:` that is not a drive letter's;
+ * - what may follow a short option written together with it, after one or more option letters (`-Cweb`, `-qtlink`).
+ * A URL other than `file:` is no path.
  */
 function argumentValues(word: string) {
-  if (word.startsWith('--')) {
-    const value = /^--[^=:]+[=:](.*)$/s.exec(word)?.[1];
-    return { full: value ? [value] : [], attached: [] };
+  const value = word.replace(/^@+/, '');
+  if (url.test(value)) return [];
+  const values: string[] = [];
+  if (value.startsWith('--')) {
+    const option = /^--[^=:]+[=:](.*)$/s.exec(value)?.[1];
+    if (option) values.push(option);
+  } else if (value.startsWith('-')) {
+    for (let index = 2; index < value.length; index++) values.push(value.slice(index));
+  } else if (/^\/[A-Za-z][\w.-]*:/.test(value)) {
+    // A `/name:value` switch (dotnet, msbuild-style tools): its value is checked, the switch itself is no root path.
+    values.push(value.slice(value.indexOf(':') + 1));
+  } else values.push(value);
+  for (const candidate of [...values]) {
+    const equals = candidate.indexOf('=');
+    if (equals > 0) values.push(candidate.slice(equals + 1));
   }
-  if (word.startsWith('-')) {
-    const attached: string[] = [];
-    for (let index = 2; index < word.length; index++) attached.push(word.slice(index));
-    // The usual shape is one option letter and its value (`-Cweb`, `-tsite`): that value is checked as a path in full.
-    const equals = word.indexOf('=');
-    return { full: [...word.length > 2 ? [word.slice(2)] : [], ...equals > 0 ? [word.slice(equals + 1)] : []], attached };
+  for (const candidate of [...values]) {
+    if (url.test(candidate)) continue;
+    for (let at = candidate.indexOf(':'); at >= 0; at = candidate.indexOf(':', at + 1)) {
+      if (at === 1 && /^[A-Za-z]/.test(candidate)) continue;
+      values.push(candidate.slice(at + 1));
+    }
   }
-  const equals = word.indexOf('=');
-  return { full: equals > 0 ? [word, word.slice(equals + 1)] : [word], attached: [] };
+  return values;
 }
 
 /**
  * A program argument that names a path outside the project from any folder the command may run in. A value that reads
  * as a path inside the project is checked on the real folder too, so a junction inside the project that leads out
- * (`node link\evil.js`) asks. A value that is no path (code, a version, a name with `:`) is left alone. URLs are not paths.
+ * (`node link\evil.js`) asks. A value that is no path (code, a version, a name with `:`) is left alone. URLs are not
+ * paths, except `file:` URLs, which always ask.
  */
 function outsideArgument(folders: readonly (readonly string[])[], word: string, inside: InsideCheck) {
-  const { full, attached } = argumentValues(word);
-  const leaves = (value: string) => drive.test(value) || rooted.test(value);
-  if (attached.some(value => !url.test(value) && (leaves(value) || parentPart.test(value) && folders.some(current => {
-    const target = resolve(current, value, true);
-    return !target || !inside(target);
-  })))) return true;
-  return full.some(value => {
+  return argumentValues(word).some(value => {
     if (!value || url.test(value)) return false;
-    if (leaves(value)) return true;
+    if (fileUrl.test(value) || drive.test(value) || rooted.test(value)) return true;
     return folders.some(current => {
       const target = resolve(current, value, true);
       if (!target) return parentPart.test(value);
@@ -210,13 +227,17 @@ function outsideArgument(folders: readonly (readonly string[])[], word: string, 
 export function cmdScope(args: readonly string[], start: readonly string[] = [], inside: InsideCheck = () => true): ShellVerdict {
   const at = args.findIndex(arg => /^\/c$/i.test(arg));
   const switches = at < 0 ? args : args.slice(0, at);
-  const bad = switches.find(arg => !/^\/[dsq]$/i.test(arg));
+  const bad = switches.find(arg => !/^\/(?:[dsq]|v:off)$/i.test(arg));
   if (at < 0 || bad !== undefined) return { kind: 'ask', reason: 'switch', segment: bad ?? args.join(' ') };
   const line = cmdCommandText(args.slice(at + 1));
   try {
     if (!line.trim()) throw new Ask('unparsed', line);
-    if (line.includes('^')) throw new Ask('escape', line.trim());
-    if (/[%!]/.test(line)) throw new Ask('expansion', line.trim());
+    // `^` and `!` inside double quotes are plain text: cmd.exe reads no escape inside quotes, and OEP always starts it
+    // with delayed expansion off (`/v:off`, `cmdShellLine`), also where the registry turns it on (review fix
+    // 2026-12-17: `npx jest -t "^Login"`, `node -e "if (!ok) …"`). Outside quotes they still ask, and `%` always does.
+    const bare = unquotedText(line);
+    if (bare.includes('^')) throw new Ask('escape', line.trim());
+    if (line.includes('%') || bare.includes('!')) throw new Ask('expansion', line.trim());
     // `exact` is the folder of the next command while the line has only `&&` so far; `reached` is every folder it may be.
     let exact: string[] | undefined = [...start];
     const reached = new Map<string, string[]>();

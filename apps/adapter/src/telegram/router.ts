@@ -58,8 +58,8 @@ export const commandReasons: Record<TerminalShellReason, { en: string; zh: strin
   command: { en: 'it runs a command outside the allowed list (for example del, rmdir, move, start, call, for, another shell)',
     zh: '執行了允許清單以外的命令（例如 del、rmdir、move、start、call、for、其他 shell）' },
   set: { en: 'it changes an environment variable', zh: '變更了環境變數' },
-  shell: { en: 'it starts PowerShell or another shell or script host, whose commands OEP does not read',
-    zh: '啟動 PowerShell 或其他 shell／腳本程式，OEP 無法判讀其中的指令' },
+  shell: { en: 'it starts PowerShell, another shell, or a Windows program that runs other commands, whose commands OEP does not read',
+    zh: '啟動 PowerShell、其他 shell 或會執行其他指令的 Windows 程式，OEP 無法判讀其中的指令' },
 };
 
 type CommandRequest = { command: string; folder: string; reason: TerminalShellReason; segment: string };

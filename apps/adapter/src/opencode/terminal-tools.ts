@@ -76,7 +76,7 @@ export function refusedTerminalCommand(program: string, args: readonly string[])
   const base = programBase(program);
   const shell = base === 'cmd' ? args.findIndex(arg => /^\/[ck]$/i.test(arg)) : -1;
   return elevation.has(base) ||
-    /(?:^|\s)-Verb(?::|\s+)['"]?RunAs\b/i.test(text) ||
+    /(?:^|\s)[-\u2013\u2014\u2015]Verb(?::|\s+)['"]?RunAs\b/i.test(text) ||
     /\b(?:iex|Invoke-Expression)\b/i.test(text) ||
     powershell.test(base) && args.some(arg => encodedCommand.test(arg)) ||
     shell >= 0 && refusedShellText(args.slice(shell + 1).join(' ')) ||
@@ -92,9 +92,11 @@ export function refusedPowerShellScript(script: string) {
   return refusedTerminalCommand('powershell', ['-Command', script]) || refusedShellText(script.replace(/;/g, '\n'));
 }
 
-const cmdShell = /^cmd(?:\.exe)?$/i;
-/** PowerShell's -EncodedCommand in every abbreviation it accepts (-e, -ec, -en, -enc, ...). */
-const encodedCommand = /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
+/**
+ * PowerShell's -EncodedCommand in every abbreviation it accepts (-e, -ec, -en, -enc, ...). PowerShell also reads the en
+ * dash, em dash and horizontal bar (U+2013–U+2015) as `-` (review fix 2026-12-17).
+ */
+const encodedCommand = /^[-/\u2013\u2014\u2015]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
 
 /**
  * The same two refusals for a command line that cmd.exe runs (`cmd /c ...`, `cmd /k ...`). The checks above look at
@@ -106,7 +108,8 @@ const encodedCommand = /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n
 function refusedShellText(text: string, depth = 0): boolean {
   for (const command of text.split(/&&?|\|\|?|[()\r\n]/)) {
     const words = command.match(/"[^"]*"?|[^\s"]+/g) ?? [];
-    const name = (word: string) => word.replace(/"/g, '').replace(/^@+/, '').replace(/^.*[\\/]/, '').toLowerCase().replace(/\.exe$/, '');
+    // The name Windows runs, as for the program itself: `runas.com`, `CMD.EXE` (review fix 2026-12-17).
+    const name = (word: string) => programBase(word.replace(/"/g, '').replace(/^@+/, ''));
     for (let first = words[0]; first !== undefined && ['', 'call', 'start'].includes(name(first)); first = words[0]) {
       words.shift();
       const starter = name(first) === 'start';
@@ -120,7 +123,7 @@ function refusedShellText(text: string, depth = 0): boolean {
     const rest = others.map(word => word.replace(/"/g, ''));
     if (elevation.has(started)) return true;
     if (powershell.test(started) && rest.some(word => encodedCommand.test(word))) return true;
-    const nested = cmdShell.test(started) ? rest.findIndex(word => /^\/[ck]$/i.test(word)) : -1;
+    const nested = started === 'cmd' ? rest.findIndex(word => /^\/[ck]$/i.test(word)) : -1;
     if (nested >= 0 && depth < 4 && refusedShellText(rest.slice(nested + 1).join(' '), depth + 1)) return true;
   }
   return false;

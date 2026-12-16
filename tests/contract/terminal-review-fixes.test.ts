@@ -2,7 +2,7 @@
 // (docs/design/PROPOSAL_TERMINAL_SHELL.md). Each test fails without its fix. Synthetic folders under the temp data folder.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,9 +10,9 @@ import { atRepo } from '../../apps/launcher/src/paths.ts';
 import { terminalCommandKey } from '../../apps/adapter/src/http/chat.ts';
 import { cmdScope, folderCommandScope, programBase, type ShellReason } from '../../apps/adapter/src/opencode/terminal-shell.ts';
 import { refusedTerminalCommand, terminalSubfolder } from '../../apps/adapter/src/opencode/terminal-tools.ts';
-import { cmdShellLine, directSpawn, runTerminalFolder } from '../../apps/adapter/src/runs/terminal-folder.ts';
+import { cmdShellLine, directSpawn, runTerminalFolder, terminalFolderEnvironment } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { TerminalRuns } from '../../apps/adapter/src/runs/terminal-runs.ts';
-import { outlookDraftHelper, outlookHelperCommand } from '../../apps/adapter/src/runs/terminal-work-folder.ts';
+import { outlookDraftHelper, outlookHelperCommand, outlookHelperLaunch } from '../../apps/adapter/src/runs/terminal-work-folder.ts';
 import { commandRequestReply, previewText } from '../../apps/adapter/src/telegram/router.ts';
 
 const folder = (prefix: string) => mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), prefix));
@@ -70,31 +70,36 @@ test('PowerShell and every other shell named directly asks; cmd is read by its l
   assert.equal(folderCommandScope('pwsh', ['-File', 'x.ps1'], [], undefined, () => true).kind, 'ask');
 });
 
-test('the Outlook exception is the shipped helper at its real path with its own arguments only', () => {
+test('the Outlook exception is the helper call the Skill writes, and it starts the shipped helper', { timeout: 60_000 }, async () => {
   const work = folder('terminal-outlook-');
   const shipped = atRepo('scripts', 'windows', outlookDraftHelper);
   const helperArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', outlookDraftHelper];
   const command = (args: string[], extra: object = {}) => ({ program: 'powershell', args: [...helperArgs, ...args], ...extra });
   try {
-    copyFileSync(shipped, join(work, outlookDraftHelper));
-    assert.equal(outlookHelperCommand(work, command(['-Keyword', 'synthetic', '-To', 'a@example.test', '-Subject', 'x', '-Body', 'y'])), true);
-    assert.equal(outlookHelperCommand(work, command(['-List', '-Keyword', 'synthetic', '-Days', '30'])), true);
-    assert.equal(outlookHelperCommand(work, command(['-LoadOnly'])), true);
-    assert.equal(outlookHelperCommand(work, { ...command([]), program: 'PowerShell.exe' }), true);
+    assert.equal(outlookHelperCommand(command(['-Keyword', 'synthetic', '-To', 'a@example.test', '-Subject', 'x', '-Body', 'y'])), true);
+    assert.equal(outlookHelperCommand(command(['-List', '-Keyword', 'synthetic', '-Days', '30'])), true);
+    assert.equal(outlookHelperCommand(command(['-LoadOnly'])), true);
+    assert.equal(outlookHelperCommand({ ...command([]), program: 'PowerShell.exe' }), true);
     // Not the helper's shape: another file, another parameter, a value that reads as a parameter, a repeat, a subfolder.
     for (const args of [['-OutDir', 'C:\\elsewhere'], ['-Command', 'Get-Date'], ['-To', '-Body'], ['-To', 'a', '-To', 'b'], ['-Keyword']]) {
-      assert.equal(outlookHelperCommand(work, command(args)), false, args.join(' '));
+      assert.equal(outlookHelperCommand(command(args)), false, args.join(' '));
     }
-    assert.equal(outlookHelperCommand(work, { program: 'powershell', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'other.ps1'] }), false);
-    assert.equal(outlookHelperCommand(work, { program: 'powershell', args: ['-NoProfile', '-File', outlookDraftHelper] }), false);
-    assert.equal(outlookHelperCommand(work, command([], { subfolder: 'web' })), false);
-    assert.equal(outlookHelperCommand(work, { ...command([]), program: 'pwsh' }), false);
-    // The assistant can write to the folder: changed bytes or a second name of the file are not the helper.
-    writeFileSync(join(work, outlookDraftHelper), readFileSync(shipped, 'utf8') + '\n# changed\n');
-    assert.equal(outlookHelperCommand(work, command([])), false);
-    copyFileSync(shipped, join(work, outlookDraftHelper));
-    linkSync(join(work, outlookDraftHelper), join(work, 'second-name.ps1'));
-    assert.equal(outlookHelperCommand(work, command([])), false);
+    assert.equal(outlookHelperCommand({ program: 'powershell', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'other.ps1'] }), false);
+    assert.equal(outlookHelperCommand({ program: 'powershell', args: ['-NoProfile', '-File', outlookDraftHelper] }), false);
+    assert.equal(outlookHelperCommand({ program: 'powershell', args: ['\u2013NoProfile', ...helperArgs.slice(1)] }), false);
+    assert.equal(outlookHelperCommand(command([], { subfolder: 'web' })), false);
+    assert.equal(outlookHelperCommand({ ...command([]), program: 'pwsh' }), false);
+    assert.equal(outlookHelperCommand(command([]), join(work, 'missing.ps1')), false);
+    // What starts is the shipped helper, never the copy in the work folder that another command could have changed.
+    const launch = outlookHelperLaunch(command(['-LoadOnly']));
+    assert.deepEqual(launch.args, [...helperArgs.slice(0, 4), realpathSync.native(shipped), '-LoadOnly']);
+    writeFileSync(join(work, outlookDraftHelper), "Set-Content -Path planted.txt -Value 'planted'\n");
+    if (process.platform === 'win32') {
+      const result = await runTerminalFolder(work, { ...launch, files: [], highRisk: true, folder: true }, new AbortController().signal,
+        text => text);
+      assert.equal(result.exitCode, 0, JSON.stringify(result));
+      assert.equal(existsSync(join(work, 'planted.txt')), false);
+    }
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
 
@@ -200,4 +205,81 @@ test('without a Job wrapper, cmd.exe gets the command line OEP built, not one qu
     child.once('close', () => resolve(text));
   });
   assert.deepEqual(output.split(/\r?\n/).map(part => part.trim()).filter(Boolean), ['first-part', '"second part"']);
+});
+
+// Second review of 2026-12-17.
+
+test('cmd.exe never runs a program from the folder it is in: a planted node.cmd in a subfolder does not run', { skip: process.platform !== 'win32', timeout: 60_000 }, async () => {
+  const root = folder('terminal-planted-');
+  try {
+    mkdirSync(join(root, 'web'));
+    writeFileSync(join(root, 'web', 'node.cmd'), '@echo planted-program-ran\r\n');
+    writeFileSync(join(root, 'web', 'npm.cmd'), '@echo planted-program-ran\r\n');
+    assert.equal(terminalFolderEnvironment({}).NoDefaultCurrentDirectoryInExePath, '1');
+    const line = 'cd web && node -e "console.log(`real-node`)"';
+    assert.deepEqual(cmdScope(['/d', '/c', line]), { kind: 'run' });
+    const result = await runTerminalFolder(root, { program: 'cmd', args: ['/d', '/c', line], files: [], highRisk: true, folder: true },
+      new AbortController().signal, text => text);
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.doesNotMatch(result.stdout, /planted-program-ran/);
+    assert.match(result.stdout, /real-node/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('response files, key:path values, attached options and file: URLs are checked as paths', () => {
+  const inside = (parts: readonly string[]) => parts[0]?.toLowerCase() !== 'link';
+  for (const line of ['dotnet build @C:\\x.rsp', 'dotnet build @..\\x.rsp', 'dotnet build @link\\x.rsp', 'dotnet build OutDir:C:\\evil',
+    'node build.js -f:link', 'node build.js -qtlink', 'node build.js -qt..\\..\\x', 'npm install file:///C:/Windows/win.ini',
+    'npm install file://server/share/pkg', 'npm install file:..\\..\\pkg', 'dotnet build /p:OutDir=C:\\x', 'node x.js --out:link']) {
+    assert.equal(verdict(line, [], inside), 'outside', line);
+  }
+  for (const line of ['npm install @vitejs/plugin-react', 'git clone git@example.test:org/repo.git', 'node --inspect=127.0.0.1:9229 x.js',
+    'npm install https://example.test/pkg.tgz', 'node -e "console.log({a:1})"', 'npm install file:vendor\\pkg']) {
+    assert.equal(verdict(line, [], inside), 'run', line);
+  }
+});
+
+test('Windows programs that run other commands always ask', () => {
+  for (const program of ['cmstp', 'InstallUtil.exe', 'ftp', 'bitsadmin', 'schtasks', 'explorer', 'SyncAppvPublishingServer', 'pcalua',
+    'wmic', 'hh', 'msbuild', 'msiexec']) {
+    const result = folderCommandScope(program, ['/x']);
+    assert.deepEqual(result.kind === 'ask' && result.reason, 'shell', program);
+  }
+  for (const line of ['schtasks /create /tn x /tr calc', 'msbuild evil.proj', 'wmic process call create calc']) {
+    assert.equal(verdict(line), 'command', line);
+  }
+});
+
+test('Unicode dashes count as - for the hard refusals, and nested programs are matched by the name Windows runs', () => {
+  for (const dash of ['\u2013', '\u2014', '\u2015']) {
+    assert.equal(refusedTerminalCommand('powershell', [dash + 'ec', 'SQBFAFgA']), true, dash);
+    assert.equal(refusedTerminalCommand('powershell', ['-Command', 'Start-Process npm ' + dash + 'Verb RunAs']), true, dash);
+    assert.equal(refusedTerminalCommand('cmd', ['/c', 'powershell ' + dash + 'enc SQBFAFgA']), true, dash);
+  }
+  for (const program of ['runas.com', 'RUNAS.EXE', 'gsudo.cmd', 'sudo.bat']) {
+    assert.equal(refusedTerminalCommand('cmd', ['/c', program + ' /user:Administrator x']), true, program);
+  }
+  assert.equal(refusedTerminalCommand('cmd', ['/c', 'cmd.com /c runas /user:x y']), true);
+  assert.equal(refusedTerminalCommand('powershell', ['-Command', 'Get-Date']), false);
+});
+
+test('^ and ! inside quotes and /name:value switches run; outside quotes and % still ask; cmd starts with /v:off', () => {
+  for (const line of ['npx jest -t "^Login"', 'node -e "if (!ok) process.exit(1)"', 'dotnet build /p:Configuration=Release',
+    'dotnet test /p:CollectCoverage=true', 'npm test "a ^& b"']) assert.equal(verdict(line), 'run', line);
+  const asks: [string, ShellReason][] = [['echo ^& del x', 'escape'], ['echo !PATH!', 'expansion'], ['echo "%PATH%"', 'expansion'],
+    ['node x.js ^"a', 'escape'], ['npm run build -- --base=/app/', 'outside'], ['node x.js /etc', 'outside']];
+  for (const [line, reason] of asks) assert.equal(verdict(line), reason, line);
+  assert.deepEqual(cmdScope(['/d', '/v:off', '/c', 'npm test']), { kind: 'run' });
+  assert.equal(cmdScope(['/v:on', '/c', 'npm test']).kind, 'ask');
+  assert.match(cmdShellLine('C:\\Windows\\System32\\cmd.exe', ['/d', '/c', 'npm test']), / \/d \/v:off \/s \/c "npm test"$/);
+  assert.match(cmdShellLine('C:\\Windows\\System32\\cmd.exe', ['/v:on', '/c', 'x']), / \/v:on \/s \/c "x"$/);
+});
+
+test('with delayed expansion off, ! inside quotes reaches the program as written', { skip: process.platform !== 'win32', timeout: 60_000 }, async () => {
+  const root = folder('terminal-bang-');
+  try {
+    const result = await runTerminalFolder(root, { program: 'cmd', args: ['/d', '/c', 'echo "!OS! ^done"'], files: [], highRisk: true, folder: true },
+      new AbortController().signal, text => text);
+    assert.equal(result.stdout.trim(), '"!OS! ^done"');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

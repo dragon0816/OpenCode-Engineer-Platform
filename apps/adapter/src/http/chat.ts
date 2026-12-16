@@ -100,7 +100,7 @@ import { cmdArgument, folderCommandScope, programBase } from '../opencode/termin
 import { insideProjectFolder, resolveTerminalSubfolder, runTerminalFolder, terminalFailure, terminalOutputRedaction } from '../runs/terminal-folder.ts';
 import { TerminalRuns, terminalRunKey, type TerminalRunning } from '../runs/terminal-runs.ts';
 import { runProjectCardCommand } from '../runs/card-commands.ts';
-import { outlookHelperCommand, prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
+import { outlookHelperCommand, outlookHelperLaunch, prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { conversationPathGrants, coveringGrant, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathGate, outsidePathTarget,
   type PathAccess, pathKey, pinnedGrantLocation, plainWindowsPath, projectRelative, readOutsidePath, samePath, withRealRoots,
@@ -4001,6 +4001,8 @@ export class ChatService {
           const main = !binding && scope.agentID === 'main';
           if (!main && (!binding || !projects)) return { isError: true, error: 'terminal-project-unavailable' };
           const runKey = terminalRunKey(command);
+          // What starts: the command, or for the Outlook helper the same call with OEP's shipped helper file.
+          let launch: TerminalCommand = command;
           // A repeated call of a command that still runs re-attaches to it: it was checked when it started.
           if (!terminalRuns.has(runKey)) {
             let folder: string;
@@ -4015,8 +4017,10 @@ export class ChatService {
             }
             // A cmd line past the scope waits for the owner's Allow on a card (owner decision 2026-12-16), and so does
             // PowerShell or another shell named directly, except the Outlook Skill's helper (owner decision 2026-12-17).
+            const outlookHelper = main && outlookHelperCommand(command);
+            if (outlookHelper) launch = outlookHelperLaunch(command);
             const verdict = folderCommandScope(command.program, command.args, command.subfolder?.split('/') ?? [],
-              insideProjectFolder(folder), () => main && outlookHelperCommand(folder, command));
+              insideProjectFolder(folder), () => outlookHelper);
             if (verdict.kind === 'ask') {
               const key = terminalCommandKey(command, folder);
               const turns = this.store.turns(session.id);
@@ -4046,7 +4050,7 @@ export class ChatService {
               const active = AbortSignal.any([signal, stop]);
               if (main) {
                 const folder = this.terminalWorkFolder(session);
-                return runTerminalFolder(folder, command, active, this.runtime.redact, process.env, undefined,
+                return runTerminalFolder(folder, launch, active, this.runtime.redact, process.env, undefined,
                   this.ledger.pluginBindings?.terminalEnvironment(scope.agentID, command.program, command.args, folder), onOutput);
               }
               const bound = binding!;
