@@ -3857,6 +3857,11 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] Five findings fixed, each with a test that fails without it: unavailable helper kept and refused on save; helper
   fix says convert again; destination notice on 輸入與轉檔; key/token and size guidance; extract.py indented heading
   or fence ends a list item (worker 1.7.4).
+- [x] Gates 2026-12-17 on `10308ad` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 7/7, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 11/11, table rows 16/16, `web-i18n` 1/1, full `npm test` 1509 pass, 0 fail, 3 skipped. Package in
+  `Documents/OEP-ops/kb-app-rounds/1.2.17/` (3,617,934 bytes, SHA-256
+  `216d114c857029e424d3e48cb00a52a92e49488248cd1398b13b3f8392430728`; KB 1.2.17, worker 1.7.4). Not pushed, not merged.
 - [ ] Company test PC: import 1.2.17.
 - [ ] OEP 1.0.65 core plan (see the 1.2.16 section) unchanged.
 
