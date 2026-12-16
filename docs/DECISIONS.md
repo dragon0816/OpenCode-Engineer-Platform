@@ -7958,3 +7958,14 @@ Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
   `/name:value` switches such as `dotnet build /p:Configuration=Release` run, with their values checked. Still asking on
   purpose: `%` anywhere, `^`/`!` outside quotes, and root paths such as `--base=/app/` (a root of the drive on Windows;
   OEP cannot tell what the tool means by it).
+
+## 2026-12-17 · Agent terminal: third review (branch `t3/terminal-npm`)
+
+Small fixes from a third independent review; no decision changed. Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- A `file://` URL under a compound scheme (`git+file:///C:/repo`, `hg+file://server/share`) asks like `file://`;
+  `git+https://` and `git+ssh://` stay remote URLs.
+- Terminal commands get PATH with absolute folders only: cmd.exe searched a `.` or relative entry against its current
+  folder even with NoDefaultCurrentDirectoryInExePath.
+- cmd.exe always starts with `/d`, so no AutoRun command from the registry runs before the line.
+- Follow-up recorded in TASKS, not fixed here: `scripts/phase0/fetch-pins.ps1` needs PowerShell 7 (`-AsHashtable`).

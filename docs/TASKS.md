@@ -19,6 +19,8 @@
 - [x] 擁有者決定（2026-12-17）：「PowerShell 一律跳卡片，Outlook 技能例外」。直接執行 PowerShell 及其他 shell／腳本程式一律跳卡片；只有 Outlook Skill 內建的 `oep-outlook-draft.ps1`（實際路徑與內容需與 OEP 提供的一致，參數照 Skill 寫法）不需卡片。 [決策紀錄](DECISIONS.md)
 - [x] 審查修正：`cd` 失敗後 `&`／`||` 的資料夾、cmd 內建指令的 `,` `;` `=` 分隔、參數以實際路徑檢查、附在選項後的路徑、裝置名稱加多重副檔名、執行中輸出整段重新遮蔽、卡片綁定專案資料夾、Telegram 問題保留指令結尾與資料夾、啟動前重新檢查子資料夾、回合結束等指令真正結束。
 - [x] 第二次審查修正：終端機指令不再執行目前資料夾中的程式（`NoDefaultCurrentDirectoryInExePath`）；Outlook 例外改為執行 OEP 安裝的那份腳本；`@檔案`、`key:路徑`、`file://` 與附在選項後的路徑都檢查；更多會執行其他指令的 Windows 程式一律跳卡片；Unicode 破折號視同 `-`；引號內的 `^`、`!` 與 `/p:x` 這類參數不再多跳卡片。 [決策紀錄](DECISIONS.md)
+- [x] 第三次審查修正：`git+file://` 等複合 scheme 視同 `file://` 跳卡片；終端機指令的 PATH 只保留絕對路徑；cmd.exe 一律加 `/d`（不執行登錄檔 AutoRun）。 [決策紀錄](DECISIONS.md)
+- [ ] 另案：`scripts/phase0/fetch-pins.ps1` 在 Windows PowerShell 5.1 會失敗（第 46 行 `ConvertFrom-Json -AsHashtable` 只有 PowerShell 7 支援），目前需用 `pwsh` 執行；改成 5.1 也能跑，或在腳本與文件中註明需要 pwsh。
 - [ ] 1.0.65 實機驗證：公司測試電腦請助理用 `npm create vite` 建立專案並在 `web` 子資料夾 `npm install`（冷快取），確認不再被 75 秒中斷；刻意請它刪除 `node_modules`，確認跳出卡片。
 
 ### 安裝精靈在 Gateway 頁自行開始安裝（2026-12-15，分支 `t3/fix-gateway-page-autoadvance`）

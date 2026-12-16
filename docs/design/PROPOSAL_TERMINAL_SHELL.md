@@ -93,7 +93,7 @@ split at `&&`, `||` and `&` outside quotes, is one of:
 | `dir`, `type` | paths inside the project (wildcards allowed); `dir` switches |
 | `where` | names; `/r <folder>` inside the project |
 | `set` | no argument, or one name to read |
-| `npm`, `npx`, `pnpm`, `yarn`, `node`, `corepack`, `git`, `python`, `py`, `pip`, `dotnet`, `oep-app` (also with `.exe`/`.cmd`) | by bare name; no argument that names a path outside the project: the argument (without a leading `@`, a response file), a `name=value`, `--name=value`, `--name:value` or `/name:value` value, what follows each `:` that is not a drive letter's (`OutDir:C:\x`, `-f:link`, npm's `file:..\x`), or what follows a short option written together with it (`-CC:\x`, `-C..\..`, `-qtlink`). Outside means an absolute path, a drive, a root (`/app`), `~`, `..` leaving the project, a `file://` URL, or a path inside the project whose real folder (after junctions) is outside. Other URLs, code and package names are not paths. `/name:value` switches (`/p:Configuration=Release`) are not root paths; their values are checked |
+| `npm`, `npx`, `pnpm`, `yarn`, `node`, `corepack`, `git`, `python`, `py`, `pip`, `dotnet`, `oep-app` (also with `.exe`/`.cmd`) | by bare name; no argument that names a path outside the project: the argument (without a leading `@`, a response file), a `name=value`, `--name=value`, `--name:value` or `/name:value` value, what follows each `:` that is not a drive letter's (`OutDir:C:\x`, `-f:link`, npm's `file:..\x`), or what follows a short option written together with it (`-CC:\x`, `-C..\..`, `-qtlink`). Outside means an absolute path, a drive, a root (`/app`), `~`, `..` leaving the project, a `file://` URL (also `git+file://`), or a path inside the project whose real folder (after junctions) is outside. Other URLs, code and package names are not paths. `/name:value` switches (`/p:Configuration=Release`) are not root paths; their values are checked |
 
 Unquoted `,` `;` `=` (and vertical tab, form feed, no-break space) in the arguments of `cd`, `pushd`, `popd`, `mkdir`, `dir`,
 `type` and `where` ask (`unparsed`): cmd.exe splits its own commands' arguments there (`type x,C:\secret`). Device names
@@ -149,9 +149,10 @@ that check found, not through the name. Without a Job wrapper, cmd.exe and batch
 
 **Environment.** Every terminal command gets `NoDefaultCurrentDirectoryInExePath=1`: cmd.exe would otherwise run a
 `npm.cmd` or `node.exe` placed in its current folder before the one on PATH, so a file in the project could run for
-`cd web && npm install`. `resolveProgram` takes only absolute PATH entries and never searches the current folder.
-OEP starts cmd.exe with `/v:off` unless the line has its own `/v` switch (which asks), so delayed expansion stays off
-also where the registry turns it on, and `!` inside quotes is plain text.
+`cd web && npm install`. PATH keeps only absolute folders (a `.` or relative entry would be searched against the
+current folder), the way `resolveProgram` searches it. OEP starts cmd.exe with `/d` (no AutoRun commands from the
+registry) and with `/v:off` unless the line has its own `/v` switch (which asks), so delayed expansion stays off also
+where the registry turns it on, and `!` inside quotes is plain text.
 
 **Refusals.** PowerShell reads the en dash, em dash and horizontal bar (U+2013–U+2015) as `-`, so `–ec` and `–Verb
 RunAs` are refused like `-ec` and `-Verb RunAs`. Programs inside a cmd line are matched by the name Windows runs
