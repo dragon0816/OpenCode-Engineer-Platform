@@ -476,6 +476,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frame.ready(`document.activeElement?.textContent === ${JSON.stringify(look.selected)}`);
   await pressKey(browser, 'Delete');
   await frame.ready(`document.querySelectorAll('#frame-panel-tabs [role=tab]').length === 1 && document.querySelector('#frame-panels #kb-source-git')?.checkVisibility()`);
+  // Gemini review of KB 1.2.15, finding 3: with a tab left, the keyboard stays on it (not on ⚙, the closed panel's opener).
+  assert.deepEqual(await frame.dom(`[document.activeElement?.getAttribute('role'), document.activeElement?.getAttribute('aria-selected'),
+    document.activeElement === document.querySelector('#frame-panel-tabs [role=tab]')]`), ['tab', 'true', true]);
   await frame.dom(`document.querySelector('#frame-panels #kb-source-git').closest('.feature-preview').querySelector('h2').focus()`);
   await screenshot('kb-git-panel');
   // Company test PC, 1.2.11 (150 % scaling, builder frame 1044 px): with the side panel open the stage row took two

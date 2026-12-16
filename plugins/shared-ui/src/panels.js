@@ -43,7 +43,11 @@ export function framePanels(root = document, { workbenchTabs = false } = {}) {
         section.hidden = true;
       }
     }
-    if (entry.opener?.isConnected) entry.opener.focus();
+    // With tabs left, as the workbench: the keyboard stays on the tab now shown (code review of KB 1.2.15). The opener
+    // gets the focus back when the last one closes.
+    const shown = workbenchTabs && open.get(active);
+    if (shown) shown.tab.focus();
+    else if (entry.opener?.isConnected) entry.opener.focus();
   }
 
   function openPanel(key, title, opener, onClose) {
