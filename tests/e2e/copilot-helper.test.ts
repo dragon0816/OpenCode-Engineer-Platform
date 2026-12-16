@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -138,6 +138,14 @@ test('Copilot signs in with its own GitHub flows in an OEP profile, runs turns o
     assert.deepEqual(runs.map(entry => entry.project), [false, false, true]);
     assert.deepEqual(runs[2].folders, [project]);
     assert.equal(readFileSync(join(project, 'notes.txt'), 'utf8'), 'Synthetic project notes\n');
+
+    // A project whose Skills or agents Copilot would load as trusted settings is refused before Copilot starts.
+    const skillsProject = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-copilot-skills-'));
+    mkdirSync(join(skillsProject, '.github', 'skills', 'synthetic'), { recursive: true });
+    writeFileSync(join(skillsProject, '.github', 'skills', 'synthetic', 'SKILL.md'), '---\nname: synthetic\n---\nSynthetic skill\n');
+    const refused = await turn(await session('Synthetic Copilot skills project', { path: skillsProject, confirm: true }), 'read project');
+    assert.equal(refused.state, 'failed');
+    assert.equal(refused.external?.issue?.code, 'external-copilot-project-config');
 
     // No Copilot entitlement: the turn says so plainly.
     const denied = await turn(plain, 'no entitlement');

@@ -162,6 +162,10 @@ export async function fakeCopilot(flags, mode) {
     return;
   }
   if (options.has('--model')) assert.deepEqual(options.get('--model'), ['auto']);
+  // --add-dir would load these as trusted settings: OEP never passes a folder that has one.
+  for (const folder of options.get('--add-dir') ?? []) {
+    for (const name of ['.github/skills', '.github/agents', '.agents', '.claude/skills']) assert.equal(existsSync(join(folder, name)), false, name);
+  }
   const prompt = await readInput();
   assert.ok(prompt.includes('Synthetic owner task'), 'the prompt arrives on standard input');
   assert.equal(flags.includes(prompt.trim()), false);

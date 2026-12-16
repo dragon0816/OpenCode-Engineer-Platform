@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperEnvironment, parsedCliResult } from '../../apps/adapter/src/runs/external-cli.ts';
 import { copilotPackage, copilotProfile, copilotSignIn, resetCopilotProfile } from '../../apps/adapter/src/runs/external-copilot.ts';
 import { copyPathAllowed } from '../../apps/adapter/src/runs/external-copy.ts';
+import { blockedExternalName } from '../../apps/adapter/src/runs/external-sources.ts';
+import en from '../../apps/web/src/i18n/en.js';
 import { helperFailure } from '../../apps/adapter/src/runs/external-failure.ts';
 import { loginOutput, type LoginPrompt } from '../../apps/adapter/src/runs/external-login.ts';
 import { helpers } from '../../apps/adapter/src/runs/external-ledger.ts';
@@ -32,6 +34,9 @@ test('a Copilot run gets only file tools, no shell, web or memory, and reads no 
   assert.deepEqual(tools, ['view', 'create', 'edit', 'apply_patch', 'glob', 'grep', 'rg']);
   for (const flag of ['--no-auto-update', '--silent', '--no-custom-instructions', '--disable-builtin-mcps', '--disallow-temp-dir', '--no-ask-user',
     '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory', '--deny-tool=read(.env)', '--deny-tool=read(.git/**)', '--deny-tool=read(.oep/**)',
+    // The names Claude Code may not read either, and Copilot's own settings.
+    '--deny-tool=read(.oep)', '--deny-tool=read(AGENTS.md)', '--deny-tool=read(CLAUDE.md)', '--deny-tool=read(.mcp.json)',
+    '--deny-tool=read(.copilot/**)', '--deny-tool=read(.github/mcp.json)',
     '--allow-tool=read', '--allow-tool=write']) assert.ok(args.includes(flag), flag);
   assert.deepEqual(args.slice(-4), ['--model', 'auto', '--reasoning-effort', 'high']);
   // No prompt on the command line, no session resume, no allow-all.
@@ -53,6 +58,23 @@ test('a Copilot project turn reads the bound folders and cannot write', (t) => {
     assert.throws(() => cliArgs(provider, 'run', undefined, {}, '1.0.119', undefined, undefined, undefined, { project: path, grants: [] }),
       { code: 'external-copilot-path' });
   }
+});
+
+test('a Copilot project turn refuses a folder with Skills or agents that --add-dir would load as trusted settings', (t) => {
+  // `copilot --help`: --add-dir loads the folder's .github/skills and .github/agents as trusted configuration.
+  for (const name of ['.github/skills', '.github/agents', '.agents', '.claude/skills', '.claude/agents', '.claude/commands', '.copilot']) {
+    const project = directory(t);
+    mkdirSync(join(project, ...name.split('/')), { recursive: true });
+    assert.throws(() => cliArgs(provider, 'run', undefined, {}, '1.0.119', undefined, undefined, undefined, { project, grants: [] }),
+      { code: 'external-copilot-project-config' }, name);
+    const allowed = directory(t);
+    assert.throws(() => cliArgs(provider, 'run', undefined, {}, '1.0.119', undefined, undefined, undefined, { grants: [project, allowed] }),
+      { code: 'external-copilot-project-config' }, name);
+  }
+  // Other .github and .claude content is ordinary project data.
+  const plain = directory(t);
+  for (const name of ['.github/workflows', '.claude']) mkdirSync(join(plain, ...name.split('/')), { recursive: true });
+  assert.ok(cliArgs(provider, 'run', undefined, {}, '1.0.119', undefined, undefined, undefined, { project: plain, grants: [] }).includes(plain));
 });
 
 test('Copilot signs in with its own GitHub flows and signs out by a new profile', () => {
@@ -136,10 +158,13 @@ test("Copilot's reply is its plain text, and an empty reply is an error", () => 
 
 test("Copilot's repository settings never reach its working copy", () => {
   for (const path of ['.github/copilot-instructions.md', '.github/instructions/a.instructions.md', '.github/agents/a.agent.md',
-    '.github/skills/a/SKILL.md', '.github/hooks/hooks.json', '.github/prompts/a.prompt.md', '.copilot/settings.json', 'src/.copilot/mcp-config.json']) {
+    '.github/skills/a/SKILL.md', '.github/hooks/hooks.json', '.github/prompts/a.prompt.md', '.copilot/settings.json', 'src/.copilot/mcp-config.json',
+    '.agents/skills/a/SKILL.md', '.github/mcp.json', '.github/extensions/a/extension.mjs', '.mcp.json', 'src/.mcp.json']) {
     assert.equal(copyPathAllowed(path, provider), false, path);
   }
   assert.equal(copyPathAllowed('.github/copilot-instructions.md', 'codex_cli'), true);
+  // A project MCP file never reaches any helper's copy.
+  for (const helper of ['codex_cli', 'claude_code', 'gemini_cli'] as const) assert.equal(copyPathAllowed('.mcp.json', helper), false, helper);
   for (const path of ['.github/workflows/ci.yml', 'README.md', 'docs/copilot.md']) assert.equal(copyPathAllowed(path, provider), true, path);
 });
 
@@ -154,4 +179,11 @@ test('the Copilot model choice is Auto with the reasoning levels its help lists'
     [{ id: 'auto', name: 'Auto', efforts: ['none', 'low', 'medium', 'high'] }]);
   const bare = { ...cli, probe: async () => ({ exit: 0, members: 0, orphans: 0, stdout: 'Usage: copilot\n' }) };
   assert.deepEqual(await discoverHelperModels(provider, bare, AbortSignal.timeout(5000)), []);
+});
+
+test("Copilot's settings folder counts as secret input, and the confidential-project hint names Copilot", () => {
+  for (const path of ['.copilot/config.json', 'src/.copilot', '.copilot']) assert.ok(blockedExternalName.test(path), path);
+  assert.ok(en['project.confidential-project-hint'].includes(helpers.copilot_cli.name));
+  const zh = readFileSync(new URL('../../apps/web/src/i18n/zh-TW.js', import.meta.url), 'utf8');
+  assert.match(zh, /'project\.confidential-project-hint': "[^"\n]*Copilot[^"\n]*"/);
 });

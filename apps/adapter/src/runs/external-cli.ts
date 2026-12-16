@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { uuid } from './attachments.ts';
@@ -141,13 +141,29 @@ export function geminiRunWithPolicy(flags: readonly GeminiPolicyFlag[], path: st
  * With COPILOT_ALLOW_PROCESS_SPAWN=0 (external-copilot.ts) Copilot starts no process at all.
  */
 const copilotTools = ['view', 'create', 'edit', 'apply_patch', 'glob', 'grep', 'rg'];
-const copilotRun = ['--no-auto-update', '--output-format', 'text', '--silent', '--no-custom-instructions', '--disable-builtin-mcps',
+const copilotRun = () => ['--no-auto-update', '--output-format', 'text', '--silent', '--no-custom-instructions', '--disable-builtin-mcps',
   '--disallow-temp-dir', '--no-ask-user', '--no-eager-powershell-resolution', '--available-tools', ...copilotTools,
   '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory', ...blockedReadRules()];
+/** The names Claude Code may not read (blockedReadGlobs), and Copilot's own home folder and repository MCP settings. */
 function blockedReadRules() {
-  return ['.git', '.env', '.ssh', '.claude', '.codex', '.copilot', 'credentials', 'secrets'].flatMap(name => [name, name + '.*', name + '/**'])
-    .concat(['.oep/**', '.mcp.json', '*.pem', '*.pfx', '*.key']).map(glob => `--deny-tool=read(${glob})`);
+  return [...blockedReadGlobs, '.copilot', '.copilot.*', '.copilot/**', '.github/mcp.json']
+    .map(glob => `--deny-tool=read(${glob})`);
 }
+/**
+ * What Copilot loads as trusted configuration from a folder it is given with --add-dir (`.github/skills`, `.github/agents`,
+ * `copilot --help`), and the other Skill and agent folders Copilot reads in a project (`copilot help skills`). A bound
+ * project or allowed folder that has one is refused: OEP never changes the owner's folder, and Copilot has no option to
+ * read a folder without loading them.
+ */
+export const copilotFolderConfiguration = ['.github/skills', '.github/agents', '.agents', '.claude/skills', '.claude/agents',
+  '.claude/commands', '.copilot'];
+const copilotFolder = (folder: string) => {
+  copilotPath(folder);
+  if (copilotFolderConfiguration.some(name => existsSync(join(folder, ...name.split('/'))))) {
+    throw new DelegationError('external-copilot-project-config');
+  }
+  return folder;
+};
 /** Copilot's rules and folder options name paths as text: a comma or a parenthesis in a path cannot be passed safely. */
 const copilotPath = (path: string) => {
   if (/[,()]/.test(path)) throw new DelegationError('external-copilot-path');
@@ -288,7 +304,7 @@ export function accessArgs(provider: Provider, access?: HelperAccess) {
   if (provider === 'copilot_cli') {
     // Folders only: --add-dir takes folders, and an allowed single file would bring its whole folder. Such a file is named
     // in the prompt, as for Antigravity. Every write is denied on such a turn.
-    const folders = paths.filter(isFolder).map(copilotPath);
+    const folders = paths.filter(isFolder).map(copilotFolder);
     return { ...none, add: folders.flatMap(folder => ['--add-dir', folder]), mode: ['--deny-tool=write'] };
   }
   return none;
@@ -396,7 +412,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   // Copilot has no status command: the launcher answers from the OEP Copilot profile (external-copilot.ts).
   if (provider === 'copilot_cli') {
     if (operation === 'login') return [];
-    return [...copilotRun, '--allow-tool=read', ...(extra.mode.length ? extra.mode : ['--allow-tool=write']), ...extra.add, ...model,
+    return [...copilotRun(), '--allow-tool=read', ...(extra.mode.length ? extra.mode : ['--allow-tool=write']), ...extra.add, ...model,
       ...(effort ? ['--reasoning-effort', effort] : [])];
   }
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.

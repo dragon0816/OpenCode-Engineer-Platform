@@ -14,12 +14,12 @@ const maxFiles = 256;
 const maxTreeBytes = 40 * MiB;
 // Keep project startup files, credential material and executable policy out of the copy. Gemini CLI also loads
 // environment variables from a .env file in the folder it runs in.
-const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.claude(?:\.|$)|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
+const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.claude(?:\.|$)|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|\.?mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
 const antigravityCustomization = /(?:^|\/)(?:\.agent[s]?|\.antigravity|\.gemini|agents(?:\.override)?\.md|gemini\.md)(?:\/|$)/i;
-// What Copilot CLI would load from the folder it runs in: its home folder, custom instructions, agents, Skills, hooks,
-// prompts and repository settings (`copilot help config`). Copilot runs with --no-custom-instructions in an untrusted
-// folder anyway; these stay out of its copy as well.
-const copilotCustomization = /(?:^|\/)(?:\.copilot|\.github\/(?:copilot-instructions\.md|instructions|agents|skills|hooks|prompts|copilot|lsp\.json))(?:\/|$)/i;
+// What Copilot CLI would load from the folder it runs in: its home folder, custom instructions, agents, Skills (also in
+// .agents and .claude, `copilot help skills`), hooks, prompts, extensions, MCP servers and repository settings
+// (`copilot help config`). None of it reaches Copilot's copy.
+const copilotCustomization = /(?:^|\/)(?:\.copilot|\.agents|\.github\/(?:copilot-instructions\.md|instructions|agents|skills|hooks|prompts|copilot|extensions|lsp\.json|mcp\.json))(?:\/|$)/i;
 const helperCustomization = (path: string, provider?: Snapshot['provider']) =>
   provider === 'antigravity_cli' && antigravityCustomization.test(path) || provider === 'copilot_cli' && copilotCustomization.test(path);
 const utf8 = new TextDecoder('utf-8', { fatal: true });

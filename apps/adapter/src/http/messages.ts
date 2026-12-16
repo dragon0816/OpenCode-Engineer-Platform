@@ -384,6 +384,7 @@ const messages = {
   'external-cursor-read-only-unavailable': "這個版本的 Cursor Agent 沒有唯讀模式，為了不讓它改到專案資料夾，這次無法用它處理專案。請更新 Cursor Agent，或改用 LLM Gateway 或其他外部幫手。",
   'external-path-comma': "Gemini CLI 無法讀取名稱含逗號的資料夾。請改用其他外部幫手或 LLM Gateway。",
   'external-copilot-path': "Copilot 無法讀取路徑含逗號或括號的資料夾。請改用其他外部幫手或 LLM Gateway。",
+  'external-copilot-project-config': "這個資料夾有 Copilot 會當成可信任設定載入的技能或代理資料夾（例如 .github/skills、.github/agents、.agents、.claude/skills），Copilot 無法安全讀取。請改用其他外部幫手或 LLM Gateway。",
   'external-claude-file-folder': "允許讀取的檔案所在資料夾項目太多或無法列出，Claude Code 沒辦法只讀那個檔案。請改為允許整個資料夾，或改用其他外部幫手或 LLM Gateway。",
   'external-changed': "來源版本已變更。請重新檢查並建立清單。",
   'external-confidential-item': "「{name}」含有機密資料，無法傳送給外部幫手。",
