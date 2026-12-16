@@ -3747,4 +3747,8 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] D: the 「已在本機開啟為…」 notice clears as soon as another knowledge base is selected.
 - [x] E: 「Git 操作失敗」 hidden text on 發布; root cause in `docs/DECISIONS.md` (marker text kept while hidden).
 - [x] Knowledge-Base 1.2.11; BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [x] Gates 2026-12-16 on `4e597b7` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:bi-plugin` 15/15, repair 9/9, `web-i18n`
+  1/1, full `npm test` 1491 pass, 0 fail, 3 skipped. Package in `Documents/OEP-ops/kb-app-rounds/1.2.11/`
+  (3,583,986 bytes, SHA-256 `120af659704c013aafb4d05ff9461dc31c192a8f27ffbee6792082c317a05e02`).
 - [ ] Company test PC (OEP 1.0.64): import 1.2.11 and repeat the five checks.
