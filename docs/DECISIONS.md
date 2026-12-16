@@ -7933,3 +7933,28 @@ Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
   check found. Without a Job wrapper, cmd.exe and batch files get the command line OEP built as it is.
 - **Rejected.** Exempting any `-File` script (the assistant writes scripts into the folder); matching the helper by name
   only (it can be overwritten); a separate card kind for shells (the same card and reason list serve).
+
+## 2026-12-17 · Agent terminal: second review of the cmd scope and the PowerShell exception (branch `t3/terminal-npm`)
+
+Fixes from a second independent review of the branch; the owner decisions of 2026-12-16 and 2026-12-17 are unchanged.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **No program from the current folder.** Every terminal command gets `NoDefaultCurrentDirectoryInExePath=1`. Without
+  it cmd.exe ran a `npm.cmd` or `node.exe` placed in its current folder before PATH, so a repository file could run for a
+  card-free `cd web && npm install`. OEP's own program lookup already took only absolute PATH entries.
+- **The Outlook exception starts the shipped helper.** When the helper call matches, `-File` is replaced by the real path
+  of the helper in OEP's installed release; the copy in Main's work folder is never run, because another command of the
+  same turn could change it between the check and the start. The match no longer looks at that copy.
+- **More arguments read as paths:** response files (`@C:\x.rsp`), `key:path` values (`OutDir:C:\x`, `-f:link`), every
+  value attached to a short option on the real folder (`-qtlink`), and `file://` URLs (always ask). npm's `file:<path>`
+  is checked as its path.
+- **More programs always ask (reason `shell`):** `cmstp`, `installutil`, `ftp`, `bitsadmin`, `schtasks`, `explorer`,
+  `syncappvpublishingserver`, `pcalua`, `wmic`, `hh`, `msbuild`, `msiexec`, `odbcconf`, `regasm`, `regsvcs`, `msxsl`,
+  `scriptrunner`, `at`. Nothing in OEP runs msbuild directly; `dotnet` covers builds.
+- **Refusals:** en dash, em dash and horizontal bar count as `-` (`–ec`, `–Verb RunAs`); programs inside a cmd line are
+  matched by the name Windows runs (`runas.com`).
+- **Fewer needless cards.** OEP starts cmd.exe with `/v:off` (unless the line has its own `/v`, which asks), so `^` and `!`
+  inside double quotes are plain text and run without a card (`npx jest -t "^Login"`, `node -e "if (!ok) …"`);
+  `/name:value` switches such as `dotnet build /p:Configuration=Release` run, with their values checked. Still asking on
+  purpose: `%` anywhere, `^`/`!` outside quotes, and root paths such as `--base=/app/` (a root of the drive on Windows;
+  OEP cannot tell what the tool means by it).

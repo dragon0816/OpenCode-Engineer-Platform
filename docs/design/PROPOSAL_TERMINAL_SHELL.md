@@ -93,7 +93,7 @@ split at `&&`, `||` and `&` outside quotes, is one of:
 | `dir`, `type` | paths inside the project (wildcards allowed); `dir` switches |
 | `where` | names; `/r <folder>` inside the project |
 | `set` | no argument, or one name to read |
-| `npm`, `npx`, `pnpm`, `yarn`, `node`, `corepack`, `git`, `python`, `py`, `pip`, `dotnet`, `oep-app` (also with `.exe`/`.cmd`) | by bare name; no argument, `name=value` or `--name=value`/`--name:value` value, or value written together with a short option (`-CC:\x`, `-C..\..`, `-oC:\out`) that is an absolute path, a drive, `~`, `..` leaving the project, or a path inside the project whose real folder (after junctions) is outside. URLs, code and package names are not paths |
+| `npm`, `npx`, `pnpm`, `yarn`, `node`, `corepack`, `git`, `python`, `py`, `pip`, `dotnet`, `oep-app` (also with `.exe`/`.cmd`) | by bare name; no argument that names a path outside the project: the argument (without a leading `@`, a response file), a `name=value`, `--name=value`, `--name:value` or `/name:value` value, what follows each `:` that is not a drive letter's (`OutDir:C:\x`, `-f:link`, npm's `file:..\x`), or what follows a short option written together with it (`-CC:\x`, `-C..\..`, `-qtlink`). Outside means an absolute path, a drive, a root (`/app`), `~`, `..` leaving the project, a `file://` URL, or a path inside the project whose real folder (after junctions) is outside. Other URLs, code and package names are not paths. `/name:value` switches (`/p:Configuration=Release`) are not root paths; their values are checked |
 
 Unquoted `,` `;` `=` (and vertical tab, form feed, no-break space) in the arguments of `cd`, `pushd`, `popd`, `mkdir`, `dir`,
 `type` and `where` ask (`unparsed`): cmd.exe splits its own commands' arguments there (`type x,C:\secret`). Device names
@@ -111,10 +111,10 @@ nearest existing part must lie inside the real project folder (`insideProjectFol
 | `pipe` | any `\|` |
 | `outside` | `cd ..` above the project, `C:\`, `\x`, `\\server`, `..\..\x` as an argument, `--prefix=C:\x`, a stream or device name |
 | `set` | `set X=1`, `set /a`, `set /p` |
-| `expansion` | `%VAR%`, `%%f`, `!VAR!` (so `for` loops too) |
-| `escape` | `^` |
+| `expansion` | `%VAR%`, `%%f` anywhere (so `for` loops too); `!VAR!` outside double quotes |
+| `escape` | `^` outside double quotes |
 | `group` | `(`, `)` |
-| `switch` | `/k`, `/v:on`, any cmd option but `/d /s /q`, no `/c` |
+| `switch` | `/k`, `/v:on`, any cmd option but `/d /s /q /v:off`, no `/c` |
 | `unparsed` | an unterminated quote, an empty part (`a &&`), a line break, `popd x`, `pushd` with no folder, `,` `;` `=` in a built-in's arguments |
 | `shell` | PowerShell or another shell or script host named directly as the program (see below) |
 
@@ -127,13 +127,18 @@ name is compared as Windows runs it: the last part of a path, lower case, withou
 
 - `cmd` (also `CMD.EXE`, `cmd.com`) is read by the cmd scope above.
 - PowerShell (`powershell`, `pwsh`) and every other shell or script host (`powershell_ise`, `bash`, `sh`, `zsh`, `dash`,
-  `ksh`, `fish`, `csh`, `tcsh`, `wsl`, `cscript`, `wscript`, `mshta`, `conhost`, `rundll32`, `regsvr32`, `forfiles`)
-  always ask, reason `shell`.
+  `ksh`, `fish`, `csh`, `tcsh`, `wsl`, `cscript`, `wscript`, `mshta`, `conhost`, `rundll32`, `regsvr32`, `forfiles`), and
+  Windows programs that run other commands or code given to them (`cmstp`, `installutil`, `ftp`, `bitsadmin`, `schtasks`,
+  `explorer`, `syncappvpublishingserver`, `pcalua`, `wmic`, `hh`, `msbuild`, `msiexec`, `odbcconf`, `regasm`, `regsvcs`,
+  `msxsl`, `scriptrunner`, `at`), always ask, reason `shell` (`scriptHosts` in terminal-shell.ts). `dotnet` covers
+  builds; inside a cmd line every one of them is outside the allowed programs anyway.
 - The one exception is the Outlook Skill's helper (`outlookHelperCommand`): Main's work folder, no subfolder; exactly
   `powershell -NoProfile -ExecutionPolicy Bypass -File oep-outlook-draft.ps1` and then only `-Keyword -To -Cc -Subject
   -Body -Folders -Days -MaxThreads` with a value that does not start with `-`, and the switches `-List`, `-LoadOnly`,
-  each once (`-OutDir` is not allowed); the file must be a plain file (no link, no second name) at its own real path with
-  exactly the bytes OEP ships. Any other `-File`, `-Command` or script asks.
+  each once (`-OutDir` is not allowed). Any other `-File`, `-Command` or script asks. What starts is the helper OEP
+  ships in its installed release (`-File` is replaced by that file's real path, `outlookHelperLaunch`), never the copy
+  in the work folder, which another command of the turn could change between the check and the start. The command still
+  runs in the work folder, where the helper saves its .msg files.
 - Other programs (`node`, `npm`, `python` …) run as before.
 
 This is a reader of what runs, not a sandbox: `node -e` or `npm run` can still change any file the owner can.
@@ -141,6 +146,18 @@ This is a reader of what runs, not a sandbox: `node -e` or `npm run` can still c
 **Start.** The subfolder is checked again right before the program starts, and the program starts in the real folder
 that check found, not through the name. Without a Job wrapper, cmd.exe and batch files get OEP's command line as it is
 (`windowsVerbatimArguments`).
+
+**Environment.** Every terminal command gets `NoDefaultCurrentDirectoryInExePath=1`: cmd.exe would otherwise run a
+`npm.cmd` or `node.exe` placed in its current folder before the one on PATH, so a file in the project could run for
+`cd web && npm install`. `resolveProgram` takes only absolute PATH entries and never searches the current folder.
+OEP starts cmd.exe with `/v:off` unless the line has its own `/v` switch (which asks), so delayed expansion stays off
+also where the registry turns it on, and `!` inside quotes is plain text.
+
+**Refusals.** PowerShell reads the en dash, em dash and horizontal bar (U+2013–U+2015) as `-`, so `–ec` and `–Verb
+RunAs` are refused like `-ec` and `-Verb RunAs`. Programs inside a cmd line are matched by the name Windows runs
+(`runas.com`, `cmd.com /c …`).
+
+**Still asks, on purpose.** `--base=/app/` (a root path on Windows, whatever the tool means by it) and `%` anywhere.
 
 ## 5. The card
 
