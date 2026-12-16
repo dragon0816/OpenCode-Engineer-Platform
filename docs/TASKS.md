@@ -3762,4 +3762,9 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] 5: AI repair for an unsupported text value uses its quote without the model (OEP core for 1.0.65, `aa53c98`).
 - [ ] 5: Markdown table extraction: owner decision needed (vendored BI prompt, frozen at 1.9.8).
 - [x] Knowledge-Base 1.2.12; BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [x] Gates 2026-12-16 (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 10/10, `web-i18n` 1/1 (after `3bf6ace`), full `npm test` 1492 pass, 0 fail, 3 skipped on `3bf6ace`.
+  Package in `Documents/OEP-ops/kb-app-rounds/1.2.12/` (3,586,098 bytes, SHA-256
+  `ea77b5ba493c0141d990f2b4ed07a8121115c826c98e11e44d8e4ff6f8abfd79`).
 - [ ] Company test PC: import 1.2.12 (on 1.0.64 the grant still lapses after 30 minutes; the message says to reopen).
