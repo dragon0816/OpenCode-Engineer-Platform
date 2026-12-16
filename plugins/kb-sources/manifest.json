@@ -1,7 +1,7 @@
 {
   "format": "oep.app/v1",
   "id": "oep.kb-sources",
-  "version": "1.2.16",
+  "version": "1.2.17",
   "name": {
     "en": "Knowledge Base (multi-source)",
     "zh-TW": "知識庫（多來源）"
@@ -28,7 +28,7 @@
     "pythonWorkers": [
       {
         "id": "oep.kb-sources.document",
-        "version": "1.7.3",
+        "version": "1.7.4",
         "entry": "document.py",
         "timeoutMs": 600000,
         "dependencies": [
