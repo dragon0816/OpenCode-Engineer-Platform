@@ -166,6 +166,21 @@ test('setup reinstalls a version whose folder is missing or broken as a first in
     fixture.run(setupArgs);
     assert.match(calls().join('\n'), /^Upgrade-OEP /);
 
+    // A record without a valid version is a broken installation: setup reinstalls it, and Install-OEP.ps1 agrees.
+    for (const record of ['{}', '{"version":"bad"}']) {
+      reset();
+      writeFileSync(join(fixture.install, 'current.json'), record);
+      fixture.run(setupArgs);
+      assert.match(calls().join('\n'), /^Install-OEP .*-DesktopShortcut$/);
+      const log = readFileSync(fixture.log, 'utf8');
+      assert.match(log, /current\.json names no valid version; reinstalling/);
+      assert.match(log, /Installing 7\.8\.9 as a first installation/);
+      reset();
+      writeFileSync(join(fixture.install, 'current.json'), record);
+      fixture.run([...setupArgs, '-Repair']);
+      assert.match(calls().join('\n'), /^Install-OEP /);
+    }
+
     // A newer version stays protected from a downgrade even when its folder is gone.
     reset();
     syntheticRelease('7.9.0').install(fixture.install);

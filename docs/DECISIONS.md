@@ -7893,3 +7893,7 @@ Google (Gmail, Calendar) still needs the company's Google Cloud OAuth client (se
 - Hashing every file on each setup start: the metadata check is the one upgrades already trust. The full hash runs during installation.
 - Turning a broken older version into an upgrade: there is no previous version to back up against or roll back to.
 - Requiring elevation to be absent: the owner asked for a warning with a choice, not a block.
+
+**Review follow-up (same day).**
+- `Upgrade-OEP.ps1` refuses with the reinstall message only when there is no installed release to verify (`missing` or `manifest`). For altered files (`files`), the existing verification runs and names the exact file, including the security-software hint, as before.
+- A `current.json` without a valid version (for example `{}`) now counts as broken in both setup and `Install-OEP.ps1`. Both reinstall cleanly and keep the data; the log says `current.json names no valid version; reinstalling`. Only a known newer version blocks a downgrade.

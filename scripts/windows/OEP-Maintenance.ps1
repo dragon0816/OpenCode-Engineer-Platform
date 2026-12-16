@@ -906,12 +906,13 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
 }
 # The version folder that current.json names must hold that verified release. A folder deleted, renamed or
 # altered by hand is a broken installation that setup reinstalls, never "already installed".
-# Returns intact, missing (no folder), manifest (absent or a different release) or files (inventory differs).
+# Returns intact, pointer (current.json names no valid version), missing (no folder), manifest (absent or a different
+# release) or files (inventory differs).
 # Files the runtime adds to __pycache__ do not count, as in the upgrade check.
 function Get-InstalledStateOEP($InstallRoot, $Pointer) {
     $failure = $script:failure
     try {
-        if ("$($Pointer.version)" -cnotmatch '^\d+\.\d+\.\d+$') { return 'manifest' }
+        if ("$($Pointer.version)" -cnotmatch '^\d+\.\d+\.\d+$') { return 'pointer' }
         $target = Root-OEP (Join-Path $InstallRoot $Pointer.version)
         if (!(Test-Path -LiteralPath $target)) { return 'missing' }
         if (![IO.Directory]::Exists($target)) { return 'manifest' }
@@ -924,7 +925,8 @@ function Get-InstalledStateOEP($InstallRoot, $Pointer) {
     } finally { $script:failure = $failure }
 }
 function Write-InstalledStateOEP([string]$Version, [string]$State) {
-    if ($State -ceq 'missing') { "current.json names $Version but its folder is missing" }
+    if ($State -ceq 'pointer') { 'current.json names no valid version' }
+    elseif ($State -ceq 'missing') { "current.json names $Version but its folder is missing" }
     else { "current.json names $Version but its folder failed verification ($State)" }
 }
 # OEP is per-user and needs no administrator rights. A setup that runs elevated still works for the same account,

@@ -474,7 +474,8 @@ try {
                     else { "OEP $($current.version) is already installed. Use rollback to return to an older version." })
                 exit 3
             }
-            if ($Repair -and $current.version -cne $manifest.version) { Fail-OEP '同版本修復須使用原版發行套件。' 'current.json' }
+            $named = "$($current.version)" -cmatch '^\d+\.\d+\.\d+$'
+            if ($Repair -and $named -and $current.version -cne $manifest.version) { Fail-OEP '同版本修復須使用原版發行套件。' 'current.json' }
             Write-SetupLog "Installing $($manifest.version) as a first installation, with its shortcuts."
         } elseif ($Repair) { Fail-OEP '找不到可修復的 OEP。' 'current.json' }
         $arguments = $common

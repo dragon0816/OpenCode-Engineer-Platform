@@ -47,9 +47,12 @@ try {
     $reinstall = $false
     if (Test-Path -LiteralPath $currentPath) {
         $current = Read-OEP $currentPath
-        if ($version -lt (Version-OEP $current.version) -and !$AllowDowngrade) { Fail-OEP '已安裝較新版本。若確定要降版，請加上 -AllowDowngrade。' $currentPath }
-        # A version folder deleted or altered by hand is not an installation: install again as the first time.
+        # A version folder deleted or altered by hand, or a record without a valid version, is not an installation:
+        # install again as the first time. Only a known newer version blocks a downgrade.
         $state = Get-InstalledStateOEP $InstallRoot $current
+        if ($state -cne 'pointer' -and $version -lt (Version-OEP $current.version) -and !$AllowDowngrade) {
+            Fail-OEP '已安裝較新版本。若確定要降版，請加上 -AllowDowngrade。' $currentPath
+        }
         if ($state -cne 'intact') {
             $reinstall = $true
             Write-Output "$(Write-InstalledStateOEP $current.version $state); reinstalling $($manifest.version)."

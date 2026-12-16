@@ -69,7 +69,15 @@ test('release installation and destructive-action guards', { skip: process.platf
 
 // Field report 2026-12-16: a version folder deleted by hand left current.json behind, and setup then reported
 // "already installed" without installing anything or creating a shortcut.
-test('a version folder that is missing is reinstalled with its shortcuts, and an intact one is left alone', { skip: process.platform !== 'win32' }, () => {
+// The highest version below the release under test, or undefined for 0.0.0, below which there is none.
+function olderVersion(version: string) {
+  const parts = version.split('.').map(Number);
+  const at = parts.findLastIndex((part) => part > 0);
+  if (at < 0) return undefined;
+  return parts.map((part, index) => index < at ? part : index === at ? part - 1 : 999).join('.');
+}
+
+test('a version folder that is missing is reinstalled with its shortcuts, and an intact one is left alone', { skip: process.platform !== 'win32' }, (t) => {
   const fixture = maintenanceFixture();
   try {
     const input = process.env.OEP_TEST_RELEASE ?? readdirSync('dist').find((name) => /^OEP-.*-windows-x64.*\.zip$/.test(name))?.replace(/^/, 'dist/');
@@ -109,8 +117,21 @@ test('a version folder that is missing is reinstalled with its shortcuts, and an
     assert.ok(existsSync(desktop));
 
     // An older version whose folder is missing: the release installs over it and current.json moves on.
-    writeFileSync(pointer, JSON.stringify({ version: '1.0.0', manifestSha256: '0'.repeat(64) }));
-    assert.match(install(), /current\.json names 1\.0\.0 but its folder is missing; reinstalling/);
+    const older = olderVersion(current.version);
+    if (older) {
+      writeFileSync(pointer, JSON.stringify({ version: older, manifestSha256: '0'.repeat(64) }));
+      assert.match(install(), new RegExp(`current\\.json names ${older.replaceAll('.', '\\.')} but its folder is missing; reinstalling`));
+      assert.equal(JSON.parse(readFileSync(pointer, 'utf8')).version, current.version);
+    } else t.diagnostic(`No version is older than ${current.version}; the older-version case needs a release above 0.0.0.`);
+
+    // A newer version whose folder is missing still blocks a downgrade.
+    const [major, minor, patch] = current.version.split('.').map(Number);
+    writeFileSync(pointer, JSON.stringify({ version: [major, minor, patch + 1].join('.'), manifestSha256: '0'.repeat(64) }));
+    fixture.run('Install-OEP', ['-Source', source], /已安裝較新版本/);
+
+    // A record without a valid version is a broken installation: reinstalled, data kept.
+    writeFileSync(pointer, '{}');
+    assert.match(install(), /current\.json names no valid version; reinstalling/);
     assert.equal(JSON.parse(readFileSync(pointer, 'utf8')).version, current.version);
 
     // Upgrade-OEP.ps1 needs the installed version to back up and roll back, so it says to reinstall instead.
