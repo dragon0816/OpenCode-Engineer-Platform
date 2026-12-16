@@ -3822,4 +3822,9 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   when the service picker is shown again.
 - [ ] Owner discussion: merge 審核 and 發布 into one stage (not implemented).
 - [ ] Telegram intake for Knowledge-Base: merge `t3/bi-freeze-kb-inbox` (conflicts with this branch) and ship OEP 1.0.65.
+- [x] Gates 2026-12-16 on `4fbba80` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 6/6, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 11/11, table rows 14/14, `web-i18n` 1/1, full `npm test` 1507 pass, 0 fail, 3 skipped. Package in
+  `Documents/OEP-ops/kb-app-rounds/1.2.15/` (3,607,452 bytes, SHA-256
+  `52e7edea8ece99a5a4d41d53e185b630082f30b201157a2987ad8c9d519a45d8`; KB 1.2.15, worker 1.7.2). Not pushed, not merged.
 - [ ] Company test PC: import 1.2.15.
