@@ -79,8 +79,7 @@ test('Copilot installs the pinned GitHub Copilot CLI with npm next to Node and r
   await withHelperInstaller({ node: true }, async ({ root, pairURL, calls, checks }) => {
     const api = await webAPI(pairURL());
     const output = await updates(await api.post(install, { provider: 'copilot_cli' }));
-    assert.equal(output.at(-1).status.installation, 'detected', JSON.stringify(output.at(-1)));
-    assert.equal(output.at(-1).status.version, '1.2.3');
+    assert.deepEqual(output.at(-1), { status: { installation: 'detected', version: '1.2.3', login: 'signedOut' } });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].file, join(root, 'bin', 'npm.cmd'));
     assert.deepEqual(calls[0].args, ['install', '-g', '@github/copilot@1.0.119']);
