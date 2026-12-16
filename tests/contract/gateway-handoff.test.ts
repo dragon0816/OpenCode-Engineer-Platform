@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { zipSync } from 'fflate';
@@ -32,6 +32,19 @@ const gatewayTool = new URL('../../apps/adapter/src/opencode/gateway.ts', import
 const fixtureUrl = 'http://127.0.0.1:4000';
 const defaultModel = 'synthetic-default';
 const installDir = 'C:\\Gateway Fixture';
+
+
+// Writes an intact installed version folder and the current.json that names it.
+function installedVersion(install: string, version: string) {
+  const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+  const data = Buffer.from('synthetic release ' + version);
+  const manifest = Buffer.from(JSON.stringify({ format: 1, platform: 'windows-x64', variant: 'desktop', version,
+    files: [{ path: 'data.txt', size: data.length, sha256: digest(data) }] }));
+  mkdirSync(dirname(join(install, version, 'config/release.manifest.json')), { recursive: true });
+  writeFileSync(join(install, version, 'data.txt'), data);
+  writeFileSync(join(install, version, 'config/release.manifest.json'), manifest);
+  writeFileSync(join(install, 'current.json'), JSON.stringify({ version, manifestSha256: digest(manifest) }));
+}
 
 test('the verified legacy pack supports RemoteSigned without unblocking unrelated files', { skip: process.platform !== 'win32' }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'oep-pack-zone-'));
@@ -537,8 +550,8 @@ else throw new Error('Unexpected Gateway write');
           scenario === 'early-lan' ? 'http://127.0.0.1:4100/v1' : '';
         const install = join(dir, 'app');
         if (hasRemote || early) {
-          mkdirSync(install);
-          writeFileSync(join(install, 'current.json'), '{"version":"0.9.0"}');
+          // An intact earlier installation, so setup upgrades it (a missing folder is reinstalled instead).
+          installedVersion(install, '0.9.0');
         }
         if (early) {
           mkdirSync(data);
