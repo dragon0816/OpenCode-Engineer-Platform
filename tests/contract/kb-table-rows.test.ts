@@ -33,6 +33,51 @@ const specTable = [
   '| SW-300 | 9 W | n41 |',
 ].join('\n');
 
+/** Converts a Markdown file with Knowledge-Base's own worker, as an import does, and returns its segments. */
+function convertMarkdown(markdown: string): Segment[] {
+  const script = 'import json, sys\nsys.path.insert(0, sys.argv[1])\nfrom convert import convert\n' +
+    'sys.stdout.write(json.dumps(convert("text", sys.stdin.buffer.read(), "", None)["segments"]))';
+  return JSON.parse(execFileSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', '-c', script, kbPayload],
+    { input: Buffer.from(markdown), encoding: 'utf8', windowsHide: true }));
+}
+
+test('a spec-sheet Markdown file: the overview stays prose and each spec row becomes its own card', () => {
+  // 1.2.12 field test: the only card quoted the overview sentence, so 「maximum output power」 had no supported answer.
+  const markdown = [
+    '# Synthetic SW-500 signal widget',
+    '',
+    'The SW-500 is a fictional bench signal widget made for synthetic tests. It is not a real product.',
+    '',
+    '## Specifications',
+    '',
+    '| Parameter | Value |',
+    '| --- | --- |',
+    '| Maximum output power | 20 dBm |',
+    '| Frequency range | 1 GHz to 6 GHz |',
+    '| Weight | 1.2 kg |',
+    '',
+  ].join('\n');
+  const segments = convertMarkdown(markdown);
+  const result = plan(kbPayload, segments);
+  const table = segments.findIndex(({ text }) => text.startsWith('| Parameter'));
+  assert.deepEqual(rows(result).map(({ text }) => text.split('\n')), ['Maximum output power | 20 dBm', 'Frequency range | 1 GHz to 6 GHz',
+    'Weight | 1.2 kg'].map((row, index) => [`Table row ${index + 1} of 3 (under Specifications; ${segments[table].locator})`,
+    '| Parameter | Value |', `| ${row} |`]));
+  // The overview is sent on its own, never in the excerpt of the rows.
+  const overview = parts(result).find(({ text }) => text.startsWith('The SW-500 is'))!;
+  const rowChunk = result.chunks.find(chunk => chunk.some(({ text }) => text.startsWith('Table row 1')))!;
+  assert.ok(overview && !rowChunk.includes(overview));
+  // The row's card: its value and quote check against the source, and cite that row.
+  const fields = ['maximum_output_power'];
+  const definitions = new Map(fields.map(field => [field, { kind: 'str', class: 'fact' }]));
+  const line = '| Maximum output power | 20 dBm |';
+  const part = rowChunk.find(({ text }) => text.startsWith('Table row 1'))!;
+  const found = verifyCandidate({ name: 'Maximum output power', fields: {
+    maximum_output_power: { value: '20 dBm', quote: line, segment: part.id } } }, rowChunk, segments, fields, definitions);
+  assert.deepEqual([...found.fields.values()].map(({ value, quote, locator, start }) => [value, quote, locator, start]),
+    [['20 dBm', line, segments[table].locator, segments[table].text.indexOf(line)]]);
+});
+
 test('a Markdown spec table becomes one excerpt part per row with its header, heading and position', () => {
   const segments = [
     { locator: 'paragraph:1', text: '# Synthetic widget catalogue' },
