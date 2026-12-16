@@ -3844,4 +3844,9 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   2. The benchmark and 「請 AI 幫我修」 on the chosen helper (new helper operations next to `bi-extraction` in
      `external-delegations.ts`), with the same quote checks; the page notes updated.
   3. Copilot as a helper once `t3/copilot-provider` is merged.
+- [x] Gates 2026-12-16 on `0dd3048` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 7/7, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 11/11, table rows 15/15, `web-i18n` 1/1, full `npm test` 1508 pass, 0 fail, 3 skipped. Package in
+  `Documents/OEP-ops/kb-app-rounds/1.2.16/` (3,614,083 bytes, SHA-256
+  `43be4083f8ed406db3c544f60e35cf411f57175812209fb5c7880d20a18fb3d0`; KB 1.2.16, worker 1.7.3). Not pushed, not merged.
 - [ ] Company test PC: import 1.2.16.
