@@ -318,7 +318,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (busy) selectionPending = true;
     else loadSelection();
   });
-  let selectionPending = false, switchedNote;
+  let selectionPending = false, switchedNote, focusAfter;
   function loadSelection() {
     selectionPending = false;
     void perform(async () => {
@@ -474,8 +474,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function openExisting(id) {
     if (busy || !choices.some(choice => choice.id === id)) return;
     // Focus moves before the switch hides 「切換到該知識庫」: to the top 知識庫 list, or to 展開 while the header is collapsed
-    // and the list is hidden (code review 2026-12-16: focus fell to the page body).
-    (topToggle && topCollapsed() ? topToggle : schema).focus();
+    // and the list is hidden (code review 2026-12-16: focus fell to the page body). The list is disabled while the
+    // switch loads, which drops the focus too: it goes back once the page is idle.
+    focusAfter = topToggle && topCollapsed() ? topToggle : schema;
+    focusAfter.focus();
     switchTo(id);
   }
   // Selects a knowledge base in the top list; while the page is busy it loads once the page is idle.
@@ -3529,6 +3531,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       busy = false;
       if (!working.has(current?.state) && !progress.hasAttribute('value')) progress.value = 0;
       controls();
+      const lost = !document.activeElement || document.activeElement === document.body;
+      if (focusAfter && lost && !focusAfter.disabled && focusAfter.isConnected) focusAfter.focus();
+      focusAfter = undefined;
       drawVerify();
       if (reviewProgress?.publication && !current?.publication) void refreshReviewedRun();
       if (selectionPending && !signal.aborted) loadSelection();

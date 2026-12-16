@@ -968,6 +968,19 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       assert.equal(await browser.evaluate('document.activeElement?.id'), 'bi-builder-top-toggle');
       await press(browser, '#bi-builder-top-toggle');
       await browser.ready('document.querySelector(".bi-command-bar").dataset.collapsed === "false"');
+      // With the header open the focus goes to the top 知識庫 list, which is disabled while the switch loads: it comes
+      // back to the list once the page is idle (code review 2026-12-16: it stayed on the page body).
+      await fill(browser, '#bi-builder-schema', otherChoice);
+      await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
+      await browser.ready(`document.querySelector('${authorPicker} [data-service-action=switch-opened]')?.checkVisibility()`, 30_000);
+      await browser.evaluate(`(() => {
+        const control = document.querySelector('${authorPicker} [data-service-action=switch-opened]');
+        control.focus();
+        control.click();
+      })()`);
+      await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled`, 30_000);
+      await browser.ready('document.activeElement?.id === "bi-builder-schema"', 5_000)
+        .catch(async error => { throw new Error('Focus: ' + await browser.evaluate('document.activeElement?.id || document.activeElement?.tagName'), { cause: error }); });
       // Company test PC, 1.2.8: 開啟此知識庫 on a repository already opened here made a second copy with the same name.
       // It now switches to the copy that exists (matched by service and repository), and the list gains no entry.
       const listedCount = await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`);
