@@ -22,7 +22,7 @@ import { stageReviewProposal } from '../http/review.ts';
 import { officeFileLimit, OfficeProjectionError, projectOfficeText, type OfficeFile, type OfficeFormat } from '../runs/attachments.ts';
 import { defaultOcr, documentFileLimit, documentOcr, ocrLocator } from './document-ocr.ts';
 import type { OcrOptions } from './document-ocr.ts';
-import { assistantCandidates, checkProposal, consolidate, modelCandidates, quoteAsValue, readingField, verifyCandidate } from './document-validation.ts';
+import { assistantCandidates, checkProposal, consolidate, fieldRepair, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
 import { candidateDeletionKey, cardFingerprint, removeWorkingItems } from './working-deletions.ts';
 import type { BiWorkingDeletion } from '../../../../packages/knowledge/src/store.ts';
 import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
@@ -2286,26 +2286,23 @@ export class DocumentExtraction {
     if (!field && params.code !== 'invalid-name' || definition?.basis === 'metadata') return {};
     const prior = field ? candidate.proposals?.[field]?.[0] : undefined;
     const segments = this.convertedSegments(status);
-    const quoted = params.code === 'unsupported-value' && field ? quoteAsValue(prior, segments, definition) : undefined;
-    if (quoted) return { proposal: quoted };
     const rule = field && settings.ingest.labels[field];
     const nearest = repairPassages(segments, [candidate.name, field && candidate.fields[field], prior?.value, prior?.quote,
       rule || undefined], prior?.segment);
     const domain = candidate.domainAssignment?.id ?? '';
-    const proposal = await this.assist.repairCandidate({ vault, domain, schema: schema.sha256, stage: 'ingest' }, {
+    const ask = () => this.assist.repairCandidate({ vault, domain, schema: schema.sha256, stage: 'ingest' }, {
       name: candidate.name, issue: params.code, field: field ?? 'title',
       rule, definition, prior, passages: nearest,
     }, (prompt, input, active, check) => this.knowledge.propose(prompt, input, active, settings.ingest.model || this.model?.(), check, 1500),
     AbortSignal.any([signal, this.stop.signal]), current);
-    // The quote (for a title, the name) must be in one of the passages shown, written as the source writes it.
-    const located = proposal && locateRepair(proposal, segments, nearest,
-      { title: !field, mapValue: !['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? ''),
-        verbatim: Boolean(field) && !readingField(definition) && definition?.basis !== 'assessment' &&
-          !['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? '') });
-    if (!located) return {};
-    if (!field) return located.value.length <= 300 ? { proposal: located } : {};
-    const result = checkProposal(located, segments, definition);
-    return result.issue ? {} : { proposal: { ...located, quote: result.evidence?.quote ?? '' } };
+    if (field) {
+      const proposal = await fieldRepair(String(params.code), prior, segments, nearest, definition, ask);
+      return proposal ? { proposal } : {};
+    }
+    // The name must be in one of the passages shown, written as the source writes it.
+    const proposal = await ask();
+    const located = proposal && locateRepair(proposal, segments, nearest, { title: true, mapValue: true });
+    return located && located.value.length <= 300 ? { proposal: located } : {};
   }
 
   async repairCandidateName(id: string, params: Record<string, unknown>, worker: typeof documentWorker, signal: AbortSignal) {

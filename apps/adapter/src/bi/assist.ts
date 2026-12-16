@@ -89,7 +89,8 @@ export class BiAssist {
       'you quote, not its position in the list. Copy the quote character for character from that one passage: keep its ' +
       'wording, punctuation and spacing, and do not join, shorten or translate it. ' +
       'For a title, copy the entity name from the source. For a fact, quote text stating the value, and copy the value ' +
-      'itself from that quote without adding words. ' +
+      'itself from that quote without adding words. When the issue is "unsupported-value", the quote is right and the ' +
+      'value is not: the corrected value is the exact part of the quote that states it, copied character for character. ' +
       'A synthesis can paraphrase its supporting quote. For an assessment, use an allowed value and leave quote empty when unnecessary. ' +
       'Return null when you cannot propose a correction.',
       input, signal, check);

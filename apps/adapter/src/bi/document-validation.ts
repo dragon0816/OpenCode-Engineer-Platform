@@ -4,6 +4,7 @@ import type { DomainAssignment } from '../../../../packages/knowledge/src/bi/dom
 import type { FieldDefinition } from '../../../../packages/knowledge/src/bi/schema-template.ts';
 import type { Chunk, Segment } from './document-worker.ts';
 import type { OcrProvenance } from './document-ocr.ts';
+import { locateRepair, type RepairPassage, type RepairProposal } from './repair-passages.ts';
 
 // Adapt the AEP extractor's evidence_not_found check to OEP's verbatim verifier.
 export type CandidateIssue = 'missing-evidence' | 'missing-inference-evidence' | 'invalid-quote' | 'unsupported-value' | 'invalid-value' | 'unknown-field' |
@@ -143,20 +144,43 @@ export function checkProposal(proposal: Proposal, segments: Segment[],
     ...(segment.ocr && { ocr: segment.ocr }) } };
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const length = (text: string) => [...graphemes.segment(text.trim())].length;
+const readValue = (definition?: FieldDefinition) => ['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? '');
+
 /**
  * The repair of an `unsupported-value` on a written text field without the model: the proposal's own quote, when the
- * source says it there, becomes the value (OEP 1.0.65). The quote is what the source says; the value had changed a word
- * of it (1.2.11 field report: value 「synthetic bench signal widget」, quote 「fictional bench signal widget」; the model
- * answered nothing and the page said 「AI 找不到可以核對的修正建議」 after about 160 s). Numbers, dates, choices, readings
- * and assessments still go to the model, which reads them out of the quote.
+ * source says it there and the quote plausibly is the value, becomes the value (OEP 1.0.65). The quote is what the source
+ * says; the value had changed a word of it (1.2.11 field report: value 「synthetic bench signal widget」, quote 「fictional
+ * bench signal widget」; the model answered nothing and the page said 「AI 找不到可以核對的修正建議」 after about 160 s).
+ * A quote more than twice as long as the value is a sentence around it (「ISO 9001」 in a whole sentence), not the value:
+ * the model picks the value out of it. Numbers, dates, choices, readings and assessments also go to the model.
  */
 export function quoteAsValue(prior: Proposal | undefined, segments: Segment[], definition?: FieldDefinition) {
   if (!prior?.quote || prior.segment === undefined || definition?.basis === 'metadata' || definition?.basis === 'assessment' ||
-    readingField(definition) || ['int', 'float', 'date', 'enum', 'bool'].includes(definition?.kind ?? '')) return;
+    readingField(definition) || readValue(definition)) return;
+  if (prior.value.trim() && length(prior.quote) > 2 * length(prior.value)) return;
   const { evidence } = checkProposal({ value: prior.quote, quote: prior.quote, segment: prior.segment, locator: prior.locator },
     segments, definition);
   if (!evidence || evidence.quote === prior.value) return;
   return { value: evidence.quote, quote: evidence.quote, segment: prior.segment };
+}
+
+/**
+ * The repair proposal for a card field: the quote itself when it is the value (`quoteAsValue`), otherwise the model's
+ * proposal (`ask`), found in the passages it was shown and checked like an extracted field. Undefined when nothing
+ * checks out.
+ */
+export async function fieldRepair(code: string, prior: Proposal | undefined, segments: Segment[], shown: readonly RepairPassage[],
+  definition: FieldDefinition | undefined, ask: () => Promise<RepairProposal | undefined>) {
+  const quoted = code === 'unsupported-value' ? quoteAsValue(prior, segments, definition) : undefined;
+  if (quoted) return quoted;
+  const proposal = await ask();
+  const located = proposal && locateRepair(proposal, segments, shown, { mapValue: !readValue(definition),
+    verbatim: !readingField(definition) && definition?.basis !== 'assessment' && !readValue(definition) });
+  if (!located) return;
+  const result = checkProposal(located, segments, definition);
+  return result.issue ? undefined : { ...located, quote: result.evidence?.quote ?? '' };
 }
 
 const quotationMarks = new Map([['「', '」'], ['『', '』'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"]]);
