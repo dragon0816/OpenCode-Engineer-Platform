@@ -7861,3 +7861,35 @@ The owner registered OEP's GitHub **OAuth App** (not a GitHub App) with **Enable
 - Keeping the placeholder and setting the ID only in the company config. The ID is public, and the same app serves the public issue report.
 
 Google (Gmail, Calendar) still needs the company's Google Cloud OAuth client (see `docs/help/usage/connectors-admin.md`).
+
+## 2026-12-16 · A missing or broken version folder is reinstalled, and an elevated setup warns first (1.0.65)
+
+**Field report.** A colleague installed 1.0.62 with **Run as administrator**, and the desktop shortcut then did not open OEP. They deleted `%LOCALAPPDATA%\Programs\OEP\1.0.62` by hand and ran the same installer again. Setup reported success, but it installed nothing and created no shortcut.
+
+**Cause of the silent "success".** Setup decided "already installed" from `current.json` alone (version, manifest SHA-256 and journal state). `Install-OEP.ps1` had the same early return. It never checked that the version folder still existed.
+
+**Decision, missing or broken folder.**
+- New `Get-InstalledStateOEP` in `OEP-Maintenance.ps1` checks the version folder that `current.json` names. It returns `intact`, `missing`, `manifest` (absent, or a different release) or `files` (inventory or size mismatch). It uses the same metadata check as the upgrade and ignores bytecode in `__pycache__`.
+- Setup (`Install-OEPDesktop.ps1`) is "already installed" only when that folder is intact. When the folder is broken and the journal is settled (`committed` or `rolledBack`, or there is no journal), setup runs `Install-OEP.ps1` as a first installation. This applies to the same version, an older version, and `/REPAIR`. The run writes `current.json`, recreates the Start menu shortcut and passes the wizard's desktop-shortcut choice. The log records `current.json names <v> but its folder is missing; reinstalling`. A newer broken version still refuses a downgrade (exit 3).
+- An unsettled journal (`prepared` or `restoring`) still goes to `Upgrade-OEP.ps1`, which recovers from the journal.
+- `Install-OEP.ps1` reinstalls in the same situation. It replaces only the broken folder of the version that `current.json` names; another folder of the same version must still match. It keeps a desktop shortcut and a logon task that already exist.
+- `Upgrade-OEP.ps1` run directly refuses a broken current version and says to reinstall: backup, migration and rollback need the installed version. The one exception is a same-version `-Repair` with altered files.
+- `%LOCALAPPDATA%\OEP` is never touched. The rollback and journal guarantees are unchanged.
+- The reinstall does not run the offline migration. Stores migrate when OEP opens them (`data-migrations.ts` just opens each store), as after Uninstall (keep data) followed by Install.
+
+**Elevated setup: what goes wrong (inferred, not reproduced).** A non-interactive agent session cannot elevate, so this was reasoned from the code.
+- Same account (an administrator who accepts the UAC prompt): files and the data folder are owned by Administrators. Their ACLs are still inherited from the profile, which gives the user full control. OEP checks no ownership, and DPAPI and HKCU belong to the same user. Setup opens OEP through Explorer, so OEP itself runs non-elevated. However, the built-in gateway that setup starts keeps running elevated, and a non-elevated OEP cannot stop or restart it.
+- Another account (a standard user who types an administrator's credentials): `%LOCALAPPDATA%`, the Start menu, the desktop and HKCU belong to the administrator. OEP is installed in that profile, and Explorer then opens OEP as the signed-in user, who cannot read that profile. This matches "the shortcut does not open OEP".
+- Making the elevated install harmless was rejected. Installing into the invoking user's profile from another account would need that user's registry hive, shortcuts and scheduled task. Starting the gateway de-elevated is not a small change. Fixing ownership alone would not fix either failure.
+
+**Decision, warning.**
+- The NSIS wizard checks `TokenElevation` in `.onInit`. When setup is elevated, it shows the owner's message (zh-TW and en) with OK and Cancel, and Cancel is the default. Cancel ends setup with exit code 2.
+- Silent installs only log a warning. `Install-OEPDesktop.ps1` also logs whether the elevated account is the desktop's account or another one, without naming either.
+- `Install-OEP.ps1` run directly (the portable ZIP's `Install OEP.cmd`) prints the same warning. On a console it asks for `Y`, and Enter cancels. No other approval gate was added.
+- Tests stub the check with `OEP_TEST_ELEVATED` (`same` or `other`), honored only when `OEP_MAINTENANCE_TEST=1`.
+
+**Rejected.**
+- Checking only that the folder exists: an emptied or altered folder would still count as installed.
+- Hashing every file on each setup start: the metadata check is the one upgrades already trust. The full hash runs during installation.
+- Turning a broken older version into an upgrade: there is no previous version to back up against or roll back to.
+- Requiring elevation to be absent: the owner asked for a warning with a choice, not a block.
