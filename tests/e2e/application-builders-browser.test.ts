@@ -684,6 +684,54 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   await frameClick(frame, '#bi-builder-review');
   await browser.ready(`document.querySelector('#review-card-workspace')?.dataset.reviewId === ${JSON.stringify(reviews[0].id)}`, 30_000)
     .catch(async error => { throw new Error('Open review: ' + await frame.dom('document.querySelector("#bi-builder-status")?.textContent'), { cause: error }); });
+
+  // Field report on KB 1.2.12: with every card decided, step 2 said only 「已決定 11／11 張 · 剩餘 0 張」 and 發布 stayed
+  // off without saying why. Approving is its own last step (「核准」 at the bottom of the review); the page now names it,
+  // and once the review is approved 發布 turns on and the stage row moves on.
+  const approveLink = '#bi-builder-approve-review';
+  const publish = '#bi-builder-publish-review';
+  const nextStep = () => frame.dom<Record<string, unknown>>(`({
+    progress: document.querySelector('#bi-builder-review-progress').textContent,
+    link: document.querySelector('${approveLink}').textContent,
+    primary: document.querySelector('${approveLink}').classList.contains('bi-primary'),
+    linkShown: !document.querySelector('${approveLink}').hidden,
+    reason: document.querySelector('#bi-builder-publish-reason').textContent,
+    publish: document.querySelector('${publish}').disabled,
+    review: document.querySelector('#bi-builder-step-review small').textContent,
+    stage: document.querySelector('#bi-builder-step-publish small').textContent })`);
+  assert.deepEqual(await nextStep(), { progress: '已決定 0／1 張 · 剩餘 1 張', link: '決定卡片並核准', primary: false, linkShown: true,
+    reason: '還有 1 張卡片未決定。', publish: true, review: '可開始', stage: '等待' });
+  await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
+  await browser.evaluate('document.querySelector("#review-cards-select-all").click()');
+  await browser.ready('document.querySelector("#review-cards-apply-selected")?.disabled === false');
+  await browser.evaluate('document.querySelector("#review-cards-apply-selected").click()');
+  await frame.ready(`document.querySelector('${approveLink}')?.textContent === '開啟審核並核准'`, 30_000)
+    .catch(async error => { throw new Error('All decided: ' + JSON.stringify(await nextStep()), { cause: error }); });
+  assert.deepEqual(await nextStep(), { progress: '已決定全部 1 張卡片。下一步：開啟審核，按最下方的「核准」。', link: '開啟審核並核准',
+    primary: true, linkShown: true, publish: true, review: '待核准', stage: '等待',
+    reason: '還差最後一步：在審核中按「核准」。核准後這裡的發布會自動啟用。全部卡片都排除時「核准」無法使用，請至少採用一張，或退回審核。' });
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review small").dataset.status'), 'ready');
+  // The highlighted action opens the same review, where 「核准」 is the last step.
+  // The review covers the page; closing it returns to the page, as the person does.
+  const closeReview = async () => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await browser.command('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    }
+    await browser.ready('document.querySelector("#chat-files").hidden');
+  };
+  await closeReview();
+  // Stage 5, where the field report stopped.
+  await frameClick(frame, '#bi-builder-step-publish');
+  await frameClick(frame, approveLink);
+  await browser.ready("document.querySelector('.review-actions button[data-review-approve]')?.disabled === false", 30_000);
+  await browser.evaluate("document.querySelector('.review-actions button[data-review-approve]').click()");
+  await browser.ready(`document.querySelector('#review-card-workspace [data-bi-review-publish]')?.checkVisibility()`, 30_000);
+  await closeReview();
+  await frame.ready(`!document.querySelector('${publish}').disabled`, 30_000)
+    .catch(async error => { throw new Error('Approved: ' + JSON.stringify(await nextStep()), { cause: error }); });
+  assert.deepEqual(await nextStep(), { progress: '已核准', link: '決定卡片並核准', primary: false, linkShown: false, publish: false,
+    review: '已完成', stage: '可開始', reason: await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`) });
+  assert.doesNotMatch(await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`), /還差最後一步|核准審核項目/);
 });
 
 test('the BI Knowledge builder runs in its Application frame and renders a PDF with its own pdf.js', { timeout: 360_000 }, async context => {

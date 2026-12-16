@@ -1634,6 +1634,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (reviewProgress.status !== 'approved') return message('review.biApprovalRequired');
   }
 
+  // Every card is decided but the review is not approved yet: approval is its own last step, the 「核准」 button at the
+  // bottom of the review (field report on KB 1.2.12: 「已決定 11／11 張」 with 發布 off and no hint why). Knowledge-Base
+  // only; BI Knowledge is frozen at 1.9.8.
+  function awaitingApproval() {
+    const cards = reviewProgress?.cards;
+    return Boolean(multiSource && cards && reviewProgress.status === 'pending' && cards.decided >= cards.total &&
+      !reviewProgress.staleSource && !reviewProgress.staleBase && !current?.staleReviewId);
+  }
+
   function canPublish() { return Boolean(reviewId() && !busy && !publishBlock()); }
   // Publish turns a local edition into a published one.
   function canPromote() { return Boolean(reviewId() && !busy && localEdition() && !current?.staleReviewId); }
@@ -1646,11 +1655,16 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (!reviewId()) return;
     const cards = reviewProgress?.cards;
     const state = reviewProgress?.status;
-    const label = state === 'approved' ? message('jobs.approved') : cards ?
+    const approve = awaitingApproval();
+    const label = state === 'approved' ? message('jobs.approved') : approve ? message('kbSources.review-decided', cards) : cards ?
       message('review.biCardProgress', { ...cards, remaining: cards.total - cards.decided }) : publishBlock();
-    for (const [node, text] of [[progressLabel, label], [publishReason, publishBlock() ?? message('review.biPublishExplanation')]]) {
+    const reason = approve ? message('kbSources.review-approve-reason') : publishBlock() ?? message('review.biPublishExplanation');
+    const linkLabel = approve ? message('kbSources.review-open-approve') : message('biBuilder.returnToReview');
+    for (const [node, text] of [[progressLabel, label], [publishReason, reason], [approvalLink, linkLabel]]) {
       if (node.textContent !== resolveText(text)) setText(node, text);
     }
+    // The way on is the one highlighted action of the step.
+    approvalLink.classList.toggle('bi-primary', approve);
     review.disabled = approvalLink.disabled = busy;
     approvalLink.hidden = state !== 'pending';
     publishButton.disabled = !canPublish() && !canPromote();
@@ -3326,6 +3340,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const attention = message('biBuilder.stageAttention');
     const local = message('biBuilder.stageLocal');
     const skipped = message('biBuilder.stageSkipped');
+    const approval = message('kbSources.stage-approve');
     stageBadges.forEach((badge, index) => {
       let label = waiting;
       if (index === 0) label = selectedWorkspace() || current ? done : ready;
@@ -3338,7 +3353,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         else if (state === 'published') label = done;
         else if (current.staleReviewId || reviewProgress?.staleSource || reviewProgress?.staleBase) label = attention;
         else if (state === 'approved') label = index === 4 ? done : ready;
-        else if (index === 4) label = state === 'rejected' ? attention : ready;
+        else if (index === 4) label = state === 'rejected' ? attention : awaitingApproval() ? approval : ready;
       } else if (index === runIndex) {
         if (working.has(state)) label = message('biBuilder.working');
         else if (state === 'needs-attention' && index === 2 && current.candidates.some(item => item.state === 'pass') &&
@@ -3352,7 +3367,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         (index === 4 && state === 'validated')) label = ready;
       const text = resolveText(label);
       if (badge.textContent !== text) setText(badge, label);
-      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : label === local ? 'local' : label === skipped ? 'skipped' : '';
+      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready || label === approval ? 'ready' : label === local ? 'local' : label === skipped ? 'skipped' : '';
     });
   }
 
