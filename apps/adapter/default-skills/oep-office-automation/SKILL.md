@@ -45,9 +45,11 @@ work folder for this conversation; in a project it is the project folder.
   program `powershell`, args `-NoProfile -ExecutionPolicy Bypass -File oep-outlook-draft.ps1 -Keyword <word> -To <address>
   -Subject <text> -Body <text>`. Add `-List` first to see counts and subjects only; `-Folders Inbox,Sent,Drafts,Deleted`,
   `-Days 90`, `-MaxThreads 20`, `-Cc` as needed. It prints one JSON line with the draft's masked recipients and attachments.
-- **Own script.** If the helper does not fit, write a .ps1 into the folder (PowerShell `Set-Content -Encoding UTF8`, or
-  `Add-Content` in parts: each argument holds 4,096 characters, all together about 12 KB) and run it with
-  `powershell -NoProfile -ExecutionPolicy Bypass -File <name>.ps1`. Windows PowerShell 5.1 recipes:
+  Run exactly like this, it needs no approval card; other PowerShell calls do.
+- **Own script.** If the helper does not fit, write a .ps1 into the folder (`node -e` with `fs.writeFileSync`, which needs no
+  card, or `fs.appendFileSync` in parts: each argument holds 4,096 characters, all together about 12 KB) and run it with
+  `powershell -NoProfile -ExecutionPolicy Bypass -File <name>.ps1`. That run shows the owner an approval card: when the
+  result is `waiting-for-owner`, end the turn and say you are waiting for their answer. Windows PowerShell 5.1 recipes:
   - Outlook: `try { [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') } catch { New-Object -ComObject Outlook.Application }`.
   - Folders: `$ns = $app.GetNamespace('MAPI')`; for each `$ns.Stores`, `GetDefaultFolder(6)` Inbox, `5` Sent, `16` Drafts,
     `3` Deleted (a store may lack one: catch), then recurse `.Folders`.

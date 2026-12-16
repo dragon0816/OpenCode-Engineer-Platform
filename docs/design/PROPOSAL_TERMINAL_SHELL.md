@@ -1,14 +1,16 @@
 # Agent terminal: subfolders, 300 s commands and the cmd scope (OEP 1.0.65)
 
-- Status: implemented on branch `t3/terminal-npm` (owner decisions 2026-12-16). DECISIONS: "2026-12-16 · Agent terminal:
-  subfolders, 300 s commands and an approval card for cmd lines past a set scope".
+- Status: implemented on branch `t3/terminal-npm` (owner decisions 2026-12-16 and 2026-12-17). DECISIONS: "2026-12-16 ·
+  Agent terminal: subfolders, 300 s commands and an approval card for cmd lines past a set scope" and "2026-12-17 · Agent
+  terminal: PowerShell always asks except the Outlook helper, and review fixes to the cmd scope".
 - Code: [terminal-tools.ts](../../apps/adapter/src/opencode/terminal-tools.ts) (schema, subfolder spelling, limits),
   [terminal-shell.ts](../../apps/adapter/src/opencode/terminal-shell.ts) (cmd scope),
   [terminal-folder.ts](../../apps/adapter/src/runs/terminal-folder.ts) (runner, subfolder at use, notes),
   [terminal-runs.ts](../../apps/adapter/src/runs/terminal-runs.ts) (re-attach), the card in
   [chat.ts](../../apps/adapter/src/http/chat.ts), [app.js](../../apps/web/src/app.js) and
   [router.ts](../../apps/adapter/src/telegram/router.ts).
-- Tests: `tests/contract/terminal-shell.test.ts`, `tests/contract/terminal-command-card.test.ts`.
+- Tests: `tests/contract/terminal-shell.test.ts`, `tests/contract/terminal-review-fixes.test.ts`,
+  `tests/contract/terminal-command-card.test.ts`. The Outlook exception: [terminal-work-folder.ts](../../apps/adapter/src/runs/terminal-work-folder.ts).
 
 ## 白話說明
 
@@ -65,8 +67,9 @@ the writer Job, or the stop file of the Job helper). OEP sets no turn limit, so 
 ## 3. Output and guidance after a timeout or failure
 
 Unchanged: stdout and stderr are each kept up to 64 KB while the command runs, redacted (known values, token shapes),
-and returned capped at 8,000 characters. A `running` answer carries the last 4,000 characters of each stream, already
-redacted. New notes:
+and returned capped at 8,000 characters. A `running` answer carries the last 4,000 characters of each stream, redacted
+again as one text (a secret split over two chunks is caught) and kept well-formed after the cut (review fix 2026-12-17).
+At the end of a turn OEP waits up to 15 s until its stopped commands have ended. New notes:
 
 - Ended (limit or stop): "The command was ended before it finished (its time limit or a stop). The output it printed
   until then is above. It may have partly changed files: check the folder first. Running the same command once more is
@@ -84,13 +87,17 @@ split at `&&`, `||` and `&` outside quotes, is one of:
 
 | Command | Rule |
 | --- | --- |
-| `cd`, `chdir`, `pushd` (with or without `/d`), `popd` | target inside the project; the line's current folder is followed, so `cd web && cd ..` stays inside, `cd ..` from the project root does not |
+| `cd`, `chdir`, `pushd` (with or without `/d`), `popd` | target inside the project; the line's current folder is followed, so `cd web && cd ..` stays inside, `cd ..` from the project root does not. A failed `cd` leaves cmd.exe in the earlier folder and `&`/`\|\|` still run the next command, so after the first `&` or `\|\|` paths must stay inside from every folder the line reached; with only `&&` the folder is exact |
 | `mkdir`, `md` | every path inside the project |
 | `echo` (also `echo.`, `@echo off`) | any text |
 | `dir`, `type` | paths inside the project (wildcards allowed); `dir` switches |
 | `where` | names; `/r <folder>` inside the project |
 | `set` | no argument, or one name to read |
-| `npm`, `npx`, `pnpm`, `yarn`, `node`, `corepack`, `git`, `python`, `py`, `pip`, `dotnet`, `oep-app` (also with `.exe`/`.cmd`) | by bare name; no argument (or `--name=value` value) that is an absolute path, a drive, `~`, or `..` that leaves the project. URLs and package names are not paths |
+| `npm`, `npx`, `pnpm`, `yarn`, `node`, `corepack`, `git`, `python`, `py`, `pip`, `dotnet`, `oep-app` (also with `.exe`/`.cmd`) | by bare name; no argument, `name=value` or `--name=value`/`--name:value` value, or value written together with a short option (`-CC:\x`, `-C..\..`, `-oC:\out`) that is an absolute path, a drive, `~`, `..` leaving the project, or a path inside the project whose real folder (after junctions) is outside. URLs, code and package names are not paths |
+
+Unquoted `,` `;` `=` (and vertical tab, form feed, no-break space) in the arguments of `cd`, `pushd`, `popd`, `mkdir`, `dir`,
+`type` and `where` ask (`unparsed`): cmd.exe splits its own commands' arguments there (`type x,C:\secret`). Device names
+count with any extension (`CON.tar.gz`).
 
 Redirections that only discard output (`>nul`, `2>nul`, `2>&1`) are allowed. Paths are checked on the real folder: the
 nearest existing part must lie inside the real project folder (`insideProjectFolder`), so a junction on the way counts.
@@ -108,15 +115,32 @@ nearest existing part must lie inside the real project folder (`insideProjectFol
 | `escape` | `^` |
 | `group` | `(`, `)` |
 | `switch` | `/k`, `/v:on`, any cmd option but `/d /s /q`, no `/c` |
-| `unparsed` | an unterminated quote, an empty part (`a &&`), a line break, `popd x`, `pushd` with no folder |
+| `unparsed` | an unterminated quote, an empty part (`a &&`), a line break, `popd x`, `pushd` with no folder, `,` `;` `=` in a built-in's arguments |
+| `shell` | PowerShell or another shell or script host named directly as the program (see below) |
 
 **Never, card or not:** everything `refusedTerminalCommand` refuses (elevation such as `runas`, `-Verb RunAs`, `sudo`,
 `gsudo`, `psexec`; `iex`/`Invoke-Expression`; encoded PowerShell; a download piped to a shell), checked before the scope.
 Delegated, sub-agent, scheduled and agent-task turns have no folder command at all, so no card.
 
-**Not changed:** a program run directly (`program: "powershell"`, `"node"`, `"npm"` …) runs as before without the cmd
-scope. The Outlook fallback Skill depends on direct PowerShell (DECISIONS 2026-12-10). This is a reader of cmd lines, not
-a sandbox: `node -e` or `npm run` can still change any file the owner can.
+**Programs named directly** (owner decision 2026-12-17: 「PowerShell 一律跳卡片，Outlook 技能例外」). The program
+name is compared as Windows runs it: the last part of a path, lower case, without `.exe`/`.com`/`.bat`/`.cmd`.
+
+- `cmd` (also `CMD.EXE`, `cmd.com`) is read by the cmd scope above.
+- PowerShell (`powershell`, `pwsh`) and every other shell or script host (`powershell_ise`, `bash`, `sh`, `zsh`, `dash`,
+  `ksh`, `fish`, `csh`, `tcsh`, `wsl`, `cscript`, `wscript`, `mshta`, `conhost`, `rundll32`, `regsvr32`, `forfiles`)
+  always ask, reason `shell`.
+- The one exception is the Outlook Skill's helper (`outlookHelperCommand`): Main's work folder, no subfolder; exactly
+  `powershell -NoProfile -ExecutionPolicy Bypass -File oep-outlook-draft.ps1` and then only `-Keyword -To -Cc -Subject
+  -Body -Folders -Days -MaxThreads` with a value that does not start with `-`, and the switches `-List`, `-LoadOnly`,
+  each once (`-OutDir` is not allowed); the file must be a plain file (no link, no second name) at its own real path with
+  exactly the bytes OEP ships. Any other `-File`, `-Command` or script asks.
+- Other programs (`node`, `npm`, `python` …) run as before.
+
+This is a reader of what runs, not a sandbox: `node -e` or `npm run` can still change any file the owner can.
+
+**Start.** The subfolder is checked again right before the program starts, and the program starts in the real folder
+that check found, not through the name. Without a Job wrapper, cmd.exe and batch files get OEP's command line as it is
+(`windowsVerbatimArguments`).
 
 ## 5. The card
 
@@ -134,7 +158,10 @@ It reuses the outside-path consent card (DECISIONS 2026-12-10), not a new mechan
   The same line again asks again. There is no standing permission ("always allow").
 - Deny: `commandDenied { key }`; the same command in the conversation answers `terminal-command-denied` and does not ask
   again.
-- `key` is SHA-256 of the program (lower case, without `.exe`), the arguments and the subfolder.
+- `key` is SHA-256 of the program (as Windows runs it, see above), the arguments, the subfolder and the bound folder (an
+  Allow never applies after the assistant is bound to another folder).
+- Telegram shows a long command's start and end around an ellipsis, and always keeps the folder and the reason within
+  Telegram's 4,096 characters.
 
 ## Rejected
 
@@ -143,5 +170,6 @@ It reuses the outside-path consent card (DECISIONS 2026-12-10), not a new mechan
 - A `wait` argument or a second status tool (the agent would have to poll; the same-call re-attach needs no new schema).
 - Card for every cmd line (the field's `cd web && npm install` is ordinary and should not ask).
 - Allowing every program the folder mode allows inside a cmd line (would make the scope meaningless: `robocopy /mir`).
-- Card for direct PowerShell (breaks the owner-approved Outlook fallback; left for the owner to decide).
+- Exempting any PowerShell `-File` script, or the helper by name only (the assistant writes and can overwrite scripts in
+  the folder).
 - "Always allow" (no existing mechanism the owner approved for commands).

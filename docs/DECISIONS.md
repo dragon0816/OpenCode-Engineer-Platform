@@ -7901,3 +7901,35 @@ Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
   cards (the owner's 「執行」) keep their 75 s default.
 - **Rejected.** Raising the broker/OpenCode deadline; a terminal-only MCP server; a `wait` argument or status tool; a card
   for every cmd line; allowing every program inside cmd lines; "always allow".
+
+## 2026-12-17 · Agent terminal: PowerShell always asks except the Outlook helper, and review fixes to the cmd scope (owner decision, branch `t3/terminal-npm`)
+
+Owner decision of 2026-12-17 on the open question of the 2026-12-16 entry, in the owner's words:
+「PowerShell 一律跳卡片，Outlook 技能例外」. Together with fixes from an independent review of the branch.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **Direct shells ask.** A folder command whose program is PowerShell (`powershell`, `pwsh`) or another shell or script
+  host (`bash`, `sh`, `wsl`, `cscript`, `wscript`, `mshta`, `rundll32`, `regsvr32`, `forfiles`, …) always waits for
+  Allow once on the same card (reason `shell`). Program names are compared as Windows runs them: the last part of a path,
+  lower case, without `.exe`/`.com`/`.bat`/`.cmd`, so `CMD.EXE` and `cmd.com` are read by the cmd scope and `PowerShell.EXE`
+  asks. The refusals (elevation, download-and-run, encoded PowerShell) use the same names and stay before the card.
+- **The one exception** is the Outlook Skill's helper, matched exactly: Main's own work folder (no subfolder),
+  `powershell -NoProfile -ExecutionPolicy Bypass -File oep-outlook-draft.ps1` followed only by the helper's own
+  parameters (`-Keyword -To -Cc -Subject -Body -Folders -Days -MaxThreads` with a value not starting with `-`, the switches
+  `-List` and `-LoadOnly`, each once; never `-OutDir`), and the file at that name must be a plain file at its own real path
+  with exactly the bytes OEP ships (the assistant can write to that folder). Any other `-File`, `-Command` or script asks.
+- **cmd scope fixes.** A `cd`/`pushd` that fails leaves cmd.exe in the earlier folder and `&`/`||` still run the next
+  command there, so after the first `&` or `||` a path must stay inside the project from every folder the line reached
+  (with only `&&` the folder is known exactly). Unquoted `,` `;` `=` (and other blank separators) in the arguments of
+  cd/pushd/popd/mkdir/dir/type/where ask, since cmd.exe splits there. Program arguments are checked on the real folder (a
+  junction inside the project that leads out asks) and option values written together with their option are read
+  (`-CC:\x`, `-C..\..`, `--prefix:C:\x`). Device names with any extension (`CON.tar.gz`) are refused.
+- **Card and answer.** An answer binds also to the bound folder, so an Allow never applies after a rebind. The Telegram
+  question shows a long command's start and end and always keeps the folder and the reason within 4,096 characters.
+- **Long commands.** The output kept for a `running` answer is redacted again as one text before the assistant sees it (a
+  secret split over two chunks was missed), and stays well-formed after it is cut. At the end of a turn OEP waits (up to
+  15 s) until its stopped commands have ended, since Main's work folder has no folder lock.
+- **Start.** The subfolder is checked again right before the program starts and the program starts in the real folder that
+  check found. Without a Job wrapper, cmd.exe and batch files get the command line OEP built as it is.
+- **Rejected.** Exempting any `-File` script (the assistant writes scripts into the folder); matching the helper by name
+  only (it can be overwritten); a separate card kind for shells (the same card and reason list serve).
