@@ -10,6 +10,11 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### SDE 週報信件：每位成員的分段橫條圖（2026-12-16，擁有者核准 1.0.65，分支 `t3/weekly-member-chart`）
+
+- [x] Outlook 週報草稿改成 AEP 的版面：先列每位成員的 ticket 數；左邊是依儀器分的圓餅圖（標題含「N instrument-tickets from M tickets」、每種儀器的數量與比例），右邊新增「Split per team member」橫條圖（每位成員一條、依儀器分段標數量、條尾標總數、x 軸 instrument-tickets、顏色與圓餅圖相同）。計算方式與 AEP 相同：多儀器的 ticket 每種各算一次，沒有儀器或指派人的計為 Unassigned。純 TypeScript 繪圖，沒有新增套件。合成資料測試 `tests/contract/company-weekly-chart.test.ts`。 [決策紀錄](DECISIONS.md#2026-12-16--sde-weekly-mail-per-member-split-chart-beside-the-instrument-pie-owner-approved-for-1065-branch-t3weekly-member-chart)
+- [ ] 擁有者在 1.0.65 公司測試電腦以真實資料產生一次草稿，確認成員名稱在圖中可讀（若名稱是中文，圖中會顯示 #1、#2，完整名稱在圖下方）。
+
 ### 安裝精靈在 Gateway 頁自行開始安裝（2026-12-15，分支 `t3/fix-gateway-page-autoadvance`）
 
 - [x] 公司測試電腦 1.0.63 → 1.0.64 升級時，Gateway 頁出現約 2 秒後就自己進入「安裝中」。原因：此頁準備背景檢查時畫面卡住約 2 秒，期間排隊的輸入在恢復後被當成按下「安裝」。現在忽略畫面能回應之前排隊的輸入，紀錄寫明離開此頁的方式（安裝／上一步／被忽略的輸入）。原生精靈回歸測試在舊版會失敗、新版通過。 [決策紀錄](DECISIONS.md)
