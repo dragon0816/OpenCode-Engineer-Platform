@@ -3667,11 +3667,17 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] Clear "no Copilot entitlement" message (`external-cli-copilot-access`) in en and zh-TW. GitHub fine-grained tokens are masked like classic tokens.
 - [x] Help: `docs/help/usage/settings-providers.md` has a Copilot section in both languages.
 - [x] Kept unavailable, with the reasons given in the design note §5: web fetch and search; edits on project and allowed-folder turns (these turns are read-only); opening allowed single files; plugins and subagents; BI conversion; session resume.
-- [x] Tests:
+- [x] Review fixes (Gemini review of `fd75167`..`86e9b3b`; decision: `docs/DECISIONS.md` "Copilot helper review fixes"):
+  - the typecheck error in `tests/e2e/helper-install.test.ts` is fixed. The earlier note here said typecheck passed; it did not;
+  - Copilot project and allowed-folder turns are refused (`external-copilot-project-config`) when the folder has `.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`. `--add-dir` would load them as trusted configuration;
+  - the copy filters now drop `.agents`, `.github/extensions` and `.github/mcp.json` for Copilot, and `.mcp.json` for every helper;
+  - the read denies match Claude Code's blocked list plus `.copilot` and `.github/mcp.json`; `.copilot` is a blocked external-source name; the confidential-project hint names Copilot.
+- [ ] Owner decision: OEP's Copilot token shares the Windows credential store with the person's own Copilot. The `storeTokenPlaintext` option is described in the design note §7. Not changed until the owner chooses.
+- [x] Tests (after the review fixes, fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset):
   - lint, typecheck and `npm run scan` (0 hits) pass;
-  - `npm test`: 1508 tests, 1503 pass, 1 fails, 4 skipped. The failure is `chat-workflow-preview`, which already fails on main `da61d13`;
-  - `test:e2e:external-helpers`: 45/45, and `helper-install` 9/9 after its provider list was updated;
-  - new `tests/contract/copilot-helper.test.ts` 11/11 and `tests/e2e/copilot-helper.test.ts` 1/1.
+  - `npm test`: 1510 tests, 1506 pass, 0 fail, 4 skipped;
+  - `test:e2e:external-helpers`: 45/45 and 11/11. The owner-cap timing test (`external-helpers.test.ts` ~line 863) passed. It uses only Codex, and the Copilot changes do not touch it;
+  - `tests/contract/copilot-helper.test.ts` and `tests/e2e/copilot-helper.test.ts`: 14/14.
 - [ ] `composer-assistant-settings` and `assistant-project-browser` could not run in this worktree: `.phase0/assets/unpacked/opencode.exe` is missing. Their Copilot list changes are untested; run them on a machine with the Phase 0 assets.
 - [ ] Live check with a real GitHub account that has Copilot (design note §6), on the company test PC with 1.0.65:
   - sign in with the browser and with a device code;

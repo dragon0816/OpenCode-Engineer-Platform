@@ -7887,3 +7887,17 @@ Google (Gmail, Calendar) still needs the company's Google Cloud OAuth client (se
   - `--allow-all-tools` or `--allow-all-paths` to match Claude Code's edits on project turns, which would weaken the write restriction.
   - Listing real model names by starting a signed-in session for each check, which costs a model session; the model choice is **Auto**.
   - Deleting the Credential Manager entry on sign-out. OEP never touches real credential entries, and GitHub revocation is the reliable way.
+
+## 2026-12-16 · Copilot helper review fixes (branch `t3/copilot-provider`)
+
+A review of the Copilot helper found that Copilot 1.0.119 loads more configuration from a folder than the first design assumed. The CLI's own help says that `--add-dir` loads that folder's `.github/skills` and `.github/agents` as trusted configuration. It also finds skills in `.github/skills`, `.agents/skills` and `.claude/skills`, and `-p` runs skip only workspace MCP servers and repository hooks.
+
+- **Decision.** OEP refuses a Copilot project or allowed-folder turn when the folder has `.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`. The new failure code `external-copilot-project-config` says so in both languages. Other helpers are unchanged.
+- **Copy filters.** The working copy now also drops `.agents`, `.github/extensions` and `.github/mcp.json` for Copilot. `.mcp.json` is now dropped for every helper; before, the filter matched `mcp.json` only.
+- **Read denies.** Copilot's read denies now use Claude Code's full blocked list (including `.oep`, `AGENTS.md` and `CLAUDE.md`), plus `.copilot` and `.github/mcp.json`. `.copilot` is also a blocked name for external sources.
+- **Token store (not changed, owner decision needed).** With a fresh `COPILOT_HOME`, Copilot still keeps its token in the Windows user's credential store, which the person's own terminal Copilot also uses. Copilot 1.0.119 has a `storeTokenPlaintext` setting that writes the token into the profile's `config.json`. That would separate OEP's sign-in, but it stores the token in plain text in the data folder, and whether Copilot then skips the shared lookup is not verified. OEP keeps the shared store for now and documents it; the options are in `docs/design/PROPOSAL_COPILOT_HELPER.md` §7. Tests never read, write or delete real credential entries.
+- **Reason.** A bound project's skills and agent definitions would otherwise reach the model as trusted instructions. Refusing is the only option that keeps the guarantee without weakening other features.
+- **Rejected alternatives:**
+  - Copying the whole project into a filtered working copy for every turn. Projects can be large, and reads would no longer be of the live folder.
+  - Copilot's `ignoredSkillsLocations` setting. Its format is not documented for this version, and it does not cover agent definitions.
+  - Relying on `--available-tools` to make loaded skills harmless. Skills and agents still change the prompt.

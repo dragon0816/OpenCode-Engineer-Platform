@@ -49,9 +49,9 @@ Copilot uses your own GitHub account, which needs a GitHub Copilot subscription.
 
 When the account has no Copilot subscription, or your organization does not allow Copilot CLI, the reply says that the account cannot use Copilot. Check the subscription or ask your GitHub organization administrator. [Copilot CLI sign-in help](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/troubleshoot-copilot-cli-auth)
 
-Sign-in belongs to the OEP data folder. OEP gives Copilot its own settings folder, so your `~/.copilot` settings, instructions, skills, agents, plugins and MCP servers are not used. Settings and Doctor read the sign-in without making a model request. **Sign out** starts a new OEP Copilot profile after running Copilot work ends. Copilot keeps the token in Windows Credential Manager. To revoke it, remove the authorization in your GitHub settings.
+Sign-in belongs to the OEP data folder. OEP gives Copilot its own settings folder, so your `~/.copilot` settings, instructions, skills, agents, plugins and MCP servers are not used. Settings and Doctor read the sign-in without making a model request. **Sign out** starts a new OEP Copilot profile after running Copilot work ends. Copilot keeps the token in Windows Credential Manager, which Copilot in your own terminal uses too: signing in or out there can affect OEP, and OEP’s **Sign out** does not delete the token. To revoke it, remove the authorization in your GitHub settings.
 
-Each message starts a new Copilot session. On a normal turn Copilot can view and edit files in the working copy only. On a project turn it reads the bound project folders in place and cannot change files. A single allowed file is named in the message, and Copilot cannot open it. OEP turns off shell commands, web fetch, memory, GitHub’s built-in MCP servers, custom instructions and any process Copilot would start. Copilot cannot use web search, plugins or subagents in OEP. Choose **Auto** as the model, or keep the account default.
+Each message starts a new Copilot session. On a normal turn Copilot can view and edit files in the working copy only. On a project turn it reads the bound project folders in place and cannot change files. A project or allowed folder that contains Copilot Skills or agents (`.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`) is refused, because Copilot would load them as trusted settings. Use another helper or the Gateway for such a folder. A single allowed file is named in the message, and Copilot cannot open it. OEP turns off shell commands, web fetch, memory, GitHub’s built-in MCP servers, custom instructions and any process Copilot would start. Copilot cannot use web search, plugins or subagents in OEP. Choose **Auto** as the model, or keep the account default.
 
 In the provider’s search settings, choose the Gateway search option and local search fallback as needed. Test search there and open **{{path:3}}** to inspect recorded lookups.
 
@@ -95,8 +95,8 @@ Copilot 使用你自己的 GitHub 帳號，該帳號需有 GitHub Copilot 訂閱
 
 帳號沒有 Copilot 訂閱，或所屬組織不允許使用 Copilot CLI 時，回覆會說明此帳號無法使用 Copilot。請確認訂閱，或洽詢 GitHub 組織管理員。 [Copilot CLI 登入說明](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/troubleshoot-copilot-cli-auth)
 
-登入狀態屬於目前的 OEP 資料目錄。OEP 給 Copilot 獨立的設定資料夾，不會使用你 `~/.copilot` 裡的設定、指示、技能、代理、外掛或 MCP 伺服器。設定和 Doctor 讀取登入狀態時不會呼叫模型。**登出** 會在執行中的 Copilot 工作結束後改用新的 OEP Copilot 設定檔。權杖由 Copilot 存在 Windows 認證管理員；若要撤銷，請到 GitHub 設定中移除授權。
+登入狀態屬於目前的 OEP 資料目錄。OEP 給 Copilot 獨立的設定資料夾，不會使用你 `~/.copilot` 裡的設定、指示、技能、代理、外掛或 MCP 伺服器。設定和 Doctor 讀取登入狀態時不會呼叫模型。**登出** 會在執行中的 Copilot 工作結束後改用新的 OEP Copilot 設定檔。權杖由 Copilot 存在 Windows 認證管理員，你自己終端機裡的 Copilot 也使用同一處：在那裡登入或登出可能影響 OEP，而 OEP 的 **登出** 不會刪除權杖。若要撤銷，請到 GitHub 設定中移除授權。
 
-每則訊息都會建立新的 Copilot 工作階段。一般對話中，Copilot 只能檢視和編輯工作副本內的檔案。專案對話中，Copilot 直接讀取綁定的專案資料夾，但不能修改檔案。個別允許的單一檔案只會在訊息中列出名稱，Copilot 無法開啟。OEP 會關閉 shell 命令、網頁讀取、記憶、GitHub 內建 MCP 伺服器、自訂指示，以及 Copilot 自行啟動的任何程序。在 OEP 中 Copilot 無法使用網路搜尋、外掛或子代理。模型可選 **Auto**，或沿用帳號預設值。
+每則訊息都會建立新的 Copilot 工作階段。一般對話中，Copilot 只能檢視和編輯工作副本內的檔案。專案對話中，Copilot 直接讀取綁定的專案資料夾，但不能修改檔案。專案或允許的資料夾若含有 Copilot 技能或代理（`.github/skills`、`.github/agents`、`.agents`、`.claude/skills`、`.claude/agents`、`.claude/commands` 或 `.copilot`），Copilot 會把它們當成可信任設定載入，因此會被拒絕；這類資料夾請改用其他幫手或 Gateway。個別允許的單一檔案只會在訊息中列出名稱，Copilot 無法開啟。OEP 會關閉 shell 命令、網頁讀取、記憶、GitHub 內建 MCP 伺服器、自訂指示，以及 Copilot 自行啟動的任何程序。在 OEP 中 Copilot 無法使用網路搜尋、外掛或子代理。模型可選 **Auto**，或沿用帳號預設值。
 
 在供應商的搜尋設定依需求選擇 Gateway 搜尋與本機搜尋備援。可在此測試搜尋，也可開啟 **{{path:3}}** 查看查詢紀錄。
