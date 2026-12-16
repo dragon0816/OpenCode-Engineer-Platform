@@ -336,7 +336,8 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
   const operation = sourceStop(id + '-service-stop');
   let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace, checked = false, branchesStale = false;
   // The repository of the knowledge base selected on the page (see `prefer`), and whether the person chose another one.
-  let preferred, picked = false, listed = [], defaulted = false;
+  // `preferPending`: the page selected a knowledge base while the lists were being read; applied once they are.
+  let preferred, preferPending = false, picked = false, listed = [], defaulted = false;
   const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
@@ -513,12 +514,27 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
     finally {
       busy = false;
       draw();
-      if (branchesStale) refreshBranches();
+      if (!(preferPending && selectPreferred()) && branchesStale) refreshBranches();
     }
   }
   // A branch was created or switched elsewhere on the page (the Git panel): the list is read again, keeping the choice
   // (1.2.12 field test: after 在服務上建立分支, 服務上的分支 still listed only main). While busy, once it is done; while
   // another source type is shown, when this one is shown again (code review 2026-12-16).
+  // Selects the preferred repository and reads its branches; while busy (the branches of the previous one being read
+  // again, say), once that is done (code review of KB 1.2.15). True when it started reading.
+  function selectPreferred() {
+    preferPending = busy;
+    const repositoryId = preferred;
+    if (busy || !repositoryId || repository.value === repositoryId || !listed.some(item => item.id === repositoryId)) {
+      void checkOpened();
+      return false;
+    }
+    repository.value = repositoryId;
+    dropOpened();
+    branchesStale = false;
+    void run(signal => loadBranches(signal, listed.find(item => item.id === repositoryId)?.defaultBranch), stageFeedback);
+    return true;
+  }
   function refreshBranches() {
     branchesStale = busy || panel.hidden;
     if (branchesStale || !connection || !repository.value || importing) return;
@@ -575,6 +591,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
   const dropOpened = () => { openedCheck++; showOpened([]); };
   repository.addEventListener('change', () => {
     picked = true;
+    preferPending = false;
     dropOpened();
     void run(loadBranches, stageFeedback);
   });
@@ -594,13 +611,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged, fin
     // Called when the page selects another knowledge base: its repository becomes the default again.
     preferred = repositoryId;
     picked = false;
-    if (busy || !repositoryId || repository.value === repositoryId || !listed.some(item => item.id === repositoryId)) {
-      void checkOpened();
-      return;
-    }
-    repository.value = repositoryId;
-    dropOpened();
-    void run(signal => loadBranches(signal, listed.find(item => item.id === repositoryId)?.defaultBranch), stageFeedback);
+    selectPreferred();
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
   needsTitle: () => Boolean(connection) && !needsRepository(),
   opening: () => Boolean(connection) && !importing && mode.value === 'clone',

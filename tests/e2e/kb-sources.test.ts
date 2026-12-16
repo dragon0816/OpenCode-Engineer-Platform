@@ -939,6 +939,48 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await click(browser, '#bi-builder-step-convert');
       await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`, 30_000);
       await openGitPanel(browser);
+      if (caseIndex === 1) {
+        // Gemini review of KB 1.2.15, finding 2: a branch changes while another type is shown, and the person picks the
+        // other knowledge base's repository meanwhile. Back on 知識庫伺服器 the branch list is read again first; the
+        // selected knowledge base's own repository is selected once that is done, not left on the one picked.
+        const other = await browser.evaluate<string>(`[...document.querySelector('${authorPicker} [name=repository]').options]
+          .map(option => option.value).find(value => value && value !== ${JSON.stringify(binding.repositoryId)}) ?? ''`);
+        assert.ok(other);
+        const otherBranch = 'other-synthetic-' + caseIndex;
+        // The branch form lists the service's branches when it opens.
+        await browser.evaluate(`(() => {
+          const toggle = document.querySelector('${serviceToggle}');
+          if (toggle.getAttribute('aria-expanded') === 'true') toggle.click();
+          toggle.click();
+        })()`);
+        await fill(browser, `${serviceRegion} [name=service-branch-name]`, otherBranch);
+        await browser.ready(`!document.querySelector('#kb-source-service-branch-create').disabled`, 30_000)
+          .catch(async error => { throw new Error('Create other branch: ' + await browser.evaluate(`JSON.stringify([document.querySelector('${serviceRegion}').innerText,
+            [...document.querySelectorAll('${serviceRegion} [name=service-branch-from] option')].map(option => option.value), document.querySelector('${sourceKind}').value])`), { cause: error }); });
+        await browser.evaluate(`(() => {
+          document.querySelector('#kb-source-service-branch-create').click();
+          const kind = document.querySelector('${sourceKind}');
+          kind.value = 'local';
+          kind.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent.includes(${JSON.stringify(otherBranch)})`, 30_000);
+        await browser.evaluate(`(() => {
+          const repository = document.querySelector('${authorPicker} [name=repository]');
+          repository.value = ${JSON.stringify(other)};
+          repository.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await browser.ready(`!document.querySelector('${authorPicker} [name=repository]').disabled &&
+          ![...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(lateBranch)})`, 30_000);
+        await fill(browser, sourceKind, kindBefore);
+        await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value === ${JSON.stringify(binding.repositoryId)} &&
+          [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(otherBranch)})`, 30_000)
+          .catch(async error => { throw new Error('Repository after another type: ' + await browser.evaluate(`JSON.stringify([document.querySelector('${authorPicker} [name=repository]').value,
+            [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value)])`), { cause: error }); });
+        assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-branch]').value`), 'main');
+        await click(browser, '#bi-builder-step-convert');
+        await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`, 30_000);
+        await openGitPanel(browser);
+      }
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
       // (the en run sees the zh run's repository, listed first).
       // The page opened again after the knowledge base was created, and its first list (one repository now) chose
