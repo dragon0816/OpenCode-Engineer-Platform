@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { locateRepair, repairPassages } from '../../apps/adapter/src/bi/repair-passages.ts';
+import { locateRepair, repairPassages, writtenPrefix } from '../../apps/adapter/src/bi/repair-passages.ts';
 import { repairProposal } from '../../apps/adapter/src/bi/assist.ts';
-import { checkProposal } from '../../apps/adapter/src/bi/document-validation.ts';
+import { checkProposal, fieldRepair, quoteAsValue } from '../../apps/adapter/src/bi/document-validation.ts';
 import { looseSourceQuote } from '../../packages/contracts/src/evidence.ts';
 
 // 「請 AI 幫我修」 answered 「AI 找不到可以核對的修正建議」 although the right sentence was in the source (field report on
@@ -102,6 +102,31 @@ test('the AI repair finds its quote in the shown passages, with the exact source
   assert.equal(locateRepair({ value: '十八個月', quote: '校正週期為十八個月', segment: 15 }, source, hidden), undefined);
 });
 
+test('a fact value that adds words after its quote is cut back to what the source says', () => {
+  // Company test PC, 1.0.64: the value 「可依序掃描多個路徑的指令」 for a passage with 「可依序掃描多個路徑」 was refused as
+  // unsupported (a fact's value must be written in its quote), and the page said 「AI 找不到可以核對的修正建議」.
+  const source = [{ text: 'Synthetic introduction.' }, { text: '合成工具 SYN-SCAN 可依序掃描多個路徑，並輸出合成報表。' }];
+  const segments = source.map(({ text }, index) => ({ text, locator: 'p' + index })) as never;
+  const shown = repairPassages(source, ['SYN-SCAN'], 1);
+  const proposal = { value: '可依序掃描多個路徑的指令', quote: '合成工具 SYN-SCAN 可依序掃描多個路徑', segment: 1 };
+  const fact = { kind: 'str', class: 'fact' } as const;
+  const before = locateRepair(proposal, source, shown, { mapValue: true });
+  assert.equal(checkProposal(before!, segments, fact).issue, 'unsupported-value');
+  const located = locateRepair(proposal, source, shown, { mapValue: true, verbatim: true });
+  assert.deepEqual(located, { value: '可依序掃描多個路徑', quote: '合成工具 SYN-SCAN 可依序掃描多個路徑', segment: 1 });
+  assert.equal(checkProposal(located!, segments, fact).evidence?.value, '可依序掃描多個路徑');
+  // A value the quote already says is kept as it is.
+  assert.equal(locateRepair({ ...proposal, value: '可依序掃描多個路徑' }, source, shown, { mapValue: true, verbatim: true })?.value,
+    '可依序掃描多個路徑');
+  // Never a cut inside a number or a Latin word, never a dropped digit, never most of the value dropped.
+  assert.equal(writtenPrefix('最大長度為 10 m', '最大長度為 100'), undefined);
+  assert.equal(writtenPrefix('最大長度為 10 m', '最大長度為 10 公尺以上'), undefined);
+  assert.equal(writtenPrefix('Supports scanning of paths', 'Supports scanning of pathways'), undefined);
+  assert.equal(writtenPrefix('合成工具可以掃描', '可以掃描所有路徑與子資料夾'), undefined);
+  // Loosely written (full-width letters) it still returns the source's own text.
+  assert.equal(writtenPrefix('使用ＳＹＮ－ＳＣＡＮ掃描', 'SYN-SCAN掃描的指令'), 'ＳＹＮ－ＳＣＡＮ掃描');
+});
+
 test('the AI repair answer is read when the model wraps or loosely types its JSON', () => {
   const expected = { value: '十八個月', quote: '校正週期為十八個月', segment: 15 };
   for (const content of [
@@ -120,4 +145,48 @@ test('a proposal is found inside prose that has braces of its own', () => {
     { value: '18', quote: 'interval is 18 months', segment: 1 });
   assert.deepEqual(repairProposal('Answer: {"value":"a}b","quote":"x \\"{y}\\"","segment":0}'), { value: 'a}b', quote: 'x "{y}"', segment: 0 });
   assert.throws(() => repairProposal('No {usable} answer here.'));
+});
+
+test('an unsupported text value is repaired with its own quote, without the model', () => {
+  // Company test PC, 1.2.11: value 「synthetic bench signal widget」, quote 「fictional bench signal widget」. The AI repair
+  // answered nothing after about 160 s and the page said 「AI 找不到可以核對的修正建議」. The quote is what the source says,
+  // so it is the proposal (OEP 1.0.65); the person still confirms it.
+  const segments = [{ text: 'Synthetic introduction.', locator: 'p0' }, { text: 'Item: fictional bench signal widget, rev B.', locator: 'p1' }] as never;
+  const fact = { kind: 'str', class: 'fact' } as const;
+  const prior = { value: 'synthetic bench signal widget', quote: 'fictional bench signal widget', segment: 1 };
+  assert.equal(checkProposal(prior, segments, fact).issue, 'unsupported-value');
+  assert.deepEqual(quoteAsValue(prior, segments, fact), { value: 'fictional bench signal widget', quote: 'fictional bench signal widget', segment: 1 });
+  // A quote the source does not say, a number, and a value that already is the quote are left to the model.
+  assert.equal(quoteAsValue({ ...prior, quote: 'imaginary bench signal widget' }, segments, fact), undefined);
+  assert.equal(quoteAsValue(prior, segments, { kind: 'int', class: 'fact' } as never), undefined);
+  assert.equal(quoteAsValue({ ...prior, value: prior.quote }, segments, fact), undefined);
+  assert.equal(quoteAsValue(undefined, segments, fact), undefined);
+});
+
+test('a quote that is a sentence around a short value goes to the model, which copies the value out of it', async () => {
+  // Review of aa53c98: for 「ISO 9001」 against a whole sentence the shortcut proposed the sentence. A quote more than
+  // twice as long as the value is left to the model, and its value must be an exact part of the quote.
+  const sentence = 'The synthetic plant holds an ISO 9001 certificate from a fictional registrar since 2026';
+  const segments = [{ text: 'Synthetic introduction.', locator: 'p0' }, { text: sentence + '.', locator: 'p1' }] as never;
+  const shown = [{ index: 0, text: 'Synthetic introduction.' }, { index: 1, text: sentence + '.' }];
+  const fact = { kind: 'str', class: 'fact' } as const;
+  const prior = { value: 'ISO 9002', quote: sentence, segment: 1 };
+  assert.equal(checkProposal(prior, segments, fact).issue, 'unsupported-value');
+  assert.equal(quoteAsValue(prior, segments, fact), undefined);
+  let asked = 0;
+  const repaired = await fieldRepair('unsupported-value', prior, segments, shown, fact, async () => {
+    asked++;
+    return { value: 'ISO 9001', quote: sentence, segment: 1 };
+  });
+  assert.equal(asked, 1);
+  assert.deepEqual(repaired, { value: 'ISO 9001', quote: sentence, segment: 1 });
+  assert.ok(sentence.includes(repaired!.value));
+  // A model value the quote does not say is still refused.
+  assert.equal(await fieldRepair('unsupported-value', prior, segments, shown, fact, async () => ({ value: 'ISO 14001', quote: sentence, segment: 1 })),
+    undefined);
+  // The short quote of the field report is still proposed at once, without the model.
+  const short = { value: 'synthetic bench signal widget', quote: 'fictional bench signal widget', segment: 1 };
+  const widget = [{ text: 'Synthetic introduction.', locator: 'p0' }, { text: 'Item: fictional bench signal widget, rev B.', locator: 'p1' }] as never;
+  assert.deepEqual(await fieldRepair('unsupported-value', short, widget, shown, fact, async () => { throw new Error('model called'); }),
+    { value: 'fictional bench signal widget', quote: 'fictional bench signal widget', segment: 1 });
 });

@@ -347,7 +347,7 @@ const messages = {
   'plugin-rollback-unavailable': '沒有通過驗證且可回退的版本。',
   'plugin-disabled': '應用程式已停用。',
   'plugin-python-dependencies': '無法在 OEP 的 Python 3.12 環境驗證應用程式宣告的相依套件。請確認相依套件已由管理員安裝。',
-  'plugin-runtime-forbidden': '目前的應用程式頁面或工作沒有這項操作的權限。',
+  'plugin-runtime-forbidden': '目前的應用程式頁面或工作沒有這項操作的權限。若這個頁面已開啟很久，請到「能力」再回到這個頁面重新開啟。',
   'plugin-event-undeclared': '這個應用程式沒有宣告此事件。',
   'plugin-event-input': '事件資料或信箱設定不符合限制。',
   'plugin-event-rate': '應用程式在過去一分鐘送出的事件已達上限。',

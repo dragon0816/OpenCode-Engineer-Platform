@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { formatDate, getLocale, joinText, LocalizedError, message, optionText, resolveText, setText } from './i18n.js';
+import { formatDate, getLocale, joinText, LocalizedError, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 const endpoint = '/api/knowledge/sources';
 // An Application page with its own code (docs/design/APPLICATION_SELF_CONTAINED_UI.md §6.2) never sees a Git token: it
@@ -209,6 +209,36 @@ function disclosure(id, caption, onOpen) {
   return { container, region, toggle, setOpen };
 }
 
+/**
+ * 「使用伺服器上已有的知識庫」 or 「在伺服器上建立新的知識庫」 as two radio buttons (owner feedback 2026-12-16: the select
+ * defaulted to 初始化儲存庫 and its Git words hid the way to an existing repository). Values stay 'clone' and 'init';
+ * `value`, `disabled` and the change listener work like the select they replace. `touched` is set by the person's own
+ * choice, so a default chosen later (from the repository list) does not override it.
+ */
+function modeChoice(name) {
+  const group = node('fieldset');
+  group.className = 'kb-mode-choice';
+  group.dataset.mode = name;
+  group.append(node('legend', message('kbSources.mode-legend')));
+  const radios = [['clone', message('kbSources.mode-existing')], ['init', message('kbSources.mode-new')]].map(([value, caption]) => {
+    const radio = Object.assign(node('input'), { type: 'radio', name, value });
+    const wrapper = node('label');
+    wrapper.append(radio, node('span', caption));
+    group.append(wrapper);
+    return radio;
+  });
+  radios[0].checked = true;
+  const choice = {
+    group, touched: false,
+    get value() { return radios.find(radio => radio.checked)?.value ?? 'clone'; },
+    set value(value) { for (const radio of radios) radio.checked = radio.value === value; },
+    set disabled(value) { for (const radio of radios) radio.disabled = value; },
+    addEventListener(type, handler) { for (const radio of radios) radio.addEventListener(type, handler); },
+  };
+  choice.addEventListener('change', () => { choice.touched = true; });
+  return choice;
+}
+
 function input(name, maxLength = 2048) {
   return Object.assign(node('input'), { name, maxLength, autocomplete: 'off', spellcheck: false });
 }
@@ -266,7 +296,7 @@ export function openMarketplaceSignIn(resume) {
  * keeps only the repository choice plus a line that points to ⚙ while not connected. `stateChanged` hears every
  * change of the connection state, for the indicator next to ⚙.
  */
-function servicePicker(id, importing, changed, { openSettings, stateChanged } = {}) {
+function servicePicker(id, importing, changed, { openSettings, stateChanged, findOpened, openExisting } = {}) {
   const separate = typeof openSettings === 'function';
   const panel = node('div');
   panel.hidden = true;
@@ -279,9 +309,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   // Repository and branch messages stay next to those lists when the connection lives behind ⚙.
   const stageFeedback = separate ? status() : feedback;
   const trustConfirmation = node('p', message('kbSources.confirm-system-trust'));
-  const mode = node('select');
-  mode.name = 'service-mode';
-  mode.append(optionText(message('kbSources.init'), 'init'), optionText(message('kbSources.clone'), 'clone'));
+  const mode = modeChoice('service-mode');
   const repository = node('select');
   repository.name = 'repository';
   const branch = node('select');
@@ -289,12 +317,27 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   const branchName = input('service-new-branch', 240);
   const branchActions = disclosure(id + '-service-branch', message('kbSources.create-remote-branch'));
   const picker = node('div');
-  const modeField = label(message('kbSources.git-mode'), mode);
   const catalog = node('div');
+  // The chosen repository is already a knowledge base on this computer: offer to switch to it instead of a second copy.
+  const opened = node('div');
+  opened.className = 'kb-service-opened';
+  opened.hidden = true;
+  const openedText = status();
+  // More than one local copy of the repository (made before 1.2.10): the person chooses which one to switch to.
+  const openedCopies = node('select');
+  openedCopies.name = 'opened-copy';
+  const openedCopiesField = label(message('kbSources.opened-copy'), openedCopies);
+  openedCopiesField.hidden = true;
+  let openedChoices = [];
+  const openedTarget = () => openedChoices.find(item => item.id === openedCopies.value) ?? openedChoices[0];
+  const switchOpened = button(message('kbSources.opened-switch'), () => { if (openedTarget()) openExisting?.(openedTarget().id); });
+  switchOpened.dataset.serviceAction = 'switch-opened';
+  opened.append(openedText, openedCopiesField, switchOpened);
   const operation = sourceStop(id + '-service-stop');
-  let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace, checked = false;
+  let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace, checked = false, branchesStale = false;
   // The repository of the knowledge base selected on the page (see `prefer`), and whether the person chose another one.
-  let preferred, picked = false, listed = [];
+  // `preferPending`: the page selected a knowledge base while the lists were being read; applied once they are.
+  let preferred, preferPending = false, picked = false, listed = [], defaulted = false;
   const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
@@ -317,8 +360,10 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   create.dataset.serviceAction = 'create-branch';
   branchActions.region.append(label(message('kbSources.new-branch'), branchName), create);
   catalog.append(label(message('kbSources.repositories'), repository), label(message('kbSources.remote-branches'), branch), list);
-  if (!importing) catalog.append(branchActions.container);
-  picker.append(...(importing ? [] : [modeField]), catalog);
+  // In the builder a service branch is created from 建置來源's Git panel, for the knowledge base it belongs to (1.0.63);
+  // the stage-1 form opening an existing knowledge base does not offer a second control of the same name.
+  if (!importing) catalog.append(opened, ...(separate ? [] : [branchActions.container]));
+  picker.append(...(importing ? [] : [mode.group]), catalog);
   const connectFields = node('div');
   connectFields.className = 'kb-service-connect';
   connectFields.append(label(message('kbSources.service-url-label'), url), node('p', message('kbSources.service-hint')),
@@ -366,7 +411,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     connect.disabled = busy || !url.value.trim();
     trust.disabled = unpin.disabled = marketplace.disabled = connect.disabled;
     create.disabled = busy || !branchName.value.trim() || !branch.value;
-    for (const field of [url, mode, repository, branch, list, branchName, branchActions.toggle]) field.disabled = Boolean(busy);
+    for (const field of [url, mode, repository, branch, list, branchName, branchActions.toggle, switchOpened, openedCopies]) field.disabled = Boolean(busy);
     if (notConnected) notConnected.hidden = Boolean(connection) || !checked;
     stateChanged?.({ connected: Boolean(connection), checking: !checked, address: connection ? serviceAddress(connection.origin) : undefined });
     changed();
@@ -399,7 +444,28 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     }
     sourceResult(result);
     show(result.connection, result.connection?.trustedNow);
-    if (needsRepository()) await loadRepositories(signal);
+    if (!importing || needsRepository()) await loadRepositories(signal);
+  }
+
+  // Which local knowledge base, if any, is already bound to the chosen repository (see `findOpened` in the builder).
+  let openedCheck = 0;
+  async function checkOpened() {
+    const check = ++openedCheck;
+    const found = !importing && mode.value === 'clone' && connection && repository.value
+      ? await findOpened?.(connection.serviceId, repository.value).catch(() => []) : [];
+    if (check !== openedCheck) return;
+    showOpened(found ?? []);
+  }
+  // Each match is { id, label }: the plain name for one copy, the name with its short code when there are several.
+  function showOpened(found) {
+    const kept = openedCopies.value;
+    openedChoices = found;
+    opened.hidden = !found.length;
+    openedCopiesField.hidden = found.length < 2;
+    openedCopies.replaceChildren(...found.map(item => optionText(item.label, item.id)));
+    if (found.some(item => item.id === kept)) openedCopies.value = kept;
+    setText(openedText, !found.length ? '' : found.length === 1 ? message('kbSources.opened-already', { title: found[0].label }) :
+      message('kbSources.opened-already-many', { count: found.length }));
   }
 
   async function loadBranches(signal, preferred) {
@@ -407,7 +473,12 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     if (!repository.value) return;
     const { branches } = sourceResult(await serviceRequest('branches', { serviceId: connection.serviceId, repositoryId: repository.value }, signal));
     branch.append(...branches.map(item => optionText(item.name, item.name)));
-    if (branches.some(item => item.name === preferred)) branch.value = preferred;
+    // The person's or the page's choice, else the repository's default branch on the server, else `main`; the first
+    // branch listed only without either (1.2.10 field report: a `…-svc` branch came first and was preselected).
+    const defaultBranch = listed.find(item => item.id === repository.value)?.defaultBranch;
+    const names = branches.map(item => item.name);
+    branch.value = [preferred, defaultBranch, 'main'].find(name => name && names.includes(name)) ?? names[0] ?? '';
+    void checkOpened();
   }
 
   // `out` is where an empty list is reported: stage 1 when it asked, the ⚙ panel after a sign-in.
@@ -419,6 +490,10 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     const { repositories } = sourceResult(await serviceRequest('repositories', { serviceId: connection.serviceId }, signal));
     const choices = listed = importing ? repositories : repositories.filter(item => item.kind === 'bi');
     repository.append(...choices.map(item => optionText(item.name, item.id)));
+    // Existing knowledge bases first (owner feedback 2026-12-16): the default is to use one when the server lists any.
+    // Only the first list sets it; a later reload (after creating one, say) never changes the mode on screen.
+    if (!importing && !mode.touched && !defaulted) mode.value = choices.length ? 'clone' : 'init';
+    defaulted = true;
     // The person's own choice stays; otherwise the selected knowledge base's repository, never just the first one
     // listed (field report on 1.0.62: 服務上的知識庫 showed another knowledge base than the one just created).
     const has = value => Boolean(value) && choices.some(item => item.id === value);
@@ -436,7 +511,35 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
     try {
       await operation.run(async signal => { setText(out, ''); await action(signal); });
     } catch (error) { setText(out, errorText(error)); }
-    finally { busy = false; draw(); }
+    finally {
+      busy = false;
+      draw();
+      if (!(preferPending && selectPreferred()) && branchesStale) refreshBranches();
+    }
+  }
+  // A branch was created or switched elsewhere on the page (the Git panel): the list is read again, keeping the choice
+  // (1.2.12 field test: after 在服務上建立分支, 服務上的分支 still listed only main). While busy, once it is done; while
+  // another source type is shown, when this one is shown again (code review 2026-12-16).
+  // Selects the preferred repository and reads its branches; while busy (the branches of the previous one being read
+  // again, say), once that is done (code review of KB 1.2.15). True when it started reading.
+  function selectPreferred() {
+    preferPending = busy;
+    const repositoryId = preferred;
+    if (busy || !repositoryId || repository.value === repositoryId || !listed.some(item => item.id === repositoryId)) {
+      void checkOpened();
+      return false;
+    }
+    repository.value = repositoryId;
+    dropOpened();
+    branchesStale = false;
+    void run(signal => loadBranches(signal, listed.find(item => item.id === repositoryId)?.defaultBranch), stageFeedback);
+    return true;
+  }
+  function refreshBranches() {
+    branchesStale = busy || panel.hidden;
+    if (branchesStale || !connection || !repository.value || importing) return;
+    const keep = branch.value;
+    void run(signal => loadBranches(signal, keep), stageFeedback);
   }
 
   // Reads the saved connection once, or continues a connection that waited for the Marketplace sign-in.
@@ -459,7 +562,7 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
         // Without a saved connection (a sign-in that did not finish, say), the field shows the address used last.
         if (!connection && !url.value) url.value = rememberedAddress();
       }
-      if (connection && needsRepository()) await loadRepositories(signal);
+      if (connection && (!importing || needsRepository())) await loadRepositories(signal);
     });
   }
 
@@ -483,26 +586,41 @@ function servicePicker(id, importing, changed, { openSettings, stateChanged } = 
   });
   branchName.addEventListener('input', draw);
   branch.addEventListener('change', draw);
+  // The notice is about the repository chosen before: it goes before the lists are read, so it never shows disabled
+  // for a frame while they load (1.2.11 field report, about 9 ms).
+  const dropOpened = () => { openedCheck++; showOpened([]); };
   repository.addEventListener('change', () => {
     picked = true;
+    preferPending = false;
+    dropOpened();
     void run(loadBranches, stageFeedback);
   });
   mode.addEventListener('change', () => {
+    dropOpened();
     draw();
+    // The lists are read again when the person turns to an existing knowledge base (a branch created meanwhile shows).
     if (needsRepository() && connection) void run(signal => loadRepositories(signal, stageFeedback), stageFeedback);
+    else void checkOpened();
   });
   return { panel, settings, load, show(visible) {
     panel.hidden = !visible;
-    if (visible) load();
+    if (!visible) return;
+    load();
+    if (branchesStale && !busy) refreshBranches();
   }, prefer(repositoryId) {
     // Called when the page selects another knowledge base: its repository becomes the default again.
     preferred = repositoryId;
     picked = false;
-    if (busy || !repositoryId || repository.value === repositoryId || !listed.some(item => item.id === repositoryId)) return;
-    repository.value = repositoryId;
-    void run(signal => loadBranches(signal, listed.find(item => item.id === repositoryId)?.defaultBranch), stageFeedback);
+    selectPreferred();
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
-  needsTitle: () => Boolean(connection) && !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { offer = undefined; }, read(title) {
+  needsTitle: () => Boolean(connection) && !needsRepository(),
+  opening: () => Boolean(connection) && !importing && mode.value === 'clone',
+  suggestedTitle: () => repository.selectedOptions[0]?.textContent.trim() ?? '',
+  recheckOpened: () => void checkOpened(),
+  refreshBranches,
+  // Another knowledge base was selected: the notice about the previous one goes at once, then is checked again.
+  clearOpened() { openedCheck++; showOpened([]); },
+  openedTarget, created: () => { initialization = undefined; }, clearSecret: () => { offer = undefined; }, read(title) {
     if (!importing && mode.value === 'init' && (!initialization || initialization.title !== title || initialization.serviceId !== connection?.serviceId)) {
       initialization = { title, serviceId: connection?.serviceId, id: crypto.randomUUID() };
     }
@@ -525,7 +643,7 @@ export function sourceKindSelect() {
  * the Knowledge Server connection is returned as `serverSettings` for the page's ⚙ panel (see `servicePicker`).
  */
 export function sourcePicker(id, choose, { importing = false, changed = () => {}, kind: external, kindChanged = () => {},
-  openSettings, stateChanged } = {}) {
+  openSettings, stateChanged, findOpened, openExisting } = {}) {
   const container = node('fieldset');
   container.id = id;
   container.className = 'kb-source-fields';
@@ -538,9 +656,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   const secret = input('token', 2560);
   secret.type = 'password';
   secret.autocomplete = 'new-password';
-  const mode = node('select');
-  mode.name = 'mode';
-  mode.append(optionText(message('kbSources.init'), 'init'), optionText(message('kbSources.clone'), 'clone'));
+  const mode = modeChoice('mode');
+  mode.addEventListener('change', () => changed());
   const pathFields = node('div');
   const libraryField = label(message('kbSources.library'), library);
   const actions = node('div');
@@ -571,9 +688,9 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   else credentials.append(label(message('kbSources.token'), secret));
   const sshHelp = node('details');
   sshHelp.append(node('summary', message('kbSources.ssh-help-title')), node('p', message('kbSources.ssh-help')));
-  if (!importing) git.append(label(message('kbSources.git-mode'), mode));
+  if (!importing) git.append(mode.group);
   git.append(label(message('kbSources.remote'), remote), label(message('kbSources.branch'), branch), credentials, sshHelp);
-  const service = servicePicker(id, importing, changed, { openSettings, stateChanged });
+  const service = servicePicker(id, importing, changed, { openSettings, stateChanged, findOpened, openExisting });
   container.append(node('legend', message('kbSources.source')), ...(external ? [] : [label(message('kbSources.source-type'), kind)]),
     pathFields, git, service.panel, feedback);
   function draw() {
@@ -605,7 +722,18 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   return { container, usable, read, created: service.created, kind: () => kind.value, serverSettings: service.settings, loadServer: service.load,
     preferRepository: service.prefer,
     setKind(value) { if (kind.value !== value) { kind.value = value; draw(); } }, clearSecret: () => { secret.value = ''; service.clearSecret(); },
-    needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
+    needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle(),
+    // Using an existing repository: the name is optional and starts as the repository's name (owner feedback 2026-12-16).
+    opening: () => !importing && (kind.value === 'git' && mode.value === 'clone' || kind.value === 'service' && service.opening()),
+    suggestedTitle: () => kind.value === 'service' ? service.suggestedTitle() : kind.value === 'git' ? repositoryName(remote.value) : '',
+    recheckOpened: service.recheckOpened, clearOpened: service.clearOpened, openedTarget: service.openedTarget,
+    refreshBranches: () => service.refreshBranches() };
+}
+
+/** 「https://host/team/sales-kb.git」 → 「sales-kb」: the default name of a knowledge base cloned from a Git address. */
+function repositoryName(address) {
+  const last = address.trim().replace(/[\\/]+$/u, '').split(/[\\/:]/u).at(-1) ?? '';
+  return last.replace(/\.git$/iu, '').slice(0, 100);
 }
 
 /** The 「設定權杖」 button of an Application page: OEP asks for the token in its own dialog and stores it. */
@@ -763,7 +891,14 @@ export function reviewPublicationPush() {
   };
 }
 
-export function bindSourceAuthor(api, signal, { bound } = {}) {
+/**
+ * 建置來源 of the selected knowledge base. With `openGit`, the 「Git 儲存庫」 fieldset (`gitScope`) is shown by the caller
+ * in a side panel (owner request 2026-12-15): 建置來源 keeps one compact line with the status and 「Git 儲存庫…」
+ * (`gitOpen`), and the caller reports the panel's state through `gitPanel(open)`. With `readStatus(vault)`, the panel
+ * reads a knowledge base's status through the caller, which shares one read per knowledge base with its own checks.
+ * `branchesChanged()` is called after a branch is created, switched or pushed.
+ */
+export function bindSourceAuthor(api, signal, { bound, openGit, readStatus, branchesChanged } = {}) {
   const panel = node('section');
   panel.id = 'kb-source-author';
   panel.className = 'kb-source-fields';
@@ -783,6 +918,39 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   const branches = node('select');
   const newBranch = input('new-branch', 240);
   const commitMessage = input('commit-message', 2000);
+  // Git actions report inside the fieldset, so their result shows where they were started; 將已審核版本儲存至來源 keeps
+  // the panel's own status line.
+  const gitFeedback = status();
+  gitFeedback.id = 'kb-source-git-status';
+  // The compact line in 建置來源: status, a short marker after a failed Git action while the panel is closed, and the
+  // button that opens the panel.
+  const gitLine = node('div');
+  gitLine.id = 'kb-source-git-line';
+  gitLine.className = 'kb-source-git-line';
+  gitLine.hidden = true;
+  const gitSummary = node('span');
+  gitSummary.id = 'kb-source-git-summary';
+  // Its text is set only while it shows: a hidden marker with its words still inside made 「Git 操作失敗」 appear in the
+  // text of a hidden stage (1.2.10 field report on 發布), although nothing had failed.
+  const gitAlert = node('span');
+  gitAlert.id = 'kb-source-git-alert';
+  gitAlert.className = 'kb-source-git-alert';
+  gitAlert.hidden = true;
+  const gitOpen = button(message('kbSources.git-open'), event => openGit?.(event.currentTarget));
+  gitOpen.id = 'kb-source-git-open';
+  gitOpen.setAttribute('aria-expanded', 'false');
+  gitOpen.setAttribute('aria-controls', gitScope.id);
+  gitLine.append(gitSummary, gitAlert, gitOpen);
+  let gitFailed = false, gitPanelOpen = false, loading = false, creating = false;
+  // A status read refused because another read of the same knowledge base was running is tried again (1.2.11 tests:
+  // the panel otherwise stayed empty until the page was opened again).
+  let statusRetries = 0, statusTimer, statusError = '';
+  // Shown while the status of a newly selected knowledge base loads, instead of the previous one's (1.2.8 field report).
+  const loadingLine = node('p', message('kbSources.git-loading'));
+  loadingLine.id = 'kb-source-loading';
+  loadingLine.hidden = true;
+  // Set when the checked-out branch changed: 本機分支 then shows the new branch instead of keeping the earlier choice.
+  let branchFollows = false;
   const controls = node('div');
   controls.className = 'knowledge-pager';
   let vault, revision, current, busy, running;
@@ -805,7 +973,11 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   serviceFrom.name = 'service-branch-from';
   const serviceName = input('service-branch-name', 240);
   const serviceFeedback = status();
-  let serviceBusy = false;
+  // The branch checked out here is not on the service (a local-only branch): the start is the service's default branch.
+  const serviceNote = node('p');
+  serviceNote.id = 'kb-source-service-branch-note';
+  serviceNote.hidden = true;
+  let serviceBusy = false, serviceDefault;
   const serviceBranch = disclosure('kb-source-service-branch', message('kbSources.create-remote-branch'), () => void loadServiceBranches());
   serviceBranch.container.hidden = true;
   const serviceCreate = button(message('kbSources.create-remote-branch-submit'), () => void serviceRun(async () => {
@@ -816,10 +988,20 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     serviceName.value = '';
     await loadServiceBranches(true);
     setText(serviceFeedback, message('kbSources.remote-branch-created', { branch: created.name }));
+    branchesChanged?.();
   }));
   serviceCreate.id = 'kb-source-service-branch-create';
   serviceBranch.region.append(node('p', message('kbSources.remote-branch-hint')), label(message('kbSources.remote-branch-from'), serviceFrom),
-    label(message('kbSources.new-branch'), serviceName), serviceCreate, serviceFeedback);
+    serviceNote, label(message('kbSources.new-branch'), serviceName), serviceCreate, serviceFeedback);
+  // Company test PC, 1.2.8: on a local-only branch the start showed the first branch listed, unrelated to this knowledge
+  // base. Now: the checked-out branch when the service has it, else the service's default branch, with a note.
+  function startServiceBranch() {
+    const names = [...serviceFrom.options].map(option => option.value);
+    const branch = current?.git?.branch;
+    serviceFrom.value = [branch, serviceDefault, 'main', names[0]].find(name => name && names.includes(name)) ?? '';
+    serviceNote.hidden = !branch || !names.length || names.includes(branch);
+    setText(serviceNote, serviceNote.hidden ? '' : message('kbSources.remote-branch-local-only', { branch, start: serviceFrom.value }));
+  }
   async function loadServiceBranches(created = false) {
     const binding = current?.binding;
     if (binding?.kind !== 'service') return;
@@ -827,14 +1009,25 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
       const { branches: listed } = sourceResult(await serviceRequest('branches', { serviceId: binding.serviceId,
         repositoryId: binding.repositoryId }, signal));
       if (current?.binding !== binding) return;
-      serviceFrom.replaceChildren(...listed.map(item => optionText(item.name, item.name)));
       const names = listed.map(item => item.name);
+      if (current.git?.branch && !names.includes(current.git.branch) && serviceDefault === undefined) {
+        try {
+          const { repositories } = sourceResult(await serviceRequest('repositories', { serviceId: binding.serviceId }, signal));
+          serviceDefault = repositories.find(item => item.id === binding.repositoryId)?.defaultBranch ?? '';
+        } catch { serviceDefault = ''; /* 'main', else the first one listed. */ }
+        if (current?.binding !== binding) return;
+      }
+      serviceFrom.replaceChildren(...listed.map(item => optionText(item.name, item.name)));
       // The branch this knowledge base is on stays the starting point, also right after a branch was created: the new
       // branch is listed but not chosen (1.0.63 field check), so the next branch again starts from the knowledge base's.
-      serviceFrom.value = [current.git?.branch, names[0]].find(name => name && names.includes(name)) ?? '';
+      startServiceBranch();
     };
     if (!created) await serviceRun(load, false);
     else await load();
+  }
+  function followBranch() {
+    branchFollows = true;
+    if (serviceFrom.options.length) startServiceBranch();
   }
   async function serviceRun(action, announce = true) {
     if (serviceBusy) return;
@@ -849,9 +1042,12 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
     finally { serviceBusy = false; draw(); }
   }
   serviceName.addEventListener('input', () => draw());
-  gitScope.append(node('legend', message('kbSources.git')), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
-    label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container, comparison);
-  panel.append(heading, where, save, gitScope, feedback);
+  // In the side panel the tab names the group (round 4): no legend there, the name stays for screen readers.
+  if (openGit) setAttribute(gitScope, 'aria-label', message('kbSources.git'));
+  gitScope.append(...(openGit ? [] : [node('legend', message('kbSources.git'))]), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
+    gitFeedback, label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, serviceBranch.container,
+    comparison);
+  panel.append(heading, where, loadingLine, save, openGit ? gitLine : gitScope, feedback);
 
   // The 發布 stage's line about the source (owner decision 2026-12-14): after 發布 of a knowledge base kept on an OEP
   // knowledge service OEP saves, commits and pushes the edition itself; a plain Git source gets a one-line hint.
@@ -910,23 +1106,51 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
 
   function draw() {
     const git = current?.git;
-    panel.hidden = !current;
-    gitScope.hidden = !git;
+    // While 建立此知識庫 runs, the section shows that instead of the knowledge base that was selected before (1.2.10).
+    // A status that could not be read even after the retries stays on screen as the reason, not an empty section.
+    panel.hidden = !current && !loading && !creating && !statusError;
+    loadingLine.hidden = !creating && !statusError && (Boolean(current) || !loading);
+    // Hidden, the line keeps no text (1.2.12 field test: a local-folder knowledge base kept 「正在讀取知識庫來源…」).
+    setText(loadingLine, loadingLine.hidden ? '' : creating ? message('biBuilder.creatingWorkspace') : statusError ||
+      message('kbSources.git-loading'));
+    where.hidden = save.hidden = !current || creating;
+    gitScope.hidden = !git || creating;
+    gitLine.hidden = !openGit || !git || creating;
+    const alerting = gitFailed && !gitPanelOpen;
+    if (alerting === gitAlert.hidden) setText(gitAlert, alerting ? message('kbSources.git-failed-marker') : '');
+    gitAlert.hidden = !alerting;
     save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging) || Boolean(git && !git.branch);
     retryPush.disabled = busy;
-    if (!current) return;
+    // A hidden section keeps no text of the knowledge base selected before (1.2.11 field report: a local folder showed
+    // none of it, but the page still held the previous one's location and Git state).
+    if (!git) {
+      for (const field of [details, gitSummary, checkout]) setText(field, '');
+      changedFiles.textContent = '';
+      changedFiles.hidden = true;
+      branches.replaceChildren();
+    }
+    if (!current) {
+      setText(where, '');
+      return;
+    }
     const { binding } = current;
     setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
     if (!git) return;
     const fields = { branch: git.branch ?? message('kbSources.detached-head'), commit: git.commit?.slice(0, 12) ?? '' };
-    setText(details, git.merging ? message('kbSources.merging', fields) : git.dirty ?
-      message('kbSources.dirty', fields) : message('kbSources.clean', fields));
+    // Literal keys, so the catalog check (tests/contract/web-i18n.test.ts) sees them used.
+    const state = values => git.merging ? message('kbSources.merging', values) : git.dirty ? message('kbSources.dirty', values) :
+      message('kbSources.clean', values);
+    setText(details, state(fields));
+    // A new repository has no commit yet: no double space where the commit would be.
+    const summary = state({ ...fields, commit: git.commit?.slice(0, 7) ?? '' });
+    setText(gitSummary, () => resolveText(summary).replace(/\s+/g, ' '));
     setText(checkout, git.worktree);
     changedFiles.textContent = git.files.map(line => line.replace(/[\x00-\x1f\x7f]/g, ' ')).join('\n');
     changedFiles.hidden = !git.files.length;
     const selected = branches.value;
     branches.replaceChildren(...git.branches.map(name => optionText(name, name)));
-    branches.value = git.branches.includes(selected) ? selected : git.branch ?? git.branches[0] ?? '';
+    branches.value = !branchFollows && git.branches.includes(selected) ? selected : git.branch ?? git.branches[0] ?? '';
+    branchFollows = false;
     commit.disabled = busy || !git.branch || (!git.dirty && !git.merging) || !commitMessage.value.trim();
     pull.disabled = push.disabled = merge.disabled = busy || git.dirty || git.merging || !git.remote || !git.branch;
     push.disabled ||= !git.commit;
@@ -949,9 +1173,13 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
   async function perform(target, action, params) {
     busy = true;
     draw();
-    if (action !== 'status') setText(feedback, message('kbSources.working'));
+    // 儲存 reports on the panel's line; every Git action in the Git fieldset.
+    const report = action === 'save' ? feedback : gitFeedback;
+    if (action !== 'status') setText(report, message('kbSources.working'));
     try {
-      const call = stop => api.call('bi.source', { vault: target, action, ...params }, stop);
+      // A status read is shared with the caller's own reads of the same knowledge base (`readStatus`), never run twice.
+      const call = stop => action === 'status' && readStatus ? readStatus(target)
+        : api.call('bi.source', { vault: target, action, ...params }, stop);
       const result = ['commit', 'pull', 'push', 'merge'].includes(action) ? await operation.run(call) : await call();
       if (target !== vault || signal.aborted) return;
       comparison.hidden = !result?.comparison;
@@ -964,7 +1192,11 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
       }
       sourceResult(result);
       const before = current?.binding;
+      const previousBranch = current?.git?.branch;
       current = result;
+      // 建立並切換 or 切換分支 (or a switch made outside OEP and seen by a refresh): 本機分支 and the start branch of
+      // 在服務上建立分支 follow the branch now checked out (company test PC, 1.0.64: both kept the old branch until reload).
+      if (before && previousBranch !== result?.git?.branch) followBranch();
       if (!before || before.sourceId !== result?.binding?.sourceId) {
         bound?.(result?.binding);
         serviceBranch.setOpen(false);
@@ -972,15 +1204,54 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
         setText(serviceFeedback, '');
       }
       if (action === 'commit') commitMessage.value = '';
-      setText(feedback, action === 'status' ? '' : action === 'save' ? message('kbSources.saved') : message('kbSources.done'));
-    } catch (error) { if (target === vault && !signal.aborted) setText(feedback, errorText(error)); }
+      // A branch made, switched or pushed here can be new on the service: the caller's branch lists follow.
+      if (action === 'branch' || action === 'push') branchesChanged?.();
+      // 建立並切換 done: the name is not offered again (company test PC, 1.2.8).
+      if (action === 'branch' && params?.create) newBranch.value = '';
+      setText(report, action === 'status' ? '' : action === 'save' ? message('kbSources.saved') : message('kbSources.done'));
+      if (action !== 'save') gitFailed = false;
+      if (action === 'status') { loading = false; statusRetries = 0; statusError = ''; }
+      // A refreshed status clears both lines, as the single line did before the Git fieldset moved.
+      if (action === 'status') setText(feedback, '');
+    } catch (error) {
+      if (target === vault && !signal.aborted) {
+        setText(report, errorText(error));
+        // The marker on the line is for a Git action the person started; reading the status is not one (1.2.8: a status
+        // read right after 建立此知識庫 flagged a failure that corrected itself).
+        if (action !== 'save' && action !== 'status') gitFailed = true;
+        if (action === 'status' && !current && statusRetries < 3) {
+          statusRetries++;
+          // One chain per selection: switching cancels it (code review 2026-12-16: two chains for the same knowledge base).
+          clearTimeout(statusTimer);
+          statusTimer = setTimeout(async () => {
+            while (busy && running) await running;
+            if (vault === target && !current && !signal.aborted) void run('status');
+          }, 1000);
+        } else if (action === 'status') {
+          loading = false;
+          if (!current) statusError = errorText(error);
+        }
+      }
+    }
     finally {
       busy = false;
       draw();
       if (vault !== target && !signal.aborted) void run('status');
     }
   }
-  return { panel, publication,
+  return { panel, publication, gitScope, gitOpen,
+    /** Resolves once no status read or Git action of the panel is running. */
+    async idle() { while (busy && running) await running; },
+    /** The caller's side panel with the Git fieldset opened or closed: the failure marker shows only while it is closed. */
+    gitPanel(open) {
+      gitPanelOpen = open;
+      draw();
+    },
+    /** 建立此知識庫 started (true) or ended without selecting a new knowledge base (false). */
+    creating(value) {
+      creating = value;
+      draw();
+    },
     /**
      * Called after 發布 succeeded: pushes `edition` (number `version`) to the knowledge base's OEP knowledge service, or
      * shows the not-yet-pushed hint for a plain Git source. Other sources keep their behavior. Resolves when done.
@@ -1009,7 +1280,20 @@ export function bindSourceAuthor(api, signal, { bound } = {}) {
         serviceBranch.setOpen(false);
       }
       current = undefined;
+      loading = Boolean(target);
+      statusRetries = 0;
+      clearTimeout(statusTimer);
+      statusError = '';
+      creating = false;
       comparison.hidden = true;
+      gitFailed = false;
+      setText(gitFeedback, '');
+      setText(feedback, '');
+      setText(serviceFeedback, '');
+      // Typed for the previous knowledge base: not carried over (company test PC, 1.2.8).
+      newBranch.value = serviceName.value = '';
+      serviceDefault = undefined;
+      serviceNote.hidden = true;
       void run('status');
     }
     draw();

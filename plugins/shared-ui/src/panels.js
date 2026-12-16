@@ -3,13 +3,14 @@
 // the same contract: openPanel(key, title, opener, onClose) → { body, heading, signal, close, isActive, setTitle }.
 import { message, setAttribute, setText } from '../../../apps/web/src/i18n.js';
 
-export function framePanels(root = document) {
+export function framePanels(root = document, { workbenchTabs = false } = {}) {
   const section = root.getElementById('frame-panels');
   const tabs = root.getElementById('frame-panel-tabs');
   const area = root.getElementById('file-preview');
   setAttribute(tabs, 'aria-label', message('chat.preview'));
   const open = new Map();
   let active;
+  let nextId = 0;
 
   function show(key, opener) {
     for (const [name, entry] of open) {
@@ -42,7 +43,11 @@ export function framePanels(root = document) {
         section.hidden = true;
       }
     }
-    if (entry.opener?.isConnected) entry.opener.focus();
+    // With tabs left, as the workbench: the keyboard stays on the tab now shown (code review of KB 1.2.15). The opener
+    // gets the focus back when the last one closes.
+    const shown = workbenchTabs && open.get(active);
+    if (shown) shown.tab.focus();
+    else if (entry.opener?.isConnected) entry.opener.focus();
   }
 
   function openPanel(key, title, opener, onClose) {
@@ -75,6 +80,31 @@ export function framePanels(root = document) {
     setAttribute(dismiss, 'aria-label', message('chat.close-title-tab', { title }));
     dismiss.addEventListener('click', () => close(key));
     item.append(tab, dismiss);
+    if (workbenchTabs) {
+      // As the workbench's tabs (app.js addTab): the tab names its panel, the arrows, Home and End move between tabs
+      // (the unselected ones are out of the Tab order) and Delete closes one.
+      const id = 'frame-panel-' + ++nextId;
+      tab.id = id + '-tab';
+      panel.id = id;
+      tab.setAttribute('aria-controls', id);
+      panel.setAttribute('aria-labelledby', tab.id);
+      item.className = 'frame-tab';
+      item.setAttribute('role', 'presentation');
+      tab.addEventListener('keydown', event => {
+        const keys = [...open.keys()];
+        const index = keys.indexOf(key);
+        const target = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: keys.length - 1 }[event.key];
+        if (event.key === 'Delete') {
+          event.preventDefault();
+          close(key);
+        } else if (target !== undefined) {
+          event.preventDefault();
+          const next = keys[(target + keys.length) % keys.length];
+          show(next);
+          open.get(next).tab.focus();
+        }
+      });
+    }
     tabs.append(item);
     area.append(panel);
     const preview = {

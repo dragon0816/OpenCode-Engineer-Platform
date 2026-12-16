@@ -7846,6 +7846,146 @@ seconds after the page appeared, with nobody touching it (the same was seen on t
   delivered when the page resumes, and the button would be enabled by then); moving the extraction to another thread
   (NSIS `File` runs on the installer thread; a larger change, kept as a follow-up to shorten the 2-second freeze).
 
+## 2026-12-15 · Collapsed builder header is the stage row alone (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.5, BI Knowledge 1.9.5)
+
+Owner feedback on 建立知識庫: 「收合」 was useless because it barely freed space. Collapsing only swapped the three
+choice selects for their one-line summary; the header line, the view tab row (建置/儀表板/卡片 + 「專案 ▾」) and the
+stage row all stayed, so the block was 169 px either way at 1366×768. This narrows the decision "Compact top block on
+the knowledge-base builder page" (2026-12-14), which had rejected folding the tabs into the collapsed state.
+
+- **Collapsed = the stage row.** Knowledge-Base only: `#bi-builder-header` and `#bi-builder-tab-row` get `hidden`; the
+  stage row (`.bi-build-bar`) stays and gains `.bi-collapsed-tools` at its right end, holding the connection state and
+  the 展開 toggle. Both are the same elements moved from the header line (no copies), so the connection state keeps its
+  `role=status`, and the toggle keeps its id, `aria-expanded` and `aria-controls` (now `bi-builder-header
+  bi-builder-tab-row`, the parts it hides). Collapsed, the state's words are visually hidden (still its accessible name)
+  and are also its `title`; only the dot shows. The progress line still shows only when it has something to say.
+  Expanded is unchanged. BI Knowledge has no toggle and is unchanged.
+- **Focus.** Moving a focused button blurs it, so `setTopCollapsed` refocuses the toggle when it had the focus.
+- **儀表板 / 卡片.** The stage row is normally hidden outside 建置. Collapsed, it stays visible in every view, so 展開 is
+  always reachable; a stage chip already switches to 建置 (`selectStep(…, true)`). Rejected: forcing 建置 on collapse
+  (it would throw away the view the user chose) and hiding the stage row there (nothing would be left to expand with).
+- **The one-line summary is gone from the page.** Its text (「本機資料夾 · 文件筆記 · 全部領域」) is now the toggle's
+  `title` while collapsed, so pointing at 展開 still says which knowledge base is open. `#bi-builder-top-summary` is
+  removed. Rejected: keeping it as a line of its own (that line is what the owner wants gone) and putting it in the stage
+  row (no room at 900 px).
+- **741–1100 px** (OEP's right-hand panel open, frame about 900 px). The five chips need about 710 px and only about
+  640 px are left beside 自動執行 and 展開, so the fifth chip wrapped (138 px). Collapsed in that range, each chip shows
+  its state under its name (a two-line chip in the same 36 px). Rejected: hiding the state words (the 2026-12-14
+  decision keeps words beside the colour), dropping the stage numbers (the owner names the chips by number), and
+  smaller fonts.
+- **Heights** in `application-builders-browser.test.ts` (synthetic fixture). Collapsed: 1366×768 169 → 60 px for the
+  stage block, 92 px with the progress line, which this fixture shows (「請在上方選擇現有知識庫…」); 900 px 169 → 60 px
+  (92 px with the progress line); 390 px 387 → 275 px. Expanded unchanged: 169, 169 and 470 px. The test asserts the stage
+  block ≤ 60 px at 1366 and 900 px and collapsed < expanded at all three widths, plus hidden parts, keyboard toggling
+  (Enter and Space) with focus kept, and the expanded height after toggling back. The stage chips' list items are 42 px
+  around 34 px buttons; left as is because changing it would also change the expanded block.
+- **Versions.** Knowledge-Base 1.2.5 and BI Knowledge 1.9.5 (both bundle the changed page; 1.2.4 / 1.9.4 shipped with
+  1.0.64); the UI-only import check in the builder test moves to 1.2.6. The remembered choice keeps its key
+  (`oep.kb-sources.topRowCollapsed`), so viewers who had collapsed it get the new collapsed state.
+
+## 2026-12-15 · 建置來源's Git block moves into the side panel (owner request 2026-12-15, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.6, BI Knowledge 1.9.6)
+
+Owner request: on 建立知識庫, stage 1 輸入與轉檔, the 「Git 儲存庫」 fieldset of 建置來源 (status and working-copy path,
+commit message, 提交/拉取/推送/合併遠端分支/中止合併/重新整理 Git 狀態, branch list, new branch, 在服務上建立分支) took much
+of the page but is rarely changed.
+
+- **Side panel tab, not a disclosure.** The fieldset (`#kb-source-git`, unchanged inside) is a settings group in the
+  builder's settings rack, opened with `openStageSettings('git', …)` like 轉檔與 OCR 設定 and ⚙: a 「Git 儲存庫」 tab with
+  its own ×, in the frame's panels (Application) and in the workbench's right-hand area (legacy builder). The panel moves
+  focus to its heading; Escape or × closes it and returns focus to the opener. Rejected: a `<details>` in place (it
+  still pushes the stage down while open, and the owner asked for the panel used by the other settings).
+- **Compact line in 建置來源.** `#kb-source-git-line`: the state (branch, 7-character commit, clean / uncommitted /
+  merging; the panel keeps the 12-character commit and the working-copy path) and 「Git 儲存庫…」 (`#kb-source-git-open`,
+  `aria-expanded`, `aria-controls="kb-source-git"`). Ahead/behind counts are not shown: the `bi.source` status does not
+  report them, and adding them is an OEP core (adapter) change, against the Application-only rounds of 2026-12-15.
+- **Where results show.** Git actions (commit, pull, push, merge, abort, branch, refresh) now report in
+  `#kb-source-git-status` inside the fieldset, so the result is next to the button that started it. While the panel is
+  closed, a failed Git action also shows 「Git 操作失敗，請開啟 Git 儲存庫查看」 on the compact line; it hides while the
+  panel is open and clears with the next successful Git action or another knowledge base. 將已審核版本儲存至來源 stays in
+  建置來源 and keeps the section's own status line; a refreshed status still clears both lines, as the single line did.
+  Rejected: keeping one shared status line outside the panel (a commit error would appear where its button is not).
+- **Behaviour kept.** All buttons keep their ids and disabled rules (busy, dirty, merging, detached HEAD, no remote); the
+  group is in `settingsGroups`, so the page's busy state still disables its fields; the publish push path
+  (`pushPublished`, the workbench review page) is untouched. Without an `openGit` option `bindSourceAuthor` keeps the
+  fieldset inline (the direct module tests use that).
+- **Heights** at 1366×768 with a Git knowledge base (`kb-sources.test.ts`, synthetic fixture): 建置來源 560 → 165 px, the
+  stage-1 source block 1037 → 642 px, the whole stage-1 section 1566 → 1172 px.
+- **Versions.** Knowledge-Base 1.2.6 and BI Knowledge 1.9.6 (its bundle carries the same shared page code, so its build
+  changes); the UI-only import check moves to 1.2.7. Both work on OEP 1.0.64 (`oepCompatibility` `>=1.0.60 <2.0.0`).
+  The help page reaches users with the next OEP build.
+
+## 2026-12-15 · Round 3: branch selects follow a switch, header sized by its own width, AI repair of a widened fact value (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.7, BI Knowledge 1.9.7)
+
+- **A · Branch selects follow a switch (Application).** After 建立並切換 or 切換分支, 本機分支 kept the branch selected
+  before and 在服務上建立分支's start branch kept the old branch until the page was reopened. Now a Git result whose
+  branch differs from the previous one (also a switch made outside OEP and seen by 重新整理 Git 狀態) sets both selects to
+  the branch checked out; when the service list does not have it, the start branch falls back to the first listed one.
+  A plain refresh with the same branch keeps a choice the user made in 本機分支 without switching. Rejected: always
+  resetting 本機分支 on every refresh (loses that choice) and reloading the service branch list after each local switch
+  (an extra service request; the list itself did not change).
+- **B · Header sized by its own width (Application).** With the frame's right-hand panel open the builder gets 3fr of
+  5fr, but the header breakpoints were window-width media queries, so at 1440×900 it used the wide layout in a narrow
+  column: labels wrapped and the stage chips took two rows (expanded header 253 px; 169 px at 1920×1080). The command bar
+  is now a size container (`container: bi-top / inline-size`) and the header rules that depend on room (hidden labels,
+  two-line stage chips, stacked choices, two-column chips) are container queries on its width. After: 169 px at
+  1440×900 and 1920×1080 with the panel open; 1366, 900 and 390 px without the panel unchanged (expanded 169, 169 and
+  470 px; collapsed stage block 60, 60 px, 275 px at 390). `application-builders-browser.test.ts` asserts ≤ 180 px for
+  both panel sizes. `.bi-split` (the page body) keeps its window media query. Rejected: lowering the media-query
+  breakpoints (would also squeeze the full-width page in a 1440 window) and measuring in script (`ResizeObserver`
+  toggling classes; CSS container queries are supported by the Electron/Chromium OEP ships).
+- **C · 「請 AI 幫我修」 on a fact value that adds words (OEP core, adapter; waits for OEP 1.0.65).** Report from the
+  company test PC: value 「可依序掃描多個路徑的指令」, passage 「可依序掃描多個路徑」, result 「AI 找不到可以核對的修正建議」.
+  Root cause: not the passage search or the quote. The AI quoted the passage correctly but returned the value with
+  「的指令」 added; a fact field requires the value inside its quote (`writtenValue`: `quote.includes(value)`), so the
+  proposal failed as `unsupported-value` and nothing was left to offer. Fix (`29764c0`): for verbatim fact fields
+  (not reading, assessment or typed int/float/date/enum/bool fields), `locateRepair` cuts the value back to its longest
+  prefix found in the passage (`writtenPrefix`), only at a Han character boundary, keeping at least 60 % of the value
+  and 4 characters, never right after a digit and never dropping digits (so 「10 公尺以上」 is not cut to 「10」); the repair
+  prompt also says to copy a fact value from its quote without adding words. Synthetic test in
+  `tests/contract/bi-repair-passages.test.ts`. Rejected: relaxing `writtenValue` for all fields (would accept invented
+  values everywhere) and dropping the quote check for repairs only (the review then shows a value its passage does not
+  state).
+- **D · A card from the document's version line (no change).** Extraction made a card from 「OEP 1.0.64」. The built-in
+  instruction is "Extract distinct, named entities that match the requested card type"; a product name with a version
+  is a named entity, so for a product-like card type this is the model's judgement within the rules, not a code defect.
+  It is rejected in review like any unwanted card. If it recurs, the knowledge base's own Skill can say to skip a
+  document's version, date and author lines; changing the built-in instruction is an OEP core change.
+- **Versions.** Knowledge-Base 1.2.7 and BI Knowledge 1.9.7 carry A and B (shared page code); C is in the adapter and
+  reaches users with OEP 1.0.65. The UI-only import check moves to 1.2.8.
+
+## 2026-12-15 · Round 4: collapsed start hint and the Git panel's single title (review of round 3 screenshots, branch `t3/compact-kb-builder-header`, not yet versioned)
+
+- **Start hint while collapsed.** The status line said 「請在上方選擇現有知識庫…」 while the choices were hidden. Collapsed
+  it now reads 「按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。」 (en: "Choose Expand to pick a knowledge
+  base, …"), and toggling the header swaps the wording when the line still shows the start hint (any other status is
+  left alone). Rejected: hiding the hint while collapsed (it is the only pointer to creating a knowledge base).
+- **Git panel title once.** 「Git 儲存庫」 showed on the tab, the panel heading and the fieldset legend. The tab keeps it.
+  The panel heading stays in the DOM, visually hidden (`.bi-quiet-heading`), because the frame's panels move focus to
+  it on open and screen readers announce it; while it has keyboard focus the panel body draws the focus ring. In the
+  side panel the fieldset has `aria-label` instead of a legend; the inline fieldset (no `openGit`) keeps its legend.
+  Only the Git panel opts in (`quietHeading` on its settings entry). Rejected: removing the heading (breaks the focus
+  target shared by every panel and the workbench contract) and moving the initial focus to the first Git control
+  (skips the status text a screen-reader user should hear first).
+- **Versions.** Built on the owner's go as Knowledge-Base 1.2.8 / BI Knowledge 1.9.8; the UI-only import check moves
+  to 1.2.9.
+
+## 2026-12-15 · BI Knowledge frozen at 1.9.8 (owner decision 2026-12-15)
+
+- **Decision.** BI Knowledge (`oep.bi-knowledge`) stays at 1.9.8: no new BI versions; installed copies keep working.
+  Each Knowledge-Base Application round bumps only Knowledge-Base (next 1.2.9). `plugins/bi-knowledge/manifest.json`
+  is not changed.
+- **Why freeze first.** Whether BI knowledge bases can be continued in Knowledge-Base is not checked yet; removal is
+  decided after that check. Rejected: removing BI Knowledge in OEP 1.0.65 now (users with BI knowledge bases would lose
+  the builder before a path is known) and keeping both Applications versioned indefinitely (every shared page change
+  ships twice and needs testing twice).
+- **Shared page code.** The builder page is still bundled into both packages. A shared change must keep BI behaviour as
+  it is (the page already branches on `multiSource`); the BI tests (`test:e2e:bi-plugin`, the BI parts of
+  `test:e2e:application-builders`) keep passing. A frozen 1.9.8 release copy is not rebuilt from changed sources; how
+  releases ship it is a separate research task, so the build is not restructured yet.
+- **Import test.** The UI-only import check in `application-builders-browser.test.ts` reads Knowledge-Base's version
+  from its manifest and builds the fix as the current patch plus 1000 (today 1.2.1008), so it never collides with a
+  real round's version.
+
 ## 2026-12-16 · OEP's GitHub OAuth App client ID is set in the repo config
 
 The owner registered OEP's GitHub **OAuth App** (not a GitHub App) with **Enable Device Flow**. No client secret was generated. Its public client ID now fills both `config/connectors.json` (`github.clientId`, Capabilities → Connectors) and `config/issue-report.json` (report an issue). Before it was written, GitHub's device-code endpoint accepted the ID.
@@ -8013,6 +8153,274 @@ Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
 - **Rejected.** Raising the broker/OpenCode deadline; a terminal-only MCP server; a `wait` argument or status tool; a card
   for every cmd line; allowing every program inside cmd lines; "always allow".
 
+## 2026-12-16 · Round 5: open an existing server knowledge base, and five 1.2.8 field findings (owner feedback 2026-12-16, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.10)
+
+- **Existing knowledge base first.** Owner: stage 1 for OEP Knowledge Service "always only creates a new one". The
+  「Git 設定方式」 select (初始化儲存庫 / 複製儲存庫) is replaced by two radio buttons in a fieldset 「伺服器上的知識庫」:
+  「使用伺服器上已有的知識庫」 (value `clone`) and 「在伺服器上建立新的知識庫」 (`init`), the same for plain Git. The service
+  default comes from the first repository list after connecting: existing when it lists any, new otherwise; a later
+  reload never changes the mode on screen, and the person's own choice always wins. Plain Git defaults to existing (no
+  list to ask). Radios rather than a select: both choices are visible, which is what the owner missed. Rejected: keeping
+  the select with new labels (the existing option stays hidden until opened) and separate stage-1 tabs (more page).
+- **Existing mode.** Repository and branch lists come first; the name field reads 「知識庫名稱」, starts as the repository's
+  name (for plain Git the last part of the address without `.git`) and can be changed; the button reads 「開啟此知識庫」,
+  and the hint under the fieldset explains it. The adapter already uses a request title before the repository's name
+  (`bi.create`: `title ?? snapshot title ?? repository name`), so this needs no OEP core change. The stage-1 copy of
+  「在服務上建立分支」 is dropped in the builder: it now showed next to the Git panel's control of the same name, and the
+  1.0.63 decision put that action with the selected knowledge base's Git panel.
+- **Already opened here.** The builder reads each local service knowledge base's binding once (`bi.source` status, the
+  only call that returns `serviceId` and `repositoryId`) and matches the chosen repository by service and repository
+  id, never by name. A match shows 「這個知識庫已在本機開啟為「X」。」 with 「切換到該知識庫」, and 「開啟此知識庫」 then switches
+  to it instead of cloning a second copy (1.2.8 field report: `X` twice in the list). Equal names in the 知識庫 list
+  (copies made before 1.2.10) get a short id each (`X · 1a2b3c`). Rejected: blocking the button (the switch is what the
+  person wants) and adding a binding list call to the adapter (OEP core, not an `.oepapp` round).
+- **知識庫 list purpose.** Left as is: the help page now says it lists the knowledge bases on this computer and the
+  templates for a new one; the label is hidden in narrow layouts, so a longer label would not help there.
+- **Collapsed header ≤ 60 px (1.2.8: 91.4 px).** The default guidance on the progress line (「請在上方選擇…」, 「請前往…」)
+  is marked with `data-guidance` (a MutationObserver compares the line with those messages in the current language);
+  collapsed, the progress line is left out while it holds only that guidance. A real status, progress or error still
+  shows. Rejected: dropping the guidance everywhere (it helps when expanded).
+- **從服務上的分支 on a local-only branch.** It showed the first service branch listed. Now: the checked-out branch when
+  the service has it, else the repository's default branch from the service list (read only in that case), else
+  `main`, else the first listed, with 「目前的分支「X」只在這台電腦上…」.
+- **新分支名稱** is cleared after 建立並切換 succeeds and when another knowledge base is selected (also the service branch
+  name).
+- **Right after 建立此知識庫.** The source panel showed the previous knowledge base's Git state under the new name until
+  the new status arrived (reproduced in `application-builders-browser.test.ts`), and the field report also saw
+  「Git 操作失敗」 for about 3 s. The panel now resets as soon as the new knowledge base is selected and shows
+  「正在讀取知識庫來源…」; reading the status never sets the failure marker, which is for Git actions the person started.
+  The failure itself did not reproduce here; the likely source is a status read failing in that window.
+- **Translation keys.** `kbSources.clean`, `.dirty` and `.merging` were built from a variable since round 2, which the
+  catalog check reports as unused; they are literal calls again (`20fb423`). Rounds now also run
+  `tests/contract/web-i18n.test.ts`.
+- **Version.** Knowledge-Base 1.2.10 (1.2.9 is the BI-freeze inbox branch); BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Round 6: five 1.2.10 field findings (field report 2026-12-16, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.11)
+
+- **建置來源 while 建立此知識庫 runs.** The previous knowledge base stays selected until the new one exists (about 7 s
+  on the test PC), and the source panel showed its name and commit under 「正在建立知識庫…」. The builder now tells the
+  source panel that creation has started (`creating(true)`): the panel shows only 「正在建立知識庫…」 (the existing
+  `biBuilder.creatingWorkspace` text) and hides the location, the Git line and the Git controls until the new
+  knowledge base is selected or creation fails. Rejected: hiding the whole panel (the person loses the sign that
+  something is happening) and a new message key (the same words already exist).
+- **Branch of an existing repository.** Choosing a repository loaded its branches without a preferred one, so the
+  first name in alphabetical order was selected (`field-…-svc` before `main`). The start is now the page's own choice,
+  else the server's default branch for that repository (already in the repository list), else `main`, else the first
+  branch listed.
+- **Opened more than once here.** The match now returns every local copy of the repository. One copy keeps the plain
+  name; with two or more, each is named with its short code (`X · 61ef36`, the same code the 知識庫 list uses) and a
+  「本機的副本」 list chooses the copy that 「切換到該知識庫」 and 「開啟此知識庫」 switch to. Rejected: always switching to
+  the first copy (the field case: the person could not reach the second) and a list of buttons (one choice field
+  matches the rest of the form). The test found a second cause of a missing copy: the match read the selected copy's
+  status at the same moment as the 建置來源 panel, and the adapter refuses one of two reads of the same knowledge base
+  as busy, so either the copy was skipped or the panel stayed empty. The match now takes the selected copy's binding
+  from the panel's own read (`bound`), and a copy that is busy is checked again 1.5 s later (at most 10 times).
+  Rejected: more short retries in a row (the Git status read can take several seconds). The panel had the same gap on
+  its side: a refused status read left 建置來源 empty until the page was opened again. It now reads the status again
+  after 1 s (at most 3 times) and shows 「正在讀取知識庫來源…」 meanwhile.
+- **Notice after switching knowledge base.** The notice kept the previous match until the new check finished (about
+  1.3 s). Switching now clears it in the same step; the check then shows it again only if it still applies.
+- **「Git 操作失敗」 on the 發布 stage (root cause).** No Git action failed. The failure marker was built with its
+  text and only hidden. On stages where the 輸入與轉檔 panel is not displayed, the browser's `innerText` of that panel
+  falls back to `textContent`, which includes hidden text, so the hidden marker's words appeared in what was read from
+  the page. On stage 1 the panel is displayed and `innerText` skipped them, which is why only 發布 showed it. The marker
+  now has text only while it is shown. Status reads still never set it (round 5).
+- **Version.** Knowledge-Base 1.2.11 (no other branch uses it; 1.2.9 is the BI-freeze inbox branch, 1.2.10 round 5);
+  BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Round 7: 1.2.11 field findings (field report 2026-12-16, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.12, OEP core for 1.0.65)
+
+- **「沒有這項操作的權限」 after publishing from the review workbench (root cause, OEP core).** An Application page's
+  runtime grant expired 30 minutes after the page was opened, whatever the page did (`apps/adapter/src/plugins/runtime.ts`,
+  `expires: now + 30 min`, never renewed). Every call after that failed with `plugin-runtime-forbidden`, also for other
+  knowledge bases, until the page was opened again (能力 and back mints a new grant). Publishing in the workbench did not
+  cause it: the BI test publishes from the workbench and closes it with the builder still working; the field sequence
+  simply came after the page had been open for more than 30 minutes. Fix for OEP 1.0.65 (`9a3bf93`): each authorized
+  request moves the expiry on and makes the grant the newest for the 16-grant limit; a `runtime/renew` route lets the host
+  keep a page on screen alive (every 10 minutes); a call refused for a lapsed grant gets a new grant for the same page and
+  is sent once more. Rejected: a longer fixed expiry (still ends a long session) and recovery inside the `.oepapp` (the
+  page cannot get a grant: the bridge has no such method, and reloading its own document needs the lapsed grant). On OEP
+  1.0.64 the Knowledge-Base page can only say what to do: the permission message now says to reopen a page that has been
+  open for a long time.
+- **Creating a knowledge base.** The top 知識庫 list shows a 「正在建立知識庫…」 placeholder and the build lines drop the
+  previous knowledge base's summary while it is created (the 建置來源 panel already did in 1.2.11); a failure puts them
+  back. The template is read before the placeholder replaces the selection.
+- **Stage row at 1044 px with the side panel open.** In the narrow-top layout (516–999 px) the Knowledge-Base stage row
+  no longer wraps: chips share the width and long names end in an ellipsis. Scoped with `data-sources="multi"` so BI
+  Knowledge (frozen at 1.9.8) keeps its layout. Rejected: horizontal scrolling (hides stages without a sign).
+- **One frame of a disabled notice; hidden text.** The 「已在本機開啟為…」 notice goes before another repository's lists are
+  read; a 建置來源 section that is hidden keeps no text of the previous knowledge base (location, branch, commit, working
+  copy, messages).
+- **AI repair (OEP core, 1.0.65, `aa53c98`).** Root cause found in code: the repair prompt never says that for
+  `unsupported-value` the quote is right and the value should take its words; a model that answers nothing, a timeout and
+  an unusable reply all end as 「AI 找不到可以核對的修正建議」. The checks would have accepted the quote's text. The ~160 s
+  is most likely the wait for a model slot (unbounded queue shared with chat and extraction) plus the 37 s call limit
+  (inference, not reproduced). Fix: for `unsupported-value` on a written text field, a quote that verifies in its passage
+  becomes the proposal without a model call. Numbers, dates, choices, readings and assessments still go to the model.
+- **Markdown spec table, one card (not fixed).** Tables are not skipped: a `.md` file is split at blank lines and the
+  table reaches the model as written. Likely causes (not reproduced): extraction checks quotes with the strict matcher
+  (`document-validation.ts`, `sourceQuote`), so a quote that rewrites a table row fails, while repair uses the loose one;
+  and the extraction prompt (`plugins/bi-knowledge/payload/extract.py`, vendored BI 1.9.8) has no rule for one card per
+  table row. Changing the prompt needs the owner's OK because BI is frozen.
+- **Version.** Knowledge-Base 1.2.12 (no other branch uses it); BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Review of round 7: five review findings (branch `t3/compact-kb-builder-header`, no version bump, OEP core for 1.0.65)
+
+- **AI repair uses the quote only when it is the value (OEP core, `fa73c76`).** Round 7's shortcut took the whole quote
+  as the corrected value. A long sentence quoted for a short field (quote more than twice the prior value's length) now
+  goes to the model; the prompt says the value is the exact part of the quote that states it, and the checks refuse a
+  value that is not in the passage. A short quote, or a field with no value yet, is still proposed without the model.
+  Rejected: always calling the model (the round 7 failure: no answer after ~160 s for a value the quote already gives).
+- **「開啟此知識庫」 while bindings load.** The copy check no longer skips the selected knowledge base when 開啟此知識庫 is
+  pressed: it waits for the 建置來源 panel's read and reads it itself if needed (tried again while busy). The background
+  check (the notice) still skips it and runs again later. All `bi.source` status reads of the page (the panel's and the
+  checks') go through one in-flight read per knowledge base, so they never refuse each other as busy; the e2e found two
+  at once when the page opened while the list was still switching. Rejected: a lock in the adapter (it already refuses a
+  second read as busy, which is the failure).
+- **建置來源 status retries.** Switching knowledge bases cancels the pending retry; when the three retries fail, the panel
+  stays visible with the error instead of disappearing.
+- **Focus on 「切換到該知識庫」 with the header collapsed.** Focus moves to 展開 (the header toggle) before the button
+  hides, or to the top 知識庫 list when the header is open, so keyboard users are not dropped to the page body.
+- **Stage chips in the narrow-top layout (not changed).** The review asked to scope the 516–999 px chip rules to
+  `[data-sources="multi"]`. Those unscoped rules came with `3f79535`, which is already in BI Knowledge 1.9.8 (`da73dcd`);
+  scoping them now would change BI's frozen layout on its next rebuild. Round 7's one-line row is already scoped.
+- **Version.** No bump: Knowledge-Base stays 1.2.12 until the 1.2.12 field test decides whether 1.2.13 is needed.
+
+## 2026-12-16 · Markdown tables, re-check fixes and Knowledge-Base 1.2.13 (owner decisions 2026-12-16, branch `t3/compact-kb-builder-header`)
+
+- **OEP 1.0.65 core commits (owner decision).** `29764c0`, `9a3bf93`, `aa53c98`, `3bf6ace` and `fa73c76` ship in OEP
+  1.0.65.
+- **Markdown table rows (owner decision, option A).** In Knowledge-Base's own worker copy
+  (`plugins/kb-sources/payload/extract.py`), each data row of a Markdown table is its own excerpt part: a first line
+  `Table row N of M (under <nearest heading>; <segment locator>)`, the header line and the row line. The prompt says
+  to propose one candidate per row, use the header cells as field labels, quote the row's line and leave an empty cell
+  empty. The quote is checked against the source segment as before, so the card's citation is the row itself (its
+  locator and start offset); the source file is the run's source, as for every card.
+  - Skipped: separator rows (also inside the table), rows whose cells are all empty, tables in code fences. A table with
+    only a header sends nothing.
+  - Existing limits only: at most six rows per excerpt (the prompt's six-candidate limit, which is also why a whole
+    table gave few cards), never mixed with prose. When the rows would need more than the existing 48 excerpts, or one
+    row is larger than an excerpt, the plan falls back to the whole table as before. No new limit.
+  - Merged-looking cells (empty, 〃) are kept as written in their own row and never filled from another row: filling
+    them would put a value on a card that its row does not state.
+  - Only the `.oepapp` payload changes (the host takes the prompt and the excerpts from the package's worker), so it
+    works on OEP 1.0.64. BI Knowledge keeps its 1.9.8 copy: `tests/contract/kb-table-rows.test.ts` pins the digest of
+    BI's tracked sources (equal to `da73dcd`) and checks that BI still sends a table whole. The worker version moves to
+    1.7.0, as with the last worker change (`82d355a`).
+  - Rejected: changing the adapter (needs 1.0.65), and one card per table with the rows as a list (not option A).
+- **Re-check of the review fixes (Gemini, 2026-12-16).**
+  - A status read answered with an issue (busy during a push from 審核) was cached as "not bound", so
+    開啟此知識庫 made a second copy again. Such a read is now unsettled: nothing is cached and it is read again.
+  - With the header open, the top 知識庫 list got the focus but is disabled while the switch loads, so the focus fell to
+    the page body. The page gives the focus back once it is idle.
+  - `kb-sources.test.ts` bounds the stage 1 source block at 700 px at 1366×768. It measures 642 px here and 714 px in
+    Gemini's environment (also on `9932d47`, so not caused by this branch): 58 px of headroom is about two or three
+    wrapped lines, so fonts decide it. The bound is not changed: the change it guards (the Git block moved to the
+    side panel, 1037 → 642 px) is also covered by the 200 px bound on 建置來源 and the hidden Git fieldset. A
+    font-independent bound needs the owner's or orchestrator's OK.
+- **Version.** Knowledge-Base 1.2.13 (table rows plus the review fixes); BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Table parsing review and Knowledge-Base 1.2.14 (code review of 1.2.13, branch `t3/compact-kb-builder-header`)
+
+- **Markdown rules for table rows** (Knowledge-Base's `extract.py` only; BI stays at 1.9.8):
+  - A code fence stays open across segments (a `.md` file is split at blank lines), like the heading, and closes only
+    with the same character at least as long (CommonMark). Tables inside a fence are text.
+  - A `|` inside a code span (closed by a backtick run of the same length) or after an odd number of backslashes stays
+    in its cell; `\|` is an escaped backslash and then a delimiter.
+  - A table ends at an ATX heading, a fence, the start of another table (a header with a non-empty cell and a
+    separator) or a line without a delimiter. Rejected: GFM's rule that any following line is a row (a heading such as
+    「## Sec A | B」 or a second table became rows of the first).
+  - A separator needs a `|`, so a setext heading under 「| foo」 stays text.
+  - The prompt asks for the row's line exactly as written (rows without outer pipes included) and never the position
+    or header line.
+- **Known (not fixed): a quote of the header line is accepted.** The host checks a quote against the source segment
+  only, so a value quoted from the header line passes and its start points at the header. Rejecting it needs the
+  shared adapter code (OEP core); the prompt forbids it.
+- **Source block bound in line heights (orchestrator decision).** The 700 px bound in `kb-sources.test.ts` measured
+  642–714 px depending on fonts. It is replaced by: the Git fieldset not shown in the panel, 建置來源 ≤ 14 line
+  heights (about 7 here), the panel without the source picker ≤ 24 (about 17 here; the Git fieldset back in it would
+  add about 26), and the fieldset in the side panel more than 1.5 × 建置來源.
+- **Version.** Knowledge-Base 1.2.14, worker 1.7.1. 1.2.13 was packed but not distributed; its number is not reused.
+- **1.2.12 field test (TP401555, OEP 1.0.64), added to 1.2.14.** (a)–(e) of round 7 passed. New findings:
+  - 「應用程式」 left navigation gone after 從檔案更新 until 能力 is clicked: **not reproduced** (six e2e scenarios:
+    current and 1.1.1 → current, page open or not, BI installed too, 1440/1000/880 px; the entry stays at every step).
+    No package code can reach the workbench rail (the page runs in its own frame), so the cause is in OEP core if it
+    is real. The one mechanism that fits "reload does not help, 能力 does" is the workbench's single list read at
+    start (`apps/web/src/plugins.js` `connect()` → `refresh()`) failing silently with no retry; 能力 reads the list
+    again. Not changed without evidence: field data asked for (the rail's HTML, `oep.rail-plugins.open`,
+    `innerWidth`, the `/api/applications` response after a reload, console errors). A fix would ship in OEP 1.0.65.
+  - 建置進度 kept the previous build's time (「321 秒」) and summary button while creating: cleared while creating,
+    put back on failure.
+  - A local-folder knowledge base kept 「正在讀取知識庫來源…」 in its hidden reading line: a hidden line keeps no text.
+  - After 在服務上建立分支, 輸入與轉檔's 服務上的分支 listed only main: the authoring source panel reports a branch
+    created, switched or pushed, and the service picker reads its branches again, keeping its choice.
+  - The spec-sheet Markdown that gave one overview card is covered by a test that converts it with the KB worker.
+
+## 2026-12-16 · Knowledge-Base 1.2.15: approval step, workbench tabs, automatic folder runs (owner feedback on KB 1.2.12, code review of 1.2.14, branch `t3/compact-kb-builder-header`)
+
+- **Approval is named as its own step (Knowledge-Base only).** The owner was stuck at 發布 with 「已決定 11／11 張 ·
+  剩餘 0 張」: deciding every card leaves the review `pending`; `publishBlock()` waits for `approved`, which only the
+  review's own 「核准」 (`approve-cards`) sets, and that button needs at least one accepted card. Now, with every card
+  decided, the step says so, 「開啟審核並核准」 is the highlighted action, the reason explains the last step, and stage 4
+  reads 「待核准」. After approval the page already enables 發布 (polling every 2.5 s and on closing the review) and the
+  stage row moves on (4 已完成, 5 可開始). Rejected: an approve button in the page through the frame bridge —
+  `reviews.action` allows only `progress`, `publish` and `use-locally`; adding approval is an OEP core change (1.0.65+)
+  and moves a trust decision out of OEP's own review surface. BI Knowledge (frozen) keeps its wording.
+- **Side-panel tabs like the workbench's (Knowledge-Base only).** Flat tabs, the active one on `--selected` with a
+  2 px `--focus` line, a small × beside each, a `--line` rule under the row and beside the panel (the old `--border`
+  token does not exist, so the line was GrayText). The values are the workbench tokens from the bundled `oep.css`
+  (the frame cannot read the host's styles). Tabs name their panels; arrows, Home, End and Delete work as in
+  `app.js addTab`. BI Knowledge keeps its tabs (`body[data-sources="multi"]` and a `framePanels` option).
+- **自動執行 on a folder or several files runs to 審核 (Knowledge-Base only).** The batch converts each file in step
+  mode (`runtime.ts` `bi.startbatch`, OEP core), so nothing ran after conversion, with or without failed files. The
+  page now continues as the stage buttons would (`bi.resume` for ingest and the benchmark, then `bi.submit`) with every
+  converted file and stops at 審核. Failed files are named in the message with a pointer to their reasons; no converted
+  file and an empty selection stop with their own message; any other stop names its stage. Works on OEP 1.0.64.
+  Rejected: an automatic mode for batches in OEP core (needs 1.0.65, and the page path already exists). No new
+  confirmation.
+- **Code review of 1.2.14 (worker 1.7.2).** Heading-only text is never dropped (row context only when every heading is
+  in the table's heading path; stacked headings form a path); `plan()` normalizes CR/CRLF and a leading BOM; lines
+  indented four columns outside a list are code, and fences after a list marker or with a list item's indent open and
+  close (a subset of CommonMark lists; a stray closing fence no longer swallows the rest). The service branch list is
+  marked stale on any branch change and read again when the service picker is shown.
+- **Owner questions (answers in the round report, no code).** The KB review cards and the workbench 審核 page are the
+  same review in the same store (the frame opens the workbench review through `nav.open`); Telegram intake reaches
+  Knowledge-Base only after `t3/bi-freeze-kb-inbox` is merged (it declares `intakeSources` for KB and routes the inbox
+  by target; it conflicts with this branch). Merging 審核 and 發布 into one stage was discussed, not done.
+- **Version.** Knowledge-Base 1.2.15, worker 1.7.2.
+
+## 2026-12-16 · Knowledge-Base 1.2.16: external helpers in 擷取方法 (owner decision 2026-12-16, branch `t3/compact-kb-builder-header`)
+
+- **Owner decision, quoted.** Asked whether external-helper extraction should keep the confidential block, the owner
+  chose 「全部都可以送」 (all data may be sent). Asked for the full or the small version first: 「先做小版，完整版之後再進
+  1.0.65」.
+- **Scope of the exception.** For Knowledge-Base extraction only, this supersedes the 2026-11-22 rule 「外部代理…只可送
+  公開資料，以機密標記在送出前阻擋」: a confidential label (knowledge base, domain or source) does not stop a helper from
+  receiving the converted text. The rest of OEP keeps the old rule. The secret-text check and the input size limit of
+  the helper run stay, as do the verbatim-quote checks, the six-candidate limit per chunk and validation.
+- **What 1.2.16 does (Knowledge-Base page only, OEP 1.0.64).** 擷取方法 lists each external helper by name (Codex,
+  Claude Code, Cursor, as set up under Agents) between Gateway extraction and the field rules. The choice is saved as
+  `method: 'assistant'` with that helper, so OEP runs it on the existing helper path (isolated settings and home,
+  staged read-only inputs, no MCP grants, no search). The note beside the choice and a line on the ingest stage name
+  the external service, say that text labelled confidential is sent too, and say that the benchmark and 「請 AI 幫我修」
+  still go to the Gateway. OEP 1.0.64 gives the page no sign-in state, so a helper that cannot run is reported when
+  the run starts (the helper's reason, then where to fix it under 設定 → 外部幫手). BI Knowledge keeps its two lists.
+- **Known (existing behaviour, not changed).** A run keeps the 擷取 settings saved before its conversion started; a
+  method changed after converting applies from the next conversion.
+- **Later, for OEP 1.0.65 (core, separate commits).** Helper readiness in the catalog and bridge so the list shows only
+  ready helpers; the benchmark and 「請 AI 幫我修」 on the chosen helper; Copilot once `t3/copilot-provider` is merged.
+  Rejected for now: doing these in 1.2.16 (they need adapter changes the 1.0.64 bridge cannot reach).
+- **Version.** Knowledge-Base 1.2.16, worker 1.7.3 (the extract.py fix below).
+- **Gemini review of 1.2.15, folded in.** (1) 自動執行 submits only when 送審 would be offered: it re-reads the run
+  and stops at that stage otherwise (benchmark settings changed while it ran, out of scope, scheduled), and a stage
+  that fails keeps the failed-files notice. (2) Selecting another knowledge base while 服務上的分支 is being read again
+  selects its repository once that is done, unless the person picks one meanwhile. (3) Closing one of several frame
+  tabs keeps the keyboard on the tab now shown; the opener gets it back only when the last one closes. (4) extract.py:
+  after a blank line, a line indented less than a list item's content ends the item, and a blank line, heading or
+  table ends a stray closing fence. Not changed: a lazy line right after `- item` (no blank line) stays in the item,
+  as CommonMark says, so later four-space lines there are still the item's table. (5) The failed-files notice uses the
+  locale's list separator and the singular for one file. Each has a test that fails without it.
+
 ## 2026-12-17 · Agent terminal: PowerShell always asks except the Outlook helper, and review fixes to the cmd scope (owner decision, branch `t3/terminal-npm`)
 
 Owner decision of 2026-12-17 on the open question of the 2026-12-16 entry, in the owner's words:
@@ -8080,3 +8488,19 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
   folder even with NoDefaultCurrentDirectoryInExePath.
 - cmd.exe always starts with `/d`, so no AutoRun command from the registry runs before the line.
 - Follow-up recorded in TASKS, not fixed here: `scripts/phase0/fetch-pins.ps1` needs PowerShell 7 (`-AsHashtable`).
+
+## 2026-12-17 · Knowledge-Base 1.2.17: Gemini review of 1.2.16 (branch `t3/compact-kb-builder-header`)
+
+- **Helper that is gone.** A saved helper removed or archived under Agents stays in 擷取方法 as 「外部幫手（已無法使用）」
+  (disabled), and saving the extraction settings refuses it with the reason. Rejected: falling back to another helper
+  or to the Gateway silently (Gemini: the list picked the first other helper and saving overwrote the choice).
+- **After a helper failure, convert again.** A run whose extraction failed is not continued, and the method is fixed
+  when conversion starts, so the fix text says to repair the helper or switch the method and then convert again under
+  輸入與轉檔. Rejected for now: resuming a failed ingest with the current settings (adapter change; 1.0.65 at the earliest).
+- **Notice on stage 1.** While the saved method is an external helper, the destination notice also shows next to 轉檔 and
+  自動執行, because conversion fixes the method for the run.
+- **Content guidance.** `external-secret` and `external-input-limit` get their own fix text (remove the key or token,
+  split the file, or use the Gateway) instead of the Settings fix.
+- **extract.py.** A heading or fence indented less than a list item's content ends the item without a blank line.
+- **Version.** Knowledge-Base 1.2.17, worker 1.7.4. 1.2.16 was packed and reviewed but not distributed; its number is
+  not reused.

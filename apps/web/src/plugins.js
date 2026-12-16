@@ -120,17 +120,48 @@ function permissionRows(permissions) {
   ];
 }
 
-function pageAPI(plugin, token, signal) {
+// A page grant lasts 30 minutes from its last use. While the page is on screen the host renews it every 10 minutes; a
+// call refused because the grant has lapsed anyway (the computer slept, say) gets a new grant for the same page and is
+// sent once more (1.2.11 field report: the builder answered every call with 「沒有這項操作的權限」 until it was reopened).
+const grantRenewalMs = 10 * 60_000;
+function pageAPI(plugin, token, signal, reopen) {
   const path = `/api/applications/${plugin.id}/runtime`;
+  let current = token;
+  let replacing;
+  const alive = () => request(path + '/renew', { data: {}, pluginToken: current, signal }).then(() => true,
+    error => error?.detail?.code === 'plugin-runtime-forbidden' ? false : true);
+  async function replace(stale) {
+    if (current !== stale) return;
+    replacing ??= (async () => {
+      try { if (!await alive()) current = (await reopen()).token; }
+      finally { replacing = undefined; }
+    })();
+    await replacing;
+  }
+  async function send(call) {
+    const used = current;
+    try { return await call(used); }
+    catch (error) {
+      if (!reopen || signal.aborted || error?.detail?.code !== 'plugin-runtime-forbidden') throw error;
+      await replace(used);
+      if (current === used) throw error;
+      return call(current);
+    }
+  }
+  if (reopen) {
+    const timer = setInterval(() => { if (!replacing) void replace(current).catch(() => {}); }, grantRenewalMs);
+    signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  }
   return {
-    call: (method, params, stop) => request(path, { data: { method, params }, pluginToken: token,
-      signal: stop ? AbortSignal.any([signal, stop]) : signal }),
-    source: (file, withMime = false) => request(path + '/sources', { bytes: file, pluginToken: token,
-      pluginFile: file.name, pluginMime: withMime ? file.type : undefined, signal }),
-    panel: (id) => request(path + '/panels/' + id, { pluginToken: token }),
-    pdf: (id, stop) => request(path + '/pdf/' + id, { pluginToken: token, raw: true, signal: AbortSignal.any([signal, stop]) }),
+    token: () => current,
+    call: (method, params, stop) => send(token => request(path, { data: { method, params }, pluginToken: token,
+      signal: stop ? AbortSignal.any([signal, stop]) : signal })),
+    source: (file, withMime = false) => send(token => request(path + '/sources', { bytes: file, pluginToken: token,
+      pluginFile: file.name, pluginMime: withMime ? file.type : undefined, signal })),
+    panel: (id) => send(token => request(path + '/panels/' + id, { pluginToken: token })),
+    pdf: (id, stop) => send(token => request(path + '/pdf/' + id, { pluginToken: token, raw: true, signal: AbortSignal.any([signal, stop]) })),
     async stream(id, signal, update) {
-      const response = await fetch(path + '/events/' + id, { headers: { 'X-OEP-Plugin': token }, signal });
+      const response = await fetch(path + '/events/' + id, { headers: { 'X-OEP-Plugin': current }, signal });
       if (!response.ok || !response.body) throw new Error('Application stream unavailable');
       let pending = '';
       for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
@@ -220,7 +251,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       const view = await request(`/api/applications/${plugin.id}/pages/${page.id}/${plugin.digest}`);
       if (activePage !== selection) return;
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
-      const api = pageAPI(plugin, view.token, selection.stop.signal);
+      const api = pageAPI(plugin, view.token, selection.stop.signal,
+        () => request(`/api/applications/${plugin.id}/pages/${page.id}/${plugin.digest}`, { signal: selection.stop.signal }));
       const mailbox = hasMailbox(plugin) ? mailboxPanel(plugin, selection.stop.signal) : undefined;
       // With the page's text, which the legacy builder leaves alone (it redraws the actions area).
       if (view.updateNotice) pageContent.append(updateNotice());

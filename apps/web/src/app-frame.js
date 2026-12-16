@@ -109,7 +109,7 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
     watchers.clear();
     for (const observer of observers) observer.disconnect();
     scheme.removeEventListener('change', themeChanged);
-    if (revoke) void request(`/api/applications/${plugin.id}/runtime/revoke`, { data: {}, pluginToken: view.token }).catch(() => {});
+    if (revoke) void request(`/api/applications/${plugin.id}/runtime/revoke`, { data: {}, pluginToken: api.token?.() ?? view.token }).catch(() => {});
   }
   signal.addEventListener('abort', () => { close(true); frame.remove(); }, { once: true });
 

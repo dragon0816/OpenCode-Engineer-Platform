@@ -199,6 +199,13 @@ async function topChoices(browser: Browser) {
 }
 
 // Closes the side panel (the ⚙ settings), which covers the page on a narrow screen.
+/** Opens 建置來源's 「Git 儲存庫」 side panel (owner request 2026-12-15), where the Git fieldset now is. */
+async function openGitPanel(browser: Browser) {
+  if (await browser.evaluate<boolean>('Boolean(document.querySelector("#chat-files #kb-source-git")?.checkVisibility())')) return;
+  await press(browser, '#kb-source-git-open');
+  await browser.ready('document.querySelector("#chat-files #kb-source-git")?.checkVisibility()');
+}
+
 async function closePanel(browser: Browser) {
   await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -326,8 +333,10 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await press(browser, authorPicker + ' button:first-child');
   await fill(browser, '#bi-builder-title', 'Synthetic local knowledge');
   await press(browser, '#bi-builder-create-workspace');
-  await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()');
+  // While it is created the panel shows only 「正在建立知識庫…」 (1.2.11): wait for the new knowledge base itself.
+  await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility() && !document.querySelector("#kb-source-loading").checkVisibility()');
   assert.equal(await browser.evaluate('document.querySelector("#kb-source-git").checkVisibility()'), false);
+  assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-line").checkVisibility()'), false);
 
   await selectLocale(browser, 'en');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -350,20 +359,25 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await new Promise<void>(resolve => remoteWaiting.listen(0, '127.0.0.1', resolve));
   context.after(() => { remoteWaiting.close(); });
   const remoteURL = `https://127.0.0.1:${(remoteWaiting.address() as AddressInfo).port}/synthetic.git`;
-  await fill(browser, authorPicker + ' [name=mode]', 'clone');
-  // Cloning takes the repository's name, so the name field is hidden and not submitted.
-  await browser.ready('!document.querySelector("#bi-builder-title").checkVisibility()');
+  // 「使用伺服器上已有的知識庫」 is the default for Git (owner feedback 2026-12-16); the name starts as the repository's.
+  assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=mode][value=clone]').checked`), true);
   await fill(browser, authorPicker + ' [name=remote]', remoteURL);
+  await browser.ready(`document.querySelector("#bi-builder-title").value === 'synthetic'`);
+  assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+    document.querySelector('#bi-builder-title').labels[0].textContent]`), ['Open this knowledge base', 'Knowledge base name']);
   await press(browser, '#bi-builder-create-workspace');
   await connected.promise;
   await click(browser, '#kb-build-stop');
   await browser.ready('document.querySelector("#bi-builder-source-status")?.textContent === "Git operation cancelled."');
   await disconnected.promise;
-  await fill(browser, authorPicker + ' [name=mode]', 'init');
+  await click(browser, authorPicker + ' [name=mode][value=init]');
   await fill(browser, authorPicker + ' [name=remote]', remote);
+  // The suggested name goes with the mode; a new knowledge base asks for its own.
+  assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-title').value, document.querySelector('#bi-builder-create-workspace').textContent,
+    document.querySelector('#bi-builder-title').labels[0].textContent]`), ['', 'Create this knowledge base', 'New knowledge base name']);
   await fill(browser, '#bi-builder-title', 'Synthetic Git knowledge');
   await press(browser, '#bi-builder-create-workspace');
-  await browser.ready('document.querySelector("#kb-source-git")?.checkVisibility()');
+  await browser.ready('document.querySelector("#kb-source-git-line")?.checkVisibility()');
   const bindingFolder = join(root, 'writer', 'plugin-data', 'oep.kb-sources', 'sources');
   const bindings = readdirSync(bindingFolder).filter(name => name.startsWith(vaultPrefix)).map(name =>
     JSON.parse(readFileSync(join(bindingFolder, name), 'utf8')) as { vault: string; kind: string; kbId: string });
@@ -419,12 +433,58 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await fill(browser, sourceKind, 'git');
   await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
   await fill(browser, '#bi-builder-schema', byVault.get(gitBinding.vault)!.id);
+  // 建置來源 keeps one compact Git line; the 「Git 儲存庫」 fieldset opens in the side panel (owner request 2026-12-15).
+  // At 1366×768 with this Git knowledge base: 建置來源 560 → 165 px, the source block of stage 1 1037 → 642 px, the whole
+  // stage 1 section 1566 → 1172 px.
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
+  await browser.ready('/^main (?:[0-9a-f]{7} )?· /.test(document.querySelector("#kb-source-git-summary")?.textContent ?? "")', 30_000);
+  await delay(300);
+  // Measured in line heights, not pixels, so fonts that wrap a line more do not decide it (code review 2026-12-16: the
+  // panel was 642 to 714 px depending on the machine against a 700 px bound). Here 建置來源 is about 7 lines and the
+  // panel without the source picker about 17; the Git fieldset alone is about 26, so it back in the panel would make
+  // that about 43.
+  const sourceLines = await browser.evaluate<Record<string, number | boolean>>(`(() => {
+    const panel = document.querySelector('#bi-builder-sources-panel');
+    const style = getComputedStyle(panel);
+    const line = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+    const height = selector => document.querySelector(selector).getBoundingClientRect().height;
+    return { author: height('#kb-source-author') / line, rest: (height('#bi-builder-sources-panel') - height('#kb-build-source')) / line,
+      authorPx: height('#kb-source-author'), gitInPanel: Boolean(panel.querySelector('#kb-source-git')?.checkVisibility()) };
+  })()`);
+  assert.ok(!sourceLines.gitInPanel && Number(sourceLines.author) <= 14 && Number(sourceLines.rest) <= 24, JSON.stringify(sourceLines));
+  assert.equal(await browser.evaluate('document.querySelector("#kb-source-git").checkVisibility()'), false);
+  assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-alert").checkVisibility()'), false);
+  // The panel opens and closes by keyboard: Enter opens it with the focus inside, Escape closes it and gives the focus
+  // back to 「Git 儲存庫…」.
+  const gitOpen = '#kb-source-git-open';
+  assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'false');
+  await press(browser, gitOpen);
+  await browser.ready('document.querySelector("#chat-files #kb-source-git")?.checkVisibility()');
+  // The fieldset moved to the side panel is the larger part: more than half again 建置來源's own line.
+  const movedGit = await browser.evaluate<number>(`document.querySelector('#chat-files #kb-source-git').getBoundingClientRect().height`);
+  assert.ok(movedGit > Number(sourceLines.authorPx) * 1.5, JSON.stringify({ movedGit, ...sourceLines }));
+  assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'true');
+  assert.equal(await browser.evaluate('Boolean(document.activeElement?.closest("#chat-files"))'), true);
+  // 「Git 儲存庫」 (here in English) is drawn once, on the tab (round 4): the panel heading keeps its name for screen
+  // readers but takes no room, and the group has no legend, only its accessible name.
+  assert.deepEqual(await browser.evaluate(`(() => {
+    const scope = document.querySelector('#chat-files #kb-source-git');
+    const heading = scope.closest('.feature-preview').querySelector(':scope > h2');
+    const box = heading.getBoundingClientRect();
+    return { heading: heading.textContent, drawn: box.width > 1 || box.height > 1,
+      legend: Boolean(scope.querySelector(':scope > legend')), name: scope.getAttribute('aria-label') };
+  })()`), { heading: 'Git repository', drawn: false, legend: false, name: 'Git repository' });
+  await closePanel(browser);
+  assert.equal(await browser.evaluate('document.activeElement?.id'), 'kb-source-git-open');
+  assert.equal(await browser.evaluate(`document.querySelector('${gitOpen}').getAttribute('aria-expanded')`), 'false');
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await openGitPanel(browser);
   await press(browser, '#kb-git-refresh');
   await press(browser, '#kb-source-save');
   await fill(browser, '#kb-source-git [name=commit-message]', 'Publish reviewed synthetic knowledge');
   await press(browser, '#kb-git-commit');
-  // The panel's own status line; 在服務上建立分支 has its own status inside the Git fieldset.
-  const pushStatus = 'document.querySelector("#kb-source-author > [role=status]")?.textContent';
+  // The Git fieldset's own status line (in the side panel); 在服務上建立分支 has its own status inside the fieldset.
+  const pushStatus = 'document.querySelector("#kb-source-git-status")?.textContent';
   await browser.ready('document.querySelector("#kb-git-push:enabled")?.checkVisibility()', 120_000).catch(async error => {
     throw new Error('Git commit status was ' + await browser.evaluate<string>(pushStatus), { cause: error });
   });
@@ -581,6 +641,16 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       const readerBrowser = await chromium(join(root, 'r' + caseIndex));
       subtest.after(() => readerBrowser.close());
       const width = locale === 'zh-TW' ? 390 : 1440;
+      // Stage 1's form in both modes, for review (OEP_KB_FORM_SCREENSHOTS).
+      async function formShot(name: string) {
+        const shots = process.env.OEP_KB_FORM_SCREENSHOTS;
+        if (!shots) return;
+        mkdirSync(shots, { recursive: true });
+        await browser.evaluate(`document.querySelector('${authorPicker}').scrollIntoView({ block: 'start' })`);
+        await delay(300);
+        const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(shots, name + '.png'), Buffer.from(data, 'base64'));
+      }
       await browser.command('Page.navigate', { url: writer.app.pairURL() });
       await openKnowledge(browser);
       await selectLocale(browser, locale);
@@ -588,10 +658,34 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await click(browser, entry);
       await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await connectWriter(browser, authorPicker, locale);
+      // Owner feedback 2026-12-16: with knowledge bases on the server (the en run sees the zh run's), 「使用伺服器上已有的
+      // 知識庫」 is the default, the repository list comes first, the name starts as the chosen repository's and the
+      // button opens it. With none (the zh run), a new knowledge base is the default.
+      const serviceMode = (value: string) => `${authorPicker} [name=service-mode][value=${value}]`;
+      await browser.ready(`document.querySelector('${serviceMode(caseIndex ? 'clone' : 'init')}')?.checked`, 30_000);
+      if (caseIndex === 1) {
+        await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value !== '' && document.querySelector('#bi-builder-title').value ===
+          document.querySelector('${authorPicker} [name=repository]').selectedOptions[0].textContent.trim()`, 30_000);
+        assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+          document.querySelector('#bi-builder-title').labels[0].textContent, document.querySelector('#bi-builder-source-hint').textContent.startsWith('To open a knowledge base already on the server'),
+          document.querySelector('${authorPicker} [name=repository]').compareDocumentPosition(document.querySelector('#bi-builder-title')) & Node.DOCUMENT_POSITION_FOLLOWING,
+          [...document.querySelectorAll('${authorPicker} [data-mode=service-mode] label')].map(label => label.textContent)]`),
+          // 4: Node.DOCUMENT_POSITION_FOLLOWING, the name field after the repository list.
+          ['Open this knowledge base', 'Knowledge base name', true, 4,
+            ['Use a knowledge base already on the server', 'Create a new knowledge base on the server']]);
+        await formShot('kb-form-existing-en');
+        await click(browser, serviceMode('init'));
+        await browser.ready(`document.querySelector('#bi-builder-title').value === ''`);
+      }
+      assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+        document.querySelector('#bi-builder-title').labels[0].textContent]`),
+        locale === 'en' ? ['Create this knowledge base', 'New knowledge base name'] : ['建立此知識庫', '新知識庫名稱']);
+      await formShot('kb-form-new-' + locale);
       const title = 'Synthetic managed knowledge ' + caseIndex;
       await fill(browser, '#bi-builder-title', title);
       await press(browser, '#bi-builder-create-workspace');
-      await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()', 60_000).catch(async error => {
+      // While it is created the panel shows only 「正在建立知識庫…」 (1.2.11): wait for the new knowledge base's Git line.
+      await browser.ready('document.querySelector("#kb-source-git-line")?.checkVisibility()', 60_000).catch(async error => {
         throw new Error('Managed workspace status: ' + await browser.evaluate('document.querySelector("#bi-builder-source-status")?.textContent'), { cause: error });
       });
       assert.equal(await browser.evaluate(`document.querySelector('${authorPicker}').scrollWidth <= document.querySelector('${authorPicker}').clientWidth + 1`), true);
@@ -787,6 +881,7 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       const completed = locale === 'en' ? 'Git operation complete.' : 'Git 操作已完成。';
       await click(browser, '#bi-builder-step-convert');
       await browser.ready('document.querySelector("#kb-source-author")?.checkVisibility()', 30_000);
+      await openGitPanel(browser);
 
       // 「在服務上建立分支」 for the selected knowledge base, in 建置來源 next to 「建立並切換」 (field report on 1.0.62: only in
       // the 建立新知識庫 form, behind a <summary> pointer automation did not reach). A real button in the accessibility
@@ -809,16 +904,243 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         .catch(async error => { throw new Error('Service branch: ' + await browser.evaluate(`document.querySelector('${serviceRegion}').innerText`), { cause: error }); });
       assert.ok((await browser.evaluate<string[]>(`[...document.querySelectorAll('${serviceRegion} [name=service-branch-from] option')].map(option => option.value)`))
         .includes(serviceBranchName));
+      // A service branch that sorts before main, as 「field-1064-20261215-svc」 did on the company test PC (1.2.10).
+      const earlyBranch = 'field-synthetic-' + caseIndex + '-svc';
+      await fill(browser, `${serviceRegion} [name=service-branch-name]`, earlyBranch);
+      await pointerClick(browser, '#kb-source-service-branch-create');
+      const earlyCreated = locale === 'en' ? `Created the branch “${earlyBranch}” on the service.` : `已在服務上建立分支「${earlyBranch}」。`;
+      await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent === ${JSON.stringify(earlyCreated)}`, 30_000);
       // 1.0.63 field check: 「從服務上的分支」 stays on the knowledge base's own branch after creating one, not the new branch.
       assert.equal(await browser.evaluate(`document.querySelector('${serviceRegion} [name=service-branch-from]').value`), 'main');
+      // 1.2.12 field test: 輸入與轉檔's 服務上的分支 still listed only main after the branch was created here. It reads the
+      // branches again at once and keeps main, not the new branch that sorts first.
+      await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value !== ${JSON.stringify(binding.repositoryId)} ||
+        [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(earlyBranch)})`, 30_000)
+        .catch(async error => { throw new Error('Branches after create: ' + await browser.evaluate(`JSON.stringify([...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value))`), { cause: error }); });
+      assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), binding.repositoryId);
+      assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-branch]').value`), 'main');
+      // Code review 2026-12-16: a branch that is made while another source type is shown reaches the list when
+      // 知識庫伺服器 is shown again. Here the type changes right after 建立 is pressed, before the service answers.
+      const kindBefore = await browser.evaluate<string>(`document.querySelector('${sourceKind}').value`);
+      const lateBranch = 'late-synthetic-' + caseIndex;
+      await fill(browser, `${serviceRegion} [name=service-branch-name]`, lateBranch);
+      await browser.evaluate(`(() => {
+        document.querySelector('#kb-source-service-branch-create').click();
+        const kind = document.querySelector('${sourceKind}');
+        kind.value = 'local';
+        kind.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent.includes(${JSON.stringify(lateBranch)})`, 30_000);
+      await fill(browser, sourceKind, kindBefore);
+      await browser.ready(`[...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(lateBranch)})`, 30_000)
+        .catch(async error => { throw new Error('Branches after another type: ' + await browser.evaluate(`JSON.stringify([...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value))`), { cause: error }); });
+      assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-branch]').value`), 'main');
+      // The other type opened another knowledge base and its stage; back on this one, 輸入與轉檔 shows the picker again.
+      await click(browser, '#bi-builder-step-convert');
+      await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`, 30_000);
+      await openGitPanel(browser);
+      if (caseIndex === 1) {
+        // Gemini review of KB 1.2.15, finding 2: a branch changes while another type is shown, and the person picks the
+        // other knowledge base's repository meanwhile. Back on 知識庫伺服器 the branch list is read again first; the
+        // selected knowledge base's own repository is selected once that is done, not left on the one picked.
+        const other = await browser.evaluate<string>(`[...document.querySelector('${authorPicker} [name=repository]').options]
+          .map(option => option.value).find(value => value && value !== ${JSON.stringify(binding.repositoryId)}) ?? ''`);
+        assert.ok(other);
+        const otherBranch = 'other-synthetic-' + caseIndex;
+        // The branch form lists the service's branches when it opens.
+        await browser.evaluate(`(() => {
+          const toggle = document.querySelector('${serviceToggle}');
+          if (toggle.getAttribute('aria-expanded') === 'true') toggle.click();
+          toggle.click();
+        })()`);
+        await fill(browser, `${serviceRegion} [name=service-branch-name]`, otherBranch);
+        await browser.ready(`!document.querySelector('#kb-source-service-branch-create').disabled`, 30_000)
+          .catch(async error => { throw new Error('Create other branch: ' + await browser.evaluate(`JSON.stringify([document.querySelector('${serviceRegion}').innerText,
+            [...document.querySelectorAll('${serviceRegion} [name=service-branch-from] option')].map(option => option.value), document.querySelector('${sourceKind}').value])`), { cause: error }); });
+        await browser.evaluate(`(() => {
+          document.querySelector('#kb-source-service-branch-create').click();
+          const kind = document.querySelector('${sourceKind}');
+          kind.value = 'local';
+          kind.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent.includes(${JSON.stringify(otherBranch)})`, 30_000);
+        await browser.evaluate(`(() => {
+          const repository = document.querySelector('${authorPicker} [name=repository]');
+          repository.value = ${JSON.stringify(other)};
+          repository.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await browser.ready(`!document.querySelector('${authorPicker} [name=repository]').disabled &&
+          ![...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(lateBranch)})`, 30_000);
+        await fill(browser, sourceKind, kindBefore);
+        await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value === ${JSON.stringify(binding.repositoryId)} &&
+          [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(otherBranch)})`, 30_000)
+          .catch(async error => { throw new Error('Repository after another type: ' + await browser.evaluate(`JSON.stringify([document.querySelector('${authorPicker} [name=repository]').value,
+            [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value)])`), { cause: error }); });
+        assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-branch]').value`), 'main');
+        await click(browser, '#bi-builder-step-convert');
+        await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`, 30_000);
+        await openGitPanel(browser);
+      }
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
       // (the en run sees the zh run's repository, listed first).
-      await fill(browser, `${authorPicker} [name=service-mode]`, 'clone');
+      // The page opened again after the knowledge base was created, and its first list (one repository now) chose
+      // 「使用伺服器上已有的知識庫」. Choosing it again reads the lists again, with the branch just created.
+      assert.equal(await browser.evaluate(`document.querySelector('${serviceMode('clone')}').checked`), true);
+      await click(browser, serviceMode('init'));
+      await click(browser, serviceMode('clone'));
       await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value === ${JSON.stringify(binding.repositoryId)} &&
         [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(serviceBranchName)})`, 30_000)
-        .catch(async error => { throw new Error('Service repository default: ' + await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), { cause: error }); });
+        .catch(async error => { throw new Error('Service repository default: ' + await browser.evaluate(`JSON.stringify([document.querySelector('${authorPicker} [name=repository]').value,
+          [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value), document.querySelector('${authorPicker}').innerText])`), { cause: error }); });
       if (caseIndex === 1) assert.ok(await browser.evaluate<number>(`document.querySelector('${authorPicker} [name=repository]').options.length`) > 1);
-      await fill(browser, `${authorPicker} [name=service-mode]`, 'init');
+      // Choosing the repository again lists its branches anew: the server's default branch (main) is preselected, not the
+      // branch that sorts first (1.2.10 field report).
+      // 1.2.11 field report: choosing another repository drew the previous notice disabled for a frame. It goes first.
+      assert.equal(await browser.evaluate(`(() => {
+        document.querySelector('${authorPicker} [name=repository]').dispatchEvent(new Event('change', { bubbles: true }));
+        return document.querySelector('${authorPicker} .kb-service-opened').checkVisibility();
+      })()`), false);
+      await browser.ready(`[...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(earlyBranch)}) &&
+        document.querySelector('${authorPicker} [name=repository]:enabled')`, 30_000);
+      assert.deepEqual(await browser.evaluate(`[document.querySelector('${authorPicker} [name=service-branch] option').value,
+        document.querySelector('${authorPicker} [name=service-branch]').value]`), [earlyBranch, 'main']);
+      // That repository is this knowledge base: switching to it is offered instead of a second copy (owner feedback
+      // 2026-12-16), and the switch selects it in the top 知識庫 list.
+      const openedText = locale === 'en' ? `This knowledge base is already open on this computer as “${title}”.` : `這個知識庫已在本機開啟為「${title}」。`;
+      await browser.ready(`document.querySelector('${authorPicker} .kb-service-opened [role=status]')?.textContent === ${JSON.stringify(openedText)} &&
+        document.querySelector('${authorPicker} [data-service-action=switch-opened]').checkVisibility()`, 30_000)
+        .catch(async error => { throw new Error('Opened offer: ' + await browser.evaluate(`document.querySelector('${authorPicker}').innerText`), { cause: error }); });
+      assert.deepEqual(await browser.evaluate(`[document.querySelector('#bi-builder-create-workspace').textContent,
+        document.querySelector('#bi-builder-title').labels[0].textContent]`),
+        locale === 'en' ? ['Open this knowledge base', 'Knowledge base name'] : ['開啟此知識庫', '知識庫名稱']);
+      if (caseIndex === 0) {
+        // On the phone-width screen the Git panel covers the page: closed for the picture.
+        if (!await browser.evaluate<boolean>('document.querySelector("#chat-files").hidden')) {
+          await browser.evaluate('document.querySelector("#kb-git-refresh").focus()');
+          await closePanel(browser);
+        }
+        await formShot('kb-form-existing-zh-TW');
+      }
+      const ownChoice = await browser.evaluate<string>(`document.querySelector('#bi-builder-schema').value`);
+      const otherChoice = await browser.evaluate<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.value !== ${JSON.stringify(ownChoice)})?.value ?? ''`);
+      assert.ok(otherChoice);
+      // Company test PC, 1.2.10: the old 「已在本機開啟為…」 notice stayed about 1.3 s after the switch. It clears in the
+      // same task as the change (a fresh check may show it again afterwards for the knowledge base now selected).
+      assert.deepEqual(await browser.evaluate(`(() => {
+        const notice = () => document.querySelector('${authorPicker} .kb-service-opened')?.checkVisibility() ?? false;
+        const before = notice();
+        const field = document.querySelector('#bi-builder-schema');
+        field.value = ${JSON.stringify(otherChoice)};
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        return [before, notice()];
+      })()`), [true, false]);
+      await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
+      // Code review 2026-12-16: with the header collapsed, 「切換到該知識庫」 left the focus on the page body once it was hidden.
+      // The focus goes to 展開 (the top 知識庫 list is hidden too).
+      await press(browser, '#bi-builder-top-toggle');
+      await browser.ready('document.querySelector(".bi-command-bar").dataset.collapsed === "true"');
+      await browser.ready(`document.querySelector('${authorPicker} [data-service-action=switch-opened]')?.checkVisibility()`, 30_000);
+      await browser.evaluate(`(() => {
+        const control = document.querySelector('${authorPicker} [data-service-action=switch-opened]');
+        control.focus();
+        control.click();
+      })()`);
+      await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled`, 30_000);
+      assert.equal(await browser.evaluate('document.activeElement?.id'), 'bi-builder-top-toggle');
+      await press(browser, '#bi-builder-top-toggle');
+      await browser.ready('document.querySelector(".bi-command-bar").dataset.collapsed === "false"');
+      // With the header open the focus goes to the top 知識庫 list, which is disabled while the switch loads: it comes
+      // back to the list once the page is idle (code review 2026-12-16: it stayed on the page body).
+      await fill(browser, '#bi-builder-schema', otherChoice);
+      await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
+      await browser.ready(`document.querySelector('${authorPicker} [data-service-action=switch-opened]')?.checkVisibility()`, 30_000);
+      await browser.evaluate(`(() => {
+        const control = document.querySelector('${authorPicker} [data-service-action=switch-opened]');
+        control.focus();
+        control.click();
+      })()`);
+      await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled`, 30_000);
+      await browser.ready('document.activeElement?.id === "bi-builder-schema"', 5_000)
+        .catch(async error => { throw new Error('Focus: ' + await browser.evaluate('document.activeElement?.id || document.activeElement?.tagName'), { cause: error }); });
+      // Company test PC, 1.2.8: 開啟此知識庫 on a repository already opened here made a second copy with the same name.
+      // It now switches to the copy that exists (matched by service and repository), and the list gains no entry.
+      const listedCount = await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`);
+      await fill(browser, '#bi-builder-schema', otherChoice);
+      await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
+      await click(browser, '#bi-builder-step-convert');
+      await browser.ready(`document.querySelector('${authorPicker} [data-service-action=switch-opened]')?.checkVisibility()`, 30_000);
+      await press(browser, '#bi-builder-create-workspace');
+      const switched = locale === 'en' ? `Switched to “${title}”, already open on this computer, instead of making a second copy.` : `已切換到本機已開啟的「${title}」，沒有再建立一份。`;
+      await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled &&
+        document.querySelector('#bi-builder-source-status')?.textContent === ${JSON.stringify(switched)}`, 30_000)
+        .catch(async error => { throw new Error('Open existing: ' + await browser.evaluate(`document.querySelector('#bi-builder-source-status')?.textContent`), { cause: error }); });
+      assert.equal(await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`), listedCount);
+      // Code review 2026-12-16: 開啟此知識庫 right after the page opened, while the selected knowledge base's binding was still
+      // being read, found no copy (that knowledge base was skipped) and made a second one. Every status read is held
+      // here until the test lets it go, and the first one of each knowledge base is refused as busy; the page waits
+      // for the binding and switches. No knowledge base's status is read twice at the same time.
+      await browser.command('Page.enable');
+      const { identifier: slowStatus } = await browser.command<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        const send = window.fetch;
+        window.__statusReads = {};
+        window.__statusMost = {};
+        window.__statusBusy = new Set();
+        window.fetch = async (resource, init) => {
+          const body = typeof init?.body === 'string' ? init.body : '';
+          const match = body.includes('"action":"status"') && /"vault":"([^"]+)"/.exec(body);
+          if (!match) return send(resource, init);
+          const vault = match[1];
+          window.__statusReads[vault] = (window.__statusReads[vault] ?? 0) + 1;
+          window.__statusMost[vault] = Math.max(window.__statusMost[vault] ?? 0, window.__statusReads[vault]);
+          try {
+            await window.__statusHeld;
+            // The first read of each knowledge base is refused as busy, as during a push from 審核 (code review
+            // 2026-12-16: a busy answer was kept as "not bound" and 開啟此知識庫 made a second copy again).
+            if (!window.__statusBusy.has(vault)) {
+              window.__statusBusy.add(vault);
+              return new Response(JSON.stringify({ issue: 'busy' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
+            return await send(resource, init);
+          } finally { window.__statusReads[vault]--; }
+        };
+        window.__statusHeld = new Promise(resolve => { window.__releaseStatus = resolve; });
+      })()` });
+      try {
+        await reopen();
+        // The knowledge base opens at its next stage (its status is not needed for that); back to stage 1 for the form.
+        await browser.ready(`document.querySelector('[aria-current=step]') && document.querySelector('[aria-current=step]').id !== 'bi-builder-step-convert'`, 30_000);
+        await click(browser, '#bi-builder-step-convert');
+        await browser.ready(`document.querySelector('${serviceMode('clone')}')?.checkVisibility()`, 30_000);
+        if (!await browser.evaluate<boolean>(`document.querySelector('${serviceMode('clone')}').checked`)) await click(browser, serviceMode('clone'));
+        await browser.ready(`[...document.querySelectorAll('${authorPicker} [name=repository] option')].some(option => option.value === ${JSON.stringify(binding.repositoryId)}) &&
+          document.querySelector('${authorPicker} [name=repository]:enabled')`, 30_000);
+        if (await browser.evaluate<string>(`document.querySelector('${authorPicker} [name=repository]').value`) !== binding.repositoryId) {
+          await fill(browser, `${authorPicker} [name=repository]`, binding.repositoryId);
+        }
+        await browser.ready(`document.querySelector('${authorPicker} [name=service-branch]').options.length > 0 && !document.querySelector('#bi-builder-create-workspace').disabled`, 30_000);
+        // The selected knowledge base's status is still being read.
+        assert.equal(await browser.evaluate<number>(`Object.values(window.__statusReads).reduce((total, count) => total + count, 0)`) > 0, true);
+        await press(browser, '#bi-builder-create-workspace');
+        await delay(1000);
+        await browser.evaluate('window.__releaseStatus()');
+        await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled &&
+          document.querySelector('#bi-builder-source-status')?.textContent === ${JSON.stringify(switched)}`, 60_000)
+          .catch(async error => { throw new Error('Open existing while loading: ' + await browser.evaluate(`document.querySelector('#bi-builder-source-status')?.textContent`), { cause: error }); });
+        assert.equal(await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`), listedCount);
+        assert.deepEqual(await browser.evaluate(`Object.values(window.__statusMost).filter(most => most > 1)`), []);
+      } finally {
+        await browser.command('Page.removeScriptToEvaluateOnNewDocument', { identifier: slowStatus });
+      }
+      // Reloaded without the held reads, with the copy just opened selected again as before.
+      await reopen();
+      if (await browser.evaluate<string>('document.querySelector("#bi-builder-schema").value') !== ownChoice) {
+        await fill(browser, '#bi-builder-schema', ownChoice);
+      }
+      // The knowledge base opens at its next stage, as when it is chosen in the list; back to stage 1 for the form.
+      await browser.ready(`document.querySelector('[aria-current=step]') && document.querySelector('[aria-current=step]').id !== 'bi-builder-step-convert'`, 30_000);
+      await click(browser, '#bi-builder-step-convert');
+      await click(browser, serviceMode('init'));
 
       const text = locale === 'en' ? ['Live updates', 'Last updated', 'Commit'] : ['即時更新', '上次更新', '提交'];
       await readerBrowser.ready(`${JSON.stringify(text)}.every(text => document.querySelector('#kb-live-sources').innerText.includes(text))`, 15_000).catch(async error => {
@@ -895,6 +1217,47 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       assert.ok((await gitText('status', '--porcelain=v2', '--branch')).includes('# branch.ab +0 -0'));
       await until(async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.commit === workbenchHead || undefined, 30_000);
       await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+
+      // 1.2.11 field report: after 發布 in the review workbench and 關閉卡片審核, every builder call (the Git panel's
+      // 「重新整理 Git 狀態」 too) said 「目前的應用程式頁面或工作沒有這項操作的權限。」 and the Git line kept the old commit until
+      // the page was opened again. The page's grant had lapsed: it lasted 30 minutes from opening, however busy the page.
+      // OEP 1.0.65 renews a grant in use, and a call refused for a lapsed grant gets a new grant and runs again. The lapse
+      // is simulated here by ending the page's grant; the refresh then shows the commit the workbench pushed.
+      await reopen();
+      await until(async () => {
+        if (await browser.evaluate<boolean>('Boolean(document.querySelector("#kb-source-git-line")?.checkVisibility())')) return true;
+        await browser.evaluate('document.querySelector("#bi-builder-step-convert:enabled")?.click()');
+        await delay(500);
+        return undefined;
+      }, 30_000);
+      await browser.evaluate(`(() => {
+        window.__grants = [];
+        const send = window.fetch;
+        window.fetch = (resource, init) => {
+          const headers = new Headers(init?.headers);
+          const token = headers.get('x-oep-plugin');
+          if (token && !window.__grants.includes(token)) window.__grants.push(token);
+          if (token) window.__headers = Object.fromEntries(headers);
+          return send(resource, init);
+        };
+      })()`);
+      await openGitPanel(browser);
+      await press(browser, '#kb-git-refresh');
+      await browser.ready('!document.querySelector("#kb-git-refresh").disabled', 30_000);
+      assert.equal(await browser.evaluate(`(async () => {
+        const response = await fetch('/api/applications/oep.kb-sources/runtime/revoke',
+          { method: 'POST', headers: { ...window.__headers, 'x-oep-plugin': window.__grants[0] }, body: '{}' });
+        return response.status;
+      })()`), 200);
+      await press(browser, '#kb-git-refresh');
+      await browser.ready(`!document.querySelector("#kb-git-refresh").disabled &&
+        document.querySelector('#kb-source-git-line').textContent.includes(${JSON.stringify(workbenchCommit)})`, 30_000)
+        .catch(async error => { throw new Error('Refresh after a lapsed grant: ' + await browser.evaluate(`JSON.stringify([
+          document.querySelector('#kb-source-git-status')?.textContent, document.querySelector('#kb-source-git-line')?.textContent, window.__grants.length])`),
+          { cause: error }); });
+      assert.equal(await browser.evaluate('document.querySelector("#kb-source-git-status").textContent'), '');
+      assert.equal(await browser.evaluate<number>('window.__grants.length'), 2);
+      await closePanel(browser);
       if (locale !== 'en') return;
       const route = '/api/plugins/oep.kb-sources';
       assert.equal((await readerAPI.post(route + '/disable', {})).status, 200);
@@ -955,7 +1318,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       // The reopened page may still move to the stage of the knowledge base's latest build, so stage 1 is chosen until
       // 建置來源 stays on screen.
       await until(async () => {
-        if (await browser.evaluate<boolean>('Boolean(document.querySelector("#kb-source-author")?.checkVisibility())')) return true;
+        // The Git line, not just 建置來源: since 1.2.10 the section shows 「正在讀取知識庫來源…」 while the status loads.
+        if (await browser.evaluate<boolean>('Boolean(document.querySelector("#kb-source-git-line")?.checkVisibility())')) return true;
         await browser.evaluate('document.querySelector("#bi-builder-step-convert:enabled")?.click()');
         await delay(500);
         return undefined;
@@ -963,15 +1327,56 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         throw new Error('Authoring source: ' + await browser.evaluate(`JSON.stringify({ hidden: document.querySelector('#kb-source-author')?.hidden,
           schema: document.querySelector('#bi-builder-schema').value, status: document.querySelector('#bi-builder-source-status')?.textContent })`), { cause: error });
       });
+      await openGitPanel(browser);
       await press(browser, '#kb-git-refresh');
       await press(browser, '#kb-source-save', 60_000);
       await fill(browser, '#kb-source-git [name=commit-message]', 'Publish after UI removal');
       await press(browser, '#kb-git-commit', 60_000);
       await press(browser, '#kb-git-push', 60_000);
-      await browser.ready(`document.querySelector('#kb-source-author > [role=status]')?.textContent === ${JSON.stringify(completed)}`, 60_000);
+      await browser.ready(`document.querySelector('#kb-source-git-status')?.textContent === ${JSON.stringify(completed)}`, 60_000);
       await until(async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.stopped === true || undefined, 15_000);
       await until(async () => host.activeStreams === 0 || undefined, 40_000);
       assert.equal(reader.knowledge.reviewStore.snapshot(liveVault), undefined);
+
+      // 1.2.10 field report: with two local copies of one repository (made before 1.2.10) the notice named only 「X」 and
+      // both buttons went to the first copy. The notice now names each copy with its code, as the 知識庫 list does, and
+      // switches to the one chosen. The second copy is made through the runtime, since the page no longer makes one.
+      if (caseIndex === 1) {
+        const template = await browser.evaluate<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.value !== ${JSON.stringify(knowledgeBase)})?.value ?? ''`);
+        await runtime('bi.create', { title, schema: template, allowModel: false,
+          source: { kind: 'service', serviceId: binding.serviceId, repositoryId: binding.repositoryId, branch: 'main', mode: 'clone' } });
+        await reopen();
+        // The reopened page may still move to the latest build's stage: stage 1 is chosen, and 「使用伺服器上已有的知識庫」
+        // chosen again (it reads the lists with both copies), until the copy choice shows.
+        const copiesField = `${authorPicker} [name=opened-copy]`;
+        await until(async () => {
+          if (await browser.evaluate<boolean>(`Boolean(document.querySelector('${copiesField}')?.checkVisibility() &&
+            document.querySelector('${copiesField}').options.length === 2)`)) return true;
+          await browser.evaluate(`(() => {
+            const init = document.querySelector('${serviceMode('init')}:enabled');
+            if (!init?.checkVisibility()) return document.querySelector('#bi-builder-step-convert:enabled')?.click();
+            if (document.querySelector('${authorPicker} [name=repository]').value === ${JSON.stringify(binding.repositoryId)}) return;
+            init.click();
+            document.querySelector('${serviceMode('clone')}').click();
+          })()`);
+          await delay(1500);
+          return undefined;
+        }, 45_000).catch(async error => { throw new Error('Copies: ' + await browser.evaluate(`document.querySelector('${authorPicker}').innerText`), { cause: error }); });
+        assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), binding.repositoryId);
+        const copies = await browser.evaluate<[string, string][]>(`[...document.querySelector('${copiesField}').options].map(option => [option.value, option.label])`);
+        const listed = await browser.evaluate<Record<string, string>>(`Object.fromEntries([...document.querySelector('#bi-builder-schema').options].map(option => [option.value, option.label]))`);
+        assert.equal(new Set(copies.map(([, label]) => label)).size, 2, JSON.stringify(copies));
+        for (const [id, label] of copies) {
+          assert.match(label, new RegExp('^' + title + ' · [0-9a-f]{6}$'));
+          assert.equal(listed[id], label);
+        }
+        assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} .kb-service-opened [role=status]').textContent`),
+          'This knowledge base is already open on this computer 2 times. Choose the copy to switch to:');
+        const [other] = copies.find(([id]) => id !== knowledgeBase)!;
+        await fill(browser, copiesField, other);
+        await click(browser, `${authorPicker} [data-service-action=switch-opened]`);
+        await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(other)}`, 30_000);
+      }
     });
   }
 });
@@ -1091,14 +1496,15 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
     assert.match(markdown, /^## Operating range$/m);
     assert.match(markdown, /The synthetic gauge reads 7 millimetres\./);
 
-    // 擷取方法 offers 助理擷取 next to the Gateway; with no helper agent set up it cannot be chosen, and the note names
-    // where the text goes.
+    // 擷取方法 lists the external helpers themselves (owner decision 2026-12-16); with no helper agent set up the entry
+    // says where to set one up and cannot be chosen, and the note names where the text goes.
     await click(browser, '#bi-builder-step-ingest');
     await click(browser, '#bi-builder-ingest-settings');
     await browser.ready('document.querySelector("#chat-files #bi-builder-ingest-configuration")?.checkVisibility()');
-    assert.deepEqual(await browser.evaluate(`[...document.querySelector('#bi-builder-method').options].map(option => [option.value, option.disabled])`),
-      [['model', false], ['assistant', true], ['rules', false]]);
-    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-assistant").checkVisibility()'), false);
+    assert.deepEqual(await browser.evaluate(`[...document.querySelector('#bi-builder-extractor').options].map(option => [option.value, option.textContent, option.disabled])`),
+      [['model', 'Gateway 模型擷取', false], ['assistant', '外部幫手（請先在「智能體」設定 Codex、Claude Code 或 Cursor 助理）', true],
+        ['rules', '欄位標籤規則', false]]);
+    assert.equal(await browser.evaluate('Boolean(document.querySelector("#bi-builder-ingest-assistant")?.checkVisibility())'), false);
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-destination").textContent'),
       '執行擷取、基準測試與「請 AI 幫我修」會把轉換後的文字或相關段落傳送至已設定的 Gateway 模型。');
     await closePreview(browser);
@@ -1171,24 +1577,35 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   await click(browser, entry);
   await browser.ready(`document.querySelector('${sourceKind}')?.checkVisibility() && !document.querySelector('#bi-builder-schema').disabled`, 30_000);
 
-  // The top row collapses to a one-line summary with a keyboard toggle that reports its state, and stays collapsed
-  // after a reload; expanding it is remembered too.
+  // The top block collapses to the stage row alone (owner request 2026-12-15) with a keyboard toggle that reports its
+  // state and names the chosen options in its title, and stays collapsed after a reload; expanding it is remembered too.
   const toggle = '#bi-builder-top-toggle';
-  const topState = () => browser.evaluate<{ expanded: string; labels: boolean[]; summary: string | null; controls: string }>(`({
-    expanded: document.querySelector('${toggle}').getAttribute('aria-expanded'),
-    labels: [...document.querySelectorAll('#bi-builder-top-choices > label')].map(label => label.checkVisibility()),
-    summary: document.querySelector('#bi-builder-top-summary').checkVisibility() ? document.querySelector('#bi-builder-top-summary').textContent : null,
-    controls: document.querySelector('${toggle}').getAttribute('aria-controls'),
-  })`);
+  const topState = () => browser.evaluate<{ expanded: string; labels: boolean[]; header: boolean; tabs: boolean; stages: boolean;
+    inStages: boolean; summary: string | null; controls: string }>(`(() => {
+    const control = document.querySelector('${toggle}');
+    const collapsed = control.getAttribute('aria-expanded') === 'false';
+    return {
+      expanded: control.getAttribute('aria-expanded'),
+      labels: [...document.querySelectorAll('#bi-builder-top-choices > label')].map(label => label.checkVisibility()),
+      header: document.querySelector('#bi-builder-header').checkVisibility(),
+      tabs: document.querySelector('#bi-builder-tab-row').checkVisibility(),
+      stages: document.querySelector('#bi-builder-steps').checkVisibility(),
+      inStages: Boolean(control.closest('.bi-build-bar')),
+      summary: collapsed ? control.title : null,
+      controls: control.getAttribute('aria-controls'),
+    };
+  })()`);
   const expanded = await topState();
-  assert.deepEqual([expanded.expanded, expanded.labels, expanded.summary], ['true', [true, true, true], null]);
+  assert.deepEqual([expanded.expanded, expanded.labels, expanded.header, expanded.tabs, expanded.stages, expanded.inStages, expanded.summary],
+    ['true', [true, true, true], true, true, true, false, null]);
   assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-controls').split(' ')
     .every(id => document.getElementById(id))`), true, expanded.controls);
-  assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-label')`), '收合知識庫來源類型、知識庫與知識庫領域');
+  assert.equal(await browser.evaluate(`document.querySelector('${toggle}').getAttribute('aria-label')`), '收合頁首，只留階段列');
   await screenshot('top-row-expanded-1440');
   await press(browser, toggle);
   await browser.ready(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'false'`);
-  assert.deepEqual(await topState(), { ...expanded, expanded: 'false', labels: [false, false, false], summary: '本機資料夾 · 文件筆記 · 全部領域' });
+  assert.deepEqual(await topState(), { ...expanded, expanded: 'false', labels: [false, false, false], header: false, tabs: false,
+    inStages: true, summary: '本機資料夾 · 文件筆記 · 全部領域' });
   assert.equal(await browser.evaluate(`document.activeElement === document.querySelector('${toggle}')`), true);
   await screenshot('top-row-collapsed-1440');
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -1210,8 +1627,8 @@ test('Chromium collapses the top row, manages domains from the list and shows th
   await openBuilder();
   assert.deepEqual((await topState()).labels, [true, true, true]);
 
-  // Create a local knowledge base in stage 1, where the source fields now are. The top row is collapsed meanwhile, and its
-  // summary then names the new knowledge base.
+  // Create a local knowledge base in stage 1, where the source fields now are. The top block is collapsed meanwhile, and
+  // the toggle's title then names the new knowledge base.
   await fill(browser, sourceKind, 'local');
   await press(browser, toggle);
   await browser.ready(`document.querySelector('${toggle}').getAttribute('aria-expanded') === 'false'`);
@@ -1602,6 +2019,116 @@ test('Chromium collapses the top row, manages domains from the list and shows th
     publication: '已發布 v1，但沒有自動推送：知識庫的工作副本目前不在任何分支上。請在「建置來源」切換到分支，再手動儲存、提交並推送。',
     retry: false, calls: ['status', 'push-edition', 'status'],
   });
+
+  // With the Git fieldset in a side panel (owner request 2026-12-15), a failed Git action reports inside the fieldset, and
+  // the compact line shows a short marker while the panel is closed; a successful action clears it.
+  const marker = await browser.evaluate<Record<string, Record<string, unknown>>>(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    let fail = true;
+    const opened = [];
+    const api = { call: async (method, params) => {
+      if (params.action === 'pull' && fail) return { issue: 'git-offline' };
+      return { binding: { kind: 'git', sourceId: 'synthetic-marker', remote: 'https://kb.example.invalid/synthetic.git' }, revision: 'rev-1',
+        git: { branch: 'main', commit: 'd'.repeat(40), worktree: 'synthetic', dirty: false, merging: false, branches: ['main'], files: [],
+          remote: 'https://kb.example.invalid' } };
+    } };
+    const author = module.bindSourceAuthor(api, new AbortController().signal, { openGit: opener => opened.push(opener.id) });
+    document.body.append(author.panel, author.gitScope);
+    author.update('kb-src-marker', 'rev-1');
+    await settle();
+    const line = () => ({ summary: author.panel.querySelector('#kb-source-git-summary').textContent,
+      marker: !author.panel.querySelector('#kb-source-git-alert').hidden, inPanel: author.panel.contains(author.gitScope),
+      status: author.gitScope.querySelector('#kb-source-git-status').textContent, panelStatus: author.panel.lastElementChild.textContent });
+    const result = { start: line() };
+    author.panel.querySelector('#kb-source-git-open').click();
+    result.opened = opened;
+    author.gitScope.querySelector('#kb-git-pull').click();
+    await settle();
+    result.failed = line();
+    author.gitPanel(true);
+    result.panelOpen = line();
+    author.gitPanel(false);
+    fail = false;
+    author.gitScope.querySelector('#kb-git-pull').click();
+    await settle();
+    result.retried = line();
+    author.panel.remove();
+    author.gitScope.remove();
+    return result;
+  })()`);
+  const failure = String(marker.failed.status);
+  assert.ok(failure && failure !== 'Git 操作已完成。' && failure !== '處理中…', JSON.stringify(marker));
+  const clean = 'main ddddddd · 工作樹乾淨';
+  assert.deepEqual(marker, {
+    start: { summary: clean, marker: false, inPanel: false, status: '', panelStatus: '' },
+    opened: ['kb-source-git-open'],
+    failed: { summary: clean, marker: true, inPanel: false, status: failure, panelStatus: '' },
+    panelOpen: { summary: clean, marker: false, inPanel: false, status: failure, panelStatus: '' },
+    retried: { summary: clean, marker: false, inPanel: false, status: 'Git 操作已完成。', panelStatus: '' },
+  });
+
+  // Company test PC, 1.0.64: after 建立並切換 or 切換分支, 本機分支 and the start branch of 在服務上建立分支 kept the old
+  // branch until the page was reopened. They follow the branch now checked out.
+  assert.deepEqual(await browser.evaluate(`(async () => {
+    const module = await import(new URL('knowledge-sources.js', [...document.scripts].find(script => script.type === 'module').src));
+    const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+    let branch = 'main';
+    const listed = new Set(['main']);
+    const api = { call: async (method, params) => {
+      if (params.action === 'branch') {
+        listed.add(params.branch);
+        branch = params.branch;
+      }
+      return { binding: { kind: 'service', sourceId: 'synthetic-follow', name: 'Synthetic' }, revision: 'rev-1',
+        git: { branch, commit: 'e'.repeat(40), worktree: 'synthetic', dirty: false, merging: false, branches: [...listed].sort(), files: [],
+          remote: 'https://kb.example.invalid' } };
+    } };
+    const author = module.bindSourceAuthor(api, new AbortController().signal);
+    document.body.append(author.panel);
+    author.update('kb-src-follow', 'rev-1');
+    await settle();
+    const scope = author.panel.querySelector('#kb-source-git');
+    const local = scope.querySelector('#kb-source-git select:not([name])');
+    // The service lists both branches (as after 在服務上建立分支), starting from the knowledge base's branch.
+    const from = scope.querySelector('[name=service-branch-from]');
+    from.append(new Option('main', 'main'), new Option('topic', 'topic'));
+    from.value = 'main';
+    const state = () => ({ local: local.value, from: from.value });
+    const steps = [state()];
+    const fill = (field, value) => { field.value = value; field.dispatchEvent(new Event('input', { bubbles: true })); };
+    fill(scope.querySelector('[name=new-branch]'), 'topic');
+    scope.querySelector('#kb-git-create').click();
+    await settle();
+    steps.push(state());
+    local.value = 'main';
+    local.dispatchEvent(new Event('change', { bubbles: true }));
+    scope.querySelector('#kb-git-swap').click();
+    await settle();
+    steps.push(state());
+    // A choice made in 本機分支 without switching is kept by a plain refresh.
+    local.value = 'topic';
+    local.dispatchEvent(new Event('change', { bubbles: true }));
+    scope.querySelector('#kb-git-refresh').click();
+    await settle();
+    steps.push(state());
+    // Company test PC, 1.2.8: 新分支名稱 kept its text after 建立並切換 succeeded, and carried it to another knowledge
+    // base. On a branch only on this computer, the start was the first service branch listed; now the service's default
+    // branch, with a note.
+    const newBranch = scope.querySelector('[name=new-branch]');
+    const note = scope.querySelector('#kb-source-service-branch-note');
+    fill(newBranch, 'local-only');
+    scope.querySelector('#kb-git-create').click();
+    await settle();
+    const localOnly = { ...state(), name: newBranch.value, note: note.hidden ? '' : note.textContent.includes('local-only') && note.textContent.includes('main') };
+    fill(newBranch, 'leftover');
+    author.update('kb-src-other', 'rev-1');
+    await settle();
+    const other = { name: newBranch.value };
+    author.panel.remove();
+    return { steps, localOnly, other };
+  })()`), { steps: [{ local: 'main', from: 'main' }, { local: 'topic', from: 'topic' }, { local: 'main', from: 'main' }, { local: 'topic', from: 'main' }],
+    localOnly: { local: 'local-only', from: 'main', name: '', note: true }, other: { name: '' } });
 
   // Review follow-up: the knowledge-base list stays usable while the automatic push runs. Switching to another knowledge
   // base loads its 建置來源 once the push ends, and switching back does not show the earlier push's result on a 發布 line

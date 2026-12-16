@@ -78,6 +78,16 @@ test('an Application page runs its own code in an isolated frame and updates by 
     ['missing.js', {}]] as const) {
     assert.equal((await fetch(uiRoute + path, { headers })).status, 404, path);
   }
+  // A page in use keeps its grant (OEP 1.0.65): each use moves the 30-minute expiry on, and the host's keep-alive is such
+  // a use. Before, the grant ended 30 minutes after the page opened, however busy the page (1.2.11 field report).
+  const renew = () => api.post(`/api/applications/${sampleID}/runtime/renew`, {}, undefined, { 'x-oep-plugin': view.token });
+  const realNow = Date.now;
+  try {
+    for (const [minutes, status] of [[20, 200], [45, 200], [74, 200], [105, 403]] as const) {
+      Date.now = () => realNow() + minutes * 60_000;
+      assert.equal((await renew()).status, status, minutes + ' minutes');
+    }
+  } finally { Date.now = realNow; }
   assert.equal((await fetch(`${api.origin}/api/applications/${sampleID}/ui/${crypto.randomUUID()}/main.js`)).status, 404);
   assert.equal((await fetch(uiRoute + 'main.js', { method: 'POST' })).status, 405);
   assert.equal((await fetch(`${api.origin}/api/applications/oep.other/ui/${view.token}/main.js`)).status, 404);

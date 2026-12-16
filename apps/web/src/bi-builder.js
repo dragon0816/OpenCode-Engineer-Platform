@@ -3,7 +3,8 @@ import { openBrowserLink, externalURL, openReader } from './document-preview.js'
 import { openKnowledgeExport } from './knowledge-export.js';
 import { bindSourceAuthor, sourceKindSelect, sourcePicker, sourceResult, sourceStop } from './knowledge-sources.js';
 import { biDocumentIssues } from './bi-documents.js';
-import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison, showOriginalSource } from './bi-convert.js';
+import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, helperProviderName, showConversionComparison,
+  showOriginalSource } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
 import { candidateCardCounts } from './bi-candidate-counts.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
@@ -13,7 +14,7 @@ import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
 import { assistantsNote, knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
-import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
+import { bindFilePicker, formatDate, formatList, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
 const working = new Set(['converting', 'extracting', 'validating', 'testing']);
@@ -307,6 +308,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceStatus.setAttribute('role', 'status');
   const schema = element('select', undefined, 'schema');
   schema.addEventListener('change', () => {
+    // 「已在本機開啟為…」 was about the previous selection: gone at once, checked again once the new one loads (1.2.10).
+    location?.clearOpened();
     draft.schema = schema.value;
     rememberSelection();
     if (!switchingKind) fallbackTemplate = false;
@@ -316,12 +319,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (busy) selectionPending = true;
     else loadSelection();
   });
-  let selectionPending = false;
+  let selectionPending = false, switchedNote, focusAfter;
   function loadSelection() {
     selectionPending = false;
     void perform(async () => {
       clearDocumentSource();
-      setText(sourceStatus, '');
+      setText(sourceStatus, switchedNote ?? '');
+      switchedNote = undefined;
       await loadSettings();
       await restoreRun();
       refreshInspection();
@@ -410,10 +414,90 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     changed: controls, kind: topKind, kindChanged: filterByKind,
     openSettings: opener => openServerSettings(opener),
     stateChanged: state => { server.state = state; drawServerState(); },
+    findOpened: (serviceId, repositoryId) => findOpened(serviceId, repositoryId),
+    openExisting: id => openExisting(id),
   }) : undefined;
+  // 「使用伺服器上已有的知識庫」 (owner feedback 2026-12-16): a local knowledge base already bound to the chosen service
+  // repository is offered instead of a second copy. Bindings are read once per knowledge base (`bi.source` status).
+  const serviceBindings = new Map();
+  // Every local copy of the repository, as { id, label }: with several, each label carries the copy's short code, as in
+  // the 知識庫 list (1.2.10 field report: two copies, and the notice named only 「X」).
+  // The selected knowledge base's binding comes from the 建置來源 panel's own status read (`bound`): reading it here as
+  // well made one of the two reads fail as busy. Another copy can be busy for a few seconds too: the check runs again a
+  // little later, a limited number of times, so a second copy is not missed (1.2.11 tests). One status read per
+  // knowledge base at a time: the checks and the panel share it instead of refusing each other as busy (code review
+  // 2026-12-16; the list can still be switching to the knowledge base the check reads).
+  let openedRetries = 0;
+  const statusReads = new Map();
+  function readStatus(vault) {
+    if (!statusReads.has(vault)) {
+      statusReads.set(vault, api.call('bi.source', { vault, action: 'status' }, signal).finally(() => statusReads.delete(vault)));
+    }
+    return statusReads.get(vault);
+  }
+  function readBinding(vault) {
+    if (serviceBindings.has(vault)) return Promise.resolve(true);
+    return readStatus(vault).then(result => {
+      // A refused read (`issue`, such as busy during a push) says nothing about the binding: not cached, read again.
+      if (result?.issue) return false;
+      if (!serviceBindings.has(vault)) serviceBindings.set(vault, result?.binding ?? null);
+      return true;
+    }, () => false /* Busy or gone. */);
+  }
+  // `settle` (開啟此知識庫): the answer decides whether a second copy is made, so the selected knowledge base's binding is
+  // waited for (the panel's read first, then a read of its own, tried again while busy) instead of being skipped.
+  async function findOpened(serviceId, repositoryId, { settle = false } = {}) {
+    const matches = [];
+    let missed = false;
+    const selected = choices.find(item => item.id === schema.value)?.vault;
+    for (const item of choices.filter(choice => choice.sourceKind === 'service' && choice.vault)) {
+      if (!serviceBindings.has(item.vault) && item.vault === selected) {
+        if (!settle) { missed = true; continue; }
+        await sourceAuthor?.idle();
+      }
+      let known = await readBinding(item.vault);
+      for (let attempt = 0; settle && !known && attempt < 5 && !signal.aborted; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 600));
+        await sourceAuthor?.idle();
+        known = await readBinding(item.vault);
+      }
+      if (!known) { missed = true; continue; }
+      const binding = serviceBindings.get(item.vault);
+      if (binding?.serviceId === serviceId && binding.repositoryId === repositoryId) matches.push(item);
+    }
+    if (!missed) openedRetries = 0;
+    else if (openedRetries < 10 && !signal?.aborted) {
+      openedRetries++;
+      setTimeout(() => location?.recheckOpened(), 1500);
+    }
+    return matches.map(item => ({ id: item.id, label: matches.length > 1 ? item.title + ' · ' + shortCode(item.vault) : item.title }));
+  }
+  function openExisting(id) {
+    if (busy || !choices.some(choice => choice.id === id)) return;
+    // Focus moves before the switch hides 「切換到該知識庫」: to the top 知識庫 list, or to 展開 while the header is collapsed
+    // and the list is hidden (code review 2026-12-16: focus fell to the page body). The list is disabled while the
+    // switch loads, which drops the focus too: it goes back once the page is idle.
+    focusAfter = topToggle && topCollapsed() ? topToggle : schema;
+    focusAfter.focus();
+    switchTo(id);
+  }
+  // Selects a knowledge base in the top list; while the page is busy it loads once the page is idle.
+  function switchTo(id) {
+    schema.value = id;
+    schema.dispatchEvent(new Event('change'));
+  }
+  // The name of an existing repository fills 知識庫名稱 until the person types their own.
+  let titleSuggestion = '', openingShown;
   // The selected knowledge base's service repository is the default of 服務上的知識庫 in the 複製儲存庫 form.
+  // Its 「Git 儲存庫」 fieldset opens in the side panel from 「Git 儲存庫…」 (owner request 2026-12-15).
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
-    bound: binding => location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined),
+    readStatus,
+    branchesChanged: () => location?.refreshBranches(),
+    bound: binding => {
+      if (binding?.vault) serviceBindings.set(binding.vault, binding);
+      location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined);
+    },
+    openGit: opener => openStageSettings('git', opener),
   }) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
   sourceActions.append(createWorkspace);
@@ -465,14 +549,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const produced = element('p', undefined, 'summary');
   const run = button(message('biBuilder.runConvert'), 'run', () => perform(() => start('step')));
   const auto = button(message('biBuilder.run'), 'auto', () => perform(() => start('automatic')));
-  const submit = button(message('biBuilder.submit'), 'submit', () => perform(async () => {
+  const submit = button(message('biBuilder.submit'), 'submit', () => perform(submitCurrent));
+  async function submitCurrent() {
     draw(await api.call('bi.submit', { id: current.id }));
     const target = selectedTarget();
     if (target?.working && target.vault === current.vault) {
       const workspace = await api.call('bi.workspace', { vault: target.vault });
       target.cardCount = workspace.summary?.cards ?? 0;
     }
-  }));
+  }
   const reviewId = () => current?.reviewId ?? current?.staleReviewId;
   async function openCurrentReview(opener) {
     const id = current?.id;
@@ -604,27 +689,90 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const modelField = field(message('biBuilder.model'), model);
   const assistantField = field(message('biBuilder.extractionAssistant'), ingestAssistant);
   const ingestNote = element('p', message('biDocument.gateway'), 'ingest-destination');
+  // Knowledge-Base lists each external helper in 擷取方法 itself (owner decision 2026-12-16); the choice is saved as
+  // 助理擷取 with that helper, so OEP runs it on the existing helper path. BI Knowledge keeps its two lists.
+  const extractor = element('select', undefined, 'extractor');
+  // The stage page says where 執行擷取 sends the text, for the saved choice.
+  const stageDestination = element('p', undefined, 'ingest-stage-destination');
+  stageDestination.className = 'bi-destination';
+  // The same notice next to 轉檔 and 自動執行 on stage 1: conversion fixes the method for the run (Gemini review of
+  // KB 1.2.16). Shown while the saved method is an external helper.
+  const convertDestination = element('p', undefined, 'convert-destination');
+  convertDestination.className = 'bi-destination';
+  convertDestination.hidden = true;
   let extractionHelpers = [];
+  // Knowledge-Base: the helper of the saved (or chosen) method. A helper that was removed or turned off stays shown as
+  // unavailable, never replaced by another one the list happens to start with (Gemini review of KB 1.2.16).
+  let chosenAssistant = '';
+  function keepChosenHelper() {
+    if (!multiSource) return;
+    for (const option of [...ingestAssistant.options, ...extractor.options]) if (option.dataset.missing !== undefined) option.remove();
+    if (method.value !== 'assistant') return;
+    if (!extractionHelpers.some(({ id }) => id === chosenAssistant)) {
+      const kept = optionText(message('kbSources.helper-missing'), chosenAssistant);
+      const shown = optionText(message('kbSources.helper-missing'), helperChoice(chosenAssistant));
+      for (const option of [kept, shown]) {
+        option.disabled = true;
+        option.dataset.missing = '';
+      }
+      ingestAssistant.append(kept);
+      extractor.insertBefore(shown, extractor.querySelector('option[value=rules]'));
+    }
+    ingestAssistant.value = chosenAssistant;
+  }
+  const helperUnavailable = () => multiSource && method.value === 'assistant' && !extractionHelpers.some(({ id }) => id === chosenAssistant);
+  const helperChoice = id => 'helper:' + id;
+  function destinationNote(chosenMethod, assistantId) {
+    if (chosenMethod !== 'assistant') return message('biDocument.gateway');
+    const chosen = extractionHelpers.find(({ id }) => id === assistantId);
+    if (!chosen) return multiSource ? message('kbSources.helper-unavailable') : message('biDocument.assistantMissing');
+    return multiSource ? message('kbSources.helper-destination', { name: chosen.label, service: helperProviderName(chosen.provider) }) :
+      message('biDocument.assistantDestination', { name: chosen.label, provider: helperAgentLabel(chosen) });
+  }
   function drawIngestMethod() {
     const helper = method.value === 'assistant';
     method.querySelector('option[value=assistant]').disabled = !extractionHelpers.length && !helper;
     modelField.hidden = helper;
     assistantField.hidden = !helper;
-    const chosen = extractionHelpers.find(({ id }) => id === ingestAssistant.value);
+    keepChosenHelper();
+    if (multiSource) {
+      const value = helper ? helperChoice(ingestAssistant.value) : method.value;
+      if ([...extractor.options].some(option => option.value === value)) extractor.value = value;
+    }
     // The note names the provider that will receive the converted text.
-    setText(ingestNote, !helper ? message('biDocument.gateway') : chosen ?
-      message('biDocument.assistantDestination', { name: chosen.label, provider: helperAgentLabel(chosen) }) :
-      message('biDocument.assistantMissing'));
+    setText(ingestNote, destinationNote(method.value, ingestAssistant.value));
+  }
+  function drawStageDestination() {
+    if (!multiSource) return;
+    stageDestination.hidden = !settings;
+    if (settings) setText(stageDestination, destinationNote(settings.ingest.method, settings.ingest.assistant));
+    convertDestination.hidden = settings?.ingest.method !== 'assistant';
+    if (!convertDestination.hidden) setText(convertDestination, destinationNote(settings.ingest.method, settings.ingest.assistant));
   }
   function drawExtractionHelpers(agents) {
     extractionHelpers = agents.filter(({ provider }) => provider !== 'gateway');
     const selected = ingestAssistant.value || settings?.ingest.assistant || '';
     ingestAssistant.replaceChildren(...extractionHelpers.map(agent => optionText(helperAgentLabel(agent), agent.id)));
     if (extractionHelpers.some(({ id }) => id === selected)) ingestAssistant.value = selected;
+    if (multiSource) {
+      const none = optionText(message('kbSources.no-helpers'), 'assistant');
+      none.disabled = true;
+      extractor.replaceChildren(optionText(message('biBuilder.modelMethod'), 'model'),
+        ...(extractionHelpers.length ? extractionHelpers.map(agent =>
+          optionText(message('kbSources.helper-method', { name: helperAgentLabel(agent) }), helperChoice(agent.id))) : [none]),
+        optionText(message('biBuilder.rulesMethod'), 'rules'));
+    }
     drawIngestMethod();
+    drawStageDestination();
   }
   method.addEventListener('change', drawIngestMethod);
   ingestAssistant.addEventListener('change', drawIngestMethod);
+  extractor.addEventListener('change', () => {
+    const value = extractor.value;
+    method.value = value.startsWith('helper:') ? 'assistant' : value;
+    if (value.startsWith('helper:')) chosenAssistant = ingestAssistant.value = value.slice('helper:'.length);
+    drawIngestMethod();
+  });
   drawIngestMethod();
   const duplicates = select('duplicates', { hold: message('biBuilder.holdDuplicates'), update: message('biBuilder.updateDuplicates') });
   const minEvidence = integer('min-evidence', 1, 100);
@@ -823,6 +971,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }),
   };
   const save = stage => button(message('biBuilder.saveStage'), 'save-' + stage, () => perform(async () => {
+    // Knowledge-Base: an unavailable helper is never saved, nor silently replaced by another one.
+    if (stage === 'ingest' && helperUnavailable()) throw message('kbSources.helper-unavailable');
     applySettings(await api.call('bi.configure', { schema: schema.value, stage, value: inputs[stage](),
       domain: stage === 'convert' ? '' : packDomain }), stage);
     if (stage === 'testing') {
@@ -906,16 +1056,29 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     settingsByStage.set(id, { group, onOpen, label, triggers: [] });
     return settingsTrigger(id);
   }
+  // 建置來源's 「Git 儲存庫」 fieldset: in the rack like the other settings, so busy disables its fields as before.
+  if (sourceAuthor) {
+    const group = element('div', undefined, 'git-configuration');
+    group.className = 'bi-settings';
+    group.append(sourceAuthor.gitScope);
+    settingsGroups.push(group);
+    settingsRack.append(group);
+    // The tab already names it, so the panel's heading is only the focus target and the screen-reader heading.
+    settingsByStage.set('git', { group, label: message('kbSources.git'), triggers: [sourceAuthor.gitOpen], quietHeading: true,
+      onOpen: () => sourceAuthor.gitPanel(true), onClose: () => sourceAuthor.gitPanel(false) });
+  }
   function openStageSettings(stage, opener) {
-    const { group, onOpen, label, triggers } = settingsByStage.get(stage);
+    const { group, onOpen, onClose, label, triggers, quietHeading } = settingsByStage.get(stage);
     const preview = openPanel('bi-settings-' + stage, label, opener);
     if (preview.body.contains(group)) return;
+    preview.heading.classList.toggle('bi-quiet-heading', Boolean(quietHeading));
     preview.body.replaceChildren(group);
     for (const item of triggers) item.setAttribute('aria-expanded', 'true');
     void onOpen?.();
     preview.signal.addEventListener('abort', () => {
       if (group.parentNode === preview.body) settingsRack.append(group);
       for (const item of triggers) item.setAttribute('aria-expanded', 'false');
+      onClose?.();
     }, { once: true });
   }
   function settingsTrigger(stage, id = stage, triggerLabel) {
@@ -1066,14 +1229,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   pathActions.className = 'bi-actions bi-folder-path';
   pathActions.append(field(message('biBuilder.folderPath'), folderPath), useFolderPath);
   areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file), pickActions, pickedStatus,
-    pathActions, field(message('biDocument.url'), url), conversionOverride, convertActions, batchSection, deleteSources, sourceSplit, moreSources);
+    pathActions, field(message('biDocument.url'), url), conversionOverride, ...(multiSource ? [convertDestination] : []), convertActions, batchSection, deleteSources, sourceSplit, moreSources);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
     scopeLines[0], schemaOrigin, schemaFields, importSchemas,
     field(message('biBuilder.schemaTemplate'), templates), field(message('biBuilder.schemaHistory'), showSchemaHistory),
     applyTemplate, schemaStatus, skillControls, skillOrigin, field(message('biBuilder.fieldRules'), fieldRules),
-    field(message('biBuilder.method'), method), modelField, assistantField,
+    ...(multiSource ? [field(message('biBuilder.method'), extractor), modelField] : [field(message('biBuilder.method'), method), modelField, assistantField]),
     field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
     ingestNote, saveIngest]);
   const ingestActions = element('div');
@@ -1109,7 +1272,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const ingestFileNote = element('p', message('kbSources.ingest-note'), 'ingest-file-note');
   ingestFiles.append(element('h4', message('kbSources.ingest-files'), 'ingest-files-title'), ingestFileNote, ingestFileActions,
     ingestFileList, ingestSelected);
-  areas[1].append(element('p', message('biBuilder.ingestHint')), ...(multiSource ? [ingestFiles] : []), candidateActions, candidateList,
+  areas[1].append(element('p', message('biBuilder.ingestHint')), ...(multiSource ? [stageDestination, ingestFiles] : []), candidateActions, candidateList,
     discardedGroup, extractionReport, ingestActions);
   const testingSettings = stageSettings('testing', message('biBuilder.testingSettings'), [
     scopeLines[1], field(message('biBuilder.savedQuestions'), savedQuestions),
@@ -1255,6 +1418,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const retryStage = button(message('biBuilder.retry'), 'retry-stage', () => selectStep(1, true));
   report.append(retryStage);
   for (const action of [createWorkspace, run, auto, ingestRun, testingRun, nextReview, submit, review]) action.classList.add('bi-primary');
+  // The default guidance (「請在上方選擇…」, 「請前往…」) is marked, so the collapsed header can leave it out and keep only
+  // the stage row; a real status, progress or error still shows (company test PC, 1.2.8: 91 px instead of ~60).
+  if (multiSource) {
+    const guidance = [message('kbSources.ready'), message('kbSources.ready-collapsed'), message('biBuilder.readyIngest'), message('biBuilder.readyConvert')];
+    const mark = () => feedback.toggleAttribute('data-guidance', guidance.some(text => resolveText(text) === feedback.textContent));
+    new MutationObserver(mark).observe(feedback, { childList: true, characterData: true, subtree: true });
+    mark();
+  }
   const statusRow = element('div');
   statusRow.className = 'bi-progress';
   statusRow.append(progressTitle, progress, feedback, elapsed, runSummary);
@@ -1376,9 +1547,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   domainRow.className = 'bi-domain-row';
   // Knowledge-Base Application: one row of 知識庫來源類型, 知識庫 and 知識庫領域 at the very top; the buttons follow below.
   const choiceRow = topKind && element('div', undefined, 'top-choices');
-  // The row collapses to a one-line summary; the choice is remembered per viewer in this browser.
-  const topSummary = choiceRow && element('p', undefined, 'top-summary');
-  const topToggle = choiceRow && button('', 'top-toggle', () => setTopCollapsed(choiceRow.dataset.collapsed !== 'true', true));
+  // 收合 hides the header line and the view tab row, leaving only the stage row (owner request 2026-12-15); the choice is
+  // remembered per viewer in this browser.
+  const topToggle = choiceRow && button('', 'top-toggle', () => setTopCollapsed(!topCollapsed(), true));
   if (choiceRow) {
     choiceRow.className = 'bi-choice-row';
     const choiceFields = [['kind', field(message('kbSources.top-kind'), topKind)], ['schema', field(message('biBuilder.knowledgeBase'), schema)],
@@ -1386,14 +1557,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       label.id = 'bi-builder-top-' + name + '-field';
       return label;
     });
-    topSummary.hidden = true;
-    topToggle.setAttribute('aria-controls', choiceFields.map(({ id }) => id).join(' ') + ' ' + topSummary.id);
-    // The summary follows the selects in the page, so a language switch updates their option text before it.
-    choiceRow.append(...choiceFields, topSummary);
+    choiceRow.append(...choiceFields);
     for (const choice of [topKind, schema, domainScope]) choice.addEventListener('change', drawTopSummary);
-    let collapsed = false;
-    try { collapsed = localStorage.getItem(topRowStorage) === 'true'; } catch { /* Storage can be unavailable; start expanded. */ }
-    setTopCollapsed(collapsed, false);
     // 審核 and 發布 are stages 4 and 5; 管理領域 is the last item of the domain list.
     topRow.hidden = true;
   } else {
@@ -1418,6 +1583,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     dot.className = 'bi-server-dot';
     dot.setAttribute('aria-hidden', 'true');
     const caption = element('span');
+    caption.className = 'bi-server-caption';
     indicator.append(dot, caption);
     pageTools.append(indicator, gear, ...(topToggle ? [topToggle] : []));
     const group = element('div', undefined, 'server-configuration');
@@ -1435,14 +1601,25 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   buildBar.append(stageNav, auto);
   const commandBar = element('div');
   commandBar.className = 'bi-command-bar';
+  // Knowledge-Base only styles (BI Knowledge is frozen at 1.9.8 and keeps its layout).
+  if (multiSource) commandBar.dataset.sources = 'multi';
   const header = element('div', undefined, 'header');
   header.className = 'bi-header';
   // BI Knowledge: its knowledge base row and domain row share the header line and wrap when narrow.
   header.append(...(choiceRow ? [choiceRow] : [topRow, domainRow]), ...(pageTools ? [pageTools] : []));
-  const tabRow = element('div');
+  const tabRow = element('div', undefined, 'tab-row');
   tabRow.className = 'bi-tab-row';
   tabRow.append(viewTabs, projectMenu.container);
   commandBar.append(header, tabRow, buildBar, statusRow);
+  // Collapsed, the connection state (its dot; the words stay its accessible name and title) and 展開 move to the right
+  // end of the stage row.
+  const collapsedTools = topToggle && element('div', undefined, 'collapsed-tools');
+  if (collapsedTools) {
+    collapsedTools.className = 'bi-collapsed-tools';
+    collapsedTools.hidden = true;
+    buildBar.append(collapsedTools);
+    topToggle.setAttribute('aria-controls', header.id + ' ' + tabRow.id);
+  }
   const historySection = element('details', undefined, 'history-section');
   historySection.className = 'bi-history';
   historySection.append(element('summary', message('biBuilder.history')), history);
@@ -1469,6 +1646,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let reviewTimer;
   let linkedVault;
   const ledger = new Map();
+  if (topToggle) {
+    let collapsed = false;
+    try { collapsed = localStorage.getItem(topRowStorage) === 'true'; } catch { /* Storage can be unavailable; start expanded. */ }
+    setTopCollapsed(collapsed, false);
+  }
   selectView('build');
   selectStep(0);
   // The connection state next to ⚙ is read at once, whatever the source type.
@@ -1497,6 +1679,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       state.checking ? message('kbSources.server-checking') : message('kbSources.server-disconnected');
     indicator.dataset.state = state.connected ? 'connected' : state.checking ? 'checking' : 'disconnected';
     setText(caption, text);
+    // Collapsed, only the dot shows; the words stay its accessible name and its tooltip.
+    setAttribute(indicator, 'title', text);
   }
 
   function publication() { return reviewProgress?.publication || current?.publication; }
@@ -1517,6 +1701,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (reviewProgress.status !== 'approved') return message('review.biApprovalRequired');
   }
 
+  // Every card is decided but the review is not approved yet: approval is its own last step, the 「核准」 button at the
+  // bottom of the review (field report on KB 1.2.12: 「已決定 11／11 張」 with 發布 off and no hint why). Knowledge-Base
+  // only; BI Knowledge is frozen at 1.9.8.
+  function awaitingApproval() {
+    const cards = reviewProgress?.cards;
+    return Boolean(multiSource && cards && reviewProgress.status === 'pending' && cards.decided >= cards.total &&
+      !reviewProgress.staleSource && !reviewProgress.staleBase && !current?.staleReviewId);
+  }
+
   function canPublish() { return Boolean(reviewId() && !busy && !publishBlock()); }
   // Publish turns a local edition into a published one.
   function canPromote() { return Boolean(reviewId() && !busy && localEdition() && !current?.staleReviewId); }
@@ -1529,11 +1722,16 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (!reviewId()) return;
     const cards = reviewProgress?.cards;
     const state = reviewProgress?.status;
-    const label = state === 'approved' ? message('jobs.approved') : cards ?
+    const approve = awaitingApproval();
+    const label = state === 'approved' ? message('jobs.approved') : approve ? message('kbSources.review-decided', cards) : cards ?
       message('review.biCardProgress', { ...cards, remaining: cards.total - cards.decided }) : publishBlock();
-    for (const [node, text] of [[progressLabel, label], [publishReason, publishBlock() ?? message('review.biPublishExplanation')]]) {
+    const reason = approve ? message('kbSources.review-approve-reason') : publishBlock() ?? message('review.biPublishExplanation');
+    const linkLabel = approve ? message('kbSources.review-open-approve') : message('biBuilder.returnToReview');
+    for (const [node, text] of [[progressLabel, label], [publishReason, reason], [approvalLink, linkLabel]]) {
       if (node.textContent !== resolveText(text)) setText(node, text);
     }
+    // The way on is the one highlighted action of the step.
+    approvalLink.classList.toggle('bi-primary', approve);
     review.disabled = approvalLink.disabled = busy;
     approvalLink.hidden = state !== 'pending';
     publishButton.disabled = !canPublish() && !canPromote();
@@ -1639,23 +1837,42 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function sourceNextStage() { return selectedTarget()?.cardCount ? 2 : 1; }
 
+  function topCollapsed() { return commandBar.dataset.collapsed === 'true'; }
+
+  // The start hint points at 展開 while the choices it names are hidden.
+  function readyMessage() { return resolveText(message(topCollapsed() ? 'kbSources.ready-collapsed' : 'kbSources.ready')); }
+
+  // Collapsed: only the stage row stays, with the connection dot and 展開 at its end. It stays visible in 儀表板 and 卡片
+  // too, so 展開 is always reachable, and a stage chip returns to 建置.
   function setTopCollapsed(collapsed, remember) {
-    choiceRow.dataset.collapsed = String(collapsed);
-    for (const label of choiceRow.querySelectorAll(':scope > label')) label.hidden = collapsed;
-    topSummary.hidden = !collapsed;
+    const refocus = document.activeElement === topToggle;
+    commandBar.dataset.collapsed = String(collapsed);
+    header.hidden = tabRow.hidden = collapsed;
+    collapsedTools.hidden = !collapsed;
+    const indicator = server.ui?.indicator;
+    if (collapsed) collapsedTools.append(...(indicator ? [indicator] : []), topToggle);
+    else {
+      if (indicator) pageTools.prepend(indicator);
+      pageTools.append(topToggle);
+    }
+    buildBar.hidden = activeView !== 'build' && !collapsed;
+    // Moving a focused button blurs it; keyboard users stay on the toggle.
+    if (refocus) topToggle.focus();
     topToggle.setAttribute('aria-expanded', String(!collapsed));
     setText(topToggle, collapsed ? message('kbSources.top-expand') : message('kbSources.top-collapse'));
     setAttribute(topToggle, 'aria-label', collapsed ? message('kbSources.top-expand-label') : message('kbSources.top-collapse-label'));
     drawTopSummary();
+    if (feedback.textContent === resolveText(message(collapsed ? 'kbSources.ready' : 'kbSources.ready-collapsed'))) setText(feedback, readyMessage);
     if (!remember) return;
     try { localStorage.setItem(topRowStorage, String(collapsed)); } catch { /* The choice then lasts for this page only. */ }
   }
 
-  // 「本機資料夾 · 文件筆記 · 全部領域」: the chosen option of each top-row select.
+  // Collapsed, the toggle's title names the chosen options, e.g. 「本機資料夾 · 文件筆記 · 全部領域」. The toggle follows
+  // the selects in the page, so a language switch updates their option text before the title.
   function drawTopSummary() {
-    if (!topSummary) return;
-    setText(topSummary, () => [topKind, schema, domainScope].map(choice => choice.selectedOptions[0]?.textContent.trim())
-      .filter(Boolean).join(' · '));
+    if (!topToggle) return;
+    setAttribute(topToggle, 'title', topCollapsed() ? () => [topKind, schema, domainScope]
+      .map(choice => choice.selectedOptions[0]?.textContent.trim()).filter(Boolean).join(' · ') : message('kbSources.top-collapse-label'));
   }
 
   function selectView(id, focus = false) {
@@ -1669,7 +1886,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     // The Knowledge-Base Application's source block lives inside stage 1, which hides and shows it.
     if (!multiSource) library.hidden = id !== 'build' || activeStep !== 0;
-    buildBar.hidden = id !== 'build';
+    buildBar.hidden = id !== 'build' && !(topToggle && topCollapsed());
     markActiveStage();
     refreshInspection();
     drawVerify();
@@ -1742,19 +1959,62 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     controls();
   }
 
+  // Existing repository (「開啟此知識庫」) or a new one (「建立此知識庫」): the name field, button and hint follow the mode.
+  function drawOpening() {
+    const opening = location.opening();
+    titleField.hidden = !location.needsTitle() && !opening;
+    const suggestion = opening ? location.suggestedTitle() : '';
+    if (suggestion !== titleSuggestion) {
+      if (!title.value.trim() || title.value === titleSuggestion) title.value = draft.title = suggestion;
+      titleSuggestion = suggestion;
+    }
+    const shown = opening && location.kind();
+    if (shown === openingShown) return;
+    openingShown = shown;
+    setText(titleField.firstChild, opening ? message('kbSources.open-title') : message('biBuilder.title'));
+    setText(createWorkspace, opening ? message('kbSources.open-existing') : message('biBuilder.createWorkspace'));
+    setText(sourceHint, !opening ? message('kbSources.create-hint') : shown === 'git' ? message('kbSources.open-hint-git') : message('kbSources.open-hint'));
+  }
+
   async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
     // A name the chosen source type hides is never submitted.
-    const name = !location || location.needsTitle() ? title.value.trim() : '';
+    const name = !location || location.needsTitle() || location.opening() ? title.value.trim() : '';
     const source = location?.read(name);
+    // 開啟此知識庫 for a repository already opened here switches to that copy instead of making a second one with the same
+    // name (company test PC, 1.2.8). Matched by service and repository, never by name.
+    if (source?.kind === 'service' && location.opening()) {
+      const opened = await findOpened(source.serviceId, source.repositoryId, { settle: true });
+      // With several copies, the one chosen in the notice; otherwise the only one.
+      const target = opened.find(item => item.id === location.openedTarget()?.id) ?? opened[0];
+      if (target) {
+        // Shown once the switched-to knowledge base has loaded (loading clears this line).
+        switchedNote = message('kbSources.opened-switched', { title: target.label });
+        setText(sourceStatus, switchedNote);
+        switchTo(target.id);
+        return;
+      }
+    }
+    // 建置來源 says the knowledge base is being created, not the previous one's source and commit (1.2.10 field report).
+    sourceAuthor?.creating(true);
+    // So do the top 知識庫 list and the build lines (1.2.11 field report: the previous name for about 7 s, its 「已發布」
+    // summary for about 12 s). The new list replaces the placeholder; a failure puts the previous state back.
+    const template = schema.value;
+    const putBack = showCreating();
     const call = stop => api.call('bi.create', { title: name || undefined,
-      schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
+      schema: template, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
     try {
       result = sourceResult(source?.kind === 'git' || source?.kind === 'service' ? await sourceOperation.run(call) : await call());
+    } catch (error) {
+      sourceAuthor?.creating(false);
+      putBack();
+      throw error;
     } finally { location?.clearSecret(); }
     if (result.imported) {
+      sourceAuthor?.creating(false);
+      putBack();
       setText(sourceStatus, message('kbSources.imported'));
       openKnowledge(result.imported.id);
       return;
@@ -1763,6 +2023,29 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const { workspace, choices } = result;
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceCreated', { title: workspace.title }));
+  }
+
+  function showCreating() {
+    if (!multiSource) return () => {};
+    const placeholder = optionText(message('biBuilder.creatingWorkspace'), '');
+    // 建置進度 too: not the previous build's time and summary button (1.2.12 field test: 「321 秒」 while creating).
+    const kept = { value: schema.value, produced: produced.textContent, feedback: feedback.textContent,
+      elapsed: elapsed.textContent, summary: runSummary.hidden };
+    schema.prepend(placeholder);
+    schema.value = '';
+    setText(produced, '');
+    setText(feedback, message('biBuilder.creatingWorkspace'));
+    setText(elapsed, '');
+    runSummary.hidden = true;
+    return () => {
+      if (!placeholder.isConnected) return;
+      placeholder.remove();
+      schema.value = kept.value;
+      setText(produced, kept.produced);
+      setText(feedback, kept.feedback);
+      setText(elapsed, kept.elapsed);
+      runSummary.hidden = kept.summary;
+    };
   }
 
   async function selectWorkspace(workspace, choices) {
@@ -1776,9 +2059,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     schema.value = draft.schema = workspace.choice;
     rememberSelection();
+    // The source panel follows at once: not the previous knowledge base's Git state under the new name (1.2.8).
+    sourceAuthor?.update(selectedWorkspace());
     // choose() drew the domains and the collapsed top row's summary for the previous choice; draw them for the new one.
     drawDomains();
     title.value = draft.title = '';
+    titleSuggestion = '';
+    location?.recheckOpened?.();
     initialDomains.value = '';
     clearDocumentSource();
     await loadSettings();
@@ -1812,7 +2099,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setText(produced, '');
     const target = selectedTarget();
     setText(feedback, target?.cardCount ? message('biBuilder.readyIngest') :
-      target?.working ? message('biBuilder.readyConvert') : multiSource ? message('kbSources.ready') : message('biBuilder.ready'));
+      target?.working ? message('biBuilder.readyConvert') : multiSource ? readyMessage : message('biBuilder.ready'));
     setText(elapsed, '');
     updateReportVisibility();
     drawHistory();
@@ -1925,8 +2212,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     if (!stage || stage === 'ingest') {
       method.value = value.ingest.method;
+      chosenAssistant = value.ingest.assistant ?? '';
       if (value.ingest.assistant && extractionHelpers.some(({ id }) => id === value.ingest.assistant)) ingestAssistant.value = value.ingest.assistant;
       drawIngestMethod();
+      drawStageDestination();
       skill.value = value.ingest.skill ?? '';
       drawSkillOrigin();
       drawSkillTabs();
@@ -2055,8 +2344,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function drawChoices(previous) {
     const shown = choices.filter(listed);
+    // Two knowledge bases with the same name (two copies of one repository made before 1.2.10) get a short id each.
+    // Knowledge-Base only: BI Knowledge is frozen at 1.9.8 and keeps its list as it was.
+    const named = new Map();
+    for (const item of shown) named.set(item.title, (named.get(item.title) ?? 0) + 1);
+    const caption = item => multiSource && named.get(item.title) > 1 && item.vault ? item.title + ' · ' + shortCode(item.vault) : item.title;
     schema.replaceChildren(...shown.map(item => optionText(item.builtin && !item.vault.startsWith('bi-build-') ?
-      message('biDocument.builtin') : item.title, item.id)));
+      message('biDocument.builtin') : caption(item), item.id)));
     if (shown.some(({ id }) => id === previous)) schema.value = previous;
     else if (topKind && previous) {
       // A remembered knowledge base that no longer exists falls back to a template, not the first one listed.
@@ -2066,6 +2360,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     drawDomains();
     drawTemplates();
   }
+
+  // The short code that tells two copies with the same name apart (the end of the knowledge base's id).
+  function shortCode(vault) { return vault.replace(/[^0-9a-f]/giu, '').slice(-6); }
 
   function filterByKind() {
     if (choosing || !choices.length) return;
@@ -2146,7 +2443,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     useFolderPath.disabled = pickFolder.disabled || !folderPath.value.trim();
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     createWorkspace.disabled ||= location ? !location.usable() || location.needsTitle() && !title.value.trim() : !title.value.trim();
-    if (location) titleField.hidden = !location.needsTitle();
+    if (location) drawOpening();
     const sourceVault = selectedWorkspace();
     sourceAuthor?.update(sourceVault, current?.vault === sourceVault && !localEdition() ? publication() : undefined);
     saveDomain.disabled = busy || domainManager.hidden;
@@ -2188,7 +2485,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     continueIngest.hidden = current?.state !== 'needs-attention' || current.stage !== 'ingest' || current.canBenchmark ||
       !scopedCandidates(current).some(item => item.state === 'pass');
     submit.disabled = busy;
-    submit.hidden = current?.state !== 'validated' || current?.scheduled || current.benchmarkCurrent === false || !benchmarkInScope(current);
+    submit.hidden = !canSubmit(current);
     stageButtons[4].disabled = stageButtons[5].disabled = busy;
     drawReviewProgress();
     for (const control of sourcePreview.querySelectorAll('#bi-builder-reconvert, #bi-builder-edit-source-hint, #bi-builder-edit-conversion')) {
@@ -2247,6 +2544,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (feedback.textContent !== resolveText(detail)) setText(feedback, detail);
     validation.replaceChildren();
     if (result.conversionIssues?.length || result.helperIssue) validation.append(conversionCheckList(result));
+    // Whether a helper can run is known when the run starts (OEP 1.0.64 tells the page no sign-in state): say where to
+    // fix it. Knowledge-Base only.
+    if (multiSource && result.helperIssue && result.stage === 'ingest') {
+      // The content itself cannot go to a helper (a key or token in it, or too much of it): Settings would not help.
+      const fix = result.helperIssue === 'external-secret' ? message('kbSources.helper-fix-secret') :
+        result.helperIssue === 'external-input-limit' ? message('kbSources.helper-fix-size') : message('kbSources.helper-fix');
+      validation.append(element('p', fix, 'helper-fix'));
+    }
     reviewConversionWarnings.replaceChildren(conversionCheckList(result, true));
     extractionReport.replaceChildren();
     if (result.repository) {
@@ -2322,6 +2627,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function benchmarkInScope(result) { return (result.reviewDomain ?? '') === packDomain; }
+  // 送審 is offered, and 自動執行 submits, only for a validated run whose benchmark is current and in this scope.
+  function canSubmit(result) {
+    return result?.state === 'validated' && !result.scheduled && result.benchmarkCurrent !== false && benchmarkInScope(result);
+  }
 
   function scopedCandidates(result) {
     return (result?.candidates ?? []).filter(candidate => !packDomain || (candidate.domainAssignment?.id ?? 'unclassified') === packDomain);
@@ -3112,6 +3421,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const attention = message('biBuilder.stageAttention');
     const local = message('biBuilder.stageLocal');
     const skipped = message('biBuilder.stageSkipped');
+    const approval = message('kbSources.stage-approve');
     stageBadges.forEach((badge, index) => {
       let label = waiting;
       if (index === 0) label = selectedWorkspace() || current ? done : ready;
@@ -3124,7 +3434,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         else if (state === 'published') label = done;
         else if (current.staleReviewId || reviewProgress?.staleSource || reviewProgress?.staleBase) label = attention;
         else if (state === 'approved') label = index === 4 ? done : ready;
-        else if (index === 4) label = state === 'rejected' ? attention : ready;
+        else if (index === 4) label = state === 'rejected' ? attention : awaitingApproval() ? approval : ready;
       } else if (index === runIndex) {
         if (working.has(state)) label = message('biBuilder.working');
         else if (state === 'needs-attention' && index === 2 && current.candidates.some(item => item.state === 'pass') &&
@@ -3138,7 +3448,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         (index === 4 && state === 'validated')) label = ready;
       const text = resolveText(label);
       if (badge.textContent !== text) setText(badge, label);
-      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : label === local ? 'local' : label === skipped ? 'skipped' : '';
+      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready || label === approval ? 'ready' : label === local ? 'local' : label === skipped ? 'skipped' : '';
     });
   }
 
@@ -3247,7 +3557,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     return conversionAvailable && (choice.skill || choice.agent) ? choice : undefined;
   }
 
-  async function startBatch() {
+  async function startBatch(mode) {
     const selection = picked;
     clearPicked();
     selectStep(1);
@@ -3273,12 +3583,55 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (status.build) draw(await api.call('bi.status', { id: status.build }));
     else drawSources();
     const counts = { converted: status.converted, skipped: status.skipped, failed: status.failed };
-    setText(feedback, status.state === 'cancelled' ? message('biBuilder.batchCancelled', counts) :
-      status.state === 'failed' ? message('biBuilder.batchFailedAll') : message('biBuilder.batchSummary', counts));
+    const summary = status.state === 'cancelled' ? message('biBuilder.batchCancelled', counts) :
+      status.state === 'failed' ? message('biBuilder.batchFailedAll') : message('biBuilder.batchSummary', counts);
+    if (!multiSource || mode !== 'automatic' || status.state === 'cancelled') {
+      setText(feedback, summary);
+      return;
+    }
+    // Knowledge-Base: 自動執行 on several files or a folder goes on after conversion with every converted file, through
+    // 擷取入庫 and 基準測試 to 送審, and stops at 審核 (owner report on KB 1.2.12: it stopped after 「已轉檔 5 · 略過 0 ·
+    // 失敗 2」). The batch converts in step mode, so the page runs the remaining stages as their buttons would.
+    const failed = status.items.filter(item => item.state === 'failed').map(item => item.name);
+    const names = formatList(failed.slice(0, 5));
+    const failedParams = { count: failed.length, names: () => resolveText(names) + (failed.length > 5 ? '…' : '') };
+    const failedNote = !failed.length ? '' : failed.length === 1 ? message('kbSources.auto-failed-file', failedParams) :
+      message('kbSources.auto-failed-files', failedParams);
+    const say = (...parts) => setText(feedback, joinText(parts.filter(Boolean), ' '));
+    if (!status.total) return say(message('kbSources.auto-no-files'));
+    if (!status.build || !current || current.id !== status.build) {
+      return say(message('kbSources.auto-none-converted', counts), failedNote);
+    }
+    try {
+      await continueAutomatic();
+    } catch (error) {
+      // A stage that fails keeps the failed-files notice next to its reason.
+      if (signal.aborted) throw error;
+      return say(errorText(error), failedNote);
+    }
+    if (current?.reviewId) {
+      return say(status.converted === 1 ? message('kbSources.auto-submitted-one', counts) : message('kbSources.auto-submitted', counts),
+        failedNote);
+    }
+    say(message('kbSources.auto-stopped', { stage: resolveText(steps[runStage(current)]) }), failedNote);
+  }
+
+  // The stages after conversion, as 執行擷取, 執行基準測試 and 送審 would run them; each stops where the run needs the person.
+  async function continueAutomatic() {
+    for (let step = 0; step < 4 && current && !current.reviewId && !signal.aborted; step++) {
+      if (current.mode === 'step' && ['converted', 'ingested'].includes(current.state)) await runCheckpoint('bi.resume', false);
+      else if (current.state === 'validated') {
+        // As 送審 would: re-read the run, since the benchmark settings may have changed while it ran.
+        draw(await api.call('bi.status', { id: current.id }));
+        if (!canSubmit(current)) break;
+        await submitCurrent();
+      } else break;
+    }
+    if (current?.reviewId) selectStep(4);
   }
 
   async function start(mode) {
-    if (picked) return startBatch();
+    if (picked) return startBatch(mode);
     const selected = file.files[0];
     const link = url.value.trim();
     const domain = packDomain || undefined;
@@ -3324,6 +3677,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       busy = false;
       if (!working.has(current?.state) && !progress.hasAttribute('value')) progress.value = 0;
       controls();
+      const lost = !document.activeElement || document.activeElement === document.body;
+      if (focusAfter && lost && !focusAfter.disabled && focusAfter.isConnected) focusAfter.focus();
+      focusAfter = undefined;
       drawVerify();
       if (reviewProgress?.publication && !current?.publication) void refreshReviewedRun();
       if (selectionPending && !signal.aborted) loadSelection();

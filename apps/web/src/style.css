@@ -486,6 +486,13 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 /* The top block is compact and scrolls with the page: a sticky block took about half of a laptop-height frame and hid
    the content scrolled or focused under it (owner request 2026-12-13). */
 .bi-builder > .bi-command-bar { gap: var(--space-2); padding: var(--space-2) var(--space-3); }
+/* The top block lays out by its own width, not the window's: with the frame's side panel open the builder gets about
+   three fifths of the frame, and window-width breakpoints kept the wide layout in a ~690 px column (company test PC,
+   1.0.64: 294 px at 1440×900 with the panel open). Breakpoints below are the block's content width, about 100 px less
+   than the frame without the panel: 999 px matches the former 1100 px window width. Stacking the choices starts at
+   515 px (a phone), lower than the former 740 px window width, because the one-line header fits down to about 520 px
+   and a ~650 px column beside the panel should keep it. */
+.bi-command-bar { container: bi-top / inline-size; }
 .bi-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0; }
 .bi-header > .bi-choice-row { flex: 1 1 28rem; }
 .bi-header > .bi-page-tools { margin-inline-start: auto; }
@@ -507,24 +514,52 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-builder .bi-header > :is(.bi-top-row, .bi-domain-row) > label { flex-wrap: nowrap; }
 .bi-builder .bi-header > :is(.bi-top-row, .bi-domain-row) > label > select { flex: 1 1 8rem; min-width: 0; }
 /* Knowledge-Base Application: 知識庫來源類型, 知識庫 and 知識庫領域 side by side on the left of the header line; they
-   stack on narrow screens. Collapsed, a one-line summary (the page title) replaces the three controls. */
+   stack on narrow screens. Collapsed, the header line and the view tab row hide and only the stage row stays. */
 .bi-choice-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; min-width: 0; }
 .bi-builder .bi-header > .bi-choice-row > label { display: flex; flex: 1 1 14rem; flex-wrap: nowrap; align-items: center; gap: var(--space-2);
   min-width: 0; font-weight: 650; }
 .bi-header > .bi-choice-row > label > span { flex: none; font-size: var(--text-sm); white-space: nowrap; }
 .bi-builder .bi-header > .bi-choice-row > label > select { flex: 1 1 6rem; min-width: 0; min-block-size: 2rem; padding-block: 0; }
 .bi-header > .bi-choice-row > [hidden] { display: none; }
-#bi-builder-top-summary { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 650; }
 #bi-builder-top-toggle { white-space: nowrap; }
+/* Collapsed (owner request 2026-12-15): the connection dot and 展開 at the right end of the stage row. */
+.bi-collapsed-tools { display: flex; flex: none; align-items: center; gap: var(--space-2); margin-inline-start: auto; }
+.bi-collapsed-tools > button { min-block-size: 2.25rem; padding-block: 0; }
+.bi-collapsed-tools .bi-server-caption {
+  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.bi-collapsed-tools .bi-server-state { position: relative; }
+/* A top block narrower than a laptop window (a narrow frame, or the side panel open): each stage chip shows its state
+   under its name, so the five chips, 自動執行 (and, collapsed, 展開) stay on one row. */
+@container bi-top (min-width: 516px) and (max-width: 999px) {
+  .bi-command-bar #bi-builder-steps button {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; gap: 0 var(--space-2); padding: 0 var(--space-1);
+    line-height: 1.1;
+  }
+  .bi-command-bar #bi-builder-steps .bi-step-number { grid-row: span 2; }
+  .bi-command-bar #bi-builder-steps small:not(:empty)::before { content: none; }
+  /* One line whatever the chips hold (1.2.11 field report: a 1044 px builder with the side panel open wrapped the stage
+     row onto two lines): the chips share the width and a long name or state ends in an ellipsis. */
+  .bi-command-bar[data-sources="multi"] .bi-build-bar { flex-wrap: nowrap; }
+  .bi-command-bar[data-sources="multi"] .bi-build-bar > nav { flex: 1 1 0; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps { flex-wrap: nowrap; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps > li { flex: 1 1 0; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > :not(.bi-step-number) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 .bi-page-tools > button, .bi-tab-row [role="tab"] { min-block-size: 2rem; padding-block: 0; }
 .bi-choice-row select { inline-size: 100%; }
-@media (max-width: 740px) {
+@container bi-top (max-width: 515px) {
   .bi-builder .bi-header > .bi-choice-row > label { flex-basis: 100%; }
 }
-/* A frame narrower than a laptop window, as with OEP's right-hand panel open (1.0.63 field check: the header took two or
-   three lines, about 290 px): the header's selects share one line and their labels stay only as the selects' accessible
-   names; the selected option names the choice. */
-@media (min-width: 741px) and (max-width: 1100px) {
+/* A top block narrower than a laptop window, as with the side panel open (1.0.63 and 1.0.64 field checks: the header
+   took two or three lines, about 290 px): the header's selects share one line and their labels stay only as the selects'
+   accessible names; the selected option names the choice. The connection state shows its dot; its words stay its
+   accessible name and tooltip. */
+@container bi-top (min-width: 516px) and (max-width: 999px) {
+  .bi-page-tools .bi-server-state { position: relative; }
+  .bi-page-tools .bi-server-caption {
+    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
   .bi-builder .bi-header label:has(> select) { position: relative; }
   .bi-builder .bi-header label:has(> select) > span {
     position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
@@ -541,6 +576,12 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-server-state[data-state="connected"] { color: var(--text); }
 .bi-server-state[data-state="connected"] .bi-server-dot { border-color: var(--addition-text); background: var(--addition-text); }
 #bi-builder-server-settings { min-inline-size: 2rem; font-size: 1.1rem; line-height: 1; }
+/* 建置來源's compact Git line (owner request 2026-12-15); the 「Git 儲存庫」 fieldset itself opens in the side panel. */
+.kb-source-git-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; }
+.kb-source-git-line[hidden] { display: none; }
+#kb-source-git-summary { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.kb-source-git-alert { color: var(--error-text); font-size: var(--text-sm); font-weight: 650; }
+#kb-source-git-open { margin-inline-start: auto; white-space: nowrap; }
 .kb-server-settings { display: grid; gap: var(--space-2); min-width: 0; }
 .kb-server-settings h3 { margin: 0; }
 .kb-server-missing { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -628,6 +669,8 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-progress:has(> progress[value="0"]):has(> #bi-builder-status:empty):has(> #bi-builder-elapsed:empty):has(> #bi-builder-run-summary[hidden]) { display: none; }
 #bi-builder-elapsed { color: var(--muted); font-variant-numeric: tabular-nums; }
 .bi-progress > [hidden] { display: none; }
+/* Collapsed, the header is the stage row alone: the default guidance is left out, a real status still shows. */
+.bi-command-bar[data-collapsed="true"] .bi-progress:has(> progress[value="0"]):has(> #bi-builder-status[data-guidance]):has(> #bi-builder-elapsed:empty):has(> #bi-builder-run-summary[hidden]) { display: none; }
 /* The stages are single-line chips (number · name · state); they wrap on narrow screens instead of cutting text. */
 #bi-builder-steps { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
 #bi-builder-steps > li { flex: 1 1 auto; min-width: 0; }
@@ -724,6 +767,9 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 #bi-builder-history li > span { margin-inline-start: .55rem; }
 @media (max-width: 740px) {
   .bi-split { grid-template-columns: minmax(0, 1fr); }
+}
+/* The stage chips and the progress line follow the top block's own width (see .bi-command-bar). */
+@container bi-top (max-width: 515px) {
   #bi-builder-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bi-progress { grid-template-columns: auto minmax(0, 1fr) auto auto; }
   .bi-progress:not(:has(> progress[value="0"])) p { grid-row: 2; grid-column: 1 / -1; }
@@ -2179,6 +2225,12 @@ option .provider-logo { margin-inline-end: var(--space-1); }
 .kb-source-fields input, .kb-source-fields select { min-inline-size: 0; inline-size: 100%; }
 .kb-source-fields p, #kb-source-provenance dd { overflow-wrap: anywhere; }
 .kb-source-fields pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.kb-source-fields .kb-mode-choice { display: grid; gap: var(--space-1); margin: 0; padding: var(--space-2); }
+.kb-source-fields .kb-mode-choice label { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+.kb-source-fields .kb-mode-choice input { inline-size: auto; margin: 0; }
+.kb-service-opened { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.kb-service-opened[hidden] { display: none; }
+.kb-service-opened p { margin: 0; flex: 1 1 16rem; min-width: 0; }
 #kb-live-sources p { overflow-wrap: anywhere; }
 #kb-live-sources li + li { margin-block-start: var(--space-3); }
 #knowledge-source-import, #knowledge-source-receipt { margin-block: var(--space-3); }
@@ -2400,3 +2452,12 @@ li[data-important] .attention-flag:last-child { background: var(--danger); color
 .chat-media-dialog img { display: block; max-inline-size: 100%; max-block-size: calc(92vh - 6rem); margin-inline: auto; }
 .chat-media-dialog figcaption { margin-block-start: var(--space-2); color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .chat-media-close { float: inline-end; min-inline-size: 36px; min-block-size: 36px; }
+
+/* A side panel whose tab already names it (the Git repository): its heading stays as the focus target and for screen
+   readers but is not drawn; while it has keyboard focus the panel body shows the focus ring instead. */
+.feature-preview > h2.bi-quiet-heading {
+  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.feature-preview:has(> h2.bi-quiet-heading:focus-visible) > .preview-body {
+  outline: 2px solid var(--focus, currentColor); outline-offset: 2px;
+}

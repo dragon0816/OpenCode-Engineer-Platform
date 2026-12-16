@@ -1,18 +1,20 @@
 // The knowledge-base builders inside their Applications (docs/design/APPLICATION_SELF_CONTAINED_UI.md §4): Knowledge
-// Base 1.2.4 and BI Knowledge 1.9.4 carry the builder as their own page code and OEP shows it in the sandboxed frame.
+// Base (its current version) and BI Knowledge 1.9.8 (frozen 2026-12-15) carry the builder as their own page code and OEP
+// shows it in the sandboxed frame.
 // Checks both locales, light and dark, a narrow screen, the ⚙ Knowledge Server settings, the Git token through OEP's
 // secret entry, per-viewer and per-session state, the side panels, the update notice of an older package, and that an
-// import alone replaces the page (KB 1.1.1 → 1.2.4, the rollback to 1.1.1, then 1.2.5).
+// import alone replaces the page (KB 1.1.1 → the current version, the rollback to 1.1.1, then a UI-only fix built here).
 // The builder's flows themselves are covered by tests/e2e/kb-sources.test.ts and bi-plugin.test.ts on the legacy
 // variants until 1.0.62; the builder code is the same source in both (plugins/shared-ui).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
@@ -22,6 +24,7 @@ import { packBiPlugin, packKbSourcesPlugin } from '../../scripts/plugins/bi.mjs'
 import { packPlugin } from '../../scripts/plugins/package.mjs';
 import { close, listen } from '../fixtures/knowledge/kb-server.ts';
 import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
+import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { applicationFrame, type AppFrame } from './application-frame.ts';
@@ -40,7 +43,7 @@ const serverFields = '#kb-build-source-server';
 const remote = 'https://git.example.invalid/synthetic/knowledge.git';
 
 async function launch(root: string, local: string, knowledgeSourceCredentials: ReturnType<typeof memoryCredentials>,
-  { model, pick }: { model?: typeof fetch; pick?: () => string } = {}) {
+  { model, pick, helpers }: { model?: typeof fetch; pick?: () => string; helpers?: object } = {}) {
   mkdirSync(root, { recursive: true });
   const profile = join(root, 'profile');
   const audit = join(root, 'audit');
@@ -51,7 +54,7 @@ async function launch(root: string, local: string, knowledgeSourceCredentials: R
     aliases: [alias], fetch: model ?? (async () => { throw new Error('This fixture needs no network or model call'); }) }, () => alias, new ModelSeat());
   const runtime = { root, version: '1.0.60', alias, aliases: [alias], builtInAliases: [alias], aliasHealth: () => [],
     redact: (value: string) => value, knowledge, endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
-  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, helpers, undefined,
     async () => [pick?.() ?? local], { version: '1.0.60', knowledgeSourceCredentials });
   return { app, async close() { await app.close(); await knowledge.close(); } };
 }
@@ -84,11 +87,17 @@ function screenshots(browser: Browser) {
   };
 }
 
-/** The builder's top block (command bar) and the first content below it, measured inside the frame. */
+/**
+ * The builder's top block (command bar) and the first content below it, measured inside the frame. `rows` is the block
+ * without the progress line, which shows only while it has something to say.
+ */
 function measureHeader(frame: AppFrame) {
-  return frame.dom<{ height: number; position: string; covered: string[]; scrollWidth: number; width: number }>(`(() => {
+  return frame.dom<{ height: number; rows: number; position: string; covered: string[]; scrollWidth: number; width: number }>(`(() => {
     const bar = document.querySelector('.bi-command-bar');
     const box = bar.getBoundingClientRect();
+    const style = getComputedStyle(bar);
+    const last = [...bar.children].filter(node => node.checkVisibility() && !node.matches('.bi-progress')).at(-1);
+    const rows = last.getBoundingClientRect().bottom - box.top + parseFloat(style.paddingBlockEnd) + parseFloat(style.borderBlockEndWidth);
     // Nothing visible in the page may sit under the bar: probe the visible text blocks below it at their own top edge.
     const covered = [...document.querySelectorAll('#bi-builder-form :is(h3, p, label, [role=status], legend)')]
       .filter(node => !bar.contains(node) && node.checkVisibility() && node.textContent.trim())
@@ -100,9 +109,40 @@ function measureHeader(frame: AppFrame) {
         const hit = document.elementFromPoint(x, y);
         return hit && bar.contains(hit);
       }).map(node => (node.id || node.tagName) + ': ' + node.textContent.trim().slice(0, 40));
-    return { height: Math.round(box.height), position: getComputedStyle(bar).position, covered,
+    return { height: Math.round(box.height), rows: Math.round(rows), position: getComputedStyle(bar).position, covered,
       scrollWidth: document.documentElement.scrollWidth, width: innerWidth };
   })()`);
+}
+
+/** Which parts of the Knowledge-Base top block show, and where the toggle and the connection state sit. */
+function topBlock(frame: AppFrame) {
+  return frame.dom<Record<string, unknown>>(`(() => {
+    const visible = selector => Boolean(document.querySelector(selector)?.checkVisibility());
+    const toggle = document.querySelector('#bi-builder-top-toggle');
+    const state = document.querySelector('#bi-builder-server-state');
+    const caption = state.querySelector('.bi-server-caption');
+    return { header: visible('#bi-builder-header'), tabs: visible('#bi-builder-tab-row'), views: visible('#bi-builder-views'),
+      gear: visible('#bi-builder-server-settings'), stages: visible('#bi-builder-steps'), auto: visible('#bi-builder-auto'),
+      toggle: toggle.checkVisibility(), toggleInStages: Boolean(toggle.closest('.bi-build-bar')),
+      stateInStages: Boolean(state.closest('.bi-build-bar')), dot: visible('#bi-builder-server-state .bi-server-dot'),
+      caption: caption.getBoundingClientRect().width > 1, stateTitle: state.title !== '' && state.title === caption.textContent,
+      controls: toggle.getAttribute('aria-controls'), expanded: toggle.getAttribute('aria-expanded') };
+  })()`);
+}
+
+const collapsedBlock = { header: false, tabs: false, views: false, gear: false, stages: true, auto: true, toggle: true,
+  toggleInStages: true, stateInStages: true, dot: true, caption: false, stateTitle: true,
+  controls: 'bi-builder-header bi-builder-tab-row', expanded: 'false' };
+const expandedBlock = { ...collapsedBlock, header: true, tabs: true, views: true, gear: true, toggleInStages: false,
+  stateInStages: false, caption: true, expanded: 'true' };
+
+/** Presses a key on the element focused in the frame (the frame element has the page's focus). */
+async function pressKey(browser: Browser, key: 'Enter' | ' ' | 'Escape' | 'ArrowLeft' | 'ArrowRight' | 'Delete') {
+  const code = key === ' ' ? 'Space' : key;
+  const windowsVirtualKeyCode = { 'Enter': 13, ' ': 32, 'Escape': 27, 'ArrowLeft': 37, 'ArrowRight': 39, 'Delete': 46 }[key];
+  const text = { 'Enter': '\r', ' ': ' ', 'Escape': undefined, 'ArrowLeft': undefined, 'ArrowRight': undefined, 'Delete': undefined }[key];
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code, ...(text && { text }), windowsVirtualKeyCode });
+  await browser.command('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode });
 }
 
 async function openKnowledgeBuild(browser: Browser) {
@@ -175,6 +215,44 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
   header.collapsed1366 = await measureHeader(frame);
   await screenshot('kb-header-collapsed-1366');
+  // Collapsed is the stage row alone (owner request 2026-12-15): no header line and no view tab row; the connection dot
+  // (its words as title and accessible name) and 展開 sit at the end of the stage row.
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
+  // With the choices hidden the start hint points at 展開 (round 4); expanded it names the choices at the top again.
+  const hint = () => frame.dom<string>(`document.querySelector('#bi-builder-status').textContent`);
+  assert.equal(await hint(), '按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。');
+  // Company test PC, 1.2.8: the hint made the collapsed block 91 px. Collapsed, the guidance is left out and the block
+  // is the stage row alone; a real status still shows under it.
+  const progressShown = () => frame.dom<boolean>(`document.querySelector('.bi-progress').checkVisibility()`);
+  assert.equal(await progressShown(), false);
+  await frame.dom(`document.querySelector('#bi-builder-status').textContent = 'Synthetic status'`);
+  await frame.ready(`document.querySelector('.bi-progress').checkVisibility()`);
+  assert.ok((await measureHeader(frame)).height > header.collapsed1366.height);
+  await frame.dom(`document.querySelector('#bi-builder-status').textContent = ${JSON.stringify('按「展開」選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。')}`);
+  await frame.ready(`!document.querySelector('.bi-progress').checkVisibility()`);
+  // The toggle works by keyboard and keeps the focus while it moves between the header line and the stage row.
+  await browser.evaluate(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').focus()`);
+  await frame.dom(`document.querySelector('#bi-builder-top-toggle').focus()`);
+  await pressKey(browser, 'Enter');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
+  assert.equal(await frame.dom(`document.activeElement?.id`), 'bi-builder-top-toggle');
+  assert.deepEqual(await topBlock(frame), expandedBlock);
+  assert.equal((await measureHeader(frame)).height, header.expanded1366.height);
+  assert.equal(await hint(), '請在上方選擇現有知識庫，或在「輸入與轉檔」的來源欄位建立或匯入。');
+  await pressKey(browser, ' ');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
+  assert.equal(await frame.dom(`document.activeElement?.id`), 'bi-builder-top-toggle');
+  assert.equal((await measureHeader(frame)).height, header.collapsed1366.height);
+  // Collapsed from 儀表板 the stage row still shows (展開 stays reachable), and a stage chip returns to 建置.
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frameClick(frame, '#bi-builder-view-dashboard');
+  await frameClick(frame, '#bi-builder-top-toggle');
+  await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'false'`);
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.ready(`document.querySelector('#bi-builder-view-build').getAttribute('aria-selected') === 'true' &&
+    document.querySelector('#bi-builder-viewbody-build').checkVisibility()`);
+  await frame.dom('document.scrollingElement.scrollTop = 0');
   // Scrolled, and with a stage heading focused (which scrolls it into view), nothing hides under the block.
   await frame.dom('document.scrollingElement.scrollTop = 160');
   await delay(100);
@@ -192,6 +270,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await delay(300);
   header.collapsed900 = await measureHeader(frame);
   await screenshot('kb-header-collapsed-900');
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
   await frameClick(frame, '#bi-builder-top-toggle');
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   header.expanded900 = await measureHeader(frame);
@@ -207,10 +286,24 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await delay(300);
   header.collapsed390 = await measureHeader(frame);
   await screenshot('kb-header-collapsed-390');
+  assert.deepEqual(await topBlock(frame), collapsedBlock);
   await frameClick(frame, '#bi-builder-top-toggle');
   await frame.ready(`document.querySelector('#bi-builder-top-toggle').getAttribute('aria-expanded') === 'true'`);
   header.expanded390 = await measureHeader(frame);
   await screenshot('kb-header-expanded-390');
+  // With the frame's side panel open (⚙ here) the builder gets about three fifths of the frame. Company test PC, 1.0.64:
+  // the expanded header took 294 px (three lines) at 1440×900 and 210 px at 1920×1080, 172 px with the panel closed.
+  for (const [width, height] of [[1440, 900], [1920, 1080]]) {
+    await browser.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await delay(300);
+    if (await frame.dom('document.querySelector("#frame-panels").hidden')) await frameClick(frame, serverGear);
+    await frame.ready('!document.querySelector("#frame-panels").hidden');
+    await delay(300);
+    header['panel' + width] = await measureHeader(frame);
+    await screenshot('kb-header-panel-' + width);
+  }
+  await frameClick(frame, '#frame-panel-tabs .close-tab');
+  await frame.ready('document.querySelector("#frame-panels").hidden');
   // Measured before the change on the same fixture: 338 px expanded and 313 px collapsed at 1366×768, sticky, with the
   // stage heading and the source fields hidden under it once scrolled.
   for (const [name, measured] of Object.entries(header)) {
@@ -219,6 +312,17 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     assert.ok(measured.scrollWidth <= measured.width + 1, name + ' ' + JSON.stringify(measured));
   }
   for (const name of ['expanded1366', 'collapsed1366', 'expanded900', 'collapsed900']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  // Collapsed only the stage row stays (owner request 2026-12-15). Before: 169 px collapsed (as expanded) at 1366×768 and
+  // 900 px, 387 px at 390 px; expanded 169, 169 and 470 px, unchanged. After: 60 px at 1366 and 900 px (92 px while the
+  // progress line shows its sentence, as in this fixture), 275 px at 390 px. Round 5 (1.2.8 field report: 91.4 px): the
+  // default guidance is left out while collapsed, so the whole block is the stage row.
+  for (const name of ['collapsed1366', 'collapsed900']) assert.ok(header[name].rows <= 60 && header[name].height <= 60, name + ' ' + JSON.stringify(header[name]));
+  // With the right-hand panel open the header follows the builder's own width, not the window's (round 3, 2026-12-15).
+  // Before: 253 px at 1440×900 and 169 px at 1920×1080 expanded. After: 169 px at both.
+  for (const name of ['panel1440', 'panel1920']) assert.ok(header[name].height <= 180, name + ' ' + JSON.stringify(header[name]));
+  for (const width of ['1366', '900', '390']) {
+    assert.ok(header['collapsed' + width].height < header['expanded' + width].height, width + ' ' + JSON.stringify(header));
+  }
   // Before the 1.0.64 fix the expanded header was 207 px at 900 px (two lines of choices).
   for (const name of ['expanded900', 'collapsed900']) assert.ok(Math.abs(header[name].width - 900) <= 2, name + ' ' + JSON.stringify(header[name]));
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -285,6 +389,214 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     .catch(async error => { throw new Error('Create status: ' + await frame.dom('document.querySelector("#bi-builder-source-status")?.textContent'), { cause: error }); });
   await frame.ready('document.querySelector("#kb-source-author")?.checkVisibility()');
   assert.doesNotMatch(await frame.dom<string>('document.body.innerText'), /oep-pick:/);
+  // A local folder has no Git line.
+  assert.equal(await frame.dom('document.querySelector("#kb-source-git-line").checkVisibility()'), false);
+
+  // A Git knowledge base: 建置來源 shows one compact Git line, and 「Git 儲存庫…」 opens the Git fieldset in the frame's
+  // side panel by keyboard, with the focus inside; Escape closes it and gives the focus back (owner request 2026-12-15).
+  const bare = join(root, 'remote.git');
+  await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', '--initial-branch=main', bare]);
+  await frameFill(frame, sourceKind, 'git');
+  await frame.ready(`document.querySelector('${authorPicker} [name=mode]')?.checkVisibility()`);
+  await frameClick(frame, `${authorPicker} [name=mode][value=init]`);
+  await frameFill(frame, `${authorPicker} [name=remote]`, bare);
+  // The HTTPS user name typed for the token above belongs to the other remote.
+  await frameFill(frame, `${authorPicker} [name=username]`, '');
+  await frameFill(frame, '#bi-builder-title', 'Synthetic frame Git knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready('/^main (?:[0-9a-f]{7} )?· /.test(document.querySelector("#kb-source-git-summary")?.textContent ?? "") && document.querySelector("#kb-source-git-line").checkVisibility()', 60_000)
+    .catch(async error => { throw new Error('Git create status: ' + await frame.dom('JSON.stringify([document.querySelector("#bi-builder-source-status")?.textContent, document.querySelector("#kb-source-git-summary")?.textContent, document.querySelector("#kb-source-git-line")?.checkVisibility(), document.querySelector("#kb-source-author")?.innerText])'), { cause: error }); });
+  assert.equal(await frame.dom('document.querySelector("#kb-source-git").checkVisibility()'), false);
+  await screenshot('kb-git-line');
+  await browser.evaluate(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').focus()`);
+  await frame.dom(`document.querySelector('#kb-source-git-open').focus()`);
+  await pressKey(browser, 'Enter');
+  await frame.ready('document.querySelector("#frame-panels #kb-source-git")?.checkVisibility()');
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-git-open').getAttribute('aria-expanded')`), 'true');
+  assert.equal(await frame.dom('Boolean(document.activeElement?.closest("#frame-panels"))'), true);
+  assert.equal(await frame.dom('document.querySelector("#frame-panels #kb-git-refresh").checkVisibility()'), true);
+  // The title is drawn once, on the tab (round 4); the focused heading and the group keep it as their accessible name.
+  assert.deepEqual(await frame.dom(`(() => {
+    const title = document.querySelector('#frame-panel-tabs [aria-selected=true]').textContent;
+    const drawn = [...document.querySelectorAll('#frame-panels *')].filter(node => node.childElementCount === 0 &&
+      node.textContent.trim() === title && node.checkVisibility() && node.getBoundingClientRect().width > 1);
+    return { drawn: drawn.length, heading: document.activeElement.textContent === title,
+      name: document.querySelector('#frame-panels #kb-source-git').getAttribute('aria-label') === title };
+  })()`), { drawn: 1, heading: true, name: true });
+  // Owner request 2026-12-16: the frame's side-panel tabs look like the workbench's 「專案檔案 ×」 tab. Before: each tab
+  // and its × were separate bordered buttons, wrapped, with a dark GrayText line beside the panel (oep.css has no
+  // --border). With ⚙ open beside the Git panel there are two tabs.
+  await frameClick(frame, serverGear);
+  await frame.ready(`document.querySelectorAll('#frame-panel-tabs [role=tab]').length === 2`);
+  const look = await frame.dom<Record<string, unknown>>(`(() => {
+    const color = name => {
+      const probe = document.createElement('i');
+      probe.style.color = 'var(' + name + ')';
+      document.body.append(probe);
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    };
+    const css = (node, property) => getComputedStyle(node).getPropertyValue(property);
+    const row = document.querySelector('#frame-panel-tabs');
+    const items = [...row.children];
+    const active = items.find(item => item.querySelector('[aria-selected=true]'));
+    const other = items.find(item => item !== active);
+    const tab = active.querySelector('[role=tab]');
+    const close = active.querySelector('.close-tab');
+    const top = items[0].getBoundingClientRect().top;
+    return {
+      roles: items.map(item => item.getAttribute('role')),
+      rowLine: [css(row, 'border-bottom-width'), css(row, 'border-bottom-color') === color('--line')],
+      activeBackground: css(active, 'background-color') === color('--selected'),
+      otherBackground: css(other, 'background-color'),
+      accent: [css(active, 'border-bottom-width'), css(active, 'border-bottom-color') === color('--focus')],
+      otherAccent: css(other, 'border-bottom-color'),
+      borders: [css(tab, 'border-top-width'), css(close, 'border-top-width')],
+      closeInline: close.getBoundingClientRect().height <= tab.getBoundingClientRect().height,
+      oneRow: items.every(item => Math.abs(item.getBoundingClientRect().top - top) < 1),
+      panelLine: css(document.querySelector('#frame-panels'), 'border-left-color') === color('--line'),
+      controls: document.getElementById(tab.getAttribute('aria-controls'))?.getAttribute('aria-labelledby') === tab.id,
+      selected: tab.textContent,
+    };
+  })()`);
+  assert.deepEqual({ ...look, selected: undefined }, { roles: ['presentation', 'presentation'], rowLine: ['1px', true],
+    activeBackground: true, otherBackground: 'rgba(0, 0, 0, 0)', accent: ['2px', true], otherAccent: 'rgba(0, 0, 0, 0)',
+    borders: ['0px', '0px'], closeInline: true, oneRow: true, panelLine: true, controls: true, selected: undefined });
+  await screenshot('kb-frame-tabs');
+  // The tabs keep the keyboard: the arrows move between them with a focus ring, Delete closes one.
+  await frame.dom(`document.querySelector('#frame-panel-tabs [aria-selected=true]').focus()`);
+  await pressKey(browser, 'ArrowLeft');
+  await frame.ready(`document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.getAttribute('aria-selected') === 'true' &&
+    document.activeElement.textContent !== ${JSON.stringify(look.selected)}`);
+  assert.deepEqual(await frame.dom(`[getComputedStyle(document.activeElement).outlineStyle, getComputedStyle(document.activeElement).outlineWidth,
+    document.activeElement.matches(':focus-visible'), [...document.querySelectorAll('#frame-panel-tabs [role=tab]')].map(tab => tab.tabIndex)]`),
+  ['solid', '2px', true, [0, -1]]);
+  await pressKey(browser, 'ArrowRight');
+  await frame.ready(`document.activeElement?.textContent === ${JSON.stringify(look.selected)}`);
+  await pressKey(browser, 'Delete');
+  await frame.ready(`document.querySelectorAll('#frame-panel-tabs [role=tab]').length === 1 && document.querySelector('#frame-panels #kb-source-git')?.checkVisibility()`);
+  // Gemini review of KB 1.2.15, finding 3: with a tab left, the keyboard stays on it (not on ⚙, the closed panel's opener).
+  assert.deepEqual(await frame.dom(`[document.activeElement?.getAttribute('role'), document.activeElement?.getAttribute('aria-selected'),
+    document.activeElement === document.querySelector('#frame-panel-tabs [role=tab]')]`), ['tab', 'true', true]);
+  await frame.dom(`document.querySelector('#frame-panels #kb-source-git').closest('.feature-preview').querySelector('h2').focus()`);
+  await screenshot('kb-git-panel');
+  // Company test PC, 1.2.11 (150 % scaling, builder frame 1044 px): with the side panel open the stage row took two
+  // lines and cut the chips' text. Measured at that frame width: the five stages and 自動執行 share one line.
+  const hostWidth = await browser.evaluate<number>('window.innerWidth');
+  const frameWidth = await browser.evaluate<number>(`document.querySelector('iframe.application-frame[data-application="oep.kb-sources"]').getBoundingClientRect().width`);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: Math.round(hostWidth - frameWidth + 1044), height: 900, deviceScaleFactor: 1, mobile: false });
+  await frame.ready('Math.abs(window.innerWidth - 1044) <= 1');
+  await frame.ready('document.querySelector("#frame-panels #kb-source-git")?.checkVisibility()');
+  const stageRow = await frame.dom(`(() => {
+    const items = [...document.querySelectorAll('#bi-builder-steps > li, #bi-builder-auto')].filter(item => item.checkVisibility());
+    const [first] = items.map(item => item.getBoundingClientRect());
+    const bar = document.querySelector('.bi-build-bar');
+    return { items: items.length, oneLine: items.every(item => { const box = item.getBoundingClientRect(); return box.top < first.bottom && box.bottom > first.top; }),
+      overflow: bar.scrollWidth > bar.clientWidth + 1, panelOpen: document.querySelector('#frame-panels').checkVisibility() };
+  })()`);
+  assert.deepEqual(stageRow, { items: 6, oneLine: true, overflow: false, panelOpen: true });
+  await frame.dom('document.querySelector(".bi-command-bar").scrollIntoView()');
+  await screenshot('kb-stage-row-1044');
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: hostWidth, height: 900, deviceScaleFactor: 1, mobile: false });
+  await pressKey(browser, 'Escape');
+  await frame.ready('document.querySelector("#frame-panels").hidden');
+  assert.equal(await frame.dom('document.activeElement?.id'), 'kb-source-git-open');
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-git-open').getAttribute('aria-expanded')`), 'false');
+
+  // Company test PC, 1.2.8: right after 建立此知識庫 the Git line showed the previous knowledge base's commit with
+  // 「Git 操作失敗」 for about 3 s. While the new one loads the line is neutral: never the previous working copy under
+  // the new name, and no failure marker without a failed Git action.
+  const secondBare = join(root, 'second.git');
+  await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', '--initial-branch=main', secondBare]);
+  const firstWorktree = await frame.dom<string>(`document.querySelector('#kb-source-git p[data-ui-content]').textContent`);
+  const firstLabel = await frame.dom<string>(`document.querySelector('#bi-builder-schema').selectedOptions[0].label`);
+  await frame.dom(`(() => {
+    window.__gitLine = [];
+    const record = () => window.__gitLine.push([document.querySelector('#bi-builder-schema').selectedOptions[0]?.label ?? '',
+      document.querySelector('#kb-source-git p[data-ui-content]')?.textContent ?? '', document.querySelector('#kb-source-git-line').checkVisibility(),
+      document.querySelector('#kb-source-git-alert').checkVisibility(), document.querySelector('#kb-source-git-summary').textContent,
+      document.querySelector('#bi-builder-source-status')?.textContent ?? '', document.querySelector('#kb-source-loading')?.checkVisibility() ?
+        document.querySelector('#kb-source-loading').textContent : '', document.querySelector('#bi-builder-summary')?.textContent ?? '',
+      document.querySelector('#bi-builder-status')?.textContent ?? '', document.querySelector('#bi-builder-elapsed').textContent,
+      document.querySelector('#bi-builder-run-summary').checkVisibility()]);
+    new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+  })()`);
+  await frameFill(frame, `${authorPicker} [name=remote]`, secondBare);
+  await frameClick(frame, `${authorPicker} [name=mode][value=init]`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic second Git knowledge');
+  // The previous knowledge base's build time, as after a build (1.2.12 field test: 「321 秒」 while creating).
+  await frame.dom(`document.querySelector('#bi-builder-elapsed').textContent = '321 秒'`);
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge' &&
+    /^main (?:[0-9a-f]{7} )?· /.test(document.querySelector('#kb-source-git-summary').textContent) && document.querySelector('#kb-source-git-line').checkVisibility() &&
+    document.querySelector('#kb-source-git p[data-ui-content]').textContent !== ${JSON.stringify(firstWorktree)}`, 60_000);
+  await delay(4_000);
+  const gitLine = await frame.dom<[string, string, boolean, boolean, string, string, string, string, string, string, boolean][]>('window.__gitLine');
+  assert.deepEqual(gitLine.filter(([, , , alert]) => alert), []);
+  assert.deepEqual(gitLine.filter(([label, worktree, line]) => label === 'Synthetic second Git knowledge' && line && worktree === firstWorktree), []);
+  // Company test PC, 1.2.10: for ~7 s of 「正在建立知識庫…」 the line still showed the previous knowledge base and its
+  // commit. While creating, 建置來源 says so instead, and no Git line shows.
+  const creating = gitLine.filter(([, , , , , status]) => status === '正在建立知識庫…');
+  assert.ok(creating.length > 0);
+  assert.deepEqual(creating.filter(([, , line]) => line), []);
+  assert.ok(creating.some(([, , , , , , loading]) => loading === '正在建立知識庫…'), JSON.stringify(creating.slice(0, 3)));
+  // Company test PC, 1.2.11: the top 知識庫 list kept the previous knowledge base for about 7 s and the build lines its
+  // 「已發布」 summary for about 12 s. While creating, the list says 「正在建立知識庫…」 and the summary is empty.
+  assert.deepEqual(creating.filter(([label]) => label === firstLabel), []);
+  const beforeNew = creating.filter(([label]) => label !== 'Synthetic second Git knowledge');
+  assert.ok(beforeNew.length > 0);
+  assert.ok(beforeNew.every(([label, , , , , , , summary, status]) => label === '正在建立知識庫…' && summary === '' &&
+    status === '正在建立知識庫…'), JSON.stringify(beforeNew.slice(0, 3)));
+  // 建置進度 is neutral too: no time and no 建置摘要 button of the previous build (1.2.12 field test).
+  assert.ok(beforeNew.every(([, , , , , , , , , time, summaryButton]) => time === '' && !summaryButton), JSON.stringify(beforeNew.slice(0, 3)));
+  // 1.2.10 field report on 發布: the text of a hidden stage held 「Git 操作失敗」 although nothing failed. The marker
+  // carries its words only while it shows.
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes('Git 操作失敗')`), false);
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-git-alert').textContent`), '');
+  // Company test PC, 1.2.11: after switching to a local-folder knowledge base, the hidden Git block still held the
+  // previous knowledge base's branch, commit and working copy. A section that does not show keeps none of its text.
+  const secondWorktree = await frame.dom<string>(`document.querySelector('#kb-source-git p[data-ui-content]').textContent`);
+  assert.ok(secondWorktree);
+  await frameFill(frame, sourceKind, 'local');
+  await frame.ready(`[...document.querySelector('#bi-builder-schema').options].some(option => option.label === 'Synthetic frame knowledge')`);
+  const localChoice = await frame.dom<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.label === 'Synthetic frame knowledge').value`);
+  if (await frame.dom<string>(`document.querySelector('#bi-builder-schema').value`) !== localChoice) await frameFill(frame, '#bi-builder-schema', localChoice);
+  await frame.ready(`document.querySelector('#kb-source-git-summary').textContent === '' &&
+    document.querySelector('#kb-source-git p[data-ui-content]').textContent === '' && !document.querySelector('#kb-source-git-line').checkVisibility()`, 30_000)
+    .catch(async error => { throw new Error('Local folder: ' + await frame.dom(`document.querySelector('#kb-source-author').textContent`), { cause: error }); });
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes(${JSON.stringify(secondWorktree)})`), false);
+  // 1.2.12 field test: the hidden reading line of a local-folder knowledge base kept 「正在讀取知識庫來源…」.
+  await frame.ready(`!document.querySelector('#kb-source-loading').checkVisibility()`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-loading').textContent`), '');
+  // Code review 2026-12-16: a status that failed on every retry hid 建置來源 and its reason, and a switch away and back could
+  // run two retry chains for one knowledge base. Every status read fails here: one chain (the read and 3 retries), then
+  // the section stays with the reason.
+  await browser.evaluate(`(() => {
+    window.__statusFails = 0;
+    window.__realFetch = window.fetch;
+    window.fetch = (resource, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      if (body.includes('"action":"status"') && body.includes('"bi.source"')) {
+        window.__statusFails++;
+        return Promise.resolve(new Response(JSON.stringify({ error: 'synthetic', errorDetail: { code: 'plugin-runtime-failed' } }),
+          { status: 500, headers: { 'content-type': 'application/json' } }));
+      }
+      return window.__realFetch(resource, init);
+    };
+  })()`);
+  await frameFill(frame, sourceKind, 'git');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge'`, 30_000);
+  await frame.ready(`document.querySelector('#kb-source-author').checkVisibility() && document.querySelector('#kb-source-loading').checkVisibility() &&
+    document.querySelector('#kb-source-loading').textContent !== '正在讀取知識庫來源…' && document.querySelector('#kb-source-loading').textContent !== ''`, 30_000)
+    .catch(async error => { throw new Error('Failed status: ' + await frame.dom(`document.querySelector('#kb-source-author').innerText`), { cause: error }); });
+  await delay(2_500);
+  assert.equal(await browser.evaluate<number>('window.__statusFails'), 4);
+  await browser.evaluate('window.fetch = window.__realFetch');
+  await frameFill(frame, sourceKind, 'local');
+  await frameFill(frame, sourceKind, 'git');
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge' &&
+    document.querySelector('#kb-source-git-line').checkVisibility()`, 30_000);
 
   // English and the dark theme follow the workbench while the page is open.
   await selectLocale(browser, 'en');
@@ -383,6 +695,18 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   assert.notEqual(await selected(), 'Synthetic first knowledge');
   await frameFill(frame, sourceKind, 'local');
   await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second knowledge'`);
+  // Two knowledge bases with the same name can be told apart in the list (company test PC, 1.2.8: two entries 「X」).
+  await frameClick(frame, `${authorPicker} button`);
+  await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic first knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`[...document.querySelector('#bi-builder-schema').options].filter(option => option.label.startsWith('Synthetic first knowledge')).length === 2`, 60_000);
+  const twins = await frame.dom<string[]>(`[...document.querySelector('#bi-builder-schema').options].map(option => option.label).filter(label => label.startsWith('Synthetic first knowledge'))`);
+  assert.equal(new Set(twins).size, 2, JSON.stringify(twins));
+  assert.ok(twins.every(label => /^Synthetic first knowledge · [0-9a-f]{6}$/.test(label)), JSON.stringify(twins));
+  const second = await frame.dom<string>(`[...document.querySelector('#bi-builder-schema').options].find(option => option.label === 'Synthetic second knowledge').value`);
+  await frameFill(frame, '#bi-builder-schema', second);
+  await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second knowledge' && !document.querySelector('#bi-builder-schema').disabled`);
 
   // Convert, ingest and test (no questions), then 送審.
   await frameClick(frame, '#bi-builder-step-convert');
@@ -418,6 +742,370 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   await frameClick(frame, '#bi-builder-review');
   await browser.ready(`document.querySelector('#review-card-workspace')?.dataset.reviewId === ${JSON.stringify(reviews[0].id)}`, 30_000)
     .catch(async error => { throw new Error('Open review: ' + await frame.dom('document.querySelector("#bi-builder-status")?.textContent'), { cause: error }); });
+
+  // Field report on KB 1.2.12: with every card decided, step 2 said only 「已決定 11／11 張 · 剩餘 0 張」 and 發布 stayed
+  // off without saying why. Approving is its own last step (「核准」 at the bottom of the review); the page now names it,
+  // and once the review is approved 發布 turns on and the stage row moves on.
+  const approveLink = '#bi-builder-approve-review';
+  const publish = '#bi-builder-publish-review';
+  const nextStep = () => frame.dom<Record<string, unknown>>(`({
+    progress: document.querySelector('#bi-builder-review-progress').textContent,
+    link: document.querySelector('${approveLink}').textContent,
+    primary: document.querySelector('${approveLink}').classList.contains('bi-primary'),
+    linkShown: !document.querySelector('${approveLink}').hidden,
+    reason: document.querySelector('#bi-builder-publish-reason').textContent,
+    publish: document.querySelector('${publish}').disabled,
+    review: document.querySelector('#bi-builder-step-review small').textContent,
+    stage: document.querySelector('#bi-builder-step-publish small').textContent })`);
+  assert.deepEqual(await nextStep(), { progress: '已決定 0／1 張 · 剩餘 1 張', link: '決定卡片並核准', primary: false, linkShown: true,
+    reason: '還有 1 張卡片未決定。', publish: true, review: '可開始', stage: '等待' });
+  await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
+  await browser.evaluate('document.querySelector("#review-cards-select-all").click()');
+  await browser.ready('document.querySelector("#review-cards-apply-selected")?.disabled === false');
+  await browser.evaluate('document.querySelector("#review-cards-apply-selected").click()');
+  await frame.ready(`document.querySelector('${approveLink}')?.textContent === '開啟審核並核准'`, 30_000)
+    .catch(async error => { throw new Error('All decided: ' + JSON.stringify(await nextStep()), { cause: error }); });
+  assert.deepEqual(await nextStep(), { progress: '已決定全部 1 張卡片。下一步：開啟審核，按最下方的「核准」。', link: '開啟審核並核准',
+    primary: true, linkShown: true, publish: true, review: '待核准', stage: '等待',
+    reason: '還差最後一步：在審核中按「核准」。核准後這裡的發布會自動啟用。全部卡片都排除時「核准」無法使用，請至少採用一張，或退回審核。' });
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review small").dataset.status'), 'ready');
+  // The highlighted action opens the same review, where 「核准」 is the last step.
+  // The review covers the page; closing it returns to the page, as the person does.
+  const closeReview = async () => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await browser.command('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    }
+    await browser.ready('document.querySelector("#chat-files").hidden');
+  };
+  await closeReview();
+  // Stage 5, where the field report stopped.
+  await frameClick(frame, '#bi-builder-step-publish');
+  await frameClick(frame, approveLink);
+  await browser.ready("document.querySelector('.review-actions button[data-review-approve]')?.disabled === false", 30_000);
+  await browser.evaluate("document.querySelector('.review-actions button[data-review-approve]').click()");
+  await browser.ready(`document.querySelector('#review-card-workspace [data-bi-review-publish]')?.checkVisibility()`, 30_000);
+  await closeReview();
+  await frame.ready(`!document.querySelector('${publish}').disabled`, 30_000)
+    .catch(async error => { throw new Error('Approved: ' + JSON.stringify(await nextStep()), { cause: error }); });
+  assert.deepEqual(await nextStep(), { progress: '已核准', link: '決定卡片並核准', primary: false, linkShown: false, publish: false,
+    review: '已完成', stage: '可開始', reason: await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`) });
+  assert.doesNotMatch(await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`), /還差最後一步|核准審核項目/);
+});
+
+test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed files to 審核, and says why it stops otherwise', { timeout: 360_000 }, async context => {
+  // Owner report on KB 1.2.12: 自動執行 on several files stopped after conversion with 「已轉檔 5 · 略過 0 · 失敗 2」,
+  // stages 2–5 waiting. A folder or several files convert as a batch in step mode, so nothing ran after conversion.
+  const root = dataDirectory();
+  const home = join(root, 'home-folder');
+  const folder = (name: string, files: Record<string, string | Buffer>) => {
+    const path = join(root, name);
+    mkdirSync(path, { recursive: true });
+    for (const [file, bytes] of Object.entries(files)) writeFileSync(join(path, file), bytes);
+    return path;
+  };
+  mkdirSync(home, { recursive: true });
+  const facts = ['SYN-ALPHA calibration interval is 12 months.', 'SYN-BETA warm-up time is 30 minutes.'];
+  // Not UTF-8, and not a PDF: both fail to convert.
+  const bad = { 'broken-encoding.txt': Buffer.from([0x53, 0x59, 0x4e, 0xc3, 0x28, 0xa0, 0xa1, 0x0a]), 'broken.pdf': '%PDF-1.7\nnot a real document\n' };
+  const empty = folder('empty-folder', {});
+  const failing = folder('failing-folder', bad);
+  const mixed = folder('mixed-folder', { 'alpha-note.txt': 'Alpha note\n\n' + facts[0] + '\n', 'beta-note.md': '# Beta note\n\n' + facts[1] + '\n', ...bad });
+  const gamma = 'SYN-GAMMA torque limit is 4 newton metres.';
+  const stale = folder('stale-folder', { 'gamma-note.txt': 'Gamma note\n\n' + gamma + '\n', 'broken.pdf': bad['broken.pdf'] });
+  // Runs once, while the benchmark asks its question (Gemini review of KB 1.2.15, finding 1).
+  let duringBenchmark: (() => Promise<void>) | undefined;
+  const model: typeof fetch = async (_target, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+    const input = JSON.parse(messages.find(({ role }) => role === 'user')!.content);
+    if (typeof input.question === 'string' && duringBenchmark) {
+      const change = duringBenchmark;
+      duringBenchmark = undefined;
+      await change();
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{}' } }] });
+    }
+    const segments = (input.segments as { id: string; text: string }[] | undefined) ?? [];
+    if (!segments.length) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
+    const candidates = segments.flatMap(segment => [...facts, gamma].filter(fact => segment.text.includes(fact)).map(fact =>
+      ({ name: fact.split(' ')[0], fields: { content: { value: fact, quote: fact, segment: segment.id } } })));
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates }) } }] });
+  };
+  const oep = await launch(join(root, 'oep'), home, memoryCredentials(), { model });
+  context.after(() => oep.close());
+  const api = await webAPI(oep.app.pairURL());
+  const kb = await packKbSourcesPlugin();
+  const preview = await api.bytes('/api/applications/preview', 'Knowledge-Base.oepapp', Uint8Array.from(kb.bytes));
+  const consent = await preview.json();
+  assert.equal(preview.status, 200, JSON.stringify(consent));
+  assert.equal((await api.post('/api/applications/install', { token: consent.token, consent: true })).status, 200);
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: oep.app.pairURL() });
+  await browser.ready('document.readyState === "complete"');
+  await selectLocale(browser, 'zh-TW');
+  const frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
+  await frameFill(frame, sourceKind, 'local');
+  await frameClick(frame, `${authorPicker} button`);
+  await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic batch knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`document.querySelector("#bi-builder-source-status")?.textContent.includes('Synthetic batch knowledge')`, 60_000);
+
+  const feedback = () => frame.dom<string>('document.querySelector("#bi-builder-status")?.textContent ?? ""');
+  const autoRun = async (path: string, until: string) => {
+    await frameClick(frame, '#bi-builder-step-convert');
+    await frameFill(frame, '#bi-builder-folder-path', path);
+    await frameClick(frame, '#bi-builder-use-folder-path');
+    await frame.ready(`!document.querySelector('#bi-builder-picked-sources')?.hidden`);
+    await frameClick(frame, '#bi-builder-auto');
+    await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes(${JSON.stringify(until)}) && !document.querySelector('#bi-builder-auto').disabled`, 180_000)
+      .catch(async error => { throw new Error(until + ': ' + await feedback(), { cause: error }); });
+    return feedback();
+  };
+  const badges = () => frame.dom<string[]>(`[...document.querySelectorAll('#bi-builder-steps small')].map(badge => badge.textContent)`);
+
+  // No file to convert: it stops and says what to choose.
+  assert.match(await autoRun(empty, '沒有可轉檔的檔案'), /自動執行已停止/);
+  // Every file fails: it stops, names them, and points at the reasons.
+  const none = await autoRun(failing, '沒有檔案轉檔成功');
+  assert.match(none, /失敗 2/);
+  assert.match(none, /broken-encoding\.txt/);
+  assert.match(none, /broken\.pdf/);
+  assert.equal(await frame.dom('document.querySelectorAll("#bi-builder-batch-results [data-batch-state=failed]").length'), 2);
+  assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
+
+  // Gemini review of KB 1.2.15, finding 1: the benchmark settings change while the benchmark runs, so 送審 would refuse
+  // the run. 自動執行 stops at that stage the way 送審 would (hidden), and keeps the failed-file notice; in English the
+  // one failed file is named in the singular.
+  const schemaId = await frame.dom<string>('document.querySelector("#bi-builder-schema").value');
+  const runtime = async (method: string, params: object) => {
+    const page = await (await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${kb.digest}`)).json() as { token: string };
+    const response = await api.post('/api/plugins/oep.kb-sources/runtime', { method, params }, undefined, { 'x-oep-plugin': page.token });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+  const { settings: saved } = await runtime('bi.questions', { schema: schemaId, domain: '' }) as { settings: { testing: object } };
+  const checks = (threshold: number) => runtime('bi.configure', { schema: schemaId, stage: 'testing', domain: '', value: {
+    name: 'Synthetic checks', model: '', threshold, evidenceChecks: false, questions: [
+      { question: 'Which passages are covered?', expect: null, check: 'coverage' },
+      { question: 'What is the SYN-GAMMA torque limit?', expect: '4 newton metres' }] } });
+  await checks(50);
+  duringBenchmark = async () => { await checks(40); };
+  const stopped = await autoRun(stale, '自動執行停在');
+  assert.equal(duringBenchmark, undefined);
+  assert.match(stopped, /1 個檔案轉檔失敗，未納入：broken\.pdf。/);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-submit").hidden'), true);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-benchmark-stale").hidden'), false);
+  assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
+  await selectLocale(browser, 'en');
+  await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes('1 file could not be converted and was left out: broken.pdf.')`, 30_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  await selectLocale(browser, 'zh-TW');
+  await runtime('bi.configure', { schema: schemaId, stage: 'testing', domain: '', value: saved.testing });
+
+  // Two good files and two bad: the good ones go through 擷取入庫 and 基準測試 to 送審; the run stops at 審核.
+  const done = await autoRun(mixed, '自動執行完成');
+  assert.match(done, /已轉檔 2 個檔案/);
+  assert.match(done, /2 個檔案轉檔失敗，未納入：(broken-encoding\.txt、broken\.pdf|broken\.pdf、broken-encoding\.txt)。/);
+  await selectLocale(browser, 'en');
+  await frame.ready(String.raw`/2 files could not be converted and were left out: (broken-encoding\.txt, broken\.pdf|broken\.pdf, broken-encoding\.txt)\./.test(document.querySelector("#bi-builder-status")?.textContent)`, 30_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  await selectLocale(browser, 'zh-TW');
+  const { reviews } = await (await api.get('/api/knowledge/reviews')).json() as { reviews: { id: string }[] };
+  assert.equal(reviews.length, 1);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review").getAttribute("aria-current")'), 'step');
+  assert.deepEqual(await badges(), ['已完成', '已完成', '已略過', '可開始', '等待']);
+  // Both converted files reached the review, one card each.
+  const { candidate } = await (await api.post('/api/knowledge/reviews', { action: 'compare', id: reviews[0].id })).json() as
+    { candidate: { cards: { fields: Record<string, string> }[] } };
+  assert.deepEqual(candidate.cards.map(card => card.fields.content).sort(), [...facts].sort());
+});
+
+test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names where the text goes, and flags a helper that cannot run', { timeout: 360_000 }, async context => {
+  // Owner decision 2026-12-16: 擷取方法 offers the external helpers themselves; confidential labels do not stop them;
+  // the page names the service that receives the text; the benchmark and 「請 AI 幫我修」 stay on the Gateway.
+  const root = dataDirectory();
+  const home = join(root, 'home-folder');
+  const project = join(root, 'helper-project');
+  for (const path of [home, project, join(root, 'second-project'), join(root, 'helper')]) mkdirSync(path, { recursive: true });
+  const fact = 'SYN-GAMMA torque limit is 4 newton metres.';
+  const file = join(root, 'gamma-note.txt');
+  writeFileSync(file, 'Gamma note\n\n' + fact + '\n');
+  const find = (folder: string, name: string): string | undefined => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (entry.isFile() && entry.name === name) return path;
+      if (entry.isDirectory()) { const found = find(path, name); if (found) return found; }
+    }
+  };
+  const helperChunks: string[] = [];
+  // The fake helper answers from chunks.json, as a helper CLI would, in the candidates.json format OEP asks for.
+  const helper = memoryHelper(join(root, 'helper'), undefined, undefined, (work: string) => {
+    // OEP stages the inputs read-only under the work folder (oep-inputs/chunks.json).
+    const staged = find(work, 'chunks.json');
+    assert.ok(staged, 'chunks.json staged for the helper');
+    const { chunks } = JSON.parse(readFileSync(staged, 'utf8')) as { chunks: { id: string; text: string }[][] };
+    const segments = chunks.flat();
+    helperChunks.push(...segments.map(({ text }) => text));
+    const candidates = segments.filter(({ text }) => text.includes(fact)).map(({ id }) =>
+      ({ name: 'SYN-GAMMA', fields: { content: { value: fact, quote: fact, segment: id } } }));
+    writeFileSync(join(work, 'candidates.json'), JSON.stringify({ candidates }));
+    return 'Synthetic helper extraction';
+  });
+  const gatewayCalls: string[] = [];
+  const model: typeof fetch = async (_target, init) => {
+    gatewayCalls.push(String(init?.body).slice(0, 80));
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates: [] }) } }] });
+  };
+  const oep = await launch(join(root, 'oep'), home, memoryCredentials(), { model, helpers: {
+    executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }) } });
+  context.after(() => oep.close());
+  const api = await webAPI(oep.app.pairURL());
+  const json = async (response: Response, status = 200) => {
+    assert.equal(response.status, status, await response.clone().text());
+    return response.json();
+  };
+  const settingsRoute = '/api/settings/external-helpers';
+  const helperSettings = async () => (await json(await api.get(settingsRoute)) as { provider: string; revision: string }[])
+    .find(({ provider }) => provider === 'codex_cli')!;
+  const initial = await helperSettings();
+  await json(await api.post(settingsRoute, { provider: initial.provider, revision: initial.revision, enabled: true }));
+  const { agent } = await json(await api.post('/api/agents', { name: 'Synthetic extraction helper', modelSource: 'codex_cli',
+    revision: (await json(await api.get('/api/agents'))).revision, projectFolder: { path: project, confirm: true } }), 201);
+  const kb = await packKbSourcesPlugin();
+  const preview = await api.bytes('/api/applications/preview', 'Knowledge-Base.oepapp', Uint8Array.from(kb.bytes));
+  const consent = await preview.json();
+  assert.equal(preview.status, 200, JSON.stringify(consent));
+  assert.equal((await api.post('/api/applications/install', { token: consent.token, consent: true })).status, 200);
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: oep.app.pairURL() });
+  await browser.ready('document.readyState === "complete"');
+  await selectLocale(browser, 'zh-TW');
+  const frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
+  await frameFill(frame, sourceKind, 'local');
+  await frameClick(frame, `${authorPicker} button`);
+  await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic helper knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`document.querySelector("#bi-builder-source-status")?.textContent.includes('Synthetic helper knowledge')`, 60_000);
+  // The knowledge base's only domain is confidential: the owner chose to send it anyway (KB extraction only).
+  const schemaId = await frame.dom<string>('document.querySelector("#bi-builder-schema").value');
+  const runtime = async (method: string, params: object) => {
+    const page = await json(await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${kb.digest}`));
+    return json(await api.post('/api/plugins/oep.kb-sources/runtime', { method, params }, undefined, { 'x-oep-plugin': page.token }));
+  };
+  await runtime('bi.domain', { schema: schemaId, label: 'Synthetic restricted', confidential: true });
+
+  // 擷取方法 lists the helper by name between the Gateway and the field rules; the note names the external service.
+  await frameClick(frame, '#bi-builder-step-ingest');
+  await frameClick(frame, '#bi-builder-ingest-settings');
+  await frame.ready(`document.querySelector('#bi-builder-extractor')?.checkVisibility() && document.querySelector('#bi-builder-extractor').options.length === 3`, 30_000);
+  assert.deepEqual(await frame.dom(`[...document.querySelector('#bi-builder-extractor').options].map(option => [option.value, option.textContent, option.disabled])`),
+    [['model', 'Gateway 模型擷取', false], ['helper:' + agent.id, '外部幫手：Synthetic extraction helper（Codex）', false], ['rules', '欄位標籤規則', false]]);
+  assert.equal(await frame.dom('Boolean(document.querySelector("#bi-builder-method")?.checkVisibility())'), false);
+  const destination = '執行擷取會把轉換後的文字、欄位與擷取技能傳送至外部服務 Codex（助理「Synthetic extraction helper」），由該服務以你的帳號處理，' +
+    '不經過公司 Gateway；標為機密的資料也會傳送。每次助理執行最多 12 段，結果須通過與 Gateway 相同的逐字引文檢查。基準測試與「請 AI 幫我修」仍把相關段落傳送至已設定的 Gateway 模型。';
+  await frameFill(frame, '#bi-builder-extractor', 'helper:' + agent.id);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-ingest-destination").textContent'), destination);
+  await frameClick(frame, '#bi-builder-save-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-ingest-stage-destination')?.textContent === ${JSON.stringify(destination)}`, 30_000);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-ingest-stage-destination").checkVisibility()'), true);
+  await frame.dom(`document.querySelector('#frame-panel-tabs .close-tab')?.click()`);
+
+  // Gemini review of KB 1.2.16, finding 3: conversion fixes the method for the run, so stage 1 says it too, next to
+  // 轉檔 and 自動執行.
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.ready(`document.querySelector('#bi-builder-convert-destination')?.checkVisibility()`, 30_000);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-convert-destination").textContent'), destination);
+  assert.equal(await frame.dom(`document.querySelector('#bi-builder-convert-destination').nextElementSibling.contains(document.querySelector('#bi-builder-run'))`), true);
+
+  // Convert one file step by step; the run keeps the 擷取 settings saved before it started.
+  const { root: documentNode } = await frame.command<{ root: { nodeId: number } }>('DOM.getDocument');
+  const { nodeId } = await frame.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentNode.nodeId, selector: '#bi-builder-file' });
+  await frame.command('DOM.setFileInputFiles', { nodeId, files: [file] });
+  await frameClick(frame, '#bi-builder-run');
+  await frame.ready(`document.querySelector('#bi-builder-run-ingest')?.checkVisibility() && !document.querySelector('#bi-builder-run-ingest').disabled`, 120_000);
+
+  // The helper turned off in Settings: the run says why and where to fix it. Nothing reached the helper.
+  const off = await helperSettings();
+  await json(await api.post(settingsRoute, { provider: off.provider, revision: off.revision, enabled: false }));
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frameClick(frame, '#bi-builder-run-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-helper-fix')?.checkVisibility()`, 120_000)
+    .catch(async error => { throw new Error('Helper off: ' + await frame.dom('document.querySelector("#bi-builder-status").textContent'), { cause: error }); });
+  assert.match(await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").parentElement.textContent'), /此外部幫手尚未啟用。/);
+  // Gemini review of KB 1.2.16, finding 2: a failed extraction is not continued, and the method is fixed at conversion,
+  // so the fix ends with converting again (as done below), never 「執行擷取入庫」 again.
+  const helperFix = await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").textContent');
+  assert.match(helperFix, /「設定」→「外部幫手」/);
+  assert.match(helperFix, /回到「輸入與轉檔」重新轉檔/);
+  assert.doesNotMatch(helperFix, /執行擷取入庫/);
+  assert.equal(helperChunks.length, 0);
+
+  // Turned on again, the helper extracts the card; the quote is checked as for the Gateway, and no Gateway call extracts.
+  const on = await helperSettings();
+  await json(await api.post(settingsRoute, { provider: on.provider, revision: on.revision, enabled: true }));
+  const before = gatewayCalls.length;
+  // The failed run is converted again, as 「請檢查原因，再回到「輸入與轉檔」重試」 says.
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.command('DOM.setFileInputFiles', { nodeId: (await frame.command<{ nodeId: number }>('DOM.querySelector',
+    { nodeId: (await frame.command<{ root: { nodeId: number } }>('DOM.getDocument')).root.nodeId, selector: '#bi-builder-file' })).nodeId, files: [file] });
+  await frameClick(frame, '#bi-builder-run');
+  await frame.ready(`document.querySelector('#bi-builder-run-ingest')?.checkVisibility() && !document.querySelector('#bi-builder-run-ingest').disabled`, 120_000);
+  await frameClick(frame, '#bi-builder-run-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-run-testing')?.checkVisibility() && !document.querySelector('#bi-builder-run-testing').disabled`, 120_000)
+    .catch(async error => { throw new Error('Helper on: ' + await frame.dom('document.querySelector("#bi-builder-status").textContent'), { cause: error }); });
+  assert.ok(helperChunks.some(text => text.includes(fact)), JSON.stringify(helperChunks));
+  assert.equal(gatewayCalls.length, before);
+  assert.equal(await frame.dom('Boolean(document.querySelector("#bi-builder-helper-fix")?.checkVisibility())'), false);
+
+  // Gemini review of KB 1.2.16, finding 4: content a helper may not take (a token in it) is not a Settings problem.
+  const keyed = join(root, 'delta-note.txt');
+  writeFileSync(keyed, 'Delta note\n\nSYN-DELTA warm-up time is 9 minutes.\n\nSynthetic token sk-ant-' + 'a'.repeat(30) + '\n');
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.command('DOM.setFileInputFiles', { nodeId: (await frame.command<{ nodeId: number }>('DOM.querySelector',
+    { nodeId: (await frame.command<{ root: { nodeId: number } }>('DOM.getDocument')).root.nodeId, selector: '#bi-builder-file' })).nodeId, files: [keyed] });
+  await frameClick(frame, '#bi-builder-run');
+  await frame.ready(`document.querySelector('#bi-builder-run-ingest')?.checkVisibility() && !document.querySelector('#bi-builder-run-ingest').disabled`, 120_000);
+  const chunksBefore = helperChunks.length;
+  await frameClick(frame, '#bi-builder-run-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-helper-fix')?.checkVisibility()`, 120_000)
+    .catch(async error => { throw new Error('Keyed source: ' + await frame.dom('document.querySelector("#bi-builder-status").textContent'), { cause: error }); });
+  const keyFix = await frame.dom<string>('document.querySelector("#bi-builder-helper-fix").textContent');
+  assert.match(keyFix, /私密金鑰或存取權杖/);
+  assert.doesNotMatch(keyFix, /「設定」→「外部幫手」/);
+  assert.equal(helperChunks.length, chunksBefore);
+
+  // Gemini review of KB 1.2.16, finding 1: the saved helper is archived while another one exists. 擷取方法 shows it as
+  // no longer available instead of the other helper, and saving neither keeps it nor switches to the other one.
+  const agents = async () => (await json(await api.get('/api/agents'))) as { revision: string; agents: { id: string; revision: string }[] };
+  const { agent: second } = await json(await api.post('/api/agents', { name: 'Synthetic second helper', modelSource: 'codex_cli',
+    revision: (await agents()).revision, projectFolder: { path: join(root, 'second-project'), confirm: true } }), 201);
+  const archived = (await agents()).agents.find(({ id }) => id === agent.id)!;
+  await json(await api.post('/api/agents/' + agent.id, { action: 'archive', revision: archived.revision }));
+  // Saving the conversion defaults reads the helper list again, as opening the page does.
+  await frame.dom(`document.querySelector('#bi-builder-save-conversion-defaults').click()`);
+  await frame.ready(`[...document.querySelector('#bi-builder-extractor').options].some(option => option.value === ${JSON.stringify('helper:' + second.id)})`, 30_000);
+  await frameClick(frame, '#bi-builder-step-ingest');
+  await frameClick(frame, '#bi-builder-ingest-settings');
+  await frame.ready(`document.querySelector('#bi-builder-extractor')?.checkVisibility()`, 30_000);
+  const unavailable = '此擷取方法的外部幫手已無法使用（已在「智能體」移除或停用）。請改選其他擷取方法或外部幫手，再儲存。';
+  assert.deepEqual(await frame.dom(`(() => {
+    const extractor = document.querySelector('#bi-builder-extractor');
+    const shown = extractor.selectedOptions[0];
+    return [extractor.value, shown.textContent, shown.disabled, document.querySelector('#bi-builder-ingest-destination').textContent,
+      document.querySelector('#bi-builder-ingest-stage-destination').textContent];
+  })()`), ['helper:' + agent.id, '外部幫手（已無法使用）', true, unavailable, unavailable]);
+  await frameClick(frame, '#bi-builder-save-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-status')?.textContent === ${JSON.stringify(unavailable)}`, 30_000);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-ingest-stage-destination").textContent'), unavailable);
+  // Choosing the other helper and saving uses it.
+  await frameFill(frame, '#bi-builder-extractor', 'helper:' + second.id);
+  await frameClick(frame, '#bi-builder-save-ingest');
+  await frame.ready(`document.querySelector('#bi-builder-ingest-stage-destination')?.textContent.includes('Synthetic second helper')`, 30_000);
+  assert.equal(await frame.dom(`[...document.querySelector('#bi-builder-extractor').options].some(option => option.disabled && option.value.startsWith('helper:'))`), false);
 });
 
 test('the BI Knowledge builder runs in its Application frame and renders a PDF with its own pdf.js', { timeout: 360_000 }, async context => {
@@ -443,6 +1131,8 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   await browser.ready('document.readyState === "complete"');
   await selectLocale(browser, 'zh-TW');
   const frame = await openBuilder(browser, biEntry, 'oep.bi-knowledge');
+  // BI Knowledge is frozen at 1.9.8: its side-panel tabs keep their look (the workbench-style tabs are Knowledge-Base's).
+  assert.equal(await frame.dom('document.body.dataset.sources ?? null'), null);
   // BI Knowledge keeps its single-source page: 「來源」 and three stages, no source type and no ⚙ connection.
   assert.deepEqual(await frame.dom(`({
     steps: [...document.querySelectorAll('#bi-builder-steps button')].map(item => item.id),
@@ -563,10 +1253,12 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await browser.ready(`${notice}?.textContent === 'A newer version of this Application is available. Import it to get the newest page.'`);
   await selectLocale(browser, 'zh-TW');
 
-  // Importing 1.2.4 is the whole update: same OEP process, and the page now runs in its frame without the notice.
+  // Importing the current version is the whole update: same OEP process, and the page now runs in its frame without the
+  // notice. Read from the manifest, so a round's version bump needs no edit here.
+  const kbVersion = JSON.parse(readFileSync(join('plugins', 'kb-sources', 'manifest.json'), 'utf8')).version as string;
   const current = await packKbSourcesPlugin();
   await importPackage(current.bytes);
-  assert.equal(await installedVersion(), '1.2.4');
+  assert.equal(await installedVersion(), kbVersion);
   let frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   assert.equal(await browser.evaluate(`Boolean(${notice})`), false);
   assert.equal(await frame.dom(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔')`), true);
@@ -579,18 +1271,21 @@ test('an older Knowledge-Base package keeps the workbench builder with an update
   await openLegacy();
   await browser.ready(`${notice}?.checkVisibility()`);
 
-  // A UI-only fix (1.2.5, built here: a changed label in the page code) needs nothing but the import, also from the
-  // rolled-back 1.1.1. (The registry keeps 1.2.4 as a version already tried, so the way forward is a newer version.)
+  // A UI-only fix (built here: a changed label in the page code) needs nothing but the import, also from the rolled-back
+  // 1.1.1. (The registry keeps the current version as one already tried, so the way forward is a newer version.) Its
+  // patch number is the current one plus 1000, which no real round uses (rounds bump the patch by one).
+  const [major, minor, patch] = kbVersion.split('.').map(Number);
+  const fixVersion = `${major}.${minor}.${patch + 1000}`;
   const ui = await buildBuilderUi({ multiSource: true });
   const script = ui['ui/main.js'].toString('utf8');
   assert.ok(script.includes('"輸入與轉檔"'));
   const fixed = packPlugin(join('plugins', 'kb-sources'), { ...ui, 'ui/main.js': Buffer.from(script.replaceAll('"輸入與轉檔"', '"輸入與轉檔（修正版）"')) },
-    manifest => ({ ...manifest, version: '1.2.5' }));
+    manifest => ({ ...manifest, version: fixVersion }));
   await importPackage(fixed.bytes);
-  assert.equal(await installedVersion(), '1.2.5');
+  assert.equal(await installedVersion(), fixVersion);
   frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await frame.ready(`document.querySelector('#bi-builder-step-convert').innerText.includes('輸入與轉檔（修正版）')`);
-  await screenshot('kb-sources-1.2.5-import');
+  await screenshot('kb-sources-ui-fix-import');
 });
 
 /** A leaf like the one `kb-server cert renew` writes with Gitea's `cert` command (see tests/contract/kb-marketplace.test.ts). */

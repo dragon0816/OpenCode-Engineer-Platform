@@ -61,9 +61,14 @@ export type RepairProposal = { value: string; quote: string; segment: number };
  * (for a card title, the value) is looked up with `looseSourceQuote` in the passage the model named and then in the other
  * passages it was shown, and replaced by the exact source text. It must still be in one of those passages: nothing is
  * accepted that the source does not say. `mapValue` also replaces a text value by its exact wording in the quote.
+ *
+ * `verbatim` (a fact field, whose value must be written in its quote): a value that adds words after what the quote
+ * says, such as 「可依序掃描多個路徑的指令」 for a quote with 「可依序掃描多個路徑」 (company test PC, 1.0.64), is cut back to
+ * the quote's own wording, when that keeps most of the value. Before, the card check refused it as unsupported and the
+ * page said 「AI 找不到可以核對的修正建議」. The person still confirms the proposal.
  */
 export function locateRepair(proposal: RepairProposal, segments: readonly { text: string }[], shown: readonly RepairPassage[],
-  { title = false, mapValue = false } = {}): RepairProposal | undefined {
+  { title = false, mapValue = false, verbatim = false } = {}): RepairProposal | undefined {
   const indexes = shown.map(({ index }) => index).filter(index => index >= 0 && index < segments.length);
   const order = indexes.includes(proposal.segment) ? [proposal.segment, ...indexes.filter(index => index !== proposal.segment)] : indexes;
   const wanted = title ? proposal.value : proposal.quote;
@@ -73,6 +78,30 @@ export function locateRepair(proposal: RepairProposal, segments: readonly { text
     if (!found) continue;
     if (title) return { ...proposal, value: found, segment, quote: proposal.quote && looseSourceQuote(segments[segment].text, proposal.quote) || '' };
     const value = mapValue && !found.includes(proposal.value) ? looseSourceQuote(found, proposal.value) ?? proposal.value : proposal.value;
-    return { value, quote: found, segment };
+    return { value: verbatim && !found.includes(value) ? writtenPrefix(found, value) ?? value : value, quote: found, segment };
+  }
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const han = /\p{Script=Han}/u;
+const digit = /\p{N}/u;
+
+/**
+ * The longest start of `value` that `quote` says (loosely written, returned as the quote's exact text), when it keeps
+ * at least 60 % and 4 characters of the value. Only Chinese words after it are dropped (「的指令」): a cut in Latin
+ * text drops whole words (「of pathways」), so it is not made there. It never ends right after a number and drops no
+ * digit (a number and its unit are what such a value is about).
+ */
+export function writtenPrefix(quote: string, value: string) {
+  const parts = [...graphemes.segment(value.trim())].map(({ segment }) => segment);
+  const least = Math.max(4, Math.ceil(parts.length * 0.6));
+  for (let length = parts.length - 1; length >= least; length--) {
+    if (!han.test(parts[length])) continue;
+    if (parts.slice(length).some(part => digit.test(part))) return;
+    const kept = parts.slice(0, length).join('').trimEnd();
+    // What follows a number is its unit or qualifier (「10 公尺以上」 is not 「10」).
+    if (!kept || digit.test(kept.at(-1)!)) continue;
+    const found = looseSourceQuote(quote, kept);
+    if (found) return found.trim();
   }
 }

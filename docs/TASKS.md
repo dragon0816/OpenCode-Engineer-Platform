@@ -3682,6 +3682,80 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   - [ ] builder header stays one line with OEP's right-hand panel open;
   - [ ] real sign-in with each connector in the company environment (not done for 1.0.63).
 
+## 2026-12-15 · Collapsed builder header = stage row (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`)
+
+- [x] 建立知識庫 「收合」 hides the header line and the view tab row; the stage row stays with the connection dot and 展開
+  at its end. Focus stays on the toggle; from 儀表板/卡片 the stage row stays and a chip returns to 建置; the chosen
+  options are the toggle's title. Collapsed block at 1366×768: 169 → 60 px (92 px with the progress line); 900 px
+  169 → 60 px; 390 px 387 → 275 px; expanded unchanged. DECISIONS "Collapsed builder header is the stage row alone".
+- [x] Knowledge-Base 1.2.5, BI Knowledge 1.9.5. Not pushed, not merged.
+- [x] Gates on the branch 2026-12-15 (fresh `OEP_DATA_DIR` per suite under %TEMP%, `ELECTRON_RUN_AS_NODE` unset): lint
+  (1348 files), typecheck, scan 0 hits, `build:plugin:bi`, `build:plugin:kb-sources`, `build:plugin:legacy`, full
+  `npm test` 1489 pass / 1 fail / 3 skipped (the known `project-terminal.test.ts` Windows timing flake; 14/14 rerun
+  alone), `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7 (its collapse test now checks the stage-row
+  state), `test:e2e:bi-plugin` 15/15.
+- [x] Round 1 of the Knowledge-Base Application test loop (owner process 2026-12-15: each round ships only `.oepapp`
+  files for OEP 1.0.64; `oepCompatibility` is `>=1.0.60 <2.0.0`). Packages copied to
+  `Documents/OEP-ops/kb-app-rounds/1.2.5/` outside the repo. The help page change reaches users with the next OEP build.
+- [ ] Company test PC: import Knowledge-Base 1.2.5 and BI Knowledge 1.9.5; collapse on the laptop screen and with OEP's
+  right-hand panel open; collapse from 儀表板 and return with a stage chip.
+
+## 2026-12-15 · Round 2: 建置來源's Git block in the side panel (owner request 2026-12-15, branch `t3/compact-kb-builder-header`)
+
+- [x] 「Git 儲存庫」 fieldset moved to a side-panel tab opened from 「Git 儲存庫…」 on a compact status line in 建置來源;
+  Git results in the panel, failure marker on the line while the panel is closed. At 1366×768: 建置來源 560 → 165 px,
+  stage-1 source block 1037 → 642 px, stage 1 1566 → 1172 px. DECISIONS "建置來源's Git block moves into the side panel".
+- [x] Knowledge-Base 1.2.6, BI Knowledge 1.9.6. Not pushed, not merged.
+- [x] Gates 2026-12-15 (fresh `OEP_DATA_DIR` per suite under %TEMP%): lint, typecheck, scan 0 hits, `build:plugin:bi`,
+  `build:plugin:kb-sources`, `build:plugin:legacy`, `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7,
+  `test:e2e:bi-plugin` 15/15 (full `npm test` only before merge, per the owner's round process). Packages copied to
+  `Documents/OEP-ops/kb-app-rounds/1.2.6/`.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.6 / 1.9.6; open and close the Git tab with the keyboard; commit, pull and
+  push from the tab; a failing action (for example push while offline) with the tab closed shows the marker.
+
+## 2026-12-15 · Round 3: branch follow, header beside the panel, AI repair of a widened value (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`)
+
+- [x] A (Application): after 建立並切換 / 切換分支, 本機分支 and 在服務上建立分支's start branch follow the branch checked
+  out (`915149c`); regression check in `kb-sources.test.ts`.
+- [x] B (Application): header breakpoints are container queries on the command bar (`af842ec`). With the right-hand panel
+  open: 1440×900 253 → 169 px, 1920×1080 169 px; other sizes unchanged. Asserted ≤ 180 px.
+- [x] C (OEP core, adapter, `29764c0`): 「請 AI 幫我修」 accepts a fact value that adds Chinese words after its quote by cutting
+  it back to the quoted part. Root cause and limits in DECISIONS "Round 3". Reaches users with OEP 1.0.65, not the
+  `.oepapp` round.
+- [x] D: card from a version line 「OEP 1.0.64」 is the model's judgement under the built-in "named entities" instruction;
+  no change (DECISIONS "Round 3").
+- [x] Knowledge-Base 1.2.7, BI Knowledge 1.9.7 (`3bd0ac9`); UI-only import check now 1.2.8. Not pushed, not merged.
+- [x] Gates 2026-12-15 (fresh `OEP_DATA_DIR` per suite under %TEMP%): lint, typecheck, scan 0 hits, `build:plugin:bi`,
+  `build:plugin:kb-sources`, `build:plugin:legacy`, `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7,
+  `test:e2e:bi-plugin` 15/15, `tests/contract/bi-repair-passages.test.ts` 9/9. Packages copied to
+  `Documents/OEP-ops/kb-app-rounds/1.2.7/`. Full `npm test` still due before merge.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.7 / 1.9.7; switch and create a branch in the Git tab and check both
+  selects; open ⚙ or the Git tab at 1440×900 and check the header stays one line above the stage row.
+- [ ] OEP 1.0.65: retest C on the reported card.
+
+## 2026-12-15 · Round 4: collapsed start hint, Git panel title once (reviewer request, branch `t3/compact-kb-builder-header`)
+
+- [x] Collapsed header: start hint points at 展開 (`ce47c99`), en + zh-TW; checked in `application-builders-browser.test.ts`.
+- [x] Git panel: title only on the tab; heading visually hidden but focusable, fieldset named by `aria-label` (`1f5bb0b`);
+  checked in both the frame (`application-builders`) and the workbench (`kb-sources`).
+- [x] Gates 2026-12-15: lint, typecheck, scan 0 hits, the three builds, `test:e2e:application-builders` 5/5,
+  `test:e2e:kb-sources` 7/7 (after fixing the new check's locale), `test:e2e:bi-plugin` 15/15, repair contract 9/9.
+- [x] Built on the owner's go (2026-12-15): Knowledge-Base 1.2.8, BI Knowledge 1.9.8 (`da73dcd`); UI-only import check
+  now 1.2.9. Round gates passed again (lint, typecheck, scan 0, three builds, application-builders 5/5, kb-sources 7/7,
+  bi-plugin 15/15, repair 9/9). Packages in `Documents/OEP-ops/kb-app-rounds/1.2.8/`. Not pushed, not merged.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.8 / 1.9.8; collapse the header and read the hint; open the Git tab and
+  check the title shows only on the tab.
+
+## 2026-12-15 · BI Knowledge frozen at 1.9.8 (owner decision)
+
+- [x] DECISIONS "BI Knowledge frozen at 1.9.8". Import test no longer hard-codes Knowledge-Base versions (fix version =
+  current patch + 1000); `test:e2e:application-builders` 5/5, lint and typecheck pass.
+- [ ] Rounds from now: bump only `plugins/kb-sources/manifest.json` (next 1.2.9); leave BI at 1.9.8; keep BI behaviour
+  and tests unchanged.
+- [ ] Research task (separate): how releases ship the frozen BI 1.9.8 package; whether BI knowledge bases can continue
+  in Knowledge-Base, then decide removal.
+- [ ] Round 5: waiting for the owner's field feedback.
+
 ## 2026-12-16 · GitHub OAuth App client ID (owner)
 
 - [x] Owner registered OEP's GitHub OAuth App with Device Flow. The client ID is in `config/connectors.json` and `config/issue-report.json`, and GitHub's device-code endpoint accepted it.
@@ -3713,3 +3787,155 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   - run a plain turn and a project turn;
   - sign out, then recheck;
   - with an account that has no Copilot, check the entitlement message.
+
+## 2026-12-16 · Round 5: existing server knowledge base first, 1.2.8 field findings (branch `t3/compact-kb-builder-header`)
+
+- [x] Stage 1: 「使用伺服器上已有的知識庫」 / 「在伺服器上建立新的知識庫」 radios, existing by default when the server lists
+  any; 知識庫名稱 prefilled, 「開啟此知識庫」; already-opened repository offered and switched to (`79c0410`, `89133e4`).
+- [x] 1.2.8 findings A–E (`89133e4`): collapsed header without guidance; no duplicate copy, equal names told apart;
+  service start branch on a local-only branch; 新分支名稱 cleared; neutral loading state after 建立此知識庫.
+- [x] Unused translation keys fixed (`20fb423`).
+- [x] Knowledge-Base 1.2.10 (`479aacf`); BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [x] Gates 2026-12-16 (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:bi-plugin` 15/15 (after `1e5bd0d` kept the BI
+  list labels unchanged), repair 9/9, `web-i18n` 1/1. Full `npm test`: 1489 pass, 2 fail, 3 skipped on the final commit;
+  the two (`chat-workflow-preview`, `external-helpers`) pass alone (1/1, 10/10), and the full run one commit earlier
+  had 1491 pass, 0 fail. Package in `Documents/OEP-ops/kb-app-rounds/1.2.10/`.
+- [ ] Company test PC (OEP 1.0.64): import 1.2.10; connect to the service and check the default, the prefilled name and
+  「開啟此知識庫」 on a repository already opened (switches, no second entry); collapse the header (stage row only);
+  create a local-only branch and open 在服務上建立分支; create a knowledge base and watch the 建置來源 line.
+
+## 2026-12-16 · Round 6: 1.2.10 field findings (branch `t3/compact-kb-builder-header`)
+
+- [x] A: 建置來源 shows only 「正在建立知識庫…」 while a knowledge base is created.
+- [x] B: an existing repository starts at the server's default branch.
+- [x] C: several local copies are named with their short code and one is chosen to switch to.
+- [x] D: the 「已在本機開啟為…」 notice clears as soon as another knowledge base is selected.
+- [x] E: 「Git 操作失敗」 hidden text on 發布; root cause in `docs/DECISIONS.md` (marker text kept while hidden).
+- [x] Knowledge-Base 1.2.11; BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [x] Gates 2026-12-16 on `4e597b7` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:bi-plugin` 15/15, repair 9/9, `web-i18n`
+  1/1, full `npm test` 1491 pass, 0 fail, 3 skipped. Package in `Documents/OEP-ops/kb-app-rounds/1.2.11/`
+  (3,583,986 bytes, SHA-256 `120af659704c013aafb4d05ff9461dc31c192a8f27ffbee6792082c317a05e02`).
+- [ ] Company test PC (OEP 1.0.64): import 1.2.11 and repeat the five checks.
+
+## 2026-12-16 · Round 7: 1.2.11 field findings (branch `t3/compact-kb-builder-header`)
+
+- [x] 1: lapsing page grant fixed in OEP core for 1.0.65 (`9a3bf93`); permission message says to reopen the page on 1.0.64.
+- [x] 2: neutral 知識庫 list and build lines while a knowledge base is created.
+- [x] 3: one-line stage row at a 1044 px builder with the side panel open.
+- [x] 4: notice never drawn disabled; hidden 建置來源 keeps no previous text.
+- [x] 5: AI repair for an unsupported text value uses its quote without the model (OEP core for 1.0.65, `aa53c98`).
+- [ ] 5: Markdown table extraction: owner decision needed (vendored BI prompt, frozen at 1.9.8).
+- [x] Knowledge-Base 1.2.12; BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [x] Gates 2026-12-16 (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 10/10, `web-i18n` 1/1 (after `3bf6ace`), full `npm test` 1492 pass, 0 fail, 3 skipped on `3bf6ace`.
+  Package in `Documents/OEP-ops/kb-app-rounds/1.2.12/` (3,586,098 bytes, SHA-256
+  `ea77b5ba493c0141d990f2b4ed07a8121115c826c98e11e44d8e4ff6f8abfd79`).
+- [ ] Company test PC: import 1.2.12 (on 1.0.64 the grant still lapses after 30 minutes; the message says to reopen).
+
+## 2026-12-16 · Review of round 7 (branch `t3/compact-kb-builder-header`)
+
+- [x] 1: AI repair takes a quote as the value only when it plausibly is the value (OEP core for 1.0.65, `fa73c76`).
+- [x] 2: 開啟此知識庫 waits for the selected knowledge base's binding; one status read per knowledge base at a time.
+- [ ] 3: stage chip rules scoped to Knowledge-Base: not changed (already in BI 1.9.8); owner/orchestrator to confirm.
+- [x] 4: 建置來源 status retry cancelled on switch; error stays visible after the last retry.
+- [x] 5: focus kept on 展開 or the 知識庫 list after 切換到該知識庫.
+- [ ] Decide on Knowledge-Base 1.2.13 after the 1.2.12 field test (no bump in this round). Not pushed, not merged.
+
+## 2026-12-16 · Knowledge-Base 1.2.13: Markdown table rows and re-check fixes (branch `t3/compact-kb-builder-header`)
+
+- [x] Owner: the OEP core commits `29764c0`, `9a3bf93`, `aa53c98`, `3bf6ace`, `fa73c76` go into OEP 1.0.65.
+- [x] Owner option A: one card per Markdown table row, in Knowledge-Base's own worker only (works on OEP 1.0.64).
+- [x] BI Knowledge unchanged at 1.9.8 (digest test, `test:e2e:bi-plugin`).
+- [x] Re-check 1: a busy status read is read again, not cached as unbound.
+- [x] Re-check 2: focus returns to the 知識庫 list after 切換到該知識庫 with the header open.
+- [x] Re-check 3: the 700 px stage 1 bound depended on fonts; replaced by line-height checks in 1.2.14.
+- [x] Gates 2026-12-16 on `2c58ef8` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 11/11, table rows 5/5, `web-i18n` 1/1, full `npm test` 1498 pass, 0 fail, 3 skipped. Package in
+  `Documents/OEP-ops/kb-app-rounds/1.2.13/` (3,592,316 bytes, SHA-256
+  `e2bccf2d99778ec91d27e7bf76b3ee52a5cd402f1581a6e3978f33ee17453a1e`).
+- [x] 1.2.13 packed but superseded by 1.2.14 before distribution. Not pushed, not merged.
+
+## 2026-12-16 · Knowledge-Base 1.2.14: table parsing review (branch `t3/compact-kb-builder-header`)
+
+- [x] Fences carried across segments and closed per CommonMark; code spans and escapes in cells; table ends; setext
+  separators; prompt wording. Tests in `tests/contract/kb-table-rows.test.ts`.
+- [x] The 700 px source block bound replaced by line-height checks (re-check 3 of 1.2.13 closed).
+- [ ] Known: a value quoted from a row's header line is accepted by the host (needs OEP core to reject).
+- [x] Knowledge-Base 1.2.14 (1.2.13 packed, not distributed, number not reused). Not pushed, not merged.
+- [x] 1.2.12 field test: 建置進度 neutral while creating; hidden reading line cleared; service branch list reloaded
+  after a branch change; spec-sheet Markdown test.
+- [ ] 1.2.12 field test: 「應用程式」 rail entry after 從檔案更新 not reproduced; OEP core if real (1.0.65); field data
+  needed (see `docs/DECISIONS.md`).
+- [x] Gates 2026-12-16 on `e8b52c1` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 5/7 then the failed test alone 3/3 (the en case timed out
+  on the reopened page's stage jump at line 1270, a timing race the test already notes), `test:e2e:application-ui` 1/1,
+  `test:e2e:bi-plugin` 15/15, repair 11/11, table rows 11/11, `web-i18n` 1/1, full `npm test` 1504 pass, 0 fail,
+  3 skipped. Package in `Documents/OEP-ops/kb-app-rounds/1.2.14/` (3,595,975 bytes, SHA-256
+  `381cccfa8b5fc5b71cb52c70cd2111ab5904367b002f6ee47d3e94bd51dfec30`).
+- [ ] Company test PC: import 1.2.14.
+
+## 2026-12-16 · Knowledge-Base 1.2.15: approval step, workbench tabs, automatic folder runs (branch `t3/compact-kb-builder-header`)
+
+- [x] Approval named as the last review step when every card is decided (「開啟審核並核准」, 「待核准」); test in
+  `application-builders-browser.test.ts` (decide, approve in the workbench review, 發布 enabled, stage row moves on).
+- [x] Side-panel tabs styled like the workbench's, with tab roles, arrows and Delete; visual and keyboard assertions.
+- [x] 自動執行 on a folder continues to 審核 past failed files; empty and all-failed selections stop with a message.
+- [x] Code review of 1.2.14: headings kept, CRLF/BOM normalized, indented code and list fences; branch list reloaded
+  when the service picker is shown again.
+- [ ] Owner discussion: merge 審核 and 發布 into one stage (not implemented).
+- [ ] Telegram intake for Knowledge-Base: merge `t3/bi-freeze-kb-inbox` (conflicts with this branch) and ship OEP 1.0.65.
+- [x] Gates 2026-12-16 on `4fbba80` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 6/6, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 11/11, table rows 14/14, `web-i18n` 1/1, full `npm test` 1507 pass, 0 fail, 3 skipped. Package in
+  `Documents/OEP-ops/kb-app-rounds/1.2.15/` (3,607,452 bytes, SHA-256
+  `52e7edea8ece99a5a4d41d53e185b630082f30b201157a2987ad8c9d519a45d8`; KB 1.2.15, worker 1.7.2). Not pushed, not merged.
+- [ ] Company test PC: import 1.2.15.
+
+## 2026-12-16 · Knowledge-Base 1.2.16: external helpers in 擷取方法 (branch `t3/compact-kb-builder-header`)
+
+- [x] 擷取方法 lists the external helpers; destination notes beside the choice and on the ingest stage; helper
+  problems reported with the Settings fix when the run starts; benchmark and 「請 AI 幫我修」 stay on the Gateway.
+  Test with the in-memory helper CLI in `application-builders-browser.test.ts`.
+- [x] Gemini review of 1.2.15 (five findings) folded in, each with a failing-first test: auto-run submit guard and
+  failed-files notice, preferred service repository after a branch reload, frame-tab focus, extract.py list and
+  stray-fence context (worker 1.7.3), locale-aware failed-files list and singular.
+- [ ] Plan for OEP 1.0.65 (core, separate commits; after 1.2.16 is reviewed unless the 1.0.65 merge window comes
+  first):
+  1. Helper readiness (installed, enabled, signed in) in `bi.catalog` / `bi.convertoptions` agents, so 擷取方法 lists
+     only ready helpers and names the fix for the others.
+  2. The benchmark and 「請 AI 幫我修」 on the chosen helper (new helper operations next to `bi-extraction` in
+     `external-delegations.ts`), with the same quote checks; the page notes updated.
+  3. Copilot as a helper once `t3/copilot-provider` is merged.
+- [x] Gates 2026-12-16 on `0dd3048` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 7/7, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 11/11, table rows 15/15, `web-i18n` 1/1, full `npm test` 1508 pass, 0 fail, 3 skipped. Package in
+  `Documents/OEP-ops/kb-app-rounds/1.2.16/` (3,614,083 bytes, SHA-256
+  `43be4083f8ed406db3c544f60e35cf411f57175812209fb5c7880d20a18fb3d0`; KB 1.2.16, worker 1.7.3). Not pushed, not merged.
+- [ ] Company test PC: import 1.2.16.
+
+## 2026-12-17 · Knowledge-Base 1.2.17: Gemini review of 1.2.16 (branch `t3/compact-kb-builder-header`)
+
+- [x] 1.2.16 packed and reviewed, not distributed (number not reused). Not pushed, not merged.
+- [x] Five findings fixed, each with a test that fails without it: unavailable helper kept and refused on save; helper
+  fix says convert again; destination notice on 輸入與轉檔; key/token and size guidance; extract.py indented heading
+  or fence ends a list item (worker 1.7.4).
+- [x] Gates 2026-12-17 on `10308ad` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 7/7, `test:e2e:kb-sources` 7/7, `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin`
+  15/15, repair 11/11, table rows 16/16, `web-i18n` 1/1, full `npm test` 1509 pass, 0 fail, 3 skipped. Package in
+  `Documents/OEP-ops/kb-app-rounds/1.2.17/` (3,617,934 bytes, SHA-256
+  `216d114c857029e424d3e48cb00a52a92e49488248cd1398b13b3f8392430728`; KB 1.2.17, worker 1.7.4). Not pushed, not merged.
+- [x] Gemini re-check of 1.2.17: pass. 1.2.17 uploaded to the kb-app-test prerelease by the orchestrator; field test
+  on the company test PC running. No version bump until it reports.
+- [ ] Next round backlog (start only after the field test reports, together with its findings; Gemini, both Low and
+  pre-existing):
+  1. extract.py: a `---` thematic break (or setext underline) without a blank line does not close an open list item;
+     check for a thematic break (0–3 columns, three or more of `-`, `*` or `_` with optional spaces or tabs, no `|`)
+     next to the heading and fence check.
+  2. bi-builder.js: on a knowledge-base switch `settings` is cleared without `drawStageDestination()`, so a failed
+     `loadSettings()` leaves the previous knowledge base's helper notice; redraw it there. Consider a compact notice
+     or tooltip on 自動執行, which is visible from stages 3–5 while the helper notice is on stages 1–2.
+- [ ] OEP 1.0.65 core plan (see the 1.2.16 section) unchanged.
