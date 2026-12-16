@@ -129,6 +129,7 @@ test('company Workflows use Chromium and the owner API', async (context) => {
         assert.equal(fake.writes[0].input.draft, undefined);
         assert.match(JSON.stringify(fake.writes[1].input), /SDE Weekly Report 2026_02W/);
         assert.match(JSON.stringify(fake.writes[1].input), /cid:oep-weekly-byinstrument/u);
+        assert.match(JSON.stringify(fake.writes[1].input), /cid:oep-weekly-members/u);
         assert.match(JSON.stringify(fake.writes[1].input), /iVBORw0KGgo/u);
         await close();
 
