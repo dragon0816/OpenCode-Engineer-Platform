@@ -807,12 +807,22 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   const empty = folder('empty-folder', {});
   const failing = folder('failing-folder', bad);
   const mixed = folder('mixed-folder', { 'alpha-note.txt': 'Alpha note\n\n' + facts[0] + '\n', 'beta-note.md': '# Beta note\n\n' + facts[1] + '\n', ...bad });
+  const gamma = 'SYN-GAMMA torque limit is 4 newton metres.';
+  const stale = folder('stale-folder', { 'gamma-note.txt': 'Gamma note\n\n' + gamma + '\n', 'broken.pdf': bad['broken.pdf'] });
+  // Runs once, while the benchmark asks its question (Gemini review of KB 1.2.15, finding 1).
+  let duringBenchmark: (() => Promise<void>) | undefined;
   const model: typeof fetch = async (_target, init) => {
     const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
     const input = JSON.parse(messages.find(({ role }) => role === 'user')!.content);
+    if (typeof input.question === 'string' && duringBenchmark) {
+      const change = duringBenchmark;
+      duringBenchmark = undefined;
+      await change();
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{}' } }] });
+    }
     const segments = (input.segments as { id: string; text: string }[] | undefined) ?? [];
     if (!segments.length) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
-    const candidates = segments.flatMap(segment => facts.filter(fact => segment.text.includes(fact)).map(fact =>
+    const candidates = segments.flatMap(segment => [...facts, gamma].filter(fact => segment.text.includes(fact)).map(fact =>
       ({ name: fact.split(' ')[0], fields: { content: { value: fact, quote: fact, segment: segment.id } } })));
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates }) } }] });
   };
@@ -861,11 +871,43 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   assert.equal(await frame.dom('document.querySelectorAll("#bi-builder-batch-results [data-batch-state=failed]").length'), 2);
   assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
 
+  // Gemini review of KB 1.2.15, finding 1: the benchmark settings change while the benchmark runs, so 送審 would refuse
+  // the run. 自動執行 stops at that stage the way 送審 would (hidden), and keeps the failed-file notice; in English the
+  // one failed file is named in the singular.
+  const schemaId = await frame.dom<string>('document.querySelector("#bi-builder-schema").value');
+  const runtime = async (method: string, params: object) => {
+    const page = await (await api.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${kb.digest}`)).json() as { token: string };
+    const response = await api.post('/api/plugins/oep.kb-sources/runtime', { method, params }, undefined, { 'x-oep-plugin': page.token });
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+  const { settings: saved } = await runtime('bi.questions', { schema: schemaId, domain: '' }) as { settings: { testing: object } };
+  const checks = (threshold: number) => runtime('bi.configure', { schema: schemaId, stage: 'testing', domain: '', value: {
+    name: 'Synthetic checks', model: '', threshold, evidenceChecks: false, questions: [
+      { question: 'Which passages are covered?', expect: null, check: 'coverage' },
+      { question: 'What is the SYN-GAMMA torque limit?', expect: '4 newton metres' }] } });
+  await checks(50);
+  duringBenchmark = async () => { await checks(40); };
+  const stopped = await autoRun(stale, '自動執行停在');
+  assert.equal(duringBenchmark, undefined);
+  assert.match(stopped, /1 個檔案轉檔失敗，未納入：broken\.pdf。/);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-submit").hidden'), true);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-benchmark-stale").hidden'), false);
+  assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
+  await selectLocale(browser, 'en');
+  await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes('1 file could not be converted and was left out: broken.pdf.')`, 30_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  await selectLocale(browser, 'zh-TW');
+  await runtime('bi.configure', { schema: schemaId, stage: 'testing', domain: '', value: saved.testing });
+
   // Two good files and two bad: the good ones go through 擷取入庫 and 基準測試 to 送審; the run stops at 審核.
   const done = await autoRun(mixed, '自動執行完成');
   assert.match(done, /已轉檔 2 個檔案/);
-  assert.match(done, /2 個檔案轉檔失敗，未納入：/);
-  assert.match(done, /broken-encoding\.txt/);
+  assert.match(done, /2 個檔案轉檔失敗，未納入：(broken-encoding\.txt、broken\.pdf|broken\.pdf、broken-encoding\.txt)。/);
+  await selectLocale(browser, 'en');
+  await frame.ready(String.raw`/2 files could not be converted and were left out: (broken-encoding\.txt, broken\.pdf|broken\.pdf, broken-encoding\.txt)\./.test(document.querySelector("#bi-builder-status")?.textContent)`, 30_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  await selectLocale(browser, 'zh-TW');
   const { reviews } = await (await api.get('/api/knowledge/reviews')).json() as { reviews: { id: string }[] };
   assert.equal(reviews.length, 1);
   assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review").getAttribute("aria-current")'), 'step');

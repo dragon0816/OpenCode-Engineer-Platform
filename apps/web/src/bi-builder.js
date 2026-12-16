@@ -14,7 +14,7 @@ import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
 import { assistantsNote, knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
-import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
+import { bindFilePicker, formatDate, formatList, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
 const working = new Set(['converting', 'extracting', 'validating', 'testing']);
@@ -2454,7 +2454,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     continueIngest.hidden = current?.state !== 'needs-attention' || current.stage !== 'ingest' || current.canBenchmark ||
       !scopedCandidates(current).some(item => item.state === 'pass');
     submit.disabled = busy;
-    submit.hidden = current?.state !== 'validated' || current?.scheduled || current.benchmarkCurrent === false || !benchmarkInScope(current);
+    submit.hidden = !canSubmit(current);
     stageButtons[4].disabled = stageButtons[5].disabled = busy;
     drawReviewProgress();
     for (const control of sourcePreview.querySelectorAll('#bi-builder-reconvert, #bi-builder-edit-source-hint, #bi-builder-edit-conversion')) {
@@ -2591,6 +2591,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function benchmarkInScope(result) { return (result.reviewDomain ?? '') === packDomain; }
+  // 送審 is offered, and 自動執行 submits, only for a validated run whose benchmark is current and in this scope.
+  function canSubmit(result) {
+    return result?.state === 'validated' && !result.scheduled && result.benchmarkCurrent !== false && benchmarkInScope(result);
+  }
 
   function scopedCandidates(result) {
     return (result?.candidates ?? []).filter(candidate => !packDomain || (candidate.domainAssignment?.id ?? 'unclassified') === packDomain);
@@ -3553,15 +3557,24 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // 擷取入庫 and 基準測試 to 送審, and stops at 審核 (owner report on KB 1.2.12: it stopped after 「已轉檔 5 · 略過 0 ·
     // 失敗 2」). The batch converts in step mode, so the page runs the remaining stages as their buttons would.
     const failed = status.items.filter(item => item.state === 'failed').map(item => item.name);
-    const failedNote = failed.length ? message('kbSources.auto-failed-files', { count: failed.length,
-      names: failed.slice(0, 5).join('、') + (failed.length > 5 ? '…' : '') }) : '';
+    const names = formatList(failed.slice(0, 5));
+    const failedNote = failed.length ? message(failed.length === 1 ? 'kbSources.auto-failed-file' : 'kbSources.auto-failed-files',
+      { count: failed.length, names: () => resolveText(names) + (failed.length > 5 ? '…' : '') }) : '';
     const say = (...parts) => setText(feedback, joinText(parts.filter(Boolean), ' '));
     if (!status.total) return say(message('kbSources.auto-no-files'));
     if (!status.build || !current || current.id !== status.build) {
       return say(message('kbSources.auto-none-converted', counts), failedNote);
     }
-    await continueAutomatic();
-    if (current?.reviewId) return say(message('kbSources.auto-submitted', counts), failedNote);
+    try {
+      await continueAutomatic();
+    } catch (error) {
+      // A stage that fails keeps the failed-files notice next to its reason.
+      if (signal.aborted) throw error;
+      return say(errorText(error), failedNote);
+    }
+    if (current?.reviewId) {
+      return say(message(status.converted === 1 ? 'kbSources.auto-submitted-one' : 'kbSources.auto-submitted', counts), failedNote);
+    }
     say(message('kbSources.auto-stopped', { stage: resolveText(steps[runStage(current)]) }), failedNote);
   }
 
@@ -3569,8 +3582,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   async function continueAutomatic() {
     for (let step = 0; step < 4 && current && !current.reviewId && !signal.aborted; step++) {
       if (current.mode === 'step' && ['converted', 'ingested'].includes(current.state)) await runCheckpoint('bi.resume', false);
-      else if (current.state === 'validated') await submitCurrent();
-      else break;
+      else if (current.state === 'validated') {
+        // As 送審 would: re-read the run, since the benchmark settings may have changed while it ran.
+        draw(await api.call('bi.status', { id: current.id }));
+        if (!canSubmit(current)) break;
+        await submitCurrent();
+      } else break;
     }
     if (current?.reviewId) selectStep(4);
   }
