@@ -223,12 +223,34 @@ function Write-SetupFailure([string]$Reason, [string]$Operation = 'Setup') {
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
 
+function Test-SetupJournalSettled {
+    $journalPath = Join-Path $InstallRoot 'upgrade.journal.json'
+    ![IO.File]::Exists($journalPath) -or (Read-SetupJson $journalPath).state -in @('committed','rolledBack')
+}
+
+# True when current.json names a version whose folder is missing or fails verification. Setup then installs
+# as the first time: the version folder, current.json and the shortcuts. An interrupted upgrade is left to
+# Upgrade-OEP.ps1, which recovers it from its journal.
+function Test-SetupBrokenInstall {
+    if ($null -ne $script:brokenInstall) { return $script:brokenInstall }
+    $script:brokenInstall = $false
+    if (![IO.File]::Exists($pointer) -or !(Test-SetupJournalSettled)) { return $false }
+    $current = Read-SetupJson $pointer
+    $started = $setupClock.ElapsedMilliseconds
+    $state = Get-InstalledStateOEP $InstallRoot $current
+    Write-SetupTiming 'installed-check' $started
+    if ($state -cne 'intact') {
+        $script:brokenInstall = $true
+        Write-SetupLog "$(Write-InstalledStateOEP $current.version $state); reinstalling"
+    }
+    $script:brokenInstall
+}
+
 function Test-SetupAlreadyInstalled {
     if ($Repair -or !$ReleaseVersion -or !$ManifestSha256 -or ![IO.File]::Exists($pointer)) { return $false }
     $current = Read-SetupJson $pointer
     if ($current.version -cne $ReleaseVersion -or $current.manifestSha256 -cne $ManifestSha256) { return $false }
-    $journalPath = Join-Path $InstallRoot 'upgrade.journal.json'
-    ![IO.File]::Exists($journalPath) -or (Read-SetupJson $journalPath).state -in @('committed','rolledBack')
+    (Test-SetupJournalSettled) -and !(Test-SetupBrokenInstall)
 }
 
 function Start-InstalledOEP {
@@ -402,9 +424,10 @@ try {
         exit 0
     }
     $common = @('-Source', $payload, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot, '-SetupProgress', '-VerifiedPayload')
+    $broken = Test-SetupBrokenInstall
     if ($alreadyInstalled) {
         Write-SetupLog 'Matching OEP release. Reusing its installation during gateway setup.'
-    } elseif ([IO.File]::Exists($pointer)) {
+    } elseif ([IO.File]::Exists($pointer) -and !$broken) {
         $current = Read-SetupJson $pointer
         if ([version]$current.version -gt [version]$manifest.version) {
             Write-SetupFailure $(if ($zh) { "已安裝較新的 OEP $($current.version)。請使用回退工具回到舊版。" }
@@ -430,7 +453,17 @@ try {
         $shell = $pwsh
         $script = 'Upgrade-OEP.ps1'
     } else {
-        if ($Repair) { Fail-OEP '找不到可修復的 OEP。' 'current.json' }
+        if ($broken) {
+            # The same guards as an upgrade: never a downgrade, and a repair only of the version it names.
+            $current = Read-SetupJson $pointer
+            if ("$($current.version)" -cmatch '^\d+\.\d+\.\d+$' -and [version]$current.version -gt [version]$manifest.version) {
+                Write-SetupFailure $(if ($zh) { "已安裝較新的 OEP $($current.version)。請使用回退工具回到舊版。" }
+                    else { "OEP $($current.version) is already installed. Use rollback to return to an older version." })
+                exit 3
+            }
+            if ($Repair -and $current.version -cne $manifest.version) { Fail-OEP '同版本修復須使用原版發行套件。' 'current.json' }
+            Write-SetupLog "Installing $($manifest.version) as a first installation, with its shortcuts."
+        } elseif ($Repair) { Fail-OEP '找不到可修復的 OEP。' 'current.json' }
         $arguments = $common
         if ($DesktopShortcut) { $arguments += '-DesktopShortcut' }
         $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

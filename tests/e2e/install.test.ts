@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { unzipSync, zipSync } from 'fflate';
@@ -63,5 +63,60 @@ test('release installation and destructive-action guards', { skip: process.platf
     assert.equal(readFileSync(join(fixture.data, 'keep.txt'), 'utf8'), 'synthetic');
     fixture.run('Uninstall-OEP', ['-All', '-RemoveData', '-ConfirmRemoveData', 'DELETE OEP DATA']);
     assert.ok(!existsSync(fixture.data));
+  } finally { fixture.cleanup(); }
+});
+
+// Field report 2026-12-16: a version folder deleted by hand left current.json behind, and setup then reported
+// "already installed" without installing anything or creating a shortcut.
+test('a version folder that is missing is reinstalled with its shortcuts, and an intact one is left alone', { skip: process.platform !== 'win32' }, () => {
+  const fixture = maintenanceFixture();
+  try {
+    const input = process.env.OEP_TEST_RELEASE ?? readdirSync('dist').find((name) => /^OEP-.*-windows-x64.*\.zip$/.test(name))?.replace(/^/, 'dist/');
+    assert.ok(input, 'Run npm run build:release first or set OEP_TEST_RELEASE');
+    const source = resolve(input);
+    const shortcuts = join(fixture.root, 'shortcuts');
+    Object.assign(fixture.env, { OEP_TEST_SHORTCUTS: shortcuts });
+    delete fixture.env.ELECTRON_RUN_AS_NODE;
+    const start = join(shortcuts, 'start', 'OEP.lnk');
+    const desktop = join(shortcuts, 'desktop', 'OEP.lnk');
+    mkdirSync(join(shortcuts, 'start'), { recursive: true });
+    mkdirSync(join(shortcuts, 'desktop'));
+    const install = (...args: string[]) => fixture.run('Install-OEP', ['-Source', source, ...args]);
+    const pointer = join(fixture.install, 'current.json');
+
+    install('-DesktopShortcut');
+    const current = JSON.parse(readFileSync(pointer, 'utf8')) as { version: string; manifestSha256: string };
+    const folder = join(fixture.install, current.version);
+    assert.ok(existsSync(start) && existsSync(desktop));
+    assert.match(install(), /already installed, nothing to do/);
+    assert.ok(existsSync(desktop), 'an intact installation keeps its desktop shortcut');
+
+    // Same version, folder and shortcuts deleted by hand: a first installation again.
+    rmSync(folder, { recursive: true });
+    rmSync(start);
+    rmSync(desktop);
+    const output = install('-DesktopShortcut');
+    assert.match(output, new RegExp(`current\.json names ${current.version.replaceAll('.', '\.')} but its folder is missing; reinstalling`));
+    assert.doesNotMatch(output, /already installed/);
+    assert.ok(existsSync(join(folder, 'config/release.manifest.json')));
+    assert.ok(existsSync(start) && existsSync(desktop));
+    assert.equal(JSON.parse(readFileSync(pointer, 'utf8')).manifestSha256, current.manifestSha256);
+
+    // A reinstall without the option keeps the desktop shortcut the person already had.
+    rmSync(folder, { recursive: true });
+    install();
+    assert.ok(existsSync(desktop));
+
+    // An older version whose folder is missing: the release installs over it and current.json moves on.
+    writeFileSync(pointer, JSON.stringify({ version: '1.0.0', manifestSha256: '0'.repeat(64) }));
+    assert.match(install(), /current\.json names 1\.0\.0 but its folder is missing; reinstalling/);
+    assert.equal(JSON.parse(readFileSync(pointer, 'utf8')).version, current.version);
+
+    // Upgrade-OEP.ps1 needs the installed version to back up and roll back, so it says to reinstall instead.
+    rmSync(folder, { recursive: true });
+    fixture.run('Upgrade-OEP', ['-Source', source], /目錄遺失或損毀，無法備份與回退。請重新執行安裝程式/);
+    assert.ok(!existsSync(join(fixture.install, 'upgrade.journal.json')));
+
+    assert.equal(readdirSync(fixture.data).length, 0, 'the data folder is never touched');
   } finally { fixture.cleanup(); }
 });

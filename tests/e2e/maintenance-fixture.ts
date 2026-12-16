@@ -14,7 +14,7 @@ export function maintenanceFixture(inboxPowerShell = false) {
   const bundled = process.env.OEP_TEST_BUNDLED === '1';
   const powershell = inboxPowerShell ? join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe')
     : bundled ? join(process.env.ProgramFiles!, 'PowerShell', '7', 'pwsh.exe') : 'pwsh.exe';
-  const env = { ...process.env, OEP_MAINTENANCE_TEST: '1' };
+  const env: NodeJS.ProcessEnv = { ...process.env, OEP_MAINTENANCE_TEST: '1' };
   if (bundled) Object.assign(env, { PATH: join(process.env.SystemRoot!, 'System32'), OEP_PYTHON: '' });
   if (inboxPowerShell) Object.assign(env, { OEP_PWSH: '', OEP_TEST_ISOLATED_INSTALL: '1',
     ProgramFiles: join(root, 'no-system-powershell') });

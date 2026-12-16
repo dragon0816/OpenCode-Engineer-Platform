@@ -44,10 +44,16 @@ try {
     $manifestHash = $release.hash
     $version = $release.version
     $currentPath = Root-OEP (Join-Path $InstallRoot 'current.json')
+    $reinstall = $false
     if (Test-Path -LiteralPath $currentPath) {
         $current = Read-OEP $currentPath
         if ($version -lt (Version-OEP $current.version) -and !$AllowDowngrade) { Fail-OEP '已安裝較新版本。若確定要降版，請加上 -AllowDowngrade。' $currentPath }
-        if ($version -eq (Version-OEP $current.version) -and $manifestHash -ceq $current.manifestSha256) {
+        # A version folder deleted or altered by hand is not an installation: install again as the first time.
+        $state = Get-InstalledStateOEP $InstallRoot $current
+        if ($state -cne 'intact') {
+            $reinstall = $true
+            Write-Output "$(Write-InstalledStateOEP $current.version $state); reinstalling $($manifest.version)."
+        } elseif ($version -eq (Version-OEP $current.version) -and $manifestHash -ceq $current.manifestSha256) {
             Write-MaintenanceProgress 'already-installed'
             Write-Output 'OEP is already installed, nothing to do.'
             return
@@ -55,7 +61,19 @@ try {
     }
     $target = Root-OEP (Join-Path $InstallRoot $manifest.version)
     if (!$PSCmdlet.ShouldProcess($target, '安裝 OEP')) { return }
-    if ([IO.Directory]::Exists($target)) { Verify-StagedRelease $release $target }
+    # Only the version current.json names, found broken above, is replaced. Another folder of this version must match.
+    $replaceBroken = $reinstall -and $current.version -ceq $manifest.version
+    if ([IO.Directory]::Exists($target) -and !$replaceBroken) { Verify-StagedRelease $release $target }
+    if ($reinstall) {
+        # Keep the desktop shortcut and logon start the broken installation had, as an upgrade does.
+        Check-OEP '檢查 OEP 捷徑或登入排程失敗。' 'current.json'
+        $links = @(Links-OEP)
+        if ($links.Count -gt 1 -and [IO.File]::Exists($links[1])) { $DesktopShortcut = [switch]$true }
+        if ($env:OEP_MAINTENANCE_TEST -ne '1') {
+            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            if (Get-ScheduledTask -TaskName "OEP-Logon-$sid" -ErrorAction SilentlyContinue) { $AutoStart = [switch]$true }
+        }
+    }
 
     Write-MaintenanceProgress 'prepare-copy'
     # Windows PowerShell 5.1 includes the staging name in its file path limit.

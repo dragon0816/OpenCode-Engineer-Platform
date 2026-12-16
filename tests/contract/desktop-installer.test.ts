@@ -26,7 +26,7 @@ function setupFixture() {
   const log = join(root, 'setup.log');
   mkdirSync(install);
   mkdirSync(data);
-  const env = { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1',
+  const env: NodeJS.ProcessEnv = { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1',
     OEP_DATA_DIR: data, LOCALAPPDATA: root, TEMP: root, TMP: root };
   const run = (args: string[], status = 0, script = setup, cwd?: string) => {
     const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Log', log,
@@ -45,26 +45,133 @@ test('upgrade sets UTF-8 before setup starts reading its redirected output', () 
   assert.match(source, /\)\r?\n\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\)\r?\n\. "\$PSScriptRoot\/OEP-Maintenance\.ps1"/);
 });
 
-test('matching setup exits before opening the archive unless repairing or recovering', { skip: !windows }, () => {
+// A synthetic desktop release: its manifest lists every file, and its install scripts only record how setup called them.
+function syntheticRelease(version: string) {
+  const stub = (name: string) => Buffer.from(`[IO.File]::AppendAllText($env:OEP_STUB_RECORD, "${name} $($args -join ' ')` + '`n' +
+    `")\r\n[Console]::WriteLine('${name} stub')\r\n`);
+  const contents: Record<string, Buffer> = {
+    'scripts/windows/Install-OEP.ps1': stub('Install-OEP'),
+    'scripts/windows/Upgrade-OEP.ps1': stub('Upgrade-OEP'),
+    'data.txt': Buffer.from('synthetic release ' + version),
+  };
+  const manifest = Buffer.from(JSON.stringify({ format: 1, platform: 'windows-x64', variant: 'desktop', version,
+    files: Object.entries(contents).map(([path, bytes]) => ({ path, size: bytes.length, sha256: sha256(bytes) })) }));
+  const files = { ...contents, 'config/release.manifest.json': manifest };
+  const zip = Buffer.from(zipSync(files, { level: 0 }));
+  // Writes the version folder current.json names, as an installation leaves it.
+  const install = (root: string) => {
+    for (const [path, bytes] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, version, path)), { recursive: true });
+      writeFileSync(join(root, version, path), bytes);
+    }
+    writeFileSync(join(root, 'current.json'), JSON.stringify({ version, manifestSha256: sha256(manifest) }));
+  };
+  return { version, digest: sha256(manifest), zip, install };
+}
+
+test('matching setup exits before opening the archive unless repairing, recovering or its folder is broken', { skip: !windows }, () => {
   const fixture = setupFixture();
   try {
-    const version = '7.8.9';
-    const digest = sha256(Buffer.from('synthetic manifest'));
+    const release = syntheticRelease('7.8.9');
+    release.install(fixture.install);
     const pointer = join(fixture.install, 'current.json');
-    const original = JSON.stringify({ version, manifestSha256: digest });
-    writeFileSync(pointer, original);
-    const args = ['-CheckOnly', '-ReleaseVersion', version, '-ManifestSha256', digest];
+    const original = readFileSync(pointer, 'utf8');
+    const args = ['-CheckOnly', '-ReleaseVersion', release.version, '-ManifestSha256', release.digest];
     const output = fixture.run(args);
     assert.match(output, /already installed, nothing to do|無須再安裝/);
     assert.ok(output.trimEnd().endsWith(fixture.log));
     assert.ok(readFileSync(fixture.log, 'utf8').trimEnd().endsWith(fixture.log));
+    assert.doesNotMatch(readFileSync(fixture.log, 'utf8'), /reinstalling|elevated/);
     assert.equal(readFileSync(pointer, 'utf8'), original);
     assert.ok(!existsSync(join(fixture.install, 'upgrade-backups')));
     assert.ok(!existsSync(join(fixture.install, 'upgrade.active')));
     fixture.run([...args, '-Repair'], 10);
     fixture.run([...args.slice(0, -1), sha256(Buffer.from('different manifest'))], 10);
+    // A version folder that changed by hand is not an installation: setup goes on to install it.
+    writeFileSync(join(fixture.install, release.version, 'data.txt'), 'altered by hand');
+    fixture.run(args, 10);
+    assert.match(readFileSync(fixture.log, 'utf8'), /current\.json names 7\.8\.9 but its folder failed verification \(files\); reinstalling/);
+    rmSync(join(fixture.install, release.version), { recursive: true });
+    fixture.run(args, 10);
+    assert.match(readFileSync(fixture.log, 'utf8'), /current\.json names 7\.8\.9 but its folder is missing; reinstalling/);
+    release.install(fixture.install);
+    fixture.run(args);
     writeFileSync(join(fixture.install, 'upgrade.journal.json'), JSON.stringify({ state: 'prepared' }));
     fixture.run(args, 10);
+  } finally { fixture.cleanup(); }
+});
+
+test('setup reinstalls a version whose folder is missing or broken as a first installation, shortcut included', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const record = join(fixture.root, 'calls.txt');
+    fixture.env.OEP_STUB_RECORD = record;
+    delete fixture.env.ELECTRON_RUN_AS_NODE;
+    const release = syntheticRelease('7.8.9');
+    const archive = join(fixture.root, 'synthetic.zip');
+    writeFileSync(archive, release.zip);
+    const setupArgs = ['-Source', archive, '-PackageSha256', sha256(release.zip), '-ReleaseVersion', release.version,
+      '-ManifestSha256', release.digest, '-DesktopShortcut'];
+    const calls = () => existsSync(record) ? readFileSync(record, 'utf8').trim().split(/\r?\n/) : [];
+    const reset = () => {
+      rmSync(fixture.install, { recursive: true, force: true });
+      mkdirSync(fixture.install);
+      rmSync(record, { force: true });
+      rmSync(fixture.log, { force: true });
+    };
+
+    // Intact: nothing to do, and the package is not opened.
+    release.install(fixture.install);
+    assert.match(fixture.run(setupArgs), /already installed, nothing to do|無須再安裝/);
+    assert.deepEqual(calls(), []);
+
+    // The field case: the version folder was deleted by hand. Setup installs it again, with the desktop shortcut.
+    rmSync(join(fixture.install, release.version), { recursive: true });
+    rmSync(fixture.log);
+    fixture.run(setupArgs);
+    assert.equal(calls().length, 1);
+    assert.match(calls()[0], /^Install-OEP .*-SetupProgress -VerifiedPayload -DesktopShortcut$/);
+    const log = readFileSync(fixture.log, 'utf8');
+    assert.match(log, /current\.json names 7\.8\.9 but its folder is missing; reinstalling/);
+    assert.match(log, /Installing 7\.8\.9 as a first installation, with its shortcuts\./);
+    assert.doesNotMatch(log, /already installed|無須再安裝/);
+
+    // A repair of a missing folder is the same reinstallation.
+    reset();
+    release.install(fixture.install);
+    rmSync(join(fixture.install, release.version), { recursive: true });
+    fixture.run([...setupArgs, '-Repair']);
+    assert.match(calls().join('\n'), /^Install-OEP /);
+
+    // An older version whose folder is missing: install the new version instead of upgrading from nothing.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    rmSync(join(fixture.install, '7.8.8'), { recursive: true });
+    fixture.run(setupArgs);
+    assert.match(calls().join('\n'), /^Install-OEP .*-DesktopShortcut$/);
+    assert.match(readFileSync(fixture.log, 'utf8'), /current\.json names 7\.8\.8 but its folder is missing; reinstalling/);
+
+    // An intact older version still upgrades, with backup and rollback.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    fixture.run(setupArgs);
+    assert.match(calls().join('\n'), /^Upgrade-OEP /);
+    assert.doesNotMatch(readFileSync(fixture.log, 'utf8'), /reinstalling/);
+
+    // An interrupted upgrade is recovered from its journal, never reinstalled over.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    rmSync(join(fixture.install, '7.8.8'), { recursive: true });
+    writeFileSync(join(fixture.install, 'upgrade.journal.json'), JSON.stringify({ state: 'prepared' }));
+    fixture.run(setupArgs);
+    assert.match(calls().join('\n'), /^Upgrade-OEP /);
+
+    // A newer version stays protected from a downgrade even when its folder is gone.
+    reset();
+    syntheticRelease('7.9.0').install(fixture.install);
+    rmSync(join(fixture.install, '7.9.0'), { recursive: true });
+    fixture.run(setupArgs, 3);
+    assert.deepEqual(calls(), []);
   } finally { fixture.cleanup(); }
 });
 
