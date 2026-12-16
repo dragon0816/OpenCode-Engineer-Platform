@@ -460,18 +460,21 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
       document.querySelector('#kb-source-git-alert').checkVisibility(), document.querySelector('#kb-source-git-summary').textContent,
       document.querySelector('#bi-builder-source-status')?.textContent ?? '', document.querySelector('#kb-source-loading')?.checkVisibility() ?
         document.querySelector('#kb-source-loading').textContent : '', document.querySelector('#bi-builder-summary')?.textContent ?? '',
-      document.querySelector('#bi-builder-status')?.textContent ?? '']);
+      document.querySelector('#bi-builder-status')?.textContent ?? '', document.querySelector('#bi-builder-elapsed').textContent,
+      document.querySelector('#bi-builder-run-summary').checkVisibility()]);
     new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
   })()`);
   await frameFill(frame, `${authorPicker} [name=remote]`, secondBare);
   await frameClick(frame, `${authorPicker} [name=mode][value=init]`);
   await frameFill(frame, '#bi-builder-title', 'Synthetic second Git knowledge');
+  // The previous knowledge base's build time, as after a build (1.2.12 field test: 「321 秒」 while creating).
+  await frame.dom(`document.querySelector('#bi-builder-elapsed').textContent = '321 秒'`);
   await frameClick(frame, '#bi-builder-create-workspace');
   await frame.ready(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label === 'Synthetic second Git knowledge' &&
     /^main (?:[0-9a-f]{7} )?· /.test(document.querySelector('#kb-source-git-summary').textContent) && document.querySelector('#kb-source-git-line').checkVisibility() &&
     document.querySelector('#kb-source-git p[data-ui-content]').textContent !== ${JSON.stringify(firstWorktree)}`, 60_000);
   await delay(4_000);
-  const gitLine = await frame.dom<[string, string, boolean, boolean, string, string, string, string, string][]>('window.__gitLine');
+  const gitLine = await frame.dom<[string, string, boolean, boolean, string, string, string, string, string, string, boolean][]>('window.__gitLine');
   assert.deepEqual(gitLine.filter(([, , , alert]) => alert), []);
   assert.deepEqual(gitLine.filter(([label, worktree, line]) => label === 'Synthetic second Git knowledge' && line && worktree === firstWorktree), []);
   // Company test PC, 1.2.10: for ~7 s of 「正在建立知識庫…」 the line still showed the previous knowledge base and its
@@ -487,6 +490,8 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   assert.ok(beforeNew.length > 0);
   assert.ok(beforeNew.every(([label, , , , , , , summary, status]) => label === '正在建立知識庫…' && summary === '' &&
     status === '正在建立知識庫…'), JSON.stringify(beforeNew.slice(0, 3)));
+  // 建置進度 is neutral too: no time and no 建置摘要 button of the previous build (1.2.12 field test).
+  assert.ok(beforeNew.every(([, , , , , , , , , time, summaryButton]) => time === '' && !summaryButton), JSON.stringify(beforeNew.slice(0, 3)));
   // 1.2.10 field report on 發布: the text of a hidden stage held 「Git 操作失敗」 although nothing failed. The marker
   // carries its words only while it shows.
   assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes('Git 操作失敗')`), false);

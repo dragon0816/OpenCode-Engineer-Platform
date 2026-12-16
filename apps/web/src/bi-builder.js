@@ -1946,17 +1946,23 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function showCreating() {
     if (!multiSource) return () => {};
     const placeholder = optionText(message('biBuilder.creatingWorkspace'), '');
-    const kept = { value: schema.value, produced: produced.textContent, feedback: feedback.textContent };
+    // 建置進度 too: not the previous build's time and summary button (1.2.12 field test: 「321 秒」 while creating).
+    const kept = { value: schema.value, produced: produced.textContent, feedback: feedback.textContent,
+      elapsed: elapsed.textContent, summary: runSummary.hidden };
     schema.prepend(placeholder);
     schema.value = '';
     setText(produced, '');
     setText(feedback, message('biBuilder.creatingWorkspace'));
+    setText(elapsed, '');
+    runSummary.hidden = true;
     return () => {
       if (!placeholder.isConnected) return;
       placeholder.remove();
       schema.value = kept.value;
       setText(produced, kept.produced);
       setText(feedback, kept.feedback);
+      setText(elapsed, kept.elapsed);
+      runSummary.hidden = kept.summary;
     };
   }
 
