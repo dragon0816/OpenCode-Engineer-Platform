@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -26,7 +26,7 @@ function setupFixture() {
   const log = join(root, 'setup.log');
   mkdirSync(install);
   mkdirSync(data);
-  const env = { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1',
+  const env: NodeJS.ProcessEnv = { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1',
     OEP_DATA_DIR: data, LOCALAPPDATA: root, TEMP: root, TMP: root };
   const run = (args: string[], status = 0, script = setup, cwd?: string) => {
     const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Log', log,
@@ -45,26 +45,191 @@ test('upgrade sets UTF-8 before setup starts reading its redirected output', () 
   assert.match(source, /\)\r?\n\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\)\r?\n\. "\$PSScriptRoot\/OEP-Maintenance\.ps1"/);
 });
 
-test('matching setup exits before opening the archive unless repairing or recovering', { skip: !windows }, () => {
+// A synthetic desktop release: its manifest lists every file, and its install scripts only record how setup called them.
+function syntheticRelease(version: string) {
+  const stub = (name: string) => Buffer.from(`[IO.File]::AppendAllText($env:OEP_STUB_RECORD, "${name} $($args -join ' ')` + '`n' +
+    `")\r\n[Console]::WriteLine('${name} stub')\r\n`);
+  const contents: Record<string, Buffer> = {
+    'scripts/windows/Install-OEP.ps1': stub('Install-OEP'),
+    'scripts/windows/Upgrade-OEP.ps1': stub('Upgrade-OEP'),
+    'data.txt': Buffer.from('synthetic release ' + version),
+  };
+  const manifest = Buffer.from(JSON.stringify({ format: 1, platform: 'windows-x64', variant: 'desktop', version,
+    files: Object.entries(contents).map(([path, bytes]) => ({ path, size: bytes.length, sha256: sha256(bytes) })) }));
+  const files = { ...contents, 'config/release.manifest.json': manifest };
+  const zip = Buffer.from(zipSync(files, { level: 0 }));
+  // Writes the version folder current.json names, as an installation leaves it.
+  const install = (root: string) => {
+    for (const [path, bytes] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, version, path)), { recursive: true });
+      writeFileSync(join(root, version, path), bytes);
+    }
+    writeFileSync(join(root, 'current.json'), JSON.stringify({ version, manifestSha256: sha256(manifest) }));
+  };
+  return { version, digest: sha256(manifest), zip, install };
+}
+
+test('matching setup exits before opening the archive unless repairing, recovering or its folder is broken', { skip: !windows }, () => {
   const fixture = setupFixture();
   try {
-    const version = '7.8.9';
-    const digest = sha256(Buffer.from('synthetic manifest'));
+    const release = syntheticRelease('7.8.9');
+    release.install(fixture.install);
     const pointer = join(fixture.install, 'current.json');
-    const original = JSON.stringify({ version, manifestSha256: digest });
-    writeFileSync(pointer, original);
-    const args = ['-CheckOnly', '-ReleaseVersion', version, '-ManifestSha256', digest];
+    const original = readFileSync(pointer, 'utf8');
+    const args = ['-CheckOnly', '-ReleaseVersion', release.version, '-ManifestSha256', release.digest];
     const output = fixture.run(args);
     assert.match(output, /already installed, nothing to do|無須再安裝/);
     assert.ok(output.trimEnd().endsWith(fixture.log));
     assert.ok(readFileSync(fixture.log, 'utf8').trimEnd().endsWith(fixture.log));
+    assert.doesNotMatch(readFileSync(fixture.log, 'utf8'), /reinstalling|elevated/);
     assert.equal(readFileSync(pointer, 'utf8'), original);
     assert.ok(!existsSync(join(fixture.install, 'upgrade-backups')));
     assert.ok(!existsSync(join(fixture.install, 'upgrade.active')));
     fixture.run([...args, '-Repair'], 10);
     fixture.run([...args.slice(0, -1), sha256(Buffer.from('different manifest'))], 10);
+    // A version folder that changed by hand is not an installation: setup goes on to install it.
+    writeFileSync(join(fixture.install, release.version, 'data.txt'), 'altered by hand');
+    fixture.run(args, 10);
+    assert.match(readFileSync(fixture.log, 'utf8'), /current\.json names 7\.8\.9 but its folder failed verification \(files\); reinstalling/);
+    rmSync(join(fixture.install, release.version), { recursive: true });
+    fixture.run(args, 10);
+    assert.match(readFileSync(fixture.log, 'utf8'), /current\.json names 7\.8\.9 but its folder is missing; reinstalling/);
+    release.install(fixture.install);
+    fixture.run(args);
     writeFileSync(join(fixture.install, 'upgrade.journal.json'), JSON.stringify({ state: 'prepared' }));
     fixture.run(args, 10);
+  } finally { fixture.cleanup(); }
+});
+
+test('setup reinstalls a version whose folder is missing or broken as a first installation, shortcut included', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const record = join(fixture.root, 'calls.txt');
+    fixture.env.OEP_STUB_RECORD = record;
+    delete fixture.env.ELECTRON_RUN_AS_NODE;
+    const release = syntheticRelease('7.8.9');
+    const archive = join(fixture.root, 'synthetic.zip');
+    writeFileSync(archive, release.zip);
+    const setupArgs = ['-Source', archive, '-PackageSha256', sha256(release.zip), '-ReleaseVersion', release.version,
+      '-ManifestSha256', release.digest, '-DesktopShortcut'];
+    const calls = () => existsSync(record) ? readFileSync(record, 'utf8').trim().split(/\r?\n/) : [];
+    const reset = () => {
+      rmSync(fixture.install, { recursive: true, force: true });
+      mkdirSync(fixture.install);
+      rmSync(record, { force: true });
+      rmSync(fixture.log, { force: true });
+    };
+
+    // Intact: nothing to do, and the package is not opened.
+    release.install(fixture.install);
+    assert.match(fixture.run(setupArgs), /already installed, nothing to do|無須再安裝/);
+    assert.deepEqual(calls(), []);
+
+    // The field case: the version folder was deleted by hand. Setup installs it again, with the desktop shortcut.
+    rmSync(join(fixture.install, release.version), { recursive: true });
+    rmSync(fixture.log);
+    fixture.run(setupArgs);
+    assert.equal(calls().length, 1);
+    assert.match(calls()[0], /^Install-OEP .*-SetupProgress -VerifiedPayload -DesktopShortcut$/);
+    const log = readFileSync(fixture.log, 'utf8');
+    assert.match(log, /current\.json names 7\.8\.9 but its folder is missing; reinstalling/);
+    assert.match(log, /Installing 7\.8\.9 as a first installation, with its shortcuts\./);
+    assert.doesNotMatch(log, /already installed|無須再安裝/);
+
+    // A repair of a missing folder is the same reinstallation.
+    reset();
+    release.install(fixture.install);
+    rmSync(join(fixture.install, release.version), { recursive: true });
+    fixture.run([...setupArgs, '-Repair']);
+    assert.match(calls().join('\n'), /^Install-OEP /);
+
+    // An older version whose folder is missing: install the new version instead of upgrading from nothing.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    rmSync(join(fixture.install, '7.8.8'), { recursive: true });
+    fixture.run(setupArgs);
+    assert.match(calls().join('\n'), /^Install-OEP .*-DesktopShortcut$/);
+    assert.match(readFileSync(fixture.log, 'utf8'), /current\.json names 7\.8\.8 but its folder is missing; reinstalling/);
+
+    // An intact older version still upgrades, with backup and rollback.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    fixture.run(setupArgs);
+    assert.match(calls().join('\n'), /^Upgrade-OEP /);
+    assert.doesNotMatch(readFileSync(fixture.log, 'utf8'), /reinstalling/);
+
+    // An interrupted upgrade is recovered from its journal, never reinstalled over.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    rmSync(join(fixture.install, '7.8.8'), { recursive: true });
+    writeFileSync(join(fixture.install, 'upgrade.journal.json'), JSON.stringify({ state: 'prepared' }));
+    fixture.run(setupArgs);
+    assert.match(calls().join('\n'), /^Upgrade-OEP /);
+
+    // A record without a valid version is a broken installation: setup reinstalls it, and Install-OEP.ps1 agrees.
+    // Also an array, non-ASCII digits and a trailing newline, which look like a version to a loose pattern.
+    for (const record of ['{}', '{"version":"bad"}', JSON.stringify({ version: ['7.8.8'] }), JSON.stringify({ version: '\u0661.\u0662.\u0663' }),
+      JSON.stringify({ version: '7.8.8\n' })]) {
+      reset();
+      writeFileSync(join(fixture.install, 'current.json'), record);
+      fixture.run(setupArgs);
+      assert.match(calls().join('\n'), /^Install-OEP .*-DesktopShortcut$/);
+      const log = readFileSync(fixture.log, 'utf8');
+      assert.match(log, /current\.json names no valid version; reinstalling/);
+      assert.match(log, /Installing 7\.8\.9 as a first installation/);
+      reset();
+      writeFileSync(join(fixture.install, 'current.json'), record);
+      fixture.run([...setupArgs, '-Repair']);
+      assert.match(calls().join('\n'), /^Install-OEP /);
+    }
+
+    // A version folder that is a link fails with that reason, not an earlier one, and nothing behind it changes.
+    reset();
+    syntheticRelease('7.8.8').install(fixture.install);
+    const elsewhere = join(fixture.root, 'elsewhere');
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, 'keep.txt'), 'synthetic');
+    rmSync(join(fixture.install, '7.8.8'), { recursive: true });
+    symlinkSync(elsewhere, join(fixture.install, '7.8.8'), 'junction');
+    fixture.run(setupArgs, 1);
+    assert.match(readFileSync(fixture.log, 'utf8'), /路徑含有連結/);
+    assert.deepEqual(calls(), []);
+    assert.equal(readFileSync(join(elsewhere, 'keep.txt'), 'utf8'), 'synthetic');
+    rmSync(join(fixture.install, '7.8.8'));
+
+    // A newer version stays protected from a downgrade even when its folder is gone.
+    reset();
+    syntheticRelease('7.9.0').install(fixture.install);
+    rmSync(join(fixture.install, '7.9.0'), { recursive: true });
+    fixture.run(setupArgs, 3);
+    assert.deepEqual(calls(), []);
+  } finally { fixture.cleanup(); }
+});
+
+test('setup logs an elevated run, and the wizard asks before installing with Cancel as the default', { skip: !windows }, () => {
+  const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+  assert.match(nsis, /^RequestExecutionLevel user$/m);
+  assert.match(nsis, /LangString ElevatedWarning \$\{LANG_TRADCHINESE\} "OEP 只需一般權限安裝。以系統管理員身分執行可能讓 OEP 無法開啟。請關閉後直接雙擊安裝檔重新執行。/);
+  assert.match(nsis, /LangString ElevatedWarning \$\{LANG_ENGLISH\} "OEP only needs normal user rights to install\. Running setup as administrator can stop OEP from opening\./);
+  const init = nsis.match(/^Function \.onInit\r?\n([\s\S]*?)^FunctionEnd$/m)![1];
+  assert.match(init, /\$\{If\} \$ExtractTo == ""\s+Call WarnElevated/);
+  const warn = nsis.match(/^Function WarnElevated\r?\n([\s\S]*?)^FunctionEnd$/m)![1];
+  assert.match(warn, /\$\{If\} \$\{Silent\}[\s\S]+?Call AppendSetupLog\s+Return/);
+  assert.match(warn, /MessageBox MB_OKCANCEL\|MB_ICONEXCLAMATION\|MB_DEFBUTTON2 "\$\(ElevatedWarning\)" IDOK/);
+  assert.match(warn, /cancelled setup[\s\S]+?Quit/);
+  assert.match(nsis.match(/^Function CheckElevation\r?\n([\s\S]*?)^FunctionEnd$/m)![1], /GetTokenInformation\(p r1, i 20,/);
+
+  const fixture = setupFixture();
+  try {
+    const release = syntheticRelease('7.8.9');
+    release.install(fixture.install);
+    const args = ['-CheckOnly', '-ReleaseVersion', release.version, '-ManifestSha256', release.digest];
+    fixture.env.OEP_TEST_ELEVATED = 'same';
+    fixture.run(args);
+    assert.match(readFileSync(fixture.log, 'utf8'), /warning: setup is running elevated \(as administrator\) for the same account as the desktop\. OEP only needs normal user rights\./);
+    fixture.env.OEP_TEST_ELEVATED = 'other';
+    fixture.run(args);
+    assert.match(readFileSync(fixture.log, 'utf8'), /elevated \(as administrator\) for another account than the desktop; OEP is installed in that account's profile/);
   } finally { fixture.cleanup(); }
 });
 
@@ -555,6 +720,107 @@ try {
     }
   });
 
+test('an elevated wizard warns before installing, Cancel is the default and ends setup, and a silent install only logs it',
+  { skip: !windows ? 'Windows only' : !nsisArchive ? 'NSIS archive not in the release cache (run build:desktop once or set OEP_RELEASE_CACHE)' : false,
+    timeout: 180_000 }, async () => {
+    const base = requireTestDataDir();
+    mkdirSync(base, { recursive: true });
+    const root = mkdtempSync(join(base, 'elevated-'));
+    try {
+      for (const [name, bytes] of Object.entries(unzipSync(readFileSync(nsisArchive!.path)))) {
+        if (name.endsWith('/')) continue;
+        mkdirSync(dirname(join(root, 'nsis', name)), { recursive: true });
+        writeFileSync(join(root, 'nsis', name), bytes);
+      }
+      const nsisRoot = join(root, 'nsis', 'nsis-' + nsisArchive!.version);
+      writeFileSync(join(root, 'payload.zip'), zipSync({ 'payload.txt': new TextEncoder().encode('synthetic') }));
+      let script = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+      const section = 'Section "-Install"\n';
+      const check = 'Function CheckElevation\n  StrCpy $Elevated 0\n';
+      assert.ok(script.includes(section) && script.includes(check));
+      // The token check is stubbed as elevated. Installation stops where it would begin and leaves a marker.
+      script = script.replace(check, 'Function CheckElevation\n  StrCpy $Elevated 1\n  Return\n')
+        .replace(section, section + '  FileOpen $9 "$EXEDIR\\install-started.txt" w\n  FileClose $9\n  Quit\n');
+      writeFileSync(join(root, 'elevated.nsi'), script);
+      const compiled = spawnSync(join(nsisRoot, 'makensis.exe'), ['-V1', '-INPUTCHARSET', 'UTF8', '-DVERSION=0.0.0',
+        '-DPAYLOAD=' + join(root, 'payload.zip'), '-DPAYLOAD_SHA256=0', '-DMANIFEST_SHA256=0', '-DWINDOWS_SCRIPTS=' + resolve('scripts/windows'),
+        '-DOUTFILE=' + join(root, 'elevated-test.exe'), '-DICON=' + join(nsisRoot, 'Contrib/Graphics/Icons/modern-install.ico'), join(root, 'elevated.nsi')],
+      { encoding: 'utf8', timeout: 60_000, windowsHide: true });
+      assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
+      for (const folder of ['local', 'data', 'temp']) mkdirSync(join(root, folder));
+      const driver = join(root, 'drive.ps1');
+      writeFileSync(driver, String.raw`param([string]$Exe, [string]$Temp, [ValidateSet('enter','ok','silent')][string]$Answer)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Warning {
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+}
+'@
+function Wait-Until([scriptblock]$Condition, [string]$What) {
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  while (-not (& $Condition)) { if ([DateTime]::UtcNow -gt $deadline) { throw "timed out waiting for $What" }; Start-Sleep -Milliseconds 50 }
+}
+function Get-SetupLog { (Get-ChildItem $Temp -Filter 'OEP-setup-*.log' | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join '' }
+$marker = Join-Path (Split-Path $Exe) 'install-started.txt'
+if ($Answer -eq 'silent') {
+  $process = Start-Process $Exe -ArgumentList '/S' -PassThru
+  Wait-Until { $process.HasExited } 'the silent installer'
+  return [pscustomobject]@{ exit = $process.ExitCode; started = (Test-Path $marker); log = Get-SetupLog } | ConvertTo-Json -Compress
+}
+$process = Start-Process $Exe -PassThru
+try {
+  Wait-Until { $process.Refresh(); $process.MainWindowHandle -ne 0 } 'the warning'
+  $box = $process.MainWindowHandle
+  $class = [Text.StringBuilder]::new(64)
+  [void][Warning]::GetClassName($box, $class, 64)
+  # DM_GETDEFID: the high word is DC_HASDEFID, the low word the default button.
+  $default = [int64][Warning]::SendMessage($box, 0x400, [IntPtr]::Zero, [IntPtr]::Zero) -band 0xFFFF
+  if ($Answer -eq 'enter') {
+    # Enter chooses the default button.
+    [void][Warning]::PostMessage($box, 0x100, [IntPtr]0x0D, [IntPtr]0x001C0001)
+    [void][Warning]::PostMessage($box, 0x101, [IntPtr]0x0D, [IntPtr]0xC01C0001)
+    Wait-Until { $process.HasExited } 'setup to end'
+    $exit = $process.ExitCode
+  } else {
+    [void][Warning]::PostMessage($box, 0x111, [IntPtr]1, [IntPtr]::Zero)
+    Wait-Until { (Get-SetupLog) -match 'chose to continue' } 'the choice to continue'
+    $exit = $null
+  }
+  [pscustomobject]@{ class = $class.ToString(); default = $default; exit = $exit; started = (Test-Path $marker); log = Get-SetupLog } | ConvertTo-Json -Compress
+} finally {
+  if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+}
+`);
+      const env: NodeJS.ProcessEnv = { ...process.env, LOCALAPPDATA: join(root, 'local'), OEP_DATA_DIR: join(root, 'data'), TEMP: join(root, 'temp'), TMP: join(root, 'temp') };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const drive = async (answer: string) => {
+        rmSync(join(root, 'temp'), { recursive: true, force: true });
+        mkdirSync(join(root, 'temp'));
+        const driven = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', driver,
+          '-Exe', join(root, 'elevated-test.exe'), '-Temp', join(root, 'temp'), '-Answer', answer], { encoding: 'utf8', timeout: 90_000, env, windowsHide: true });
+        return JSON.parse(driven.stdout.trim()) as { class?: string; default?: number; exit: number | null; started: boolean; log: string };
+      };
+      const cancelled = await drive('enter');
+      assert.equal(cancelled.class, '#32770');
+      assert.equal(cancelled.default, 2, 'Cancel (IDCANCEL) is the default button');
+      assert.equal(cancelled.exit, 2);
+      assert.equal(cancelled.started, false);
+      assert.match(cancelled.log, /setup is running elevated \(as administrator\); the person cancelled setup at the warning/);
+      const continued = await drive('ok');
+      assert.equal(continued.started, false, 'OK continues to the wizard pages');
+      assert.match(continued.log, /the person chose to continue at the warning/);
+      const silent = await drive('silent');
+      assert.equal(silent.started, true, silent.log);
+      assert.match(silent.log, /warning: setup is running elevated \(as administrator\)\. OEP only needs normal user rights\./);
+      assert.doesNotMatch(silent.log, /cancelled|chose to continue/);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    }
+  });
+
 test('the installer progress range for staging advances from inventory through copying and verification', () => {
   const script = readFileSync(setup, 'utf8');
   const phases = new Map([...script.matchAll(/^\s*'([a-z-]+)'\s*=\s*@\(\d+, (\d+), (\d+),/gm)]
@@ -790,6 +1056,20 @@ Expand-Release $Archive $Destination $Hash
   } finally { fixture.cleanup(); }
 });
 
+// Lists the files already in an installed version folder in its release manifest and returns the manifest's SHA-256.
+function installedManifest(folder: string, version: string) {
+  mkdirSync(join(folder, 'config'), { recursive: true });
+  writeFileSync(join(folder, 'data.txt'), 'synthetic release ' + version);
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name)).map((path) => {
+      const bytes = readFileSync(path);
+      return { path: relative(folder, path).replaceAll('\\', '/'), size: bytes.length, sha256: sha256(bytes) };
+    });
+  const manifest = Buffer.from(JSON.stringify({ format: 1, platform: 'windows-x64', variant: 'desktop', version, files }));
+  writeFileSync(join(folder, 'config/release.manifest.json'), manifest);
+  return sha256(manifest);
+}
+
 for (const rolledBack of [false, true]) {
   test(rolledBack ? 'failed setup reports the stop and reopens the previous version after rollback'
     : 'setup reopens a stopped app through Explorer outside the setup process tree', { skip: !windows, timeout: 35_000 }, async (t) => {
@@ -809,7 +1089,6 @@ for (const rolledBack of [false, true]) {
       const scripts = join(fixture.install, runningVersion, 'scripts/windows');
       mkdirSync(scripts, { recursive: true });
       const pointer = join(fixture.install, 'current.json');
-      writeFileSync(pointer, JSON.stringify({ version: previousVersion }));
       writeFileSync(join(scripts, 'Start-OEP.ps1'), [
         'param([string]$DataRoot)',
         '[IO.File]::WriteAllText((Join-Path $DataRoot started), $PWD.Path)',
@@ -817,6 +1096,9 @@ for (const rolledBack of [false, true]) {
         'while (!(Test-Path (Join-Path $DataRoot stop)) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }',
         '[IO.File]::WriteAllText((Join-Path $DataRoot done), "")',
       ].join('\r\n'));
+      // The previous version is installed intact, so setup upgrades it instead of reinstalling.
+      writeFileSync(pointer, JSON.stringify({ version: previousVersion,
+        manifestSha256: installedManifest(join(fixture.install, previousVersion), previousVersion) }));
       // A small maintenance child reports the stop and leaves the final pointer and journal for setup.
       const scriptPath = 'scripts/windows/Upgrade-OEP.ps1';
       const child = Buffer.from([

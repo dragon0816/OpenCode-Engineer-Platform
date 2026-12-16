@@ -904,6 +904,64 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
     Prepare-StagedReleaseOEP $Release $stage
     Publish-StagedReleaseOEP $Release $target $stage
 }
+# The version folder that current.json names must hold that verified release. A folder deleted, renamed or
+# altered by hand is a broken installation that setup reinstalls, never "already installed".
+# Returns intact, pointer (current.json names no valid version), missing (no folder), manifest (absent or a different
+# release) or files (inventory differs).
+# Files the runtime adds to __pycache__ do not count, as in the upgrade check.
+# A version current.json may name: one string of three ASCII numbers that [version] accepts. Arrays, other digits,
+# surrounding whitespace and out-of-range parts are not a version.
+function Test-VersionTextOEP($Value) {
+    $parsed = $null
+    $Value -is [string] -and $Value -cmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -and [version]::TryParse($Value, [ref]$parsed)
+}
+function Get-InstalledStateOEP($InstallRoot, $Pointer) {
+    $failure = $script:failure
+    # A failure the checks expect becomes a state. Anything else, such as a version folder that is a link
+    # (Root-OEP), propagates with its own reason instead of the earlier one.
+    $state = & {
+        if (!(Test-VersionTextOEP $Pointer.version)) { return 'pointer' }
+        $target = Root-OEP (Join-Path $InstallRoot $Pointer.version)
+        if (!(Test-Path -LiteralPath $target)) { return 'missing' }
+        if (![IO.Directory]::Exists($target)) { return 'manifest' }
+        try { $release = Read-ReleaseManifestOEP $target } catch { return 'manifest' }
+        if ($release.manifest.version -cne $Pointer.version -or
+            ($Pointer.manifestSha256 -and $release.hash -cne $Pointer.manifestSha256)) { return 'manifest' }
+        try { Verify-OEP $target $release.manifest.files 'config/release.manifest.json' -MetadataOnly -PreviewPythonCache }
+        catch { return 'files' }
+        'intact'
+    }
+    $script:failure = $failure
+    $state
+}
+function Write-InstalledStateOEP([string]$Version, [string]$State) {
+    if ($State -ceq 'pointer') { 'current.json names no valid version' }
+    elseif ($State -ceq 'missing') { "current.json names $Version but its folder is missing" }
+    else { "current.json names $Version but its folder failed verification ($State)" }
+}
+# OEP is per-user and needs no administrator rights. A setup that runs elevated still works for the same account,
+# but anything it starts (the built-in gateway) keeps running elevated, and for another administrator account
+# %LOCALAPPDATA% is that account's profile. Tests stub the check with OEP_TEST_ELEVATED (same or other).
+function Get-ElevationOEP {
+    if ($env:OEP_MAINTENANCE_TEST -eq '1' -and $env:OEP_TEST_ELEVATED) { return $env:OEP_TEST_ELEVATED }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if (!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        return $null
+    }
+    # Compare with the account that owns this session's desktop (Explorer). Only the comparison is logged.
+    try {
+        $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        $shell = Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe' AND SessionId = $session" | Select-Object -First 1
+        $owner = if ($shell) { (Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid).Sid }
+        if (!$owner) { return 'unknown' }
+        if ($owner -ceq $identity.User.Value) { 'same' } else { 'other' }
+    } catch { 'unknown' }
+}
+function Get-ElevationWarningOEP {
+    "OEP 只需一般權限安裝。以系統管理員身分執行可能讓 OEP 無法開啟。請關閉後直接雙擊安裝檔重新執行。`n" +
+        'OEP only needs normal user rights to install. Running setup as administrator can stop OEP from opening. ' +
+        'Close setup and double-click the installer to run it again.'
+}
 function Verify-StagedRelease($Release, $Target) {
     $manifestName = 'config/release.manifest.json'
     Verify-OEP $Target $Release.manifest.files $manifestName -MetadataOnly

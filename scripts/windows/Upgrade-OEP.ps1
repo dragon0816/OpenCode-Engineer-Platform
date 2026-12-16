@@ -65,6 +65,14 @@ try {
         ($Repair -and !$sameVersion)) {
         Fail-OEP '升級需要較新版本。同版本修復須指定 -Repair 且發行清單相同。' $currentPath
     }
+    # Backup, migration and rollback need the installed version. A folder deleted or replaced by hand is reinstalled
+    # instead (setup or Install-OEP.ps1, data kept). Altered files are left to the verification below, which names
+    # the file and the security-software hint, and a same-version repair still replaces them.
+    $installedState = Get-InstalledStateOEP $InstallRoot $current
+    if ($installedState -cin @('missing', 'manifest')) {
+        [Console]::Out.WriteLine("$(Write-InstalledStateOEP $current.version $installedState).")
+        Fail-OEP '目前版本的目錄遺失或損毀，無法備份與回退。請重新執行安裝程式，或改用 Install-OEP.ps1 重新安裝；資料會保留。' $currentPath
+    }
     if ($sameVersion -and !$Repair) {
         Write-MaintenanceProgress 'already-installed'
         Write-Output 'OEP is already installed, nothing to do.'
