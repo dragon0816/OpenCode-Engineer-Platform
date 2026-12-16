@@ -106,11 +106,13 @@ export function issueComments(value: unknown, since: string, until: string, offs
   return parts.length ? string(parts.join('\n') + '\n', 16_000) : '';
 }
 
-const spaced = (value: unknown) => string(value ?? '', 120).replace(/\s+/gu, ' ').trim();
+const spaced = (value: unknown) => string(value ?? '', 120).normalize('NFC').replace(/\s+/gu, ' ').trim();
+// The key two spellings of one name share: compatibility forms (full-width letters) and case folded, locale-independent.
+const fold = (name: string) => name.normalize('NFKC').toLowerCase();
 // A blank name, or one spelled unassigned in any case, is the Unassigned bucket.
 const bucket = (value: unknown) => {
   const name = spaced(value);
-  return !name || name.toLowerCase() === unassigned.toLowerCase() ? unassigned : name;
+  return !name || fold(name) === fold(unassigned) ? unassigned : name;
 };
 const normalize = (text: string) => text.split(/\r?\n/u).map(line => line.replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean).join('\n');
 
@@ -153,15 +155,15 @@ export async function prepareWeekly(connectors: CompanyConnectors, profile: stri
     const assignee = bucket(issue.assignee);
     const account = string(issue.account ?? issue.company ?? '', 120) || 'Unspecified';
     // As AEP effort.py: a ticket counts once under each instrument it names, and one naming none counts as Unassigned.
-    // Names that differ only in case or spacing are one instrument, shown as first seen this week.
-    const named = new Set(rows(issue.instruments ?? [], 15, item => {
-      const name = spaced(item);
-      const folded = name.toLowerCase();
-      if (!instrumentNames.has(folded)) instrumentNames.set(folded, folded === unassigned.toLowerCase() ? unassigned : name);
-      return instrumentNames.get(folded)!;
-    }).filter(Boolean));
-    const instruments = named.size ? named : new Set([unassigned]);
+    const listed = rows(issue.instruments ?? [], 15, spaced).filter(Boolean);
     if (comments) {
+      // Names that differ only in case, spacing, Unicode form or width are one instrument, spelled as first counted this week.
+      const named = new Set(listed.map(name => {
+        const folded = fold(name);
+        if (!instrumentNames.has(folded)) instrumentNames.set(folded, folded === fold(unassigned) ? unassigned : name);
+        return instrumentNames.get(folded)!;
+      }));
+      const instruments = named.size ? named : new Set([unassigned]);
       counted++;
       totals.set(assignee, (totals.get(assignee) ?? 0) + 1);
       accountTotals.set(account, (accountTotals.get(account) ?? 0) + 1);

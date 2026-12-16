@@ -1,6 +1,6 @@
 // Adapted from AEP weekly_report/{chart,mail}.py.
 import { record, string } from './company-connectors.ts';
-import { instrumentSlices, memberBars, memberBarsPng, order, palette, pie } from './company-weekly-chart.ts';
+import { instrumentSlices, maxBars, maxSegments, memberBars, memberBarsPng, order, palette, pie } from './company-weekly-chart.ts';
 
 const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -34,8 +34,10 @@ function instrumentSection(draft: Record<string, unknown>, breakdown: Record<str
     '<img src="cid:oep-weekly-byinstrument" width="200" height="200" alt="' + xml(title) + '"/><table>' + pieLegend + '</table></td>';
   const split = draft.split == null ? undefined : record(draft.split);
   let right = '';
-  if (members.length && split) {
-    const bars = memberBars(members, Object.fromEntries(Object.entries(split).map(([name, value]) => [name, counts(value)])), slices);
+  const bars = members.length && split ?
+    memberBars(members, Object.fromEntries(Object.entries(split).map(([name, value]) => [name, counts(value)])), slices) : [];
+  // A review too large for one picture (never a real week) keeps the pie and text and drops only the bar chart.
+  if (bars.length && bars.length <= maxBars && bars.every(bar => bar.segments.length <= maxSegments)) {
     const chart = memberBarsPng(bars);
     images.push({ id: 'oep-weekly-members', base64: chart.png.toString('base64') });
     const legend = slices.map(slice => '<span style="white-space:nowrap;margin-right:10px"><span style="color:' + hex(slice.colour) +

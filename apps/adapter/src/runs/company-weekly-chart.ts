@@ -211,7 +211,8 @@ export function memberBarsPng(bars: MemberBar[]) {
     const label = String(value);
     text(canvas, label, Math.min(width - textWidth(label), Math.max(0, at(value) - Math.round(textWidth(label) / 2))), axis + 8, muted);
   }
-  canvas.rect(left, axis, plot + 1, 1, grid);
+  // The baseline runs under the widest bar, which one-pixel minimum segments can push past the plot.
+  canvas.rect(left, axis, Math.max(left + plot, ...ends) - left + 1, 1, grid);
   const axisLabel = 'instrument-tickets';
   text(canvas, axisLabel, left + Math.round((plot - textWidth(axisLabel)) / 2), axis + 8 + textHeight + 10, muted);
   bars.forEach((bar, row) => {

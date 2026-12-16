@@ -14,17 +14,21 @@ const issue = (key: string, assignee: string, instruments: string[], commented =
 
 class Connectors implements CompanyConnectors {
   private readonly items: unknown[];
-  constructor(items: unknown[]) { this.items = items; }
+  private readonly workbookRows: unknown[];
+  constructor(items: unknown[], workbookRows: unknown[] = []) {
+    this.items = items;
+    this.workbookRows = workbookRows;
+  }
   identity(_profile: string, operation: CompanyOperation) { return operation; }
   async read(operation: CompanyOperation) {
     if (operation === 'weekly.issues') return { capped: false, items: this.items };
-    return { revision: 'r1', sheet: 'Weekly', rows: [] };
+    return { revision: 'r1', sheet: 'Weekly', rows: this.workbookRows };
   }
   async apply(): Promise<unknown> { throw new Error('not used'); }
 }
 
-async function plan(items: unknown[]) {
-  const result = await prepareWeekly(new Connectors(items), 'synthetic', { week: '2026_02', draft_mail: true } as RecordValue,
+async function plan(items: unknown[], workbookRows: unknown[] = []) {
+  const result = await prepareWeekly(new Connectors(items, workbookRows), 'synthetic', { week: '2026_02', draft_mail: true } as RecordValue,
     new AbortController().signal);
   assert.ok(result.mail);
   return result.mail;
@@ -287,4 +291,46 @@ test('an empty week, or a week with no members, renders no charts', async () => 
   assert.deepEqual(noMembers.images.map(image => image.id), ['oep-weekly-byinstrument']);
   const bars = memberBarsPng([]);
   decode(bars.png);
+});
+
+// Second review round (2026-12-16).
+
+test('a mail review with more members than one picture holds still renders the pie and text, without the bar chart', () => {
+  const names = Array.from({ length: 201 }, (_, index) => 'Member A' + index);
+  const draft = renderWeeklyDraft({ subject: 'S', text: 'synthetic text', tickets: 201,
+    split: Object.fromEntries(names.map(name => [name, { 'SX-100': 1 }])),
+    breakdown: { byAssignee: Object.fromEntries(names.map(name => [name, 1])), byInstrument: { 'SX-100': 201 } } });
+  assert.ok(draft.images.some(image => image.id === 'oep-weekly-byinstrument'));
+  assert.ok(!draft.images.some(image => image.id === 'oep-weekly-members'));
+  assert.doesNotMatch(draft.html, /cid:oep-weekly-members/u);
+  assert.match(draft.html, /synthetic text/u);
+});
+
+test('the x-axis baseline runs under a bar that minimum-width segments push past the plot', () => {
+  const instruments300 = Array.from({ length: 301 }, (_, index) => 'SX-' + (1000 + index));
+  const totals = Object.fromEntries(instruments300.map((name, index) => [name, index ? 1 : 2000]));
+  const [bar] = memberBars([['Member A', 1]], { 'Member A': totals }, instrumentSlices(totals));
+  const image = decode(memberBarsPng([bar]).png);
+  const axis = 6 + 30 + 4;
+  let barEnd = 0;
+  for (let x = 0; x < image.width; x++) if (image.pixel(x, 6 + 4 + 1).join() !== '255,255,255') barEnd = x;
+  let lineEnd = 0;
+  for (let x = 0; x < image.width; x++) if (image.pixel(x, axis).join() === '225,224,217') lineEnd = x;
+  assert.ok(barEnd > 0 && lineEnd >= barEnd, `bar ends at ${barEnd}, baseline at ${lineEnd}`);
+});
+
+test('instrument names in NFC/NFD or full-width forms are one instrument, spelled as first counted', async () => {
+  const mail = await plan([
+    issue('SYN-1', 'Member A', ['Caf\u00e9 SX', 'SX-100']),
+    issue('SYN-2', 'Member B', ['Cafe\u0301 SX', '\uff33\uff38\uff0d\uff11\uff10\uff10']),
+    issue('SYN-3', 'Member C', ['\uff53\uff58\uff0d\uff11\uff10\uff10']),
+  ]);
+  assert.deepEqual(mail.breakdown.byInstrument, { 'Caf\u00e9 SX': 2, 'SX-100': 3 });
+});
+
+test('a workbook row without comments this week does not choose how an instrument is spelled', async () => {
+  const mail = await plan([issue('SYN-1', 'Member A', ['sx-100'], false), issue('SYN-2', 'Member B', ['SX-100'])],
+    [{ key: 'SYN-1', comments: 'older notes' }]);
+  assert.deepEqual(mail.breakdown.byInstrument, { 'SX-100': 1 });
+  assert.deepEqual(mail.split, { 'Member B': { 'SX-100': 1 } });
 });
