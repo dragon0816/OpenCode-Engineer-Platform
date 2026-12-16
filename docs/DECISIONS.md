@@ -8341,7 +8341,7 @@ Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
   heights (about 7 here), the panel without the source picker ≤ 24 (about 17 here; the Git fieldset back in it would
   add about 26), and the fieldset in the side panel more than 1.5 × 建置來源.
 - **Version.** Knowledge-Base 1.2.14, worker 1.7.1. 1.2.13 was packed but not distributed; its number is not reused.
-- **1.2.12 field test (TP401555, OEP 1.0.64), added to 1.2.14.** (a)–(e) of round 7 passed. New findings:
+- **1.2.12 field test (company test PC, OEP 1.0.64), added to 1.2.14.** (a)–(e) of round 7 passed. New findings:
   - 「應用程式」 left navigation gone after 從檔案更新 until 能力 is clicked: **not reproduced** (six e2e scenarios:
     current and 1.1.1 → current, page open or not, BI installed too, 1440/1000/880 px; the entry stays at every step).
     No package code can reach the workbench rail (the page runs in its own frame), so the cause is in OEP core if it
