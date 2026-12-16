@@ -1080,7 +1080,9 @@ export function bindSourceAuthor(api, signal, { bound, openGit, readStatus } = {
     // A status that could not be read even after the retries stays on screen as the reason, not an empty section.
     panel.hidden = !current && !loading && !creating && !statusError;
     loadingLine.hidden = !creating && !statusError && (Boolean(current) || !loading);
-    setText(loadingLine, creating ? message('biBuilder.creatingWorkspace') : statusError || message('kbSources.git-loading'));
+    // Hidden, the line keeps no text (1.2.12 field test: a local-folder knowledge base kept 「正在讀取知識庫來源…」).
+    setText(loadingLine, loadingLine.hidden ? '' : creating ? message('biBuilder.creatingWorkspace') : statusError ||
+      message('kbSources.git-loading'));
     where.hidden = save.hidden = !current || creating;
     gitScope.hidden = !git || creating;
     gitLine.hidden = !openGit || !git || creating;

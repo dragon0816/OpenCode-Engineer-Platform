@@ -508,6 +508,9 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     document.querySelector('#kb-source-git p[data-ui-content]').textContent === '' && !document.querySelector('#kb-source-git-line').checkVisibility()`, 30_000)
     .catch(async error => { throw new Error('Local folder: ' + await frame.dom(`document.querySelector('#kb-source-author').textContent`), { cause: error }); });
   assert.equal(await frame.dom(`document.querySelector('#kb-source-author').textContent.includes(${JSON.stringify(secondWorktree)})`), false);
+  // 1.2.12 field test: the hidden reading line of a local-folder knowledge base kept 「正在讀取知識庫來源…」.
+  await frame.ready(`!document.querySelector('#kb-source-loading').checkVisibility()`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#kb-source-loading').textContent`), '');
   // Code review 2026-12-16: a status that failed on every retry hid 建置來源 and its reason, and a switch away and back could
   // run two retry chains for one knowledge base. Every status read fails here: one chain (the read and 3 retries), then
   // the section stays with the reason.
