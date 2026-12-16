@@ -53,7 +53,7 @@ async function bind(sources: KnowledgeSources, input: Record<string, unknown>) {
 
 const expectIssue = (issue: string) => (error: unknown) => sourceFailure(error).issue === issue;
 
-test('both official packages install with separate identities and byte-identical Python payloads', async context => {
+test('both official packages install with separate identities and byte-identical Python payloads but the plan', async context => {
   const { root } = fixture(context);
   // The release packages, each with the builder page it builds for itself (scripts/plugins/bi.mjs).
   const bi = await packBiPlugin();
@@ -61,8 +61,11 @@ test('both official packages install with separate identities and byte-identical
   usingWebStore(root, (web) => {
     const registry = web.pluginRegistry(root, '1.0.60');
     for (const [path, bytes] of bi.payload) {
-      // The builder page differs on purpose (one source kind or several); everything else is shared byte for byte.
-      if (!path.endsWith('.json') && !path.startsWith('payload/ui/')) assert.deepEqual(kb.payload.get(path), bytes, path);
+      // The builder page differs on purpose (one source kind or several); everything else is shared byte for byte,
+      // except the extraction plan: Knowledge-Base sends each Markdown table row on its own (owner decision
+      // 2026-12-16), BI Knowledge stays frozen at 1.9.8 (tests/contract/kb-table-rows.test.ts).
+      if (path === 'payload/extract.py') assert.ok(kb.payload.has(path) && !bytes.equals(kb.payload.get(path)!), path);
+      else if (!path.endsWith('.json') && !path.startsWith('payload/ui/')) assert.deepEqual(kb.payload.get(path), bytes, path);
     }
     for (const [artifact, id] of [[bi, 'oep.bi-knowledge'], [kb, 'oep.kb-sources']] as const) {
       const owner = 'synthetic-owner';

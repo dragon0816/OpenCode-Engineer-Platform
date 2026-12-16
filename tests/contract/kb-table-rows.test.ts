@@ -57,7 +57,7 @@ test('a Markdown spec table becomes one excerpt part per row with its header, he
 
   // A row's own line is the quote: it checks against the source segment and cites that row's position.
   const fields = ['output_power', 'band'];
-  const definitions = new Map(fields.map(field => [field, { kind: 'str' }]));
+  const definitions = new Map(fields.map(field => [field, { kind: 'str', class: 'fact' }]));
   const second = '| SW-200 | 7 W | n79 |';
   const chunk = result.chunks.find(group => group.some(({ id }) => id === '3.2'))!;
   const found = verifyCandidate({ name: 'SW-200', fields: {
