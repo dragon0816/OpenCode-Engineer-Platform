@@ -3752,3 +3752,14 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   1/1, full `npm test` 1491 pass, 0 fail, 3 skipped. Package in `Documents/OEP-ops/kb-app-rounds/1.2.11/`
   (3,583,986 bytes, SHA-256 `120af659704c013aafb4d05ff9461dc31c192a8f27ffbee6792082c317a05e02`).
 - [ ] Company test PC (OEP 1.0.64): import 1.2.11 and repeat the five checks.
+
+## 2026-12-16 · Round 7: 1.2.11 field findings (branch `t3/compact-kb-builder-header`)
+
+- [x] 1: lapsing page grant fixed in OEP core for 1.0.65 (`9a3bf93`); permission message says to reopen the page on 1.0.64.
+- [x] 2: neutral 知識庫 list and build lines while a knowledge base is created.
+- [x] 3: one-line stage row at a 1044 px builder with the side panel open.
+- [x] 4: notice never drawn disabled; hidden 建置來源 keeps no previous text.
+- [x] 5: AI repair for an unsupported text value uses its quote without the model (OEP core for 1.0.65, `aa53c98`).
+- [ ] 5: Markdown table extraction: owner decision needed (vendored BI prompt, frozen at 1.9.8).
+- [x] Knowledge-Base 1.2.12; BI Knowledge unchanged at 1.9.8. Not pushed, not merged.
+- [ ] Company test PC: import 1.2.12 (on 1.0.64 the grant still lapses after 30 minutes; the message says to reopen).

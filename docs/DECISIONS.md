@@ -8027,3 +8027,39 @@ of the page but is rarely changed.
   now has text only while it is shown. Status reads still never set it (round 5).
 - **Version.** Knowledge-Base 1.2.11 (no other branch uses it; 1.2.9 is the BI-freeze inbox branch, 1.2.10 round 5);
   BI Knowledge stays at 1.9.8.
+
+## 2026-12-16 · Round 7: 1.2.11 field findings (field report 2026-12-16, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.12, OEP core for 1.0.65)
+
+- **「沒有這項操作的權限」 after publishing from the review workbench (root cause, OEP core).** An Application page's
+  runtime grant expired 30 minutes after the page was opened, whatever the page did (`apps/adapter/src/plugins/runtime.ts`,
+  `expires: now + 30 min`, never renewed). Every call after that failed with `plugin-runtime-forbidden`, also for other
+  knowledge bases, until the page was opened again (能力 and back mints a new grant). Publishing in the workbench did not
+  cause it: the BI test publishes from the workbench and closes it with the builder still working; the field sequence
+  simply came after the page had been open for more than 30 minutes. Fix for OEP 1.0.65 (`9a3bf93`): each authorized
+  request moves the expiry on and makes the grant the newest for the 16-grant limit; a `runtime/renew` route lets the host
+  keep a page on screen alive (every 10 minutes); a call refused for a lapsed grant gets a new grant for the same page and
+  is sent once more. Rejected: a longer fixed expiry (still ends a long session) and recovery inside the `.oepapp` (the
+  page cannot get a grant: the bridge has no such method, and reloading its own document needs the lapsed grant). On OEP
+  1.0.64 the Knowledge-Base page can only say what to do: the permission message now says to reopen a page that has been
+  open for a long time.
+- **Creating a knowledge base.** The top 知識庫 list shows a 「正在建立知識庫…」 placeholder and the build lines drop the
+  previous knowledge base's summary while it is created (the 建置來源 panel already did in 1.2.11); a failure puts them
+  back. The template is read before the placeholder replaces the selection.
+- **Stage row at 1044 px with the side panel open.** In the narrow-top layout (516–999 px) the Knowledge-Base stage row
+  no longer wraps: chips share the width and long names end in an ellipsis. Scoped with `data-sources="multi"` so BI
+  Knowledge (frozen at 1.9.8) keeps its layout. Rejected: horizontal scrolling (hides stages without a sign).
+- **One frame of a disabled notice; hidden text.** The 「已在本機開啟為…」 notice goes before another repository's lists are
+  read; a 建置來源 section that is hidden keeps no text of the previous knowledge base (location, branch, commit, working
+  copy, messages).
+- **AI repair (OEP core, 1.0.65, `aa53c98`).** Root cause found in code: the repair prompt never says that for
+  `unsupported-value` the quote is right and the value should take its words; a model that answers nothing, a timeout and
+  an unusable reply all end as 「AI 找不到可以核對的修正建議」. The checks would have accepted the quote's text. The ~160 s
+  is most likely the wait for a model slot (unbounded queue shared with chat and extraction) plus the 37 s call limit
+  (inference, not reproduced). Fix: for `unsupported-value` on a written text field, a quote that verifies in its passage
+  becomes the proposal without a model call. Numbers, dates, choices, readings and assessments still go to the model.
+- **Markdown spec table, one card (not fixed).** Tables are not skipped: a `.md` file is split at blank lines and the
+  table reaches the model as written. Likely causes (not reproduced): extraction checks quotes with the strict matcher
+  (`document-validation.ts`, `sourceQuote`), so a quote that rewrites a table row fails, while repair uses the loose one;
+  and the extraction prompt (`plugins/bi-knowledge/payload/extract.py`, vendored BI 1.9.8) has no rule for one card per
+  table row. Changing the prompt needs the owner's OK because BI is frozen.
+- **Version.** Knowledge-Base 1.2.12 (no other branch uses it); BI Knowledge stays at 1.9.8.
