@@ -1775,6 +1775,16 @@ export class WebStore extends Ledger {
     });
   }
 
+  /** Gateway turns whose request to run a command past the terminal's scope waits for the owner (attention, 2026-12-16). */
+  commandRequests() {
+    return (this.db.prepare(`SELECT t.session_id AS sessionId, r.id, r.record FROM web_turns t JOIN runs r ON r.id = t.run_id
+      WHERE json_extract(r.record,'$.commandRequest.key') IS NOT NULL AND json_extract(r.record,'$.commandRequest.decision') IS NULL
+      ORDER BY t.rowid`).all() as { sessionId: string; id: string; record: string }[]).map(({ sessionId, id, record }) => {
+      const run = JSON.parse(record) as RunRecord;
+      return { id, sessionId, at: run.finishedAt ?? run.createdAt };
+    });
+  }
+
   turns(sessionID: string) {
     return this.db.prepare(
       'SELECT r.record FROM web_turns t JOIN runs r ON r.id = t.run_id WHERE t.session_id = ? ORDER BY t.rowid',

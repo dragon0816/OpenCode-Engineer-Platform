@@ -2,12 +2,13 @@
 // The owner asked for this in chat; it runs as the owner, never elevated, without a shell for executables, and
 // with a short list of standard Windows variables so no OEP setting or secret reaches the program.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, extname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, extname, isAbsolute, join, relative, win32 } from 'node:path';
 import { withAppSdkPath } from '../app-sdk.ts';
 import { HttpError } from '../http/errors.ts';
-import { refusedTerminalCommand, type TerminalCommand } from '../opencode/terminal-tools.ts';
+import { cmdArgument, cmdCommandText, cmdWord } from '../opencode/terminal-shell.ts';
+import { refusedTerminalCommand, terminalLimits, terminalSubfolder, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { blockedExternalText } from './external-sources.ts';
 import { windowsArgument } from './external-direct.ts';
 import { commandWrapper, type WriterJob } from './project-writer-jobs.ts';
@@ -15,8 +16,13 @@ import { jobHelper, jobHelperFailed } from './windows-job-helper.ts';
 
 export const terminalFolderOutputLimit = 8_000;
 /** Said to the assistant with the result of a command that OEP ended (its time limit, or a stop). */
-export const terminalStoppedNote = 'The command was ended before it finished. It ran in the project folder until then and may ' +
-  'already have changed files. Check the folder before you report a failure or run it again.';
+export const terminalStoppedNote = 'The command was ended before it finished (its time limit or a stop). The output it printed ' +
+  'until then is above. It may have partly changed files: check the folder first. Running the same command once more is ' +
+  'usually fine (npm and similar tools reuse their cache, so a rerun is faster). Do not combine deleting files with ' +
+  'installing in one command.';
+/** Said to the assistant with the result of a command that ended with a non-zero exit code (owner decision 2026-12-16). */
+export const terminalFailedNote = 'The command failed. Read its output above for the cause. It may have partly changed files: ' +
+  'check the folder before you run it again. Do not combine deleting files with installing in one command.';
 
 /**
  * A terminal command that failed inside OEP, not in the program. `code` is what the assistant is told. `reason` is a
@@ -70,12 +76,49 @@ export function resolveProgram(program: string, env: NodeJS.ProcessEnv) {
   }
 }
 
-/** Quoting for one cmd.exe argument: batch shims (npm.cmd and similar) can only start through cmd.exe. */
-const cmdArgument = (value: string) => '"' + value.replace(/"/g, '""') + '"';
-/** A cmd.exe operator given as an argument of its own: a command separator, a pipe, a group or a redirection. */
-const cmdOperator = /^(?:&&?|\|\|?|[()]|\d?(?:>>?|<)(?:&\d|[^\s"&|<>^()]*))$/;
-/** One word of a cmd.exe command. It is quoted only when cmd.exe would otherwise split it or read an operator in it. */
-const cmdWord = (value: string) => cmdOperator.test(value) || /^[^\s"&|<>^()]+$/.test(value) ? value : cmdArgument(value);
+/**
+ * The folder a command runs in: the bound folder, or a folder inside it named by `subfolder` (owner decision
+ * 2026-12-16). The spelling is checked again, and then the real folder: it must exist, be a folder, and lie inside the
+ * real project folder after every link, junction or other reparse point on the way is followed. Fails with
+ * `terminal-subfolder-invalid` (a spelling) or `terminal-subfolder-missing` (no such folder, or one that leaves the project).
+ */
+export function resolveTerminalSubfolder(folder: string, subfolder: string | undefined) {
+  if (subfolder === undefined) return folder;
+  const spelled = terminalSubfolder(subfolder);
+  if (!spelled || spelled !== subfolder) throw new HttpError(400, 'terminal-subfolder-invalid');
+  const target = join(folder, ...spelled.split('/'));
+  let real: string;
+  try {
+    real = realpathSync.native(target);
+    if (!lstatSync(real).isDirectory()) throw new Error('not a folder');
+  } catch { throw new HttpError(404, 'terminal-subfolder-missing'); }
+  if (!insideFolder(realpathSync.native(folder), real)) throw new HttpError(404, 'terminal-subfolder-missing');
+  return target;
+}
+
+/**
+ * The check `cmdScope` uses for a folder a cmd line names (cd, pushd, mkdir, dir, type, `..` arguments): the nearest
+ * part of it that exists must lie inside the real project folder once links and junctions are followed. A folder that
+ * does not exist yet (made earlier in the same line) counts by its existing parent, so a junction on the way still counts.
+ */
+export function insideProjectFolder(folder: string) {
+  let root: string | undefined;
+  return (parts: readonly string[]) => {
+    try { root ??= realpathSync.native(folder); } catch { return false; }
+    for (let length = parts.length; length >= 0; length--) {
+      try { return insideFolder(root, realpathSync.native(join(folder, ...parts.slice(0, length)))); }
+      catch { /* Not there yet: check its parent. */ }
+    }
+    return false;
+  };
+}
+
+/** Whether `target` is `root` or inside it, compared the way Windows compares paths (case-insensitive). */
+export function insideFolder(root: string, target: string) {
+  const path = process.platform === 'win32' ? win32 : { relative, isAbsolute };
+  const between = path.relative(root, target);
+  return between === '' || !between.startsWith('..') && !path.isAbsolute(between);
+}
 
 /**
  * The command line for cmd.exe itself as the program (`cmd /c ...`). cmd.exe does not read its command line the way
@@ -91,8 +134,7 @@ export function cmdShellLine(comspec: string, args: readonly string[]) {
   const at = args.findIndex(arg => /^\/[ck]$/i.test(arg));
   if (at < 0) return [windowsArgument(comspec), ...args.map(cmdWord)].join(' ');
   const switches = args.slice(0, at).filter(arg => !/^\/s$/i.test(arg));
-  const words = args.slice(at + 1);
-  const command = words.length === 1 ? words[0] : words.map(cmdWord).join(' ');
+  const command = cmdCommandText(args.slice(at + 1));
   return [windowsArgument(comspec), ...switches.map(cmdWord), '/s', args[at], '"' + command + '"'].join(' ');
 }
 
@@ -110,6 +152,9 @@ const wrapperStartMs = 60_000;
 export type TerminalFolderResult = { stdout: string; stderr: string; exitCode: number; truncated: boolean; folder: true; isError?: true;
   error?: 'terminal-timeout' | 'terminal-stopped'; stopped?: true; note?: string };
 
+/** One second of a command's time limit. Tests shorten it to check the 300 s cap without waiting minutes. */
+export const terminalClock = { secondMs: 1000 };
+
 export async function runTerminalFolder(folder: string, command: TerminalCommand, signal: AbortSignal,
   redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env, writerJob?: WriterJob,
   extra: Readonly<Record<string, string>> = {}, onOutput?: (stream: 'stdout' | 'stderr', text: string) => void): Promise<TerminalFolderResult> {
@@ -119,10 +164,11 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   // The Application SDK's oep-app command comes first on PATH (DECISIONS 2026-12-09).
   const environment = withAppSdkPath({ ...terminalFolderEnvironment(env), ...extra });
   signal.throwIfAborted();
+  const cwd = resolveTerminalSubfolder(folder, command.subfolder);
   const executable = resolveProgram(command.program, environment);
   if (!executable) throw new HttpError(404, 'terminal-program-not-found');
   const batch = /\.(?:cmd|bat)$/i.test(executable);
-  const timeoutSeconds = Math.min(75, command.timeoutSeconds ?? 75);
+  const timeoutSeconds = Math.min(terminalLimits.maxSeconds, command.timeoutSeconds ?? terminalLimits.defaultSeconds);
   const comspec = environment.ComSpec ?? join(environment.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
   const argv = batch ? ['/d', '/s', '/c', '"' + [cmdArgument(executable), ...command.args.map(cmdArgument)].join(' ') + '"'] : command.args;
   const program = batch ? comspec : executable;
@@ -132,7 +178,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   const line = batch ? [windowsArgument(program), ...argv].join(' ')
     : basename(executable).toLowerCase() === 'cmd.exe' ? cmdShellLine(executable, command.args)
       : [program, ...argv].map(windowsArgument).join(' ');
-  const options = { cwd: folder, env: environment, windowsHide: true, shell: false } as const;
+  const options = { cwd, env: environment, windowsHide: true, shell: false } as const;
   const helper = await jobHelper();
   signal.throwIfAborted();
   const wrapper = helper && commandWrapper(helper, program, line, stopFile, writerJob);
@@ -179,7 +225,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   // the program, so the limit runs from there. It used to run from the start of the wrapper, which alone took up to
   // twelve seconds on a company PC, so a command with a ten-second limit was ended before it had started.
   let deadline: NodeJS.Timeout | undefined;
-  const limit = () => { deadline ??= setTimeout(() => stopTree('terminal-timeout'), timeoutSeconds * 1000); };
+  const limit = () => { deadline ??= setTimeout(() => stopTree('terminal-timeout'), timeoutSeconds * terminalClock.secondMs); };
   const spawned = Date.now();
   const launch = windows && writerJob ? setInterval(() => {
     if (!writerJob.launched() && Date.now() - spawned < wrapperStartMs) return;
@@ -210,7 +256,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
     // A command OEP ended ran in the owner's folder until then. What it printed is returned, and the result says that it
     // may have changed files, so the assistant checks the folder instead of reporting that nothing happened.
     if (ended) return { ...output, isError: true, error: ended, stopped: true, note: terminalStoppedNote };
-    return { ...output, ...(exitCode !== 0 && { isError: true as const }) };
+    return { ...output, ...(exitCode !== 0 && { isError: true as const, note: terminalFailedNote }) };
   } finally {
     clearInterval(launch);
     clearTimeout(deadline);

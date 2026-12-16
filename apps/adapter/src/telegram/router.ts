@@ -16,6 +16,7 @@ import { withConversionWarnings, type ProgressResult, type TurnProgress } from '
 import { parseIntakeCallback, type IntakeDispatcher, type IntakeReceipt } from '../plugins/intake.ts';
 import type { TelegramSalesNotes } from './sales-notes.ts';
 import { teamsHintLine } from '../opencode/teams-hint.ts';
+import type { TerminalShellReason } from '../../../../packages/contracts/src/run.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
@@ -36,6 +37,47 @@ export function pathRequestReply(locale: ChannelLocale, agent: string, runId: st
     : `${agent} 要${request.access === 'read' ? '讀取' : '寫入'} ${request.path}，是否允許？`;
   return { text: (text ? text.slice(0, 3900 - question.length) + '\n\n' : '') + question,
     buttons: [[{ text: en ? 'Allow' : '允許', callbackData: `oeppath:${runId}:1` }, { text: en ? 'Deny' : '拒絕', callbackData: `oeppath:${runId}:0` }]] };
+}
+
+/**
+ * The owner's Allow once (1) or Deny (0) on the buttons under a reply that asked to run a cmd line past the terminal's
+ * scope (owner decision 2026-12-16). Telegram turns have folder commands, so the card is offered here as on the desktop.
+ */
+export const commandCallback = (value: unknown) => typeof value === 'string' ? /^oepcmd:([a-f\d-]{36}):([01])$/.exec(value) : null;
+
+/** Plain-language reasons a cmd line needs the owner's answer, as the desktop card says them. */
+export const commandReasons: Record<TerminalShellReason, { en: string; zh: string }> = {
+  switch: { en: 'it uses cmd options other than /d /s /q /c', zh: '使用了 /d /s /q /c 以外的 cmd 選項' },
+  unparsed: { en: 'OEP could not read part of the line with certainty', zh: 'OEP 無法確實判讀其中一段' },
+  group: { en: 'it groups commands with parentheses', zh: '用括號組合了多個命令' },
+  expansion: { en: 'it uses %…% or !…! variables', zh: '使用了 %…% 或 !…! 變數' },
+  escape: { en: 'it uses ^ escapes', zh: '使用了 ^ 跳脫字元' },
+  redirect: { en: 'it writes output to a file or reads input from one (>, >>, <)', zh: '把輸出寫入檔案或從檔案讀入（>、>>、<）' },
+  pipe: { en: 'it pipes output into another program (|)', zh: '把輸出用管線 | 交給另一個程式' },
+  outside: { en: 'it names a path outside the project folder', zh: '用到專案資料夾以外的路徑' },
+  command: { en: 'it runs a command outside the allowed list (for example del, rmdir, move, start, call, for, another shell)',
+    zh: '執行了允許清單以外的命令（例如 del、rmdir、move、start、call、for、其他 shell）' },
+  set: { en: 'it changes an environment variable', zh: '變更了環境變數' },
+};
+
+type CommandRequest = { command: string; folder: string; reason: TerminalShellReason; segment: string };
+
+/** The question under a Telegram reply that asked to run a command, and its Allow once and Deny buttons. */
+export function commandRequestReply(locale: ChannelLocale, agent: string, runId: string, request: CommandRequest, text: string): ChannelReply {
+  const en = locale === 'en';
+  const reason = commandReasons[request.reason]?.[en ? 'en' : 'zh'] ?? '';
+  const question = en
+    ? `${agent} wants to run a command that needs your approval: ${request.command}\nFolder: ${request.folder}\nWhy: ${reason}: ${request.segment}\nAllow it once?`
+    : `${agent} 要執行需要您同意的指令：${request.command}\n資料夾：${request.folder}\n原因：${reason}：${request.segment}\n是否允許執行一次？`;
+  return { text: (text ? text.slice(0, Math.max(0, 3900 - question.length)) + '\n\n' : '') + question.slice(0, 3990),
+    buttons: [[{ text: en ? 'Allow once' : '允許一次', callbackData: `oepcmd:${runId}:1` }, { text: en ? 'Deny' : '拒絕', callbackData: `oepcmd:${runId}:0` }]] };
+}
+
+/** The turn text that carries the owner's answer to a command card, from Telegram or the desktop. */
+export function commandAnswerText(locale: ChannelLocale, command: string, allow: boolean) {
+  const en = locale === 'en';
+  return allow ? (en ? `Allowed once: ${command}. Run exactly this command now and continue.` : `已允許執行一次：${command}。請現在執行這個指令並繼續。`)
+    : (en ? `I refused running ${command}. Do not run it; continue with the rest.` : `我拒絕執行 ${command}。請不要執行它，繼續完成其他部分。`);
 }
 
 /** The turn text that carries the owner's answer from Telegram, as the desktop card's turn does. */
@@ -157,6 +199,8 @@ export class TelegramRouter {
     const origin = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
     const answer = row.bot === 'main' ? pathCallback(message.callback) : null;
     if (answer) return this.pathAnswer(row, origin, answer[1], answer[2] === '1', signal, lease);
+    const commandAnswer = row.bot === 'main' ? commandCallback(message.callback) : null;
+    if (commandAnswer) return this.commandAnswer(row, origin, commandAnswer[1], commandAnswer[2] === '1', signal, lease);
     if (row.bot === 'main' && this.salesNotes && (lease?.salesNote ??
         (!this.workflows?.wants(origin, message.text ?? '') && this.salesNotes.wants(origin, message)))) {
       const reply = await this.salesNotes.handle(origin, row.id, message, signal, () => lease?.result?.('failed'));
@@ -302,6 +346,27 @@ export class TelegramRouter {
     return this.turnReply(session, id, owner, signal);
   }
 
+  /** Allow once or Deny on the buttons under a reply that asked to run a command: a turn that carries it (2026-12-16). */
+  private async commandAnswer(row: Intake, owner: Destination, runId: string, allow: boolean, signal: AbortSignal, lease?: Lease) {
+    const locale = this.locale(owner.agentId);
+    const answered = locale === 'en' ? 'This request was already answered or no longer exists.' : '這個要求已處理或不存在。';
+    const binding = this.inbox.conversation(owner, owner.conversationKey);
+    const session = this.sessions.sessions().find(({ id }) => id === binding?.session);
+    const request = session && this.sessions.turn(session.id, runId)?.run.commandRequest;
+    if (!session || !request || request.decision) return answered;
+    const id = turnId(owner.accountId, row.id);
+    const progress = lease?.progress;
+    try {
+      await this.chat.submit(session, { id, text: commandAnswerText(locale, request.command, allow), attachments: [], workbook: false,
+        ...(allow ? { grantCommand: runId } : { denyCommand: runId }) }, undefined, owner,
+        lease && { ...lease, onWorkflowProgress: lines => progress?.workflow(lines) });
+    } catch (error) {
+      if (error instanceof HttpError && error.detail.code === 'terminal-request-missing') return answered;
+      throw error;
+    }
+    return this.turnReply(session, id, owner, signal);
+  }
+
   private agentName(agentId: string, locale: ChannelLocale) {
     let name: string | undefined;
     try { name = this.sessions.agents().find(({ id }) => id === agentId)?.name; }
@@ -342,6 +407,11 @@ export class TelegramRouter {
     if (run.agentPathRequest && !run.agentPathRequest.decision) {
       const locale = this.locale(owner.agentId);
       return pathRequestReply(locale, this.agentName(owner.agentId, locale), run.id, run.agentPathRequest, text);
+    }
+    // A request to run a command past the terminal's scope gets its Allow once and Deny buttons the same way (2026-12-16).
+    if ('agentCommandRequest' in run && run.agentCommandRequest && !run.agentCommandRequest.decision) {
+      const locale = this.locale(owner.agentId);
+      return commandRequestReply(locale, this.agentName(owner.agentId, locale), run.id, run.agentCommandRequest, text);
     }
     return withHint(text || messages.completed);
   }

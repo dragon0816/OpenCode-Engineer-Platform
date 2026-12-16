@@ -7,7 +7,7 @@ import { pluginID } from '../plugins/package.ts';
 export type LocalizedText = string | Readonly<Record<string, string>>;
 export type AttentionGroup = 'review' | 'approvals' | 'plugins';
 export type AttentionKind = 'knowledge-review' | 'business-card' | 'capability-draft' | 'scheduled-approval' |
-  'workflow-checkpoint' | 'chat-proposal' | 'helper-path-request' | 'agent-path-request' | 'plugin-event' | 'plugin-important' | 'plugin-failed';
+  'workflow-checkpoint' | 'chat-proposal' | 'helper-path-request' | 'agent-path-request' | 'agent-command-request' | 'plugin-event' | 'plugin-important' | 'plugin-failed';
 export type AttentionTarget =
   | { view: 'review' }
   | { view: 'capabilities'; tab: 'workflows'; workflow?: string }
@@ -32,6 +32,7 @@ export type AttentionSources = {
   helperRequests?: () => { id: string; sessionId: string; assistant: string; workspace: string; at: number }[];
   /** Gateway turns whose request to read or write outside the project waits for the owner's card (2026-12-10). */
   agentPathRequests?: () => { id: string; sessionId: string; assistant: string; workspace: string; at: number }[];
+  agentCommandRequests?: () => { id: string; sessionId: string; assistant: string; workspace: string; at: number }[];
   pluginEvents: () => { id: string; plugin: string; importance: 'normal' | 'important'; state: string; createdAt: number;
     description: LocalizedText }[];
   plugins: () => { id: string; name: LocalizedText }[];
@@ -86,6 +87,9 @@ export function attentionItems(sources: AttentionSources): AttentionItem[] {
     group: 'approvals', scope: 'session:' + request.sessionId, important: true, at: request.at,
     target: { view: 'session', session: request.sessionId, assistant: request.assistant, workspace: request.workspace } });
   for (const request of read(sources.agentPathRequests)) items.push({ id: 'agent-path:' + request.id, kind: 'agent-path-request',
+    group: 'approvals', scope: 'session:' + request.sessionId, important: true, at: request.at,
+    target: { view: 'session', session: request.sessionId, assistant: request.assistant, workspace: request.workspace } });
+  for (const request of read(sources.agentCommandRequests)) items.push({ id: 'agent-command:' + request.id, kind: 'agent-command-request',
     group: 'approvals', scope: 'session:' + request.sessionId, important: true, at: request.at,
     target: { view: 'session', session: request.sessionId, assistant: request.assistant, workspace: request.workspace } });
   const names = new Map(read(sources.plugins).map(plugin => [plugin.id, plugin.name]));

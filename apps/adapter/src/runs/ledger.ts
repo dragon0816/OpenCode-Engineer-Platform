@@ -240,6 +240,39 @@ export class Ledger {
     return withinTransaction ? decide() : this.transaction(decide);
   }
 
+  /**
+   * Records a Gateway turn's request to run a command past the terminal's scope (owner decision 2026-12-16), once per
+   * turn. False when the turn already asked about another command, or no longer runs.
+   */
+  askCommand(id: string, request: Omit<NonNullable<RunRecord['commandRequest']>, 'decision'>) {
+    return this.transaction(() => {
+      const previous = this.get(id);
+      if (previous.state !== 'running' && previous.state !== 'awaiting_permission') return false;
+      if (previous.commandRequest) return previous.commandRequest.key === request.key;
+      const updated: RunRecord = { ...previous, commandRequest: { ...request } };
+      this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(updated), id);
+      this.append(updated);
+      return true;
+    });
+  }
+
+  /**
+   * The owner's answer to a command request, recorded on the turn that asked, once; a second answer, even one racing the
+   * first, is a conflict (409). Called inside the transaction that accepts the follow-up turn.
+   */
+  decideCommand(id: string, decision: 'allowed' | 'denied', withinTransaction = false) {
+    const decide = () => {
+      const previous = this.get(id);
+      const request = previous.commandRequest;
+      if (!request || request.decision) throw new HttpError(409, 'terminal-request-missing');
+      const updated: RunRecord = { ...previous, commandRequest: { ...request, decision } };
+      this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(updated), id);
+      this.append(updated);
+      return updated;
+    };
+    return withinTransaction ? decide() : this.transaction(decide);
+  }
+
   history(id: string) {
     return this.db.prepare('SELECT record FROM run_events WHERE run_id = ? ORDER BY sequence').all(id)
       .map((row) => JSON.parse(String(row.record)) as RunRecord);
