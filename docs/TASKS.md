@@ -3862,6 +3862,15 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   15/15, repair 11/11, table rows 16/16, `web-i18n` 1/1, full `npm test` 1509 pass, 0 fail, 3 skipped. Package in
   `Documents/OEP-ops/kb-app-rounds/1.2.17/` (3,617,934 bytes, SHA-256
   `216d114c857029e424d3e48cb00a52a92e49488248cd1398b13b3f8392430728`; KB 1.2.17, worker 1.7.4). Not pushed, not merged.
-- [ ] Company test PC: import 1.2.17.
+- [x] Gemini re-check of 1.2.17: pass. 1.2.17 uploaded to the kb-app-test prerelease by the orchestrator; field test
+  on the company test PC running. No version bump until it reports.
+- [ ] Next round backlog (start only after the field test reports, together with its findings; Gemini, both Low and
+  pre-existing):
+  1. extract.py: a `---` thematic break (or setext underline) without a blank line does not close an open list item;
+     check for a thematic break (0–3 columns, three or more of `-`, `*` or `_` with optional spaces or tabs, no `|`)
+     next to the heading and fence check.
+  2. bi-builder.js: on a knowledge-base switch `settings` is cleared without `drawStageDestination()`, so a failed
+     `loadSettings()` leaves the previous knowledge base's helper notice; redraw it there. Consider a compact notice
+     or tooltip on 自動執行, which is visible from stages 3–5 while the helper notice is on stages 1–2.
 - [ ] OEP 1.0.65 core plan (see the 1.2.16 section) unchanged.
 
