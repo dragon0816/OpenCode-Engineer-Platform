@@ -3850,3 +3850,13 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   `Documents/OEP-ops/kb-app-rounds/1.2.16/` (3,614,083 bytes, SHA-256
   `43be4083f8ed406db3c544f60e35cf411f57175812209fb5c7880d20a18fb3d0`; KB 1.2.16, worker 1.7.3). Not pushed, not merged.
 - [ ] Company test PC: import 1.2.16.
+
+## 2026-12-17 · Knowledge-Base 1.2.17: Gemini review of 1.2.16 (branch `t3/compact-kb-builder-header`)
+
+- [x] 1.2.16 packed and reviewed, not distributed (number not reused). Not pushed, not merged.
+- [x] Five findings fixed, each with a test that fails without it: unavailable helper kept and refused on save; helper
+  fix says convert again; destination notice on 輸入與轉檔; key/token and size guidance; extract.py indented heading
+  or fence ends a list item (worker 1.7.4).
+- [ ] Company test PC: import 1.2.17.
+- [ ] OEP 1.0.65 core plan (see the 1.2.16 section) unchanged.
+

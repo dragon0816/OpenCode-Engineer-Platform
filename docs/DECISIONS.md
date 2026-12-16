@@ -8220,3 +8220,19 @@ of the page but is rarely changed.
   table ends a stray closing fence. Not changed: a lazy line right after `- item` (no blank line) stays in the item,
   as CommonMark says, so later four-space lines there are still the item's table. (5) The failed-files notice uses the
   locale's list separator and the singular for one file. Each has a test that fails without it.
+
+## 2026-12-17 · Knowledge-Base 1.2.17: Gemini review of 1.2.16 (branch `t3/compact-kb-builder-header`)
+
+- **Helper that is gone.** A saved helper removed or archived under Agents stays in 擷取方法 as 「外部幫手（已無法使用）」
+  (disabled), and saving the extraction settings refuses it with the reason. Rejected: falling back to another helper
+  or to the Gateway silently (Gemini: the list picked the first other helper and saving overwrote the choice).
+- **After a helper failure, convert again.** A run whose extraction failed is not continued, and the method is fixed
+  when conversion starts, so the fix text says to repair the helper or switch the method and then convert again under
+  輸入與轉檔. Rejected for now: resuming a failed ingest with the current settings (adapter change; 1.0.65 at the earliest).
+- **Notice on stage 1.** While the saved method is an external helper, the destination notice also shows next to 轉檔 and
+  自動執行, because conversion fixes the method for the run.
+- **Content guidance.** `external-secret` and `external-input-limit` get their own fix text (remove the key or token,
+  split the file, or use the Gateway) instead of the Settings fix.
+- **extract.py.** A heading or fence indented less than a list item's content ends the item without a blank line.
+- **Version.** Knowledge-Base 1.2.17, worker 1.7.4. 1.2.16 was packed and reviewed but not distributed; its number is
+  not reused.
