@@ -447,8 +447,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
   function openExisting(id) {
     if (busy || !choices.some(choice => choice.id === id)) return;
+    // Focus moves before the switch hides 「切換到該知識庫」: to the top 知識庫 list, or to 展開 while the header is collapsed
+    // and the list is hidden (code review 2026-12-16: focus fell to the page body).
+    (topToggle && topCollapsed() ? topToggle : schema).focus();
     switchTo(id);
-    schema.focus();
   }
   // Selects a knowledge base in the top list; while the page is busy it loads once the page is idle.
   function switchTo(id) {

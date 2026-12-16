@@ -954,8 +954,20 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         return [before, notice()];
       })()`), [true, false]);
       await browser.ready('!document.querySelector("#bi-builder-schema").disabled');
-      await click(browser, `${authorPicker} [data-service-action=switch-opened]`);
+      // Code review 2026-12-16: with the header collapsed, 「切換到該知識庫」 left the focus on the page body once it was hidden.
+      // The focus goes to 展開 (the top 知識庫 list is hidden too).
+      await press(browser, '#bi-builder-top-toggle');
+      await browser.ready('document.querySelector(".bi-command-bar").dataset.collapsed === "true"');
+      await browser.ready(`document.querySelector('${authorPicker} [data-service-action=switch-opened]')?.checkVisibility()`, 30_000);
+      await browser.evaluate(`(() => {
+        const control = document.querySelector('${authorPicker} [data-service-action=switch-opened]');
+        control.focus();
+        control.click();
+      })()`);
       await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled`, 30_000);
+      assert.equal(await browser.evaluate('document.activeElement?.id'), 'bi-builder-top-toggle');
+      await press(browser, '#bi-builder-top-toggle');
+      await browser.ready('document.querySelector(".bi-command-bar").dataset.collapsed === "false"');
       // Company test PC, 1.2.8: 開啟此知識庫 on a repository already opened here made a second copy with the same name.
       // It now switches to the copy that exists (matched by service and repository), and the list gains no entry.
       const listedCount = await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`);
