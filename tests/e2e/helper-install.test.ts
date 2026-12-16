@@ -30,9 +30,9 @@ test('an owner install request streams progress, checks for Cursor again and rep
     // Reading the list starts a check of every helper that was never checked, and reports it as being checked.
     const first = await (await api.get(helperSettings)).json() as { provider: string; checking: boolean }[];
     assert.deepEqual(first.map(({ provider, checking }) => [provider, checking]),
-      [['codex_cli', true], ['claude_code', true], ['cursor_agent', true], ['gemini_cli', true], ['antigravity_cli', true]]);
+      [['codex_cli', true], ['claude_code', true], ['cursor_agent', true], ['gemini_cli', true], ['antigravity_cli', true], ['copilot_cli', true]]);
     assert.equal((await api.post(helperSettings + '/recheck', { provider: 'cursor_agent' })).status, 200);
-    assert.deepEqual(checks.splice(0).sort(), ['antigravity_cli', 'claude_code', 'codex_cli', 'cursor_agent', 'cursor_agent', 'gemini_cli']);
+    assert.deepEqual(checks.splice(0).sort(), ['antigravity_cli', 'claude_code', 'codex_cli', 'copilot_cli', 'cursor_agent', 'cursor_agent', 'gemini_cli']);
     const checked = await (await api.get(helperSettings)).json() as { checking: boolean; status: { installation: string } }[];
     assert.ok(checked.every(({ checking, status }) => !checking && status.installation === 'missing'));
     assert.equal((await api.post(install, { provider: 'opencode' })).status, 400);
@@ -72,6 +72,19 @@ test('Gemini uses npm next to Node and installation failures return a short, red
     assert.equal(calls[0].file, join(root, 'bin', 'npm.cmd'));
     assert.deepEqual(calls[0].args, ['install', '-g', '@google/gemini-cli']);
     assert.deepEqual(checks, ['gemini_cli']);
+  });
+});
+
+test('Copilot installs the pinned GitHub Copilot CLI with npm next to Node and reports its version', { timeout: 75_000, skip: process.platform !== 'win32' }, async () => {
+  await withHelperInstaller({ node: true }, async ({ root, pairURL, calls, checks }) => {
+    const api = await webAPI(pairURL());
+    const output = await updates(await api.post(install, { provider: 'copilot_cli' }));
+    assert.equal(output.at(-1).status.installation, 'detected', JSON.stringify(output.at(-1)));
+    assert.equal(output.at(-1).status.version, '1.2.3');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].file, join(root, 'bin', 'npm.cmd'));
+    assert.deepEqual(calls[0].args, ['install', '-g', '@github/copilot@1.0.119']);
+    assert.deepEqual(checks, ['copilot_cli', 'copilot_cli']);
   });
 });
 

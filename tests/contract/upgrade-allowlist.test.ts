@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, copilotCliVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { thisComputerName } from '../../apps/adapter/src/runs/project-computers.ts';
 import { legacyAgentRows, migrateAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { migrateChannelAccounts } from '../../apps/adapter/src/channels/accounts.ts';
@@ -97,8 +97,8 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
 
 test('Web schemas 41, 42 and 43 converge to the current schema and reconcile with their rollback backups', (t) => {
   assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion,
-    agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, webLedgerVersion],
-    [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 50]);
+    agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, copilotCliVersion,
+    webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 51]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
@@ -186,6 +186,37 @@ test('Web schemas 41, 42 and 43 converge to the current schema and reconcile wit
     }
     if (keepPicker) for (const table of pickerTables) assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count, 1, label);
   }
+});
+
+test('Web schema 50 adds Copilot to the helper tables at 51, keeps their rows and reconciles with its rollback backup', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v51-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  new WebStore(file).close();
+  const antigravity = readFileSync(new URL('../../apps/adapter/migrations/042_antigravity_cli.sql', import.meta.url), 'utf8')
+    .split(';').map(sql => sql.trim()).filter(sql => sql.startsWith('CREATE '));
+  {
+    using db = new DatabaseSync(file);
+    db.exec(`DROP TABLE external_helper_limits; DROP TABLE external_confirmations; DROP TABLE external_snapshots;
+      DROP TABLE external_helper_settings; DROP TABLE agent_model_sources;`);
+    db.exec(antigravity.join(';'));
+    db.exec("INSERT INTO external_helper_settings VALUES ('antigravity_cli',1,0,0,3)");
+    db.exec("INSERT INTO agent_model_sources VALUES ('main','antigravity_cli')");
+    assert.throws(() => db.exec("INSERT INTO external_helper_settings VALUES ('copilot_cli',0,0,0,1)"), /CHECK constraint failed/);
+    db.exec(`PRAGMA user_version=${projectComputersVersion}`);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [50, webLedgerVersion]);
+  assert.deepEqual([after.counts.external_helper_settings, after.counts.agent_model_sources], [1, 1]);
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+  using db = new DatabaseSync(file);
+  assert.equal(db.prepare("SELECT source FROM agent_model_sources WHERE agent_id='main'").get()?.source, 'antigravity_cli');
+  db.exec("INSERT INTO external_helper_settings VALUES ('copilot_cli',0,0,0,1)");
+  db.exec("UPDATE agent_model_sources SET source='copilot_cli' WHERE agent_id='main'");
 });
 
 test('Web schema 44 gains the empty plugin (外掛) tables at 45 and reconciles with its rollback backup', (t) => {

@@ -9,7 +9,7 @@ import { credentialMarker, delegationSummaryText } from './local-path-redaction.
  */
 export const helperFailureCodes = ['external-cli-quota', 'external-cli-sign-in', 'external-cli-rate-limited',
   'external-cli-model-error', 'external-cli-network', 'external-cli-arguments', 'external-cli-gemini-google-discontinued',
-  'external-cli-codex-sign-in'] as const;
+  'external-cli-codex-sign-in', 'external-cli-copilot-access'] as const;
 export type HelperFailureCode = typeof helperFailureCodes[number];
 /**
  * Kept for a failed run: the exit code, the sanitized end of the error stream, and of the output either its sanitized
@@ -34,6 +34,15 @@ const kinds: [HelperFailureCode, RegExp][] = [
   ['external-cli-network', /\bE(?:NOTFOUND|CONNREFUSED|CONNRESET|TIMEDOUT|AI_AGAIN|HOSTUNREACH|NETUNREACH|PROTO)\b|getaddrinfo|socket hang up|network (?:error|is unreachable|request failed)|fetch failed|connection (?:refused|reset|error|timed out|closed)|could not (?:connect|resolve)|unable to (?:connect|resolve)|proxy|certificate|self[- ]signed|\bTLS\b|\bSSL\b|dns/i],
   ['external-cli-model-error', /model[^.\n]{0,60}(?:not found|not available|unavailable|not supported|unsupported|does not exist|no access|not allowed|deprecated)|(?:unknown|invalid|unsupported) model|model_not_found|(?:http|status|code|error)[ :=]*5\d\d\b|internal server error|api error|server error|bad gateway|service unavailable|context (?:length|window)|content (?:policy|filter)|refus/i],
 ];
+
+/**
+ * What Copilot CLI says when the signed-in GitHub account may not use it: no Copilot subscription (or a lapsed one), or an
+ * organization policy that turns the CLI off. Both read "Access denied by policy settings" (GitHub's troubleshooting
+ * guide, https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/troubleshoot-copilot-cli-auth).
+ */
+const copilotAccess = /access denied by policy settings|not (?:have|has) (?:access to|a) (?:github )?copilot|no (?:active )?(?:github )?copilot (?:subscription|license|seat|access)|copilot (?:is )?(?:not enabled|disabled) for/i;
+/** Copilot's own words for a missing, rejected or classic token: a new sign-in in OEP helps. */
+const copilotSignIn = /no authentication information found|could not be validated|classic personal access tokens|token[^.\n]{0,40}not supported/i;
 
 /**
  * What Codex says when its ChatGPT sign-in is stale: Codex 0.174 first asks the ChatGPT backend which workspace the account
@@ -185,6 +194,11 @@ export function helperFailure(provider: Provider, receipt: Receipt, redact: (tex
   // it is: a new sign-in does not help there.
   if (provider === 'codex_cli' && code !== 'external-cli-arguments' && code !== 'external-cli-quota' &&
     (code === 'external-cli-sign-in' || codexSignIn.test(evidence))) code = 'external-cli-codex-sign-in';
+  // Copilot without a subscription or with the CLI turned off by policy: a new sign-in does not help, the account does.
+  if (provider === 'copilot_cli' && code !== 'external-cli-arguments') {
+    if (copilotAccess.test(evidence)) code = 'external-cli-copilot-access';
+    else if (copilotSignIn.test(evidence)) code = 'external-cli-sign-in';
+  }
   const message = sanitizeHelperMessage(reported, redact);
   return { ...(code && { code }), ...(message && { message }), diagnostics };
 }

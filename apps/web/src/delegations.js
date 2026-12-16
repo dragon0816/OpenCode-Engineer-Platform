@@ -82,6 +82,7 @@ const reasons = {
   'external-cli-model-error': () => message('externalHelpers.event.model-error'),
   'external-cli-network': () => message('externalHelpers.event.network'),
   'external-cli-codex-sign-in': () => message('externalHelpers.event.codex-sign-in'),
+  'external-cli-copilot-access': () => message('externalHelpers.event.copilot-access'),
   'external-cli-arguments': () => message('externalHelpers.event.arguments'),
   'external-stop-unverified': () => message('externalHelpers.event.stopUnverified'),
 };

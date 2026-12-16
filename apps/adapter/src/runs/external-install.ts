@@ -5,6 +5,7 @@ import { helperEnvironment, type HelperStatus } from './external-cli.ts';
 import { environmentValue, isFile, ownerHome, prependPath, runHelperProcess, userNodeFolders, windowsPowerShell } from './external-direct.ts';
 import type { Provider } from './external-ledger.ts';
 import { blockedExternalText } from './external-sources.ts';
+import { copilotPackage } from './external-copilot.ts';
 import { sensitiveVariable } from './sensitive-names.ts';
 
 // The official Windows installation commands: https://cursor.com/docs/cli/installation and
@@ -17,7 +18,7 @@ const timeoutMs = 180_000;
 export type InstallableHelper = Exclude<Provider, 'antigravity_cli'>;
 // Antigravity uses Google's standalone installer, linked from Settings.
 export const canInstallHelper = (provider: unknown): provider is InstallableHelper =>
-  provider === 'codex_cli' || provider === 'claude_code' || provider === 'cursor_agent' || provider === 'gemini_cli';
+  provider === 'codex_cli' || provider === 'claude_code' || provider === 'cursor_agent' || provider === 'gemini_cli' || provider === 'copilot_cli';
 export type InstallStage = 'checking' | 'installing' | 'working';
 // Why an installation failed, read from the installer's output: no connection to the download site, a company policy or
 // registry that refused it, a folder the installer could not write, or something else.
@@ -29,6 +30,8 @@ export type HelperInstaller = (provider: InstallableHelper, signal: AbortSignal,
 
 const npmPackages: Partial<Record<Provider, string>> = {
   codex_cli: '@openai/codex', claude_code: '@anthropic-ai/claude-code', gemini_cli: '@google/gemini-cli',
+  // GitHub's official package, at the version OEP was checked with (https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli).
+  copilot_cli: copilotPackage,
 };
 
 // Where install-codex.ps1 puts codex.exe. Helper discovery searches it (external-direct.ts).
@@ -81,7 +84,7 @@ function installSteps(provider: InstallableHelper, owner: NodeJS.ProcessEnv): St
   const npm = findUserNpm(owner);
   const npmStep = (): Step[] => npm.issue ? [] : [{ file: npm.file, args: ['install', '-g', npmPackages[provider]!], node: npm.folder }];
   if (provider === 'cursor_agent') return [powershell(`irm '${cursorInstallerUrl}' | iex`)];
-  if (provider === 'gemini_cli') return npm.issue ? { issue: npm.issue } : npmStep();
+  if (provider === 'gemini_cli' || provider === 'copilot_cli') return npm.issue ? { issue: npm.issue } : npmStep();
   if (provider === 'claude_code') {
     // The native installer prints success even when its own setup step failed, so the installed program is checked too.
     const profile = environmentValue(owner, 'USERPROFILE');

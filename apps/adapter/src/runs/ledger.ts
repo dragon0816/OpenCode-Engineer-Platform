@@ -55,7 +55,8 @@ export const agentPluginInstallKeysVersion = 47;
 export const subagentRunsVersion = 48;
 export const agentKindsVersion = 49;
 export const projectComputersVersion = 50;
-export const webLedgerVersion = projectComputersVersion;
+export const copilotCliVersion = 51;
+export const webLedgerVersion = copilotCliVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

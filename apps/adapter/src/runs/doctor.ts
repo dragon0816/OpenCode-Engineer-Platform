@@ -37,7 +37,7 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
     folderPreparing: 'count', folderLegacyGrants: 'count', folderReleaseUnverified: 'bool',
     uploadCode: ['upload-storage-unavailable', 'upload-storage-full', 'upload-busy', 'upload-incomplete', 'upload-unexpected'],
     uploadIssue: uploadIssues, uploadStage: [...uploadStages, 'request'], uploadScope: uploadScopes, uploadMinutesAgo: 'count' },
-  helpers: { total: 'count', enabled: 'count', ready: 'count', provider: ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli', 'antigravity_cli'],
+  helpers: { total: 'count', enabled: 'count', ready: 'count', provider: ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli', 'antigravity_cli', 'copilot_cli'],
     preview: 'bool', active: 'bool', version: 'version', installation: ['detected', 'missing', 'unknown', 'unsupported'],
     login: ['signedIn', 'signedOut', 'unknown', 'probeFailed', 'reauthRequired'] },
   marketplace: { portal: ['online', 'offline', 'unchecked', 'trust-required', 'certificate-changed', 'certificate-expired'],

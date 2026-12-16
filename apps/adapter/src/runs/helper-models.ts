@@ -92,6 +92,13 @@ export async function discoverHelperModels(provider: Provider, cli: HelperCli, s
   const help = await ask(['--help']);
   const modelOption = helpOption(help, '--model');
   if (!modelOption) return [];
+  // Copilot lists its models only inside a signed-in session; its help offers Auto (Copilot picks the model) and the
+  // reasoning levels it accepts. The account's default model is the picker's "default" choice.
+  if (provider === 'copilot_cli') {
+    const listed = /\[possible values:([^\]]*)\]/.exec(helpOption(help, '--reasoning-effort') ?? '')?.[1].split(',').map(value => value.trim()) ?? [];
+    const efforts = effortLevels.filter(level => listed.includes(level));
+    return [{ id: 'auto', name: 'Auto', ...(efforts.length && { efforts }) }];
+  }
   const effortOption = helpOption(help, '--effort') ?? '';
   const efforts = effortLevels.filter(level => new RegExp(`\\b${level}\\b`, 'i').test(effortOption));
   const models = [...new Set(['sonnet', 'opus', 'haiku', ...[...modelOption.matchAll(/\bclaude-[a-z\d-]+\b/gi)].map(hit => hit[0])])];

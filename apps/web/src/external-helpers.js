@@ -35,7 +35,7 @@ const field = (input, text) => {
 };
 const settingsRoute = '/api/settings/external-helpers';
 // Every helper CLI can be installed for the current user when the owner turns it on (DECISIONS 2026-12-01).
-export const canInstallExternalHelper = (provider) => ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'].includes(provider);
+export const canInstallExternalHelper = (provider) => ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli', 'copilot_cli'].includes(provider);
 const loginLabels = {
   signedIn: message('externalHelpers.status.signedIn'), signedOut: message('externalHelpers.status.signedOut'),
   probeFailed: message('externalHelpers.status.probeFailed'), unknown: message('externalHelpers.status.loginUnknown'),
@@ -159,6 +159,8 @@ const installGuides = {
   cursor_agent: () => ({ link: message('externalHelpers.settings.cursorInstall'), href: 'https://cursor.com/docs/cli/installation' }),
   gemini_cli: () => ({ link: message('externalHelpers.settings.geminiInstall'), href: 'https://github.com/google-gemini/gemini-cli#readme' }),
   antigravity_cli: () => ({ link: message('externalHelpers.settings.antigravityInstall'), href: 'https://antigravity.google/docs/getting-started/?tab=cli' }),
+  copilot_cli: () => ({ link: message('externalHelpers.settings.copilotInstall'),
+    href: 'https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli' }),
 };
 const keyVariables = { claude_code: 'ANTHROPIC_API_KEY', cursor_agent: 'CURSOR_API_KEY' };
 
@@ -211,8 +213,8 @@ function openExternalInstall(setting, opener, onInstalled, onAuthChange, { signI
     checking: message('externalHelpers.install.checking', { name }),
     installing: message('externalHelpers.install.installing', { name }),
     working: message('externalHelpers.install.working', { name }),
-    'node-missing': message('externalHelpers.install.node-missing'),
-    'npm-missing': message('externalHelpers.install.npm-missing'),
+    'node-missing': message('externalHelpers.install.node-missing', { name }),
+    'npm-missing': message('externalHelpers.install.npm-missing', { name }),
     network: message('externalHelpers.install.network', { name }),
     blocked: message('externalHelpers.install.blocked', { name }),
     permission: message('externalHelpers.install.permission', { name }),
@@ -288,7 +290,8 @@ export function openExternalLogin(setting, opener, onChange) {
   const isCursor = setting.provider === 'cursor_agent';
   const isGemini = setting.provider === 'gemini_cli';
   const isAntigravity = setting.provider === 'antigravity_cli';
-  const account = isCursor ? message('externalHelpers.login.cursor') : isAntigravity ? message('externalHelpers.login.antigravityTerminal') :
+  const isCopilot = setting.provider === 'copilot_cli';
+  const account = isCopilot ? message('externalHelpers.login.github') : isCursor ? message('externalHelpers.login.cursor') : isAntigravity ? message('externalHelpers.login.antigravityTerminal') :
     isGemini ? message('externalHelpers.login.google') :
     isClaude ? message('externalHelpers.login.claudeCli') : message('externalHelpers.login.chatgpt');
   const live = node('p');
@@ -298,14 +301,14 @@ export function openExternalLogin(setting, opener, onChange) {
   const setup = node('p');
   const signIn = node('button', account);
   signIn.type = 'submit';
-  const device = button(message('externalHelpers.login.device'), () => change({ action: 'device' }));
+  const device = button(isCopilot ? message('externalHelpers.login.githubDevice') : message('externalHelpers.login.device'), () => change({ action: 'device' }));
   const signOut = button(isAntigravity ? message('externalHelpers.login.antigravityReset') : message('externalHelpers.login.signOut'), () => {
     if (!isAntigravity || window.confirm(t('externalHelpers.login.antigravityConfirmReset'))) void change({ action: 'logout' });
   });
   const cancel = button(message('externalHelpers.login.cancel'), () => promptAction('cancel'));
   cancel.dataset.loginCancel = '';
   const advanced = node('details');
-  const keyChoice = isCursor ? message('externalHelpers.login.cursorKey') : isGemini ? message('externalHelpers.login.geminiKey') :
+  const keyChoice = isCopilot ? message('externalHelpers.login.copilotToken') : isCursor ? message('externalHelpers.login.cursorKey') : isGemini ? message('externalHelpers.login.geminiKey') :
     isClaude ? message('externalHelpers.login.consoleKey') : message('externalHelpers.login.apiKey');
   const password = (length) => {
     const input = node('input');
@@ -324,7 +327,8 @@ export function openExternalLogin(setting, opener, onChange) {
     if (window.confirm(t('externalHelpers.login.confirmRemoveKey'))) void change({ action: 'remove-key' });
   });
   const geminiKeyControls = node('div');
-  advanced.append(node('summary', message('externalHelpers.login.advanced')), node('p', message('externalHelpers.login.apiBilling')));
+  advanced.append(node('summary', message('externalHelpers.login.advanced')),
+    node('p', isCopilot ? message('externalHelpers.login.copilotTokenHelp') : message('externalHelpers.login.apiBilling')));
   if (isGemini) {
     key.dataset.geminiKey = '';
     keyButton.dataset.geminiKeySave = '';
@@ -394,7 +398,7 @@ export function openExternalLogin(setting, opener, onChange) {
       removeKey.disabled = busy || !installed;
       signOut.hidden = status.geminiKeySource === 'stored' || status.geminiKeySource === 'environment';
     }
-    device.hidden = setting.provider !== 'codex_cli';
+    device.hidden = setting.provider !== 'codex_cli' && !isCopilot;
     cancel.hidden = !exchange;
     signOut.disabled = busy || !installed || !isAntigravity && (status.geminiKeySource === 'google-environment' ||
       !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login));
@@ -492,6 +496,7 @@ export function openExternalLogin(setting, opener, onChange) {
   });
   view.body.append(node('p', isAntigravity ? message('externalHelpers.login.antigravityHelp') :
     message('externalHelpers.login.sentTo', { provider: setting.name })), live, setup, prompt);
+  if (isCopilot) view.body.append(node('p', message('externalHelpers.login.copilotHelp')));
   if (isGemini) view.body.append(keyWarning, geminiKeyControls);
   view.actions.prepend(signIn, device, signOut, cancel);
   if (!isGemini && !isAntigravity) view.form.append(advanced);

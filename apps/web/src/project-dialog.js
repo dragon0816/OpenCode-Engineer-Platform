@@ -4,7 +4,7 @@ import { getLocale, joinText, message, optionText, setText, t } from './i18n.js'
 import { providerLogo } from './provider-logos.js';
 import { followWorkflowDefault } from './workflow-grants.js';
 
-const codingHelpers = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent', 'antigravity_cli'];
+const codingHelpers = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent', 'antigravity_cli', 'copilot_cli'];
 const codingSkills = new Set([
   'hermes-test-driven-development', 'hermes-systematic-debugging', 'web-test', 'agent-browser',
   'oh-my-opencode-slim', 'clonedeps', 'codemap', 'worktrees', 'deepwork', 'reflect', 'verification-planning',

@@ -37,7 +37,8 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
   signal.throwIfAborted();
   const match = query && help.uiGuidance(query);
   if (query !== undefined && !match && !helpTriggers.test(query)) return;
-  if (provider === 'gemini_cli' || provider === 'antigravity_cli') {
+  // Copilot gets the public help text in its prompt: it is given no MCP server (external-cli.ts).
+  if (provider === 'gemini_cli' || provider === 'antigravity_cli' || provider === 'copilot_cli') {
     if (!query) return;
     const status = statusQuery.test(query) ? await Promise.resolve(help.invoke(statusTool, {}, 'public')).catch(() => undefined) : undefined;
     signal.throwIfAborted();

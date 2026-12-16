@@ -126,10 +126,46 @@ export function geminiPolicyFlags(help: string): GeminiPolicyFlag[] {
 export function geminiRunWithPolicy(flags: readonly GeminiPolicyFlag[], path: string) {
   return [...geminiRun, ...flags.flatMap(flag => [flag, path])];
 }
+/**
+ * GitHub Copilot CLI (PROPOSAL_COPILOT_HELPER.md), checked against the help of the pinned 1.0.119:
+ * - the prompt arrives on standard input (a piped prompt runs without a terminal) and the reply is the plain text
+ *   Copilot prints with `--silent`;
+ * - `--no-auto-update` keeps the installed version; `--no-custom-instructions` skips AGENTS.md, CLAUDE.md,
+ *   .github/copilot-instructions.md and the like; `--disable-builtin-mcps` turns off the GitHub MCP servers;
+ * - the model sees only the file tools: view, create, edit, apply_patch, glob and grep (no shell, web fetch, MCP, task
+ *   agents, Skills or memory). A non-interactive run denies every request no rule allows; the deny rules for shell, URL
+ *   access and memory win over every allow, and secret-bearing names cannot be read;
+ * - file access is limited to the working directory (`--disallow-temp-dir` drops the system temp folder). Edits are
+ *   allowed there only: a run that is given a project or allowed folders (`--add-dir`) denies every write, so it reads
+ *   them in place and proposes no edits, as Cursor Agent does.
+ * With COPILOT_ALLOW_PROCESS_SPAWN=0 (external-copilot.ts) Copilot starts no process at all.
+ */
+const copilotTools = ['view', 'create', 'edit', 'apply_patch', 'glob', 'grep', 'rg'];
+const copilotRun = ['--no-auto-update', '--output-format', 'text', '--silent', '--no-custom-instructions', '--disable-builtin-mcps',
+  '--disallow-temp-dir', '--no-ask-user', '--no-eager-powershell-resolution', '--available-tools', ...copilotTools,
+  '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory', ...blockedReadRules()];
+function blockedReadRules() {
+  return ['.git', '.env', '.ssh', '.claude', '.codex', '.copilot', 'credentials', 'secrets'].flatMap(name => [name, name + '.*', name + '/**'])
+    .concat(['.oep/**', '.mcp.json', '*.pem', '*.pfx', '*.key']).map(glob => `--deny-tool=read(${glob})`);
+}
+/** Copilot's rules and folder options name paths as text: a comma or a parenthesis in a path cannot be passed safely. */
+const copilotPath = (path: string) => {
+  if (/[,()]/.test(path)) throw new DelegationError('external-copilot-path');
+  return path;
+};
+
 // Gemini CLI has no sign-in command. Signing in with Google runs a model listing, which needs the account, and ends
 // without a model turn. Gemini CLI also has no status or sign-out command: OEP answers both from the files Gemini keeps
 // in the owner's profile, so they take no arguments.
 const geminiLogin = ['--list-models', '--output-format', 'json'];
+
+/**
+ * Variables of the owner's environment that would change what Copilot loads or which account it uses, and so never reach
+ * it: every `COPILOT_*` and `GITHUB_COPILOT_*` setting (tokens, model providers that bypass the GitHub account, extra
+ * instruction and Skill folders, allow-all, prompt-mode hooks and workspace MCP), the GitHub CLI's token, host and
+ * folder (Copilot signs in with them before its own sign-in), OpenTelemetry export and the indexer settings.
+ */
+const copilotOwnerVariable = /^(?:COPILOT_|GITHUB_COPILOT_|GH_TOKEN$|GITHUB_TOKEN$|GH_ENTERPRISE_TOKEN$|GITHUB_ENTERPRISE_TOKEN$|GH_HOST$|GH_CONFIG_DIR$|OTEL_|USE_TGREP|TGREP_|USE_BUILTIN_RIPGREP$)/i;
 
 // Variables of the OEP service itself, including its gateway credentials, never reach a helper. Everything else is the
 // owner's own environment, as in the owner's terminal.
@@ -146,6 +182,11 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
   if (operation !== 'login') {
     if (provider === 'gemini_cli') environment.NO_BROWSER = 'true';
     if (provider === 'cursor_agent') environment.NO_OPEN_BROWSER = '1';
+  }
+  // Copilot gets its own home and settings from the launcher (external-copilot.ts); the owner's Copilot settings,
+  // tokens and GitHub CLI sign-in stay out.
+  if (provider === 'copilot_cli') {
+    for (const name of Object.keys(environment)) if (copilotOwnerVariable.test(name)) delete environment[name];
   }
   if (provider === 'gemini_cli') {
     // The direct launcher injects one selected key for a run. Probes and explicit Google sign-in receive neither key.
@@ -220,6 +261,8 @@ export function cursorHelpOffersAsk(help: string) {
  *   Cursor has no sandbox, the executor refuses such a turn before Cursor starts.
  * - Codex reads in place under its sandbox, which lets it write only in its own folder. Antigravity is told the paths in
  *   the prompt.
+ * - Copilot gets the folders with `--add-dir` and runs read-only (every write denied), because a folder it may read is
+ *   also one it may write. Allowed single files are named in the prompt only.
  */
 export function accessArgs(provider: Provider, access?: HelperAccess) {
   const none = { read: [] as string[], deny: [] as string[], include: [] as string[], mode: [] as string[], add: [] as string[] };
@@ -242,6 +285,12 @@ export function accessArgs(provider: Provider, access?: HelperAccess) {
     return { ...none, include: folders.flatMap(folder => ['--include-directories', folder]) };
   }
   if (provider === 'cursor_agent') return { ...none, mode: cursorReadOnly };
+  if (provider === 'copilot_cli') {
+    // Folders only: --add-dir takes folders, and an allowed single file would bring its whole folder. Such a file is named
+    // in the prompt, as for Antigravity. Every write is denied on such a turn.
+    const folders = paths.filter(isFolder).map(copilotPath);
+    return { ...none, add: folders.flatMap(folder => ['--add-dir', folder]), mode: ['--deny-tool=write'] };
+  }
   return none;
 }
 
@@ -344,6 +393,12 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   const effort = selection?.effort;
   if (operation === 'version') return ['--version'];
   if (provider === 'antigravity_cli') return ['acp'];
+  // Copilot has no status command: the launcher answers from the OEP Copilot profile (external-copilot.ts).
+  if (provider === 'copilot_cli') {
+    if (operation === 'login') return [];
+    return [...copilotRun, '--allow-tool=read', ...(extra.mode.length ? extra.mode : ['--allow-tool=write']), ...extra.add, ...model,
+      ...(effort ? ['--reasoning-effort', effort] : [])];
+  }
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun, '--exclude-tools',
     cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools, ...model, ...extra.include];
@@ -407,6 +462,13 @@ export function cliArgumentChecks(provider: Provider, version?: CliVersion, help
   geminiPolicy?: readonly GeminiPolicyFlag[]): ArgumentCheck[] {
   // The no-prompt ACP status check exercises the same startup arguments as a turn.
   if (provider === 'antigravity_cli') return [];
+  // Copilot checks its arguments and their values before it prints help: the run's arguments with --help, the same
+  // as a project turn's (read-only, with a folder).
+  if (provider === 'copilot_cli') {
+    return [cliArgs(provider, 'run', undefined, undefined, version), [...cliArgs(provider, 'run', undefined, undefined, version),
+      '--deny-tool=write', '--add-dir', '.', '--model', 'auto', '--reasoning-effort', 'medium']]
+      .map(args => ({ kind: 'help' as const, args: [...args, '--help'], listed: [] }));
+  }
   // The arguments of a chat turn and of a delegation differ in a few options; both sets are checked.
   const resumable = provider === 'codex_cli' || provider === 'claude_code';
   const sets = [cliArgs(provider, 'run', undefined, resumable ? {} : undefined, version), cliArgs(provider, 'run', undefined, undefined, version)];
@@ -453,6 +515,12 @@ export function cliArgumentIssue(check: ArgumentCheck, receipt: { exit: number |
 }
 
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {
+  // Copilot's own sign-in: the browser flow, the device code flow, or a fine-grained token on standard input. Signing out
+  // is done by the launcher, which retires the OEP Copilot profile.
+  if (provider === 'copilot_cli') {
+    return action === 'cli' ? ['login', '--web-flow'] : action === 'device' ? ['login', '--device-code'] :
+      action === 'key' ? ['login', '--with-token'] : [];
+  }
   if (provider === 'antigravity_cli') return action === 'cli' ? ['acp', '--login'] : [];
   if (provider === 'claude_code') return action === 'key' ? [] : ['auth', action === 'logout' ? 'logout' : 'login'];
   if (provider === 'cursor_agent') return action === 'key' ? [] : [action === 'logout' ? 'logout' : 'login'];
@@ -467,6 +535,10 @@ export function cliVersion(provider: Provider, output: string): CliVersion | und
   if (provider === 'cursor_agent' || provider === 'gemini_cli' || provider === 'antigravity_cli') {
     const value = output.trim();
     return validCliVersion(provider, value) ? value : undefined;
+  }
+  if (provider === 'copilot_cli') {
+    const version = /^GitHub Copilot CLI (\d{1,5}\.\d{1,5}\.\d{1,5})\.?$/.exec(output.trim().split(/\r?\n/)[0]?.trim() ?? '')?.[1];
+    return version as CliVersion | undefined;
   }
   const pattern = provider === 'codex_cli' ? /^codex-cli (\d{1,5}\.\d{1,5}\.\d{1,5})$/ : /^(\d{1,5}\.\d{1,5}\.\d{1,5}) \(Claude Code\)$/;
   return pattern.exec(output.trim())?.[1] as CliVersion | undefined;
@@ -485,6 +557,16 @@ export function cliLoginDetails(provider: Provider, exit: number, output: string
   const value = output.trim();
   if (provider === 'antigravity_cli') {
     return { login: exit === 0 && value === 'ready' ? 'signedIn' : exit === 0 && value === 'signed-out' ? 'signedOut' : 'unknown' };
+  }
+  if (provider === 'copilot_cli') {
+    // The launcher's own answer, from the OEP Copilot profile.
+    try {
+      const { login, account } = object(value);
+      const name = typeof account === 'string' && /^[a-z\d][a-z\d_-]{0,69}$/i.test(account) ? account : undefined;
+      if (exit === 0 && login === 'signedIn') return { login: 'signedIn', ...(name && { account: name }) };
+      if (exit === 1 && login === 'signedOut') return { login: 'signedOut' };
+    } catch { /* Discard raw status output. */ }
+    return { login: 'probeFailed' };
   }
   if (provider === 'gemini_cli') {
     // The helper launcher's own answer: the Gemini auth type it would use, and the Google account Gemini recorded.
@@ -556,7 +638,11 @@ function codexMessage(item: unknown) {
 
 export function parsedCliResult(provider: Provider, output: string, streamingClaude = false): { reply: string; session?: string } {
   try {
-    if (provider === 'gemini_cli' || provider === 'antigravity_cli') {
+    if (provider === 'copilot_cli') {
+      // `--silent` prints only the agent's reply as text.
+      const reply = output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
+      if (reply) return { reply };
+    } else if (provider === 'gemini_cli' || provider === 'antigravity_cli') {
       const { response, error } = object(output);
       if (error === undefined && typeof response === 'string') return { reply: response };
     } else if (provider !== 'codex_cli') {
@@ -589,6 +675,20 @@ export function cliTextStream(provider: Provider, publish: (text: string) => voi
   let last = '';
   let dropping = false;
   let sawResult = false;
+  if (provider === 'copilot_cli') {
+    // Copilot prints the reply as plain text while it is written; the whole text so far is the current reply.
+    let text = '';
+    const add = (part: string) => {
+      if (!part || text.length >= 24_000) return;
+      text = (text + part).slice(0, 24_000);
+      const shown = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim();
+      if (shown && shown !== last) { last = shown; publish(shown); }
+    };
+    return {
+      write(chunk: Buffer) { add(decoder.write(chunk)); return chunk; },
+      finish() { add(decoder.end()); return undefined; },
+    };
+  }
   const frame = (line: string) => {
     try {
       const item = object(line);

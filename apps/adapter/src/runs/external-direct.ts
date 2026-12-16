@@ -19,6 +19,7 @@ import { jobHelper, jobHelperFailed, jobHelperNow, type JobHelper } from './wind
 import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
 import { cursorHelpCommands } from '../help/cursor-profile.ts';
 import { antigravityExchange, antigravityProfile, cleanRetiredAntigravityProfiles, resetAntigravityProfile } from './external-antigravity.ts';
+import { cleanRetiredCopilotProfiles, copilotProfile, copilotSignIn, resetCopilotProfile } from './external-copilot.ts';
 import { codexModelDialogue } from './helper-models.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
@@ -31,11 +32,11 @@ const helperRunMaxMs = 1_800_000;
 // The owner can name the executable when it is not in a usual place.
 export const configuredPathVariable: Record<Provider, string> = {
   claude_code: 'OEP_CLAUDE_CODE_PATH', codex_cli: 'OEP_CODEX_CLI_PATH', cursor_agent: 'OEP_CURSOR_AGENT_PATH', gemini_cli: 'OEP_GEMINI_CLI_PATH',
-  antigravity_cli: 'OEP_ANTIGRAVITY_CLI_PATH',
+  antigravity_cli: 'OEP_ANTIGRAVITY_CLI_PATH', copilot_cli: 'OEP_COPILOT_CLI_PATH',
 };
 const commandNames: Record<Provider, string[]> = {
   claude_code: ['claude'], codex_cli: ['codex'], cursor_agent: ['cursor-agent', 'agent'], gemini_cli: ['gemini'],
-  antigravity_cli: ['agy'],
+  antigravity_cli: ['agy'], copilot_cli: ['copilot'],
 };
 const runnable = /\.(?:exe|cmd|bat|com|ps1)$/i;
 const extensions = ['.com', '.exe', '.bat', '.cmd', '.ps1'];
@@ -119,6 +120,14 @@ function knownLocations(provider: Provider, environment: NodeJS.ProcessEnv) {
       ...at(home, '.local', 'bin', 'cursor-agent.exe')];
   }
   if (provider === 'antigravity_cli') return at(local, 'agy', 'bin', 'agy.exe');
+  // The npm package's own Windows program first: started directly, a long run line does not pass through cmd.exe. Then
+  // the npm and WinGet launchers.
+  if (provider === 'copilot_cli') {
+    const program = ['@github', 'copilot-win32-x64', 'copilot.exe'];
+    return [...npm.flatMap(folder => [win32.join(folder, 'node_modules', '@github', 'copilot', 'node_modules', ...program),
+      win32.join(folder, 'node_modules', ...program)]), ...launchers(npm, ['copilot']),
+    ...at(local, 'Microsoft', 'WinGet', 'Links', 'copilot.exe')];
+  }
   return launchers([...npm, ...nodeManagerFolders(environment), ...at(local, 'pnpm')], ['gemini']);
 }
 
@@ -431,6 +440,14 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   const antigravityActivity = new Set<Promise<unknown>>();
   const minimalAntigravitySettings = new Set<string>();
   let antigravityCleanupPending = options.root ? cleanRetiredAntigravityProfiles(options.root) : false;
+  const copilotActivity = new Set<Promise<unknown>>();
+  // Profiles a sign-out retired while a file was still in use are removed at the next start.
+  if (options.root) cleanRetiredCopilotProfiles(options.root);
+  const useCopilotProfile = <T>(run: () => Promise<T>) => {
+    const active = run().finally(() => { copilotActivity.delete(active); });
+    copilotActivity.add(active);
+    return active;
+  };
   const useAntigravityProfile = <T>(run: () => Promise<T>) => {
     const active = run().finally(() => { antigravityActivity.delete(active); });
     antigravityActivity.add(active);
@@ -456,6 +473,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
       signal.throwIfAborted();
       const file = await findHelperCli(provider, owner, search, signal);
       if (!file) return { installation: 'missing' };
+      if (provider === 'copilot_cli' && !options.root) return { installation: 'unknown' };
       if (provider === 'antigravity_cli') {
         const root = options.root;
         if (!root) return { installation: 'unknown' };
@@ -573,14 +591,18 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
       // OEP may still have an old PATH when the owner installs Node, or OEP installs an npm CLI, while the workbench is
       // open. npm launchers need node.exe on PATH.
       const node = search && provider !== 'cursor_agent' && userNodeFolders(owner)[0];
+      // Copilot runs with the OEP Copilot profile of this data folder (external-copilot.ts), started in the profile
+      // folder for checks and sign-in.
+      const copilot = provider === 'copilot_cli' ? (operation: 'probe' | 'login' | 'run') => copilotProfile(options.root!, operation) : undefined;
       const environment = (operation: 'probe' | 'login' | 'run') => {
         const env = helperEnvironment(provider, owner, operation);
         if (node) prependPath(env, node);
+        if (copilot) Object.assign(env, copilot(operation).environment);
         return env;
       };
       const launch = (args: string[], stop: AbortSignal, operation: 'probe' | 'login', extra: Partial<Launch> = {}) =>
-        runHelperProcess({ file, args, cwd: ownerHome(owner), environment: environment(operation), signal: stop,
-          timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
+        runHelperProcess({ file, args, cwd: copilot ? copilot(operation).root : ownerHome(owner), environment: environment(operation),
+          signal: stop, timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
         identity: file,
         ...(provider === 'codex_cli' && { modelCatalog: async (stop: AbortSignal) => {
@@ -592,6 +614,12 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
         ...(provider === 'gemini_cli' && credentials && { geminiKeyStorage: true }),
         prepare: async () => { await prepareJob(); },
         probe: async (args, stop) => {
+          if (copilot && !args.length) {
+            stop.throwIfAborted();
+            const state = copilotSignIn(copilot('probe').home);
+            return { exit: state.login === 'signedIn' ? 0 : state.login === 'signedOut' ? 1 : 2, stdout: JSON.stringify(state),
+              members: 0, orphans: 0 };
+          }
           if (provider === 'gemini_cli' && !args.length) {
             return geminiStatus(owner, geminiAuth());
           }
@@ -615,7 +643,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           }
           let receipt: CliReceipt;
           if (action.action === 'key') {
-            if (provider !== 'codex_cli') throw new DelegationError('external-auth-unavailable');
+            if (provider !== 'codex_cli' && provider !== 'copilot_cli') throw new DelegationError('external-auth-unavailable');
             receipt = await launch(args, stop, 'probe', { input: action.key + '\n' });
           } else if (action.action === 'remove-key') {
             throw new DelegationError('external-auth-unavailable');
@@ -624,9 +652,17 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               for (const name of ['oauth_creds.json', 'google_accounts.json']) rmSync(join(geminiFolder(owner), name), { force: true });
               return;
             }
+            // Copilot has no sign-out command outside its terminal session: OEP retires its Copilot profile once the
+            // Copilot work using it has finished. The token stays in Credential Manager, where Copilot keeps it.
+            if (copilot) {
+              while (copilotActivity.size) await delay(100, undefined, { signal: stop });
+              stop.throwIfAborted();
+              resetCopilotProfile(options.root!);
+              return;
+            }
             receipt = await launch(args, stop, 'probe');
           } else {
-            if (action.action === 'device' && provider !== 'codex_cli') throw new DelegationError('external-auth-unavailable');
+            if (action.action === 'device' && provider !== 'codex_cli' && provider !== 'copilot_cli') throw new DelegationError('external-auth-unavailable');
             // Gemini asks before its browser sign-in. The owner already chose to sign in.
             receipt = await launch(args, stop, 'login',
               { job, jobRunner: await prepareJob(), relay: { provider, relay, ...(provider === 'gemini_cli' && { answer: 'Y\n' }) } });
@@ -643,6 +679,17 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > helperRunMaxMs)) {
             throw new DelegationError('external-cli-failed');
           }
+          // A Copilot run keeps the profile it started with until it ends: signing out waits for it.
+          if (copilot) return useCopilotProfile(async () => {
+            stop.throwIfAborted();
+            const jobRunner = await prepareJob();
+            stop.throwIfAborted();
+            const env = environment('run');
+            await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
+            stop.throwIfAborted();
+            return runHelperProcess({ file, args, cwd: copy.work.root, environment: env, signal: stop, timeoutMs,
+              input: copy.prompt, job, jobRunner, ...streaming });
+          });
           stop.throwIfAborted();
           const jobRunner = await prepareJob();
           stop.throwIfAborted();
