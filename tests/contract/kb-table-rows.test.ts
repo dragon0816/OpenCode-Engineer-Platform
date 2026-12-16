@@ -310,6 +310,19 @@ test('a line indented less than the list item after a blank line ends the item; 
   }
 });
 
+// Gemini review of the 1.2.16 round (2026-12-16): a heading or fence is never a lazy continuation, also when indented.
+test('a heading or fence indented less than the list item ends the item without a blank line', () => {
+  const indented = '    | A | B |\n    | --- | --- |\n    | code | 1 |';
+  for (const closing of ['- Item\n # Heading', '- Item\n ```\n fenced\n ```', '1. Item\n  ## Heading']) {
+    const result = plan(kbPayload, segments(closing, indented, real));
+    assert.deepEqual(rowLines(result), ['| real-1 | yes |'], closing);
+    assert.ok(texts(result).includes(indented), closing);
+  }
+  // At the item's content column it is the item's own heading: the list goes on.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('- Item\n  ## Inside', '    | A | B |\n    | --- | --- |\n    | listed | 1 |'))),
+    ['| listed | 1 |']);
+});
+
 test('BI Knowledge keeps its frozen 1.9.8 worker: same files, and a table still goes whole', () => {
   const files = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? (['ui', '__pycache__'].includes(entry.name) ? [] : files(join(folder, entry.name))) : [join(folder, entry.name)]);

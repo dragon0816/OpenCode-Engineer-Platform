@@ -261,7 +261,8 @@ def _tables(lines, state):
             continue
         # The content columns of the open list items. After a blank line, a line indented less than an item's content
         # ends that item (code review of KB 1.2.15: one to three spaces left the list open); without one it is a lazy
-        # continuation, unless an unindented heading or fence.
+        # continuation, unless a heading or fence, which cannot be one (code review of KB 1.2.16: also with one to
+        # three spaces).
         items = state["items"]
         marker = _LIST.match(line)
         if marker:
@@ -272,8 +273,9 @@ def _tables(lines, state):
         elif state["blank"]:
             while items and indent < items[-1]:
                 items.pop()
-        elif indent == 0 and (_heading(line) or _fence(line)):
-            items.clear()
+        elif _heading(line) or _fence(line):
+            while items and indent < items[-1]:
+                items.pop()
         state["list"] = bool(items)
         state["blank"] = False
         listed = state["list"]
