@@ -37,7 +37,7 @@ for its profile and sign-out, the Antigravity precedent (docs/design/PROPOSAL_AN
   round, and OEP's sign-out (a new profile) does not remove the token. OEP's status is the account recorded in OEP's
   profile, and OEP starts turns only when that profile records one, so a token saved by the terminal never makes OEP run
   Copilot by itself; but once the profile records the account, Copilot authenticates with whichever token it finds.
-  See §7 for the option that would separate them.
+  The owner chose to keep this shared store (§7).
 - The web sign-in asks GitHub for Copilot CLI's own scopes (`read:user read:org repo gist codespace …`, seen live on
   1.0.119). They are Copilot's, not OEP's, and are the same as signing in from a terminal.
 - **No entitlement.** Copilot reports both a missing subscription and an organization policy that turns the CLI off as
@@ -132,7 +132,7 @@ the documented behaviour.
 5. That `--available-tools` without the `skill` and `task` tools keeps a Skill or agent from being used even where one
    is loaded; OEP does not rely on it (§3).
 
-## 7. Separating OEP's Copilot token from the person's own (open, needs a decision)
+## 7. Separating OEP's Copilot token from the person's own (decided: keep shared)
 
 Found in the pinned 1.0.119 (`copilot help config`, the changelog and the program's strings): a setting
 `storeTokenPlaintext` (`Store auth token in plaintext (less secure)`), read from the Copilot home's settings. With it
@@ -146,9 +146,9 @@ step (`needs-plaintext-consent`) that may ask before saving.
   does depends on point 4 of §6.
 - It stores a GitHub token unencrypted in the data folder, where Credential Manager keeps it under the user's DPAPI key.
 
-Not implemented: it trades the encrypted store for isolation, and it was not verified with a real account. The owner
-chooses between (a) keep today's shared store, documented; (b) set `storeTokenPlaintext` in the OEP profile and verify
-consent and lookup on the company test PC with a test GitHub account.
+Not implemented: it trades the encrypted store for isolation, and it was not verified with a real account.
+**Owner decision (2026-12-16):** option (a), keep the shared Credential Manager store and document it clearly
+(「維持共用，說明清楚」); `storeTokenPlaintext` is not enabled. See docs/DECISIONS.md.
 
 ## 8. Sources
 

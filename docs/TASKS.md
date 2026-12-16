@@ -3672,7 +3672,6 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   - Copilot project and allowed-folder turns are refused (`external-copilot-project-config`) when the folder has `.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`. `--add-dir` would load them as trusted configuration;
   - the copy filters now drop `.agents`, `.github/extensions` and `.github/mcp.json` for Copilot, and `.mcp.json` for every helper;
   - the read denies match Claude Code's blocked list plus `.copilot` and `.github/mcp.json`; `.copilot` is a blocked external-source name; the confidential-project hint names Copilot.
-- [ ] Owner decision: OEP's Copilot token shares the Windows credential store with the person's own Copilot. The `storeTokenPlaintext` option is described in the design note §7. Not changed until the owner chooses.
 - [x] Tests (after the review fixes, fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset):
   - lint, typecheck and `npm run scan` (0 hits) pass;
   - `npm test`: 1510 tests, 1506 pass, 0 fail, 4 skipped;

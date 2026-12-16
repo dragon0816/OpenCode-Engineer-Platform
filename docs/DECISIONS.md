@@ -7901,3 +7901,9 @@ A review of the Copilot helper found that Copilot 1.0.119 loads more configurati
   - Copying the whole project into a filtered working copy for every turn. Projects can be large, and reads would no longer be of the live folder.
   - Copilot's `ignoredSkillsLocations` setting. Its format is not documented for this version, and it does not cover agent definitions.
   - Relying on `--available-tools` to make loaded skills harmless. Skills and agents still change the prompt.
+
+## 2026-12-16 · Copilot keeps the shared Windows credential store (owner decision)
+
+- **Decision (owner).** 「維持共用，說明清楚」: OEP's Copilot sign-in keeps using the Windows Credential Manager entry that Copilot shares with the person's own terminal Copilot. OEP does not enable `storeTokenPlaintext`. The design note (§2, §7) and the help page explain the sharing, and that OEP's Sign out does not remove the token.
+- **Reason.** The token stays encrypted under the Windows user's key. Plaintext storage was never verified to actually separate the token lookup.
+- **Rejected alternative.** `storeTokenPlaintext` in OEP's Copilot profile. It would store a GitHub token unencrypted in the data folder, and it would still need a live check with a real account.
