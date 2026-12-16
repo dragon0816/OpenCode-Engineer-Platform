@@ -437,6 +437,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function readBinding(vault) {
     if (serviceBindings.has(vault)) return Promise.resolve(true);
     return readStatus(vault).then(result => {
+      // A refused read (`issue`, such as busy during a push) says nothing about the binding: not cached, read again.
+      if (result?.issue) return false;
       if (!serviceBindings.has(vault)) serviceBindings.set(vault, result?.binding ?? null);
       return true;
     }, () => false /* Busy or gone. */);

@@ -983,13 +983,14 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       assert.equal(await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`), listedCount);
       // Code review 2026-12-16: 開啟此知識庫 right after the page opened, while the selected knowledge base's binding was still
       // being read, found no copy (that knowledge base was skipped) and made a second one. Every status read is held
-      // here until the test lets it go; the page waits for the binding and switches. No knowledge base's status is
-      // read twice at the same time.
+      // here until the test lets it go, and the first one of each knowledge base is refused as busy; the page waits
+      // for the binding and switches. No knowledge base's status is read twice at the same time.
       await browser.command('Page.enable');
       const { identifier: slowStatus } = await browser.command<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
         const send = window.fetch;
         window.__statusReads = {};
         window.__statusMost = {};
+        window.__statusBusy = new Set();
         window.fetch = async (resource, init) => {
           const body = typeof init?.body === 'string' ? init.body : '';
           const match = body.includes('"action":"status"') && /"vault":"([^"]+)"/.exec(body);
@@ -999,6 +1000,12 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
           window.__statusMost[vault] = Math.max(window.__statusMost[vault] ?? 0, window.__statusReads[vault]);
           try {
             await window.__statusHeld;
+            // The first read of each knowledge base is refused as busy, as during a push from 審核 (code review
+            // 2026-12-16: a busy answer was kept as "not bound" and 開啟此知識庫 made a second copy again).
+            if (!window.__statusBusy.has(vault)) {
+              window.__statusBusy.add(vault);
+              return new Response(JSON.stringify({ issue: 'busy' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            }
             return await send(resource, init);
           } finally { window.__statusReads[vault]--; }
         };
