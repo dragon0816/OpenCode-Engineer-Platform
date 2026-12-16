@@ -47,8 +47,8 @@ Rules:
 - A segment whose text starts with "Table row" is one row of a Markdown table. Its first
   line only says where the row is. The header cells name the row's cells: use them as the
   field labels. Propose exactly one candidate for the row, named from the row's own cells.
-  Quote the row's line as written (from its first | to its last |). Leave a field empty
-  when its cell is empty; never fill it from another row.
+  Quote the row's line exactly as written. Never quote the first line or the header line.
+  Leave a field empty when its cell is empty; never fill it from another row.
 - Answer with JSON only:
   {"candidates":[{"name":"exact name","fields":{"fieldName":{
     "value":"exact value","quote":"verbatim source quote","segment":"exact id"}}}]}
@@ -98,47 +98,131 @@ def _parts(text):
 
 _SEPARATOR_CELL = re.compile(r"^:?-+:?$")
 _HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 
 
-def _cells(line):
-    inner = line.strip()
-    if inner.startswith("|"):
-        inner = inner[1:]
-    if inner.endswith("|") and not inner.endswith("\\|"):
-        inner = inner[:-1]
-    return [cell.strip() for cell in re.split(r"(?<!\\)\|", inner)]
+def _split(line):
+    """The cells of a table line and its number of delimiters. A | inside a code span or after an odd number of
+    backslashes is part of a cell; an outer | at either end only bounds the row."""
+    text = line.strip()
+    cells = []
+    cell = []
+    delimiters = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and index + 1 < len(text):
+            cell.append(text[index:index + 2])
+            index += 2
+            continue
+        if char == "`":
+            end = index
+            while end < len(text) and text[end] == "`":
+                end += 1
+            run = end - index
+            close = end
+            # A code span ends at the next backtick run of the same length.
+            while close < len(text):
+                if text[close] != "`":
+                    close += 1
+                    continue
+                stop = close
+                while stop < len(text) and text[stop] == "`":
+                    stop += 1
+                if stop - close == run:
+                    break
+                close = stop
+            if close < len(text):
+                cell.append(text[index:close + run])
+                index = close + run
+            else:
+                cell.append(text[index:end])
+                index = end
+            continue
+        if char == "|":
+            delimiters.append(index)
+            cells.append("".join(cell).strip())
+            cell = []
+            index += 1
+            continue
+        cell.append(char)
+        index += 1
+    cells.append("".join(cell).strip())
+    if delimiters and delimiters[0] == 0:
+        cells.pop(0)
+    if delimiters and delimiters[-1] == len(text) - 1 and len(text) > 1:
+        cells.pop()
+    return cells, len(delimiters)
 
 
 def _separator(line):
-    cells = _cells(line)
-    return "-" in line and all(_SEPARATOR_CELL.match(cell.replace(" ", "")) for cell in cells)
+    cells, delimiters = _split(line)
+    return delimiters > 0 and all(_SEPARATOR_CELL.match(cell.replace(" ", "")) for cell in cells)
 
 
-def _tables(lines):
-    """(header line, first row line, last line) of each table: a | header, then a --- separator, then | rows."""
+def _fence(line):
+    """(character, length) of a code fence that the line opens, or None."""
+    match = _FENCE.match(line)
+    if not match or (match.group(1)[0] == "`" and "`" in match.group(2)):
+        return None
+    return match.group(1)[0], len(match.group(1))
+
+
+def _starts_table(lines, number):
+    """A header line with at least one | and one non-empty cell, then a separator line with as many cells."""
+    if number + 1 >= len(lines) or _HEADING.match(lines[number].strip()) or _fence(lines[number]):
+        return False
+    cells, delimiters = _split(lines[number])
+    return (delimiters > 0 and any(cells) and not _separator(lines[number]) and _separator(lines[number + 1])
+            and len(_split(lines[number + 1])[0]) == len(cells))
+
+
+def _row(lines, number):
+    line = lines[number]
+    if not line.strip() or _HEADING.match(line.strip()) or _fence(line) or _starts_table(lines, number):
+        return False
+    return _split(line)[1] > 0
+
+
+def _tables(lines, state):
+    """(header line, first row line, last line, heading) of each table. `state` carries the open code fence and the
+    last heading from one segment to the next (a .md file is split at blank lines)."""
     tables = []
     number = 0
-    fenced = False
     while number < len(lines):
-        stripped = lines[number].strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            fenced = not fenced
-        elif (not fenced and "|" in stripped and number + 1 < len(lines) and _separator(lines[number + 1])
-                and len(_cells(lines[number + 1])) == len(_cells(stripped))):
+        line = lines[number]
+        if state["fence"]:
+            close = _FENCE_CLOSE.match(line)
+            char, size = state["fence"]
+            # CommonMark: only the same character, at least as many times, closes a fence.
+            if close and close.group(1)[0] == char and len(close.group(1)) >= size:
+                state["fence"] = None
+            number += 1
+            continue
+        opened = _fence(line)
+        if opened:
+            state["fence"] = opened
+            number += 1
+            continue
+        heading = _HEADING.match(line.strip())
+        if heading:
+            state["heading"] = heading.group(1)
+        elif _starts_table(lines, number):
             last = number + 1
-            while last + 1 < len(lines) and "|" in lines[last + 1] and lines[last + 1].strip():
+            while last + 1 < len(lines) and _row(lines, last + 1):
                 last += 1
-            tables.append((number, number + 2, last))
+            tables.append((number, number + 2, last, state["heading"]))
             number = last + 1
             continue
         number += 1
     return tables
 
 
-def _table_parts(text, heading, locator):
+def _table_parts(text, state, locator):
     """Prose and row parts of one segment as (text, is_row); None when it has no table or a row is too large."""
     lines = text.split("\n")
-    tables = _tables(lines)
+    tables = _tables(lines, state)
     if not tables:
         return None
     parts = []
@@ -152,15 +236,10 @@ def _table_parts(text, heading, locator):
             parts.extend((piece, False) for piece in _parts(body))
 
     position = 0
-    for header, first, last in tables:
-        for line in lines[position:header]:
-            match = _HEADING.match(line.strip())
-            if match:
-                heading = match.group(1)
-            prose.append(line)
+    for header, first, last, heading in tables:
+        prose.extend(lines[position:header])
         flush()
-        rows = [line for line in lines[first:last + 1]
-                if not _separator(line) and any(_cells(line))]
+        rows = [line for line in lines[first:last + 1] if not _separator(line) and any(_split(line)[0])]
         place = "; ".join(item for item in (heading and "under " + heading, locator) if item)
         for number, row in enumerate(rows, 1):
             context = f"Table row {number} of {len(rows)}" + (f" ({place})" if place else "")
@@ -175,14 +254,10 @@ def _table_parts(text, heading, locator):
 
 
 def _segment_parts(segments, rows):
-    heading = ""
+    state = {"fence": None, "heading": ""}
     for item in segments:
         text = item["text"]
-        split = _table_parts(text, heading, item.get("locator", "")) if rows else None
-        for line in text.split("\n"):
-            match = _HEADING.match(line.strip())
-            if match:
-                heading = match.group(1)
+        split = _table_parts(text, state, item.get("locator", "")) if rows else None
         yield split if split is not None else [(part, False) for part in _parts(text)]
 
 

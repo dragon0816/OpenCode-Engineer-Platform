@@ -119,6 +119,67 @@ test('rows use the existing limits: six per excerpt, and whole tables as before 
   assert.deepEqual(plan(kbPayload, fenced).chunks, plan(biPayload, fenced).chunks);
 });
 
+// Review of 1.2.13 (2026-12-16): fences, cells, table ends and separators follow Markdown, across segments.
+const segments = (...texts: string[]) => texts.map((text, index) => ({ locator: `paragraph:${index + 1}`, text }));
+const rowLines = (result: Plan) => rows(result).map(({ text }) => text.split('\n')[2]);
+const real = '| Real | Table |\n| --- | --- |\n| real-1 | yes |';
+
+test('a code fence stays open across blank lines and closes only with the same fence', () => {
+  // A ```markdown block with a blank line before its example table: the example is text, the real table is not.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('```markdown\nExample:', '| A | B |\n| --- | --- |\n| ex-1 | 2 |\n```', real))),
+    ['| real-1 | yes |']);
+  // ~~~ inside a ``` block neither opens nor closes anything.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('```\n~~~', '| A | B |\n| --- | --- |\n| ex-2 | 2 |', '```', real))),
+    ['| real-1 | yes |']);
+  // A ~~~~ fence is not closed by ~~~ (still open), only by ~~~~ or longer.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('~~~~\ncode\n~~~', '| A | B |\n| --- | --- |\n| ex-3 | 2 |'))), []);
+  assert.deepEqual(rowLines(plan(kbPayload, segments('~~~~\ncode\n~~~', real, '~~~~~', real))), ['| real-1 | yes |']);
+});
+
+test('a | inside a code span or after an escaped backslash is read as Markdown reads it', () => {
+  const spans = plan(kbPayload, segments('| `a | b` | Meaning |\n| --- | --- |\n| `x | y` | either value |'));
+  assert.deepEqual(rows(spans).map(({ text }) => text.split('\n')), [
+    ['Table row 1 of 1 (paragraph:1)', '| `a | b` | Meaning |', '| `x | y` | either value |']]);
+  // A single backtick inside does not end a double-backtick span.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('| ``a ` | b`` | Note |\n| --- | --- |\n| span | ok |'))), ['| span | ok |']);
+  // Two backslashes and a | are an escaped backslash and then a real delimiter: two header cells, as the separator says.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('| Path \\\\| Note |\n| --- | --- |\n| C:\\\\ | root |'))), ['| C:\\\\ | root |']);
+  // One backslash before a | keeps it inside its cell.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('| Choice | Note |\n| --- | --- |\n| on \\| off | toggle |'))),
+    ['| on \\| off | toggle |']);
+});
+
+test('a table ends at a heading, a fence, the next table or a line that is not a row', () => {
+  const result = plan(kbPayload, segments([
+    '| A | B |', '| --- | --- |', '| one | 1 |',
+    '## Sec A | B',
+    '| C | D |', '| --- | --- |', '| two | 2 |',
+    '| E | F |', '| --- | --- |', '| three | 3 |',
+    'A closing sentence.',
+    '```', '| G | H |', '```',
+  ].join('\n')));
+  assert.deepEqual(rows(result).map(({ text }) => text.split('\n')), [
+    ['Table row 1 of 1 (paragraph:1)', '| A | B |', '| one | 1 |'],
+    ['Table row 1 of 1 (under Sec A | B; paragraph:1)', '| C | D |', '| two | 2 |'],
+    ['Table row 1 of 1 (under Sec A | B; paragraph:1)', '| E | F |', '| three | 3 |'],
+  ]);
+  assert.ok(parts(result).some(({ text }) => text === 'A closing sentence.\n```\n| G | H |\n```'), JSON.stringify(parts(result)));
+  // Rows without outer pipes are rows too, quoted as written.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('Model | Power\n--- | ---\nSW-9 | 3 W'))), ['SW-9 | 3 W']);
+});
+
+test('a setext heading under a line with a | is not a table', () => {
+  const result = plan(kbPayload, segments('| foo\n---'));
+  assert.deepEqual(rows(result), []);
+  assert.deepEqual(parts(result), [{ id: '1.1', text: '| foo\n---' }]);
+});
+
+test('the prompt asks for the row line as written, never the position or header line', () => {
+  const { prompt } = plan(kbPayload, segments('text'));
+  assert.match(prompt, /Quote the row's line exactly as written\. Never quote the first line or the header line\./);
+  assert.doesNotMatch(prompt, /first \| to its last/);
+});
+
 test('BI Knowledge keeps its frozen 1.9.8 worker: same files, and a table still goes whole', () => {
   const files = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? (['ui', '__pycache__'].includes(entry.name) ? [] : files(join(folder, entry.name))) : [join(folder, entry.name)]);
