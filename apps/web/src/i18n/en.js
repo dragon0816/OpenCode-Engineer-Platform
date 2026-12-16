@@ -2423,7 +2423,7 @@ export default {
   'externalHelpers.login.githubDevice': "Use a GitHub device code",
   'externalHelpers.login.copilotToken': "GitHub fine-grained token (Copilot Requests permission)",
   'externalHelpers.login.copilotTokenHelp': "Use a fine-grained personal access token with the Copilot Requests permission. Classic tokens (ghp_) do not work. Copilot keeps the token in Windows Credential Manager; OEP does not store it.",
-  'externalHelpers.login.copilotHelp': "Use your own GitHub account with a Copilot subscription. Copilot keeps the sign-in in Windows Credential Manager; signing out here starts a new OEP Copilot profile. To revoke the sign-in, remove it in your GitHub settings.",
+  'externalHelpers.login.copilotHelp': "Use your own GitHub account with a Copilot subscription. Copilot keeps the sign-in in Windows Credential Manager, shared with Copilot in your own terminal: signing in here also signs in there, and the other way round. Signing out here starts a new OEP Copilot profile but does not delete that sign-in. To revoke it, remove it in your GitHub settings.",
   'externalHelpers.login.google': "Sign in with Google",
   'externalHelpers.login.antigravityTerminal': "Open sign-in terminal",
   'externalHelpers.login.antigravityHelp': "Open the Google link shown in the black sign-in window that OEP opens. When Google gives you a code, return to that window, right-click to paste the code, then press Enter. The sign-in window may be behind your browser.",

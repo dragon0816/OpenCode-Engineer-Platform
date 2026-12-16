@@ -195,3 +195,11 @@ test("Copilot's settings folder counts as secret input, and the confidential-pro
   const zh = readFileSync(new URL('../../apps/web/src/i18n/zh-TW.js', import.meta.url), 'utf8');
   assert.match(zh, /'project\.confidential-project-hint': "[^"\n]*Copilot[^"\n]*"/);
 });
+
+test('the Copilot sign-in help says the sign-in is shared with terminal Copilot and stays after Sign out', () => {
+  const help = en['externalHelpers.login.copilotHelp'];
+  assert.match(help, /shared with Copilot in your own terminal/);
+  assert.match(help, /does not delete that sign-in/);
+  const zh = readFileSync(new URL('../../apps/web/src/i18n/zh-TW.js', import.meta.url), 'utf8');
+  assert.match(zh, /'externalHelpers\.login\.copilotHelp': "[^"\n]*終端機[^"\n]*共用[^"\n]*不會刪除[^"\n]*"/);
+});

@@ -2423,7 +2423,7 @@ export default {
   'externalHelpers.login.githubDevice': "使用 GitHub 裝置代碼",
   'externalHelpers.login.copilotToken': "GitHub 細粒度權杖（需 Copilot Requests 權限）",
   'externalHelpers.login.copilotTokenHelp': "請使用具有 Copilot Requests 權限的細粒度個人存取權杖；傳統權杖（ghp_ 開頭）無法使用。權杖由 Copilot 存在 Windows 認證管理員，OEP 不會保存。",
-  'externalHelpers.login.copilotHelp': "請使用你自己的 GitHub 帳號，且該帳號需有 Copilot 訂閱。Copilot 會把登入資料存在 Windows 認證管理員；在這裡登出會讓 OEP 改用新的 Copilot 設定檔。若要撤銷登入，請到 GitHub 設定中移除。",
+  'externalHelpers.login.copilotHelp': "請使用你自己的 GitHub 帳號，且該帳號需有 Copilot 訂閱。Copilot 會把登入資料存在 Windows 認證管理員，並與你在自己終端機使用的 Copilot 共用：在這裡登入，終端機的 Copilot 也會是登入狀態，反之亦然。在這裡登出會讓 OEP 改用新的 Copilot 設定檔，但不會刪除這份登入資料。若要撤銷登入，請到 GitHub 設定中移除。",
   'externalHelpers.login.google': "使用 Google 帳號登入",
   'externalHelpers.login.antigravityTerminal': "開啟登入終端機",
   'externalHelpers.login.antigravityHelp': "OEP 會開啟一個黑色登入視窗。請開啟視窗內顯示的 Google 連結。取得 Google 代碼後，回到該視窗，按滑鼠右鍵貼上代碼，再按 Enter。登入視窗可能在瀏覽器後方。",
