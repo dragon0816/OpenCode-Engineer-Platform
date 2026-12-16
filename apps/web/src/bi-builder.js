@@ -3558,8 +3558,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // 失敗 2」). The batch converts in step mode, so the page runs the remaining stages as their buttons would.
     const failed = status.items.filter(item => item.state === 'failed').map(item => item.name);
     const names = formatList(failed.slice(0, 5));
-    const failedNote = failed.length ? message(failed.length === 1 ? 'kbSources.auto-failed-file' : 'kbSources.auto-failed-files',
-      { count: failed.length, names: () => resolveText(names) + (failed.length > 5 ? '…' : '') }) : '';
+    const failedParams = { count: failed.length, names: () => resolveText(names) + (failed.length > 5 ? '…' : '') };
+    const failedNote = !failed.length ? '' : failed.length === 1 ? message('kbSources.auto-failed-file', failedParams) :
+      message('kbSources.auto-failed-files', failedParams);
     const say = (...parts) => setText(feedback, joinText(parts.filter(Boolean), ' '));
     if (!status.total) return say(message('kbSources.auto-no-files'));
     if (!status.build || !current || current.id !== status.build) {
@@ -3573,7 +3574,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       return say(errorText(error), failedNote);
     }
     if (current?.reviewId) {
-      return say(message(status.converted === 1 ? 'kbSources.auto-submitted-one' : 'kbSources.auto-submitted', counts), failedNote);
+      return say(status.converted === 1 ? message('kbSources.auto-submitted-one', counts) : message('kbSources.auto-submitted', counts),
+        failedNote);
     }
     say(message('kbSources.auto-stopped', { stage: resolveText(steps[runStage(current)]) }), failedNote);
   }
