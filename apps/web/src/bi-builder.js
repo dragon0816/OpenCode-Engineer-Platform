@@ -491,6 +491,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // Its 「Git 儲存庫」 fieldset opens in the side panel from 「Git 儲存庫…」 (owner request 2026-12-15).
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
     readStatus,
+    branchesChanged: () => location?.refreshBranches(),
     bound: binding => {
       if (binding?.vault) serviceBindings.set(binding.vault, binding);
       location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined);

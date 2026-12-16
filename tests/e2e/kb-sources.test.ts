@@ -912,6 +912,13 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await browser.ready(`document.querySelector('${serviceRegion} [role=status]')?.textContent === ${JSON.stringify(earlyCreated)}`, 30_000);
       // 1.0.63 field check: 「從服務上的分支」 stays on the knowledge base's own branch after creating one, not the new branch.
       assert.equal(await browser.evaluate(`document.querySelector('${serviceRegion} [name=service-branch-from]').value`), 'main');
+      // 1.2.12 field test: 輸入與轉檔's 服務上的分支 still listed only main after the branch was created here. It reads the
+      // branches again at once and keeps main, not the new branch that sorts first.
+      await browser.ready(`document.querySelector('${authorPicker} [name=repository]').value !== ${JSON.stringify(binding.repositoryId)} ||
+        [...document.querySelectorAll('${authorPicker} [name=service-branch] option')].some(option => option.value === ${JSON.stringify(earlyBranch)})`, 30_000)
+        .catch(async error => { throw new Error('Branches after create: ' + await browser.evaluate(`JSON.stringify([...document.querySelectorAll('${authorPicker} [name=service-branch] option')].map(option => option.value))`), { cause: error }); });
+      assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=repository]').value`), binding.repositoryId);
+      assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-branch]').value`), 'main');
       // 服務上的知識庫 in the 複製儲存庫 form defaults to this knowledge base, also when the service holds an earlier one
       // (the en run sees the zh run's repository, listed first).
       // The page opened again after the knowledge base was created, and its first list (one repository now) chose
