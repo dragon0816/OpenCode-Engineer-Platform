@@ -8210,4 +8210,13 @@ of the page but is rarely changed.
 - **Later, for OEP 1.0.65 (core, separate commits).** Helper readiness in the catalog and bridge so the list shows only
   ready helpers; the benchmark and 「請 AI 幫我修」 on the chosen helper; Copilot once `t3/copilot-provider` is merged.
   Rejected for now: doing these in 1.2.16 (they need adapter changes the 1.0.64 bridge cannot reach).
-- **Version.** Knowledge-Base 1.2.16, worker 1.7.2 (no worker change).
+- **Version.** Knowledge-Base 1.2.16, worker 1.7.3 (the extract.py fix below).
+- **Gemini review of 1.2.15, folded in.** (1) 自動執行 submits only when 送審 would be offered: it re-reads the run
+  and stops at that stage otherwise (benchmark settings changed while it ran, out of scope, scheduled), and a stage
+  that fails keeps the failed-files notice. (2) Selecting another knowledge base while 服務上的分支 is being read again
+  selects its repository once that is done, unless the person picks one meanwhile. (3) Closing one of several frame
+  tabs keeps the keyboard on the tab now shown; the opener gets it back only when the last one closes. (4) extract.py:
+  after a blank line, a line indented less than a list item's content ends the item, and a blank line, heading or
+  table ends a stray closing fence. Not changed: a lazy line right after `- item` (no blank line) stays in the item,
+  as CommonMark says, so later four-space lines there are still the item's table. (5) The failed-files notice uses the
+  locale's list separator and the singular for one file. Each has a test that fails without it.

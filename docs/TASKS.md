@@ -3834,7 +3834,9 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] 擷取方法 lists the external helpers; destination notes beside the choice and on the ingest stage; helper
   problems reported with the Settings fix when the run starts; benchmark and 「請 AI 幫我修」 stay on the Gateway.
   Test with the in-memory helper CLI in `application-builders-browser.test.ts`.
-- [ ] Gemini review of 1.2.15: findings go into 1.2.16 when they arrive.
+- [x] Gemini review of 1.2.15 (five findings) folded in, each with a failing-first test: auto-run submit guard and
+  failed-files notice, preferred service repository after a branch reload, frame-tab focus, extract.py list and
+  stray-fence context (worker 1.7.3), locale-aware failed-files list and singular.
 - [ ] Plan for OEP 1.0.65 (core, separate commits; after 1.2.16 is reviewed unless the 1.0.65 merge window comes
   first):
   1. Helper readiness (installed, enabled, signed in) in `bi.catalog` / `bi.convertoptions` agents, so 擷取方法 lists
