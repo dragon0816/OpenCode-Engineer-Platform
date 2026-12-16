@@ -8,8 +8,14 @@
 export const terminalRunningNote = 'The command is still running. Call oep_terminal again with exactly the same arguments to ' +
   'keep waiting for it; OEP does not start it a second time. It stops at its timeoutSeconds.';
 
-/** Output kept for a `running` answer: the end of each stream, already redacted by the command's reader. */
+/** Output kept for a `running` answer: the end of each stream. */
 const partialLimit = 4_000;
+/**
+ * Kept beyond the answer's own length, so a secret that ends inside the answer is still whole when the kept text is
+ * redacted again as one piece: a secret split over two chunks is not caught by the reader's per-chunk redaction
+ * (review fix 2026-12-17).
+ */
+const redactMargin = 1_024;
 
 export type TerminalRunning = {
   status: 'running'; folder: true; elapsedSeconds: number; stdout: string; stderr: string; truncated: boolean; note: string;
@@ -25,9 +31,15 @@ export type TerminalStart = (signal: AbortSignal, onOutput: (stream: 'stdout' | 
 export class TerminalRuns {
   private readonly controller = new AbortController();
   private readonly entries = new Map<string, Entry>();
+  private readonly pending = new Set<Promise<unknown>>();
   private readonly now: () => number;
+  private readonly clean: (text: string) => string;
 
-  constructor(now: () => number = Date.now) { this.now = now; }
+  /** `clean` redacts the kept output again as a whole before it is given to the assistant. */
+  constructor(clean: (text: string) => string = text => text, now: () => number = Date.now) {
+    this.clean = clean;
+    this.now = now;
+  }
 
   /** Aborted when the turn ends: a command nobody waits for any more is stopped. */
   get signal() { return this.controller.signal; }
@@ -47,10 +59,13 @@ export class TerminalRuns {
       const append = (stream: 'stdout' | 'stderr', text: string) => {
         const next = created[stream] + text;
         if (next.length > partialLimit) created.truncated = true;
-        created[stream] = next.slice(-partialLimit);
+        created[stream] = next.slice(-(partialLimit + redactMargin));
       };
       created.settled = Promise.resolve().then(() => start(this.controller.signal, append)).then(value => ({ value }), (error: unknown) => ({ error }))
         .finally(() => { created.done = true; });
+      const settled = created.settled;
+      this.pending.add(settled);
+      void settled.finally(() => this.pending.delete(settled));
       this.entries.set(key, created);
       entry = created;
     }
@@ -66,15 +81,28 @@ export class TerminalRuns {
     });
     if (!waited) {
       signal.throwIfAborted();
+      const tail = (text: string) => this.clean(text).slice(-partialLimit).toWellFormed();
       return { status: 'running', folder: true, elapsedSeconds: Math.round((this.now() - entry.startedAt) / 1000),
-        stdout: entry.stdout, stderr: entry.stderr, truncated: entry.truncated, note: terminalRunningNote } satisfies TerminalRunning;
+        stdout: tail(entry.stdout), stderr: tail(entry.stderr), truncated: entry.truncated, note: terminalRunningNote } satisfies TerminalRunning;
     }
     this.entries.delete(key);
     if ('error' in waited) throw waited.error;
     return waited.value;
   }
 
+  /** Stops every command of the turn that still runs. */
   close() { this.controller.abort(); }
+
+  /**
+   * Stops every command that still runs and waits until each has ended, at most `limitMs` (review fix 2026-12-17). Main's
+   * work folder has no folder lock, so the next turn must not start while a stopped command still changes files there.
+   */
+  async closed(limitMs = 15_000) {
+    this.close();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.allSettled([...this.pending]), new Promise(resolve => { timer = setTimeout(resolve, limitMs); })]);
+    clearTimeout(timer);
+  }
 }
 
 /** The key that re-attaches a repeated call to its running command: the same program, arguments, folder and limit. */

@@ -58,7 +58,8 @@ test('subfolder at use: it must exist, be a folder and stay inside the project a
     mkdirSync(join(root, 'web', 'src'), { recursive: true });
     writeFileSync(join(root, 'notes.txt'), 'synthetic');
     assert.equal(resolveTerminalSubfolder(root, undefined), root);
-    assert.equal(resolveTerminalSubfolder(root, 'web/src'), join(root, 'web', 'src'));
+    // The real folder that was checked is returned, so the command starts there (review fix 2026-12-17).
+    assert.equal(resolveTerminalSubfolder(root, 'web/src'), realpathSync.native(join(root, 'web', 'src')));
     assert.equal(errorCode(() => resolveTerminalSubfolder(root, 'missing')), 'terminal-subfolder-missing');
     assert.equal(errorCode(() => resolveTerminalSubfolder(root, 'notes.txt')), 'terminal-subfolder-missing');
     assert.equal(errorCode(() => resolveTerminalSubfolder(root, '../x')), 'terminal-subfolder-invalid');
@@ -68,7 +69,7 @@ test('subfolder at use: it must exist, be a folder and stay inside the project a
     symlinkSync(outside, join(root, 'escape'), kind);
     symlinkSync(join(root, 'web'), join(root, 'alias'), kind);
     assert.equal(errorCode(() => resolveTerminalSubfolder(root, 'escape')), 'terminal-subfolder-missing');
-    assert.equal(resolveTerminalSubfolder(root, 'alias/src'), join(root, 'alias', 'src'));
+    assert.equal(resolveTerminalSubfolder(root, 'alias/src'), realpathSync.native(join(root, 'web', 'src')));
     const inside = insideProjectFolder(root);
     assert.equal(inside(['web']), true);
     assert.equal(inside(['web', 'not-yet']), true);

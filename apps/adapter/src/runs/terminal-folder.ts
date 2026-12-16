@@ -79,7 +79,8 @@ export function resolveProgram(program: string, env: NodeJS.ProcessEnv) {
 /**
  * The folder a command runs in: the bound folder, or a folder inside it named by `subfolder` (owner decision
  * 2026-12-16). The spelling is checked again, and then the real folder: it must exist, be a folder, and lie inside the
- * real project folder after every link, junction or other reparse point on the way is followed. Fails with
+ * real project folder after every link, junction or other reparse point on the way is followed. Returns that real
+ * folder (the bound folder as given when there is no subfolder). Fails with
  * `terminal-subfolder-invalid` (a spelling) or `terminal-subfolder-missing` (no such folder, or one that leaves the project).
  */
 export function resolveTerminalSubfolder(folder: string, subfolder: string | undefined) {
@@ -93,7 +94,9 @@ export function resolveTerminalSubfolder(folder: string, subfolder: string | und
     if (!lstatSync(real).isDirectory()) throw new Error('not a folder');
   } catch { throw new HttpError(404, 'terminal-subfolder-missing'); }
   if (!insideFolder(realpathSync.native(folder), real)) throw new HttpError(404, 'terminal-subfolder-missing');
-  return target;
+  // The real folder that was checked, so the command starts in it and not through a name that may change (review fix
+  // 2026-12-17).
+  return real;
 }
 
 /**
@@ -139,6 +142,22 @@ export function cmdShellLine(comspec: string, args: readonly string[]) {
 }
 
 /**
+ * How a command starts when there is no Job wrapper. cmd.exe and batch files read their command line as text, so the
+ * line OEP built for them (`cmdShellLine`, or the quoted batch call) is given as it is, not quoted again by Node the way
+ * other programs' arguments are (review fix 2026-12-17). Other programs get their arguments as a list.
+ */
+export function directSpawn(program: string, argv: readonly string[], line: string, verbatim: boolean) {
+  if (!verbatim) return { file: program, args: [...argv], options: {} };
+  const head = windowsArgument(program);
+  return { file: program, args: [line.startsWith(head + ' ') ? line.slice(head.length + 1) : line],
+    options: { windowsVerbatimArguments: true } };
+}
+
+/** Redacts terminal output: known secret values, then key and token shapes. Keeps the separator before a token. */
+export const terminalOutputRedaction = (redact: (text: string) => string) => (text: string) =>
+  redact(text).replace(new RegExp(blockedExternalText.source, 'gi'), match => (/^[\s"'=]/.test(match) ? match[0] : '') + '[redacted]');
+
+/**
  * How long the wrapper is given to start the command before the command's time limit begins anyway. The limit belongs
  * to the command, so the wrapper's own start is not taken from it; this only keeps a wrapper that never starts anything
  * from holding the tool call open.
@@ -164,7 +183,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   // The Application SDK's oep-app command comes first on PATH (DECISIONS 2026-12-09).
   const environment = withAppSdkPath({ ...terminalFolderEnvironment(env), ...extra });
   signal.throwIfAborted();
-  const cwd = resolveTerminalSubfolder(folder, command.subfolder);
+  resolveTerminalSubfolder(folder, command.subfolder);
   const executable = resolveProgram(command.program, environment);
   if (!executable) throw new HttpError(404, 'terminal-program-not-found');
   const batch = /\.(?:cmd|bat)$/i.test(executable);
@@ -175,14 +194,18 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   const windows = process.platform === 'win32';
   const jobDirectory = windows && !writerJob ? mkdtempSync(join(tmpdir(), 'oep-folder-job-')) : undefined;
   const stopFile = jobDirectory && join(jobDirectory, 'stop');
+  const shellLine = !batch && basename(executable).toLowerCase() === 'cmd.exe';
   const line = batch ? [windowsArgument(program), ...argv].join(' ')
-    : basename(executable).toLowerCase() === 'cmd.exe' ? cmdShellLine(executable, command.args)
+    : shellLine ? cmdShellLine(executable, command.args)
       : [program, ...argv].map(windowsArgument).join(' ');
-  const options = { cwd, env: environment, windowsHide: true, shell: false } as const;
   const helper = await jobHelper();
   signal.throwIfAborted();
+  // The folder is checked again after the wait, right before the start, and the command starts in the real folder that
+  // check found: a junction swapped in meanwhile is not followed (review fix 2026-12-17).
+  const options = { cwd: resolveTerminalSubfolder(folder, command.subfolder), env: environment, windowsHide: true, shell: false } as const;
   const wrapper = helper && commandWrapper(helper, program, line, stopFile, writerJob);
-  const child = wrapper ? spawn(wrapper.file, wrapper.args, options) : spawn(program, argv, options);
+  const direct = directSpawn(program, argv, line, batch || shellLine);
+  const child = wrapper ? spawn(wrapper.file, wrapper.args, options) : spawn(direct.file, direct.args, { ...options, ...direct.options });
   // The Job helper could not be started (its Python is blocked or missing). Nothing ran and the launch permit is
   // untouched; the command fails as one that could not be started, and the log says why.
   if (wrapper && child.pid === undefined) jobHelperFailed();
@@ -200,8 +223,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
       try { onOutput(stream, redactOutput(chunk)); } catch { /* A reader that fails never stops the command. */ }
     }
   };
-  const redactOutput = (text: string) => redact(text).replace(new RegExp(blockedExternalText.source, 'gi'),
-    match => (/^[\s"'=]/.test(match) ? match[0] : '') + '[redacted]').toWellFormed();
+  const redactOutput = (text: string) => terminalOutputRedaction(redact)(text).toWellFormed();
   child.stdout!.setEncoding('utf8').on('data', capture(text => {
     if (stdout.length < captureLimit) stdout += text.slice(0, captureLimit - stdout.length); else truncated = true;
   }, 'stdout'));
