@@ -548,14 +548,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const produced = element('p', undefined, 'summary');
   const run = button(message('biBuilder.runConvert'), 'run', () => perform(() => start('step')));
   const auto = button(message('biBuilder.run'), 'auto', () => perform(() => start('automatic')));
-  const submit = button(message('biBuilder.submit'), 'submit', () => perform(async () => {
+  const submit = button(message('biBuilder.submit'), 'submit', () => perform(submitCurrent));
+  async function submitCurrent() {
     draw(await api.call('bi.submit', { id: current.id }));
     const target = selectedTarget();
     if (target?.working && target.vault === current.vault) {
       const workspace = await api.call('bi.workspace', { vault: target.vault });
       target.cardCount = workspace.summary?.cards ?? 0;
     }
-  }));
+  }
   const reviewId = () => current?.reviewId ?? current?.staleReviewId;
   async function openCurrentReview(opener) {
     const id = current?.id;
@@ -3476,7 +3477,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     return conversionAvailable && (choice.skill || choice.agent) ? choice : undefined;
   }
 
-  async function startBatch() {
+  async function startBatch(mode) {
     const selection = picked;
     clearPicked();
     selectStep(1);
@@ -3502,12 +3503,40 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (status.build) draw(await api.call('bi.status', { id: status.build }));
     else drawSources();
     const counts = { converted: status.converted, skipped: status.skipped, failed: status.failed };
-    setText(feedback, status.state === 'cancelled' ? message('biBuilder.batchCancelled', counts) :
-      status.state === 'failed' ? message('biBuilder.batchFailedAll') : message('biBuilder.batchSummary', counts));
+    const summary = status.state === 'cancelled' ? message('biBuilder.batchCancelled', counts) :
+      status.state === 'failed' ? message('biBuilder.batchFailedAll') : message('biBuilder.batchSummary', counts);
+    if (!multiSource || mode !== 'automatic' || status.state === 'cancelled') {
+      setText(feedback, summary);
+      return;
+    }
+    // Knowledge-Base: 自動執行 on several files or a folder goes on after conversion with every converted file, through
+    // 擷取入庫 and 基準測試 to 送審, and stops at 審核 (owner report on KB 1.2.12: it stopped after 「已轉檔 5 · 略過 0 ·
+    // 失敗 2」). The batch converts in step mode, so the page runs the remaining stages as their buttons would.
+    const failed = status.items.filter(item => item.state === 'failed').map(item => item.name);
+    const failedNote = failed.length ? message('kbSources.auto-failed-files', { count: failed.length,
+      names: failed.slice(0, 5).join('、') + (failed.length > 5 ? '…' : '') }) : '';
+    const say = (...parts) => setText(feedback, joinText(parts.filter(Boolean), ' '));
+    if (!status.total) return say(message('kbSources.auto-no-files'));
+    if (!status.build || !current || current.id !== status.build) {
+      return say(message('kbSources.auto-none-converted', counts), failedNote);
+    }
+    await continueAutomatic();
+    if (current?.reviewId) return say(message('kbSources.auto-submitted', counts), failedNote);
+    say(message('kbSources.auto-stopped', { stage: resolveText(steps[runStage(current)]) }), failedNote);
+  }
+
+  // The stages after conversion, as 執行擷取, 執行基準測試 and 送審 would run them; each stops where the run needs the person.
+  async function continueAutomatic() {
+    for (let step = 0; step < 4 && current && !current.reviewId && !signal.aborted; step++) {
+      if (current.mode === 'step' && ['converted', 'ingested'].includes(current.state)) await runCheckpoint('bi.resume', false);
+      else if (current.state === 'validated') await submitCurrent();
+      else break;
+    }
+    if (current?.reviewId) selectStep(4);
   }
 
   async function start(mode) {
-    if (picked) return startBatch();
+    if (picked) return startBatch(mode);
     const selected = file.files[0];
     const link = url.value.trim();
     const domain = packDomain || undefined;

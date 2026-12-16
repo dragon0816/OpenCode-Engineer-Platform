@@ -788,6 +788,93 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   assert.doesNotMatch(await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`), /還差最後一步|核准審核項目/);
 });
 
+test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed files to 審核, and says why it stops otherwise', { timeout: 360_000 }, async context => {
+  // Owner report on KB 1.2.12: 自動執行 on several files stopped after conversion with 「已轉檔 5 · 略過 0 · 失敗 2」,
+  // stages 2–5 waiting. A folder or several files convert as a batch in step mode, so nothing ran after conversion.
+  const root = dataDirectory();
+  const home = join(root, 'home-folder');
+  const folder = (name: string, files: Record<string, string | Buffer>) => {
+    const path = join(root, name);
+    mkdirSync(path, { recursive: true });
+    for (const [file, bytes] of Object.entries(files)) writeFileSync(join(path, file), bytes);
+    return path;
+  };
+  mkdirSync(home, { recursive: true });
+  const facts = ['SYN-ALPHA calibration interval is 12 months.', 'SYN-BETA warm-up time is 30 minutes.'];
+  // Not UTF-8, and not a PDF: both fail to convert.
+  const bad = { 'broken-encoding.txt': Buffer.from([0x53, 0x59, 0x4e, 0xc3, 0x28, 0xa0, 0xa1, 0x0a]), 'broken.pdf': '%PDF-1.7\nnot a real document\n' };
+  const empty = folder('empty-folder', {});
+  const failing = folder('failing-folder', bad);
+  const mixed = folder('mixed-folder', { 'alpha-note.txt': 'Alpha note\n\n' + facts[0] + '\n', 'beta-note.md': '# Beta note\n\n' + facts[1] + '\n', ...bad });
+  const model: typeof fetch = async (_target, init) => {
+    const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
+    const input = JSON.parse(messages.find(({ role }) => role === 'user')!.content);
+    const segments = (input.segments as { id: string; text: string }[] | undefined) ?? [];
+    if (!segments.length) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
+    const candidates = segments.flatMap(segment => facts.filter(fact => segment.text.includes(fact)).map(fact =>
+      ({ name: fact.split(' ')[0], fields: { content: { value: fact, quote: fact, segment: segment.id } } })));
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates }) } }] });
+  };
+  const oep = await launch(join(root, 'oep'), home, memoryCredentials(), { model });
+  context.after(() => oep.close());
+  const api = await webAPI(oep.app.pairURL());
+  const kb = await packKbSourcesPlugin();
+  const preview = await api.bytes('/api/applications/preview', 'Knowledge-Base.oepapp', Uint8Array.from(kb.bytes));
+  const consent = await preview.json();
+  assert.equal(preview.status, 200, JSON.stringify(consent));
+  assert.equal((await api.post('/api/applications/install', { token: consent.token, consent: true })).status, 200);
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: oep.app.pairURL() });
+  await browser.ready('document.readyState === "complete"');
+  await selectLocale(browser, 'zh-TW');
+  const frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
+  await frameFill(frame, sourceKind, 'local');
+  await frameClick(frame, `${authorPicker} button`);
+  await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic batch knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`document.querySelector("#bi-builder-source-status")?.textContent.includes('Synthetic batch knowledge')`, 60_000);
+
+  const feedback = () => frame.dom<string>('document.querySelector("#bi-builder-status")?.textContent ?? ""');
+  const autoRun = async (path: string, until: string) => {
+    await frameClick(frame, '#bi-builder-step-convert');
+    await frameFill(frame, '#bi-builder-folder-path', path);
+    await frameClick(frame, '#bi-builder-use-folder-path');
+    await frame.ready(`!document.querySelector('#bi-builder-picked-sources')?.hidden`);
+    await frameClick(frame, '#bi-builder-auto');
+    await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes(${JSON.stringify(until)}) && !document.querySelector('#bi-builder-auto').disabled`, 180_000)
+      .catch(async error => { throw new Error(until + ': ' + await feedback(), { cause: error }); });
+    return feedback();
+  };
+  const badges = () => frame.dom<string[]>(`[...document.querySelectorAll('#bi-builder-steps small')].map(badge => badge.textContent)`);
+
+  // No file to convert: it stops and says what to choose.
+  assert.match(await autoRun(empty, '沒有可轉檔的檔案'), /自動執行已停止/);
+  // Every file fails: it stops, names them, and points at the reasons.
+  const none = await autoRun(failing, '沒有檔案轉檔成功');
+  assert.match(none, /失敗 2/);
+  assert.match(none, /broken-encoding\.txt/);
+  assert.match(none, /broken\.pdf/);
+  assert.equal(await frame.dom('document.querySelectorAll("#bi-builder-batch-results [data-batch-state=failed]").length'), 2);
+  assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
+
+  // Two good files and two bad: the good ones go through 擷取入庫 and 基準測試 to 送審; the run stops at 審核.
+  const done = await autoRun(mixed, '自動執行完成');
+  assert.match(done, /已轉檔 2 個檔案/);
+  assert.match(done, /2 個檔案轉檔失敗，未納入：/);
+  assert.match(done, /broken-encoding\.txt/);
+  const { reviews } = await (await api.get('/api/knowledge/reviews')).json() as { reviews: { id: string }[] };
+  assert.equal(reviews.length, 1);
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review").getAttribute("aria-current")'), 'step');
+  assert.deepEqual(await badges(), ['已完成', '已完成', '已略過', '可開始', '等待']);
+  // Both converted files reached the review, one card each.
+  const { candidate } = await (await api.post('/api/knowledge/reviews', { action: 'compare', id: reviews[0].id })).json() as
+    { candidate: { cards: { fields: Record<string, string> }[] } };
+  assert.deepEqual(candidate.cards.map(card => card.fields.content).sort(), [...facts].sort());
+});
+
 test('the BI Knowledge builder runs in its Application frame and renders a PDF with its own pdf.js', { timeout: 360_000 }, async context => {
   const root = dataDirectory();
   const local = join(root, 'folder');
