@@ -232,6 +232,9 @@ def _tables(lines, state):
     tables = []
     number = 0
     state["blank"] = True
+    # A blank line (a segment starts after one) ends what a stray closing fence could still close: a later bare fence
+    # opens a code block, as in CommonMark (code review of KB 1.2.15).
+    state["stray"] = None
     while number < len(lines):
         line = lines[number]
         indent, rest = _indent(line)
@@ -253,12 +256,25 @@ def _tables(lines, state):
             continue
         if not rest:
             state["blank"] = True
+            state["stray"] = None
             number += 1
             continue
-        if _LIST.match(line):
-            state["list"] = True
-        elif indent == 0 and (state["blank"] or _heading(line) or _fence(line)):
-            state["list"] = False
+        # The content columns of the open list items. After a blank line, a line indented less than an item's content
+        # ends that item (code review of KB 1.2.15: one to three spaces left the list open); without one it is a lazy
+        # continuation, unless an unindented heading or fence.
+        items = state["items"]
+        marker = _LIST.match(line)
+        if marker:
+            content = max(len(line[:marker.end()].expandtabs(4)), indent + 2)
+            while items and items[-1] > indent:
+                items.pop()
+            items.append(content)
+        elif state["blank"]:
+            while items and indent < items[-1]:
+                items.pop()
+        elif indent == 0 and (_heading(line) or _fence(line)):
+            items.clear()
+        state["list"] = bool(items)
         state["blank"] = False
         listed = state["list"]
         opened = _fence(line, listed)
@@ -270,6 +286,7 @@ def _tables(lines, state):
             state["fence"] = opened
             state["stray"] = None
         elif heading:
+            state["stray"] = None
             # Headings with only blank lines between them stack into a path ("Title > Section").
             path = [] if state["text"] else [item for item in state["headings"] if item[0] < heading[0]]
             state["headings"] = path + [heading]
@@ -277,6 +294,7 @@ def _tables(lines, state):
             number += 1
             continue
         elif _starts_table(lines, number, listed):
+            state["stray"] = None
             last = number + 1
             while last + 1 < len(lines) and _row(lines, last + 1, listed):
                 last += 1
@@ -326,7 +344,7 @@ def _table_parts(text, state, locator):
 
 
 def _segment_parts(segments, rows):
-    state = {"fence": None, "stray": None, "headings": [], "text": False, "list": False, "blank": True}
+    state = {"fence": None, "stray": None, "headings": [], "text": False, "list": False, "items": [], "blank": True}
     for item in segments:
         text = item["text"]
         split = _table_parts(text, state, item.get("locator", "")) if rows else None

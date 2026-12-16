@@ -288,6 +288,28 @@ test('indented code is text, and fences in list items open and close', () => {
   assert.ok(texts(sloppy).includes('- ```\nunindented\n```'));
 });
 
+// Gemini review of the 1.2.15 round (2026-12-16): the list and stray-fence context ends where CommonMark ends it.
+test('a line indented less than the list item after a blank line ends the item; a blank line ends a stray fence', () => {
+  const indented = '    | A | B |\n    | --- | --- |\n    | code | 1 |';
+  // Fewer spaces than the item's content after a blank line: outside the item, so the four-space lines after it are code.
+  for (const [item, outside] of [['- Item', ' Not in the item'], ['1. Item', '  Not in the item']]) {
+    const result = plan(kbPayload, segments(item, outside, indented, real));
+    assert.deepEqual(rowLines(result), ['| real-1 | yes |'], outside);
+    assert.ok(texts(result).includes(indented));
+  }
+  // A nested item ends, the outer one goes on: its four-space lines are still a table in the outer item.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('- Outer', '  - Inner', '  Back in the outer item',
+    '    | A | B |\n    | --- | --- |\n    | listed | 1 |'))), ['| listed | 1 |']);
+  // A lazy line (no blank line before it) keeps the item open, as in CommonMark.
+  assert.deepEqual(rowLines(plan(kbPayload, segments('- Item\nlazy line', '    | A | B |\n    | --- | --- |\n    | listed | 1 |'))),
+    ['| listed | 1 |']);
+  // After a blank line, a bare fence opens a code block: the example table inside it is not a table.
+  const example = '```\n| A | B |\n| --- | --- |\n| ex | 1 |\n```';
+  for (const before of [segments('- ```\nunindented', example, real), segments('- ```\nunindented\n\n' + example, real)]) {
+    assert.deepEqual(rowLines(plan(kbPayload, before)), ['| real-1 | yes |']);
+  }
+});
+
 test('BI Knowledge keeps its frozen 1.9.8 worker: same files, and a table still goes whole', () => {
   const files = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? (['ui', '__pycache__'].includes(entry.name) ? [] : files(join(folder, entry.name))) : [join(folder, entry.name)]);
