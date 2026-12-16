@@ -3660,3 +3660,22 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] Tests: connectors and issue-report contract 21/21, `tests/e2e/connectors.ts` passes, `test:e2e:issue-report` 17/17, lint and typecheck pass.
 - [ ] Ships in OEP 1.0.65. On the company test PC, connect GitHub from Capabilities → Connectors with the device code, then send a test issue report and delete it from GitHub afterwards.
 - [-] Google (Gmail, Calendar): deferred by the owner on 2026-12-16. The cards keep showing Not set up until a company Google Cloud OAuth client is provided.
+
+## 2026-12-16 · GitHub Copilot as an external helper (owner request, branch `t3/copilot-provider`, target 1.0.65)
+
+- [x] Copilot (`copilot_cli`, label 「Copilot」) is the sixth helper. It includes: pinned `@github/copilot@1.0.119` npm install; sign-in with GitHub through the browser, a device code or a fine-grained token; status, recheck, sign-out (a new OEP Copilot profile) and enable/disable (default off); helper turns, the assistant model source and the project orchestrator choice; and Web migration 051. Design: `docs/design/PROPOSAL_COPILOT_HELPER.md`. Decision: `docs/DECISIONS.md` 2026-12-16.
+- [x] Clear "no Copilot entitlement" message (`external-cli-copilot-access`) in en and zh-TW. GitHub fine-grained tokens are masked like classic tokens.
+- [x] Help: `docs/help/usage/settings-providers.md` has a Copilot section in both languages.
+- [x] Kept unavailable, with the reasons given in the design note §5: web fetch and search; edits on project and allowed-folder turns (these turns are read-only); opening allowed single files; plugins and subagents; BI conversion; session resume.
+- [x] Tests:
+  - lint, typecheck and `npm run scan` (0 hits) pass;
+  - `npm test`: 1508 tests, 1503 pass, 1 fails, 4 skipped. The failure is `chat-workflow-preview`, which already fails on main `da61d13`;
+  - `test:e2e:external-helpers`: 45/45, and `helper-install` 9/9 after its provider list was updated;
+  - new `tests/contract/copilot-helper.test.ts` 11/11 and `tests/e2e/copilot-helper.test.ts` 1/1.
+- [ ] `composer-assistant-settings` and `assistant-project-browser` could not run in this worktree: `.phase0/assets/unpacked/opencode.exe` is missing. Their Copilot list changes are untested; run them on a machine with the Phase 0 assets.
+- [ ] Live check with a real GitHub account that has Copilot (design note §6), on the company test PC with 1.0.65:
+  - sign in with the browser and with a device code;
+  - check that the account name is shown;
+  - run a plain turn and a project turn;
+  - sign out, then recheck;
+  - with an account that has no Copilot, check the entitlement message.

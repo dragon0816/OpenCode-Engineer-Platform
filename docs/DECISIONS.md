@@ -7861,3 +7861,29 @@ The owner registered OEP's GitHub **OAuth App** (not a GitHub App) with **Enable
 - Keeping the placeholder and setting the ID only in the company config. The ID is public, and the same app serves the public issue report.
 
 Google (Gmail, Calendar) still needs the company's Google Cloud OAuth client (see `docs/help/usage/connectors-admin.md`).
+
+## 2026-12-16 · GitHub Copilot as an external helper (owner request, branch `t3/copilot-provider`, target 1.0.65)
+
+- **Decision (owner).** Add GitHub Copilot as an AI provider with the same sign-in experience as Codex and Claude Code. This supersedes 「Copilot 暫緩」 in the 2026-11-22 Phase 3 owner decision above and in `docs/PHASE3_REQUIREMENTS.md` D2.
+- **How.** Copilot is the sixth helper (`copilot_cli`, label 「Copilot」) and uses the existing path: install, sign-in, status, recheck, enable/disable (default off), run records, cards, helper turns, the assistant model source and the project orchestrator choice. Web migration 051 rebuilds the CHECK-constrained helper tables, the same way 042 did for Antigravity. The full design, sources and test plan are in `docs/design/PROPOSAL_COPILOT_HELPER.md`.
+  - OEP installs the official CLI `@github/copilot`, pinned at **1.0.119**, through npm. It turns off Copilot's self-update and prefers the native `copilot.exe`.
+  - Sign-in uses Copilot's own `login --web-flow`, `login --device-code` or `login --with-token` (fine-grained token). OEP's existing relay shows only the GitHub link and code.
+  - Copilot has no status or sign-out command. Status is read from the profile's `config.json`, with no model call. Sign-out retires the OEP Copilot profile, as for Antigravity. The token stays in Windows Credential Manager, where Copilot keeps it; OEP never reads or deletes it.
+  - Each data folder has its own Copilot profile (`COPILOT_HOME`, cache, an empty `GH_CONFIG_DIR`). The owner's `COPILOT_*`, `GITHUB_COPILOT_*`, GitHub token and host variables are removed, and `COPILOT_ALLOW_PROCESS_SPAWN=0` is set for checks and turns.
+  - Each turn gets only the file tools, and denies shell, url, memory and the secret file names. Plain turns write only in the working copy. Project and allowed-folder turns read in place with `--add-dir` and `--deny-tool=write`.
+  - A new failure code `external-cli-copilot-access` explains, in both languages, that the GitHub account has no Copilot entitlement or an organization policy blocks the CLI.
+  - GitHub fine-grained tokens (`github_pat_…`) are now masked like classic tokens in run records, delegation summaries and helper input checks. A Copilot error could print one.
+- **Kept unavailable**, because Copilot cannot enforce what Codex and Claude Code enforce:
+  - web fetch and search: there is no private-network or redirect blocking;
+  - edits on project and allowed-folder turns: `--add-dir` is writable, and a Windows-path write deny could not be verified live;
+  - opening allowed single files: they are named in the prompt only;
+  - plugins and subagents, as for Gemini CLI, Cursor and Antigravity;
+  - BI conversion, which is frozen;
+  - session resume.
+- **Reason.** Owner request. Copilot fits the existing helper guarantees. Where a guarantee could not be enforced, the capability was left off rather than weakened (precedent: Antigravity, 2026-12-07).
+- **Rejected alternatives:**
+  - The GitHub Copilot language server or the Copilot SDK. These are not the official CLI, and they offer no device or web sign-in that OEP's flow can relay.
+  - Running Copilot with the owner's `~/.copilot`. Its hooks, MCP servers, custom instructions and trusted folders would apply to OEP turns.
+  - `--allow-all-tools` or `--allow-all-paths` to match Claude Code's edits on project turns, which would weaken the write restriction.
+  - Listing real model names by starting a signed-in session for each check, which costs a model session; the model choice is **Auto**.
+  - Deleting the Credential Manager entry on sign-out. OEP never touches real credential entries, and GitHub revocation is the reliable way.
