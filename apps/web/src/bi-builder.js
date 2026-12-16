@@ -423,18 +423,42 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // the 知識庫 list (1.2.10 field report: two copies, and the notice named only 「X」).
   // The selected knowledge base's binding comes from the 建置來源 panel's own status read (`bound`): reading it here as
   // well made one of the two reads fail as busy. Another copy can be busy for a few seconds too: the check runs again a
-  // little later, a limited number of times, so a second copy is not missed (1.2.11 tests).
+  // little later, a limited number of times, so a second copy is not missed (1.2.11 tests). One status read per
+  // knowledge base at a time: the checks and the panel share it instead of refusing each other as busy (code review
+  // 2026-12-16; the list can still be switching to the knowledge base the check reads).
   let openedRetries = 0;
-  async function findOpened(serviceId, repositoryId) {
+  const statusReads = new Map();
+  function readStatus(vault) {
+    if (!statusReads.has(vault)) {
+      statusReads.set(vault, api.call('bi.source', { vault, action: 'status' }, signal).finally(() => statusReads.delete(vault)));
+    }
+    return statusReads.get(vault);
+  }
+  function readBinding(vault) {
+    if (serviceBindings.has(vault)) return Promise.resolve(true);
+    return readStatus(vault).then(result => {
+      if (!serviceBindings.has(vault)) serviceBindings.set(vault, result?.binding ?? null);
+      return true;
+    }, () => false /* Busy or gone. */);
+  }
+  // `settle` (開啟此知識庫): the answer decides whether a second copy is made, so the selected knowledge base's binding is
+  // waited for (the panel's read first, then a read of its own, tried again while busy) instead of being skipped.
+  async function findOpened(serviceId, repositoryId, { settle = false } = {}) {
     const matches = [];
     let missed = false;
     const selected = choices.find(item => item.id === schema.value)?.vault;
     for (const item of choices.filter(choice => choice.sourceKind === 'service' && choice.vault)) {
-      if (!serviceBindings.has(item.vault) && item.vault === selected) { missed = true; continue; }
-      if (!serviceBindings.has(item.vault)) {
-        try { serviceBindings.set(item.vault, (await api.call('bi.source', { vault: item.vault, action: 'status' }, signal))?.binding ?? null); }
-        catch { missed = true; continue; /* Busy or gone. */ }
+      if (!serviceBindings.has(item.vault) && item.vault === selected) {
+        if (!settle) { missed = true; continue; }
+        await sourceAuthor?.idle();
       }
+      let known = await readBinding(item.vault);
+      for (let attempt = 0; settle && !known && attempt < 5 && !signal.aborted; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 600));
+        await sourceAuthor?.idle();
+        known = await readBinding(item.vault);
+      }
+      if (!known) { missed = true; continue; }
       const binding = serviceBindings.get(item.vault);
       if (binding?.serviceId === serviceId && binding.repositoryId === repositoryId) matches.push(item);
     }
@@ -462,6 +486,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // The selected knowledge base's service repository is the default of 服務上的知識庫 in the 複製儲存庫 form.
   // Its 「Git 儲存庫」 fieldset opens in the side panel from 「Git 儲存庫…」 (owner request 2026-12-15).
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal, {
+    readStatus,
     bound: binding => {
       if (binding?.vault) serviceBindings.set(binding.vault, binding);
       location.preferRepository(binding?.kind === 'service' ? binding.repositoryId : undefined);
@@ -1874,7 +1899,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // 開啟此知識庫 for a repository already opened here switches to that copy instead of making a second one with the same
     // name (company test PC, 1.2.8). Matched by service and repository, never by name.
     if (source?.kind === 'service' && location.opening()) {
-      const opened = await findOpened(source.serviceId, source.repositoryId);
+      const opened = await findOpened(source.serviceId, source.repositoryId, { settle: true });
       // With several copies, the one chosen in the notice; otherwise the only one.
       const target = opened.find(item => item.id === location.openedTarget()?.id) ?? opened[0];
       if (target) {

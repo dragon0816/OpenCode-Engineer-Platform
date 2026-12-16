@@ -866,9 +866,10 @@ export function reviewPublicationPush() {
 /**
  * 建置來源 of the selected knowledge base. With `openGit`, the 「Git 儲存庫」 fieldset (`gitScope`) is shown by the caller
  * in a side panel (owner request 2026-12-15): 建置來源 keeps one compact line with the status and 「Git 儲存庫…」
- * (`gitOpen`), and the caller reports the panel's state through `gitPanel(open)`.
+ * (`gitOpen`), and the caller reports the panel's state through `gitPanel(open)`. With `readStatus(vault)`, the panel
+ * reads a knowledge base's status through the caller, which shares one read per knowledge base with its own checks.
  */
-export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
+export function bindSourceAuthor(api, signal, { bound, openGit, readStatus } = {}) {
   const panel = node('section');
   panel.id = 'kb-source-author';
   panel.className = 'kb-source-fields';
@@ -1144,7 +1145,9 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
     const report = action === 'save' ? feedback : gitFeedback;
     if (action !== 'status') setText(report, message('kbSources.working'));
     try {
-      const call = stop => api.call('bi.source', { vault: target, action, ...params }, stop);
+      // A status read is shared with the caller's own reads of the same knowledge base (`readStatus`), never run twice.
+      const call = stop => action === 'status' && readStatus ? readStatus(target)
+        : api.call('bi.source', { vault: target, action, ...params }, stop);
       const result = ['commit', 'pull', 'push', 'merge'].includes(action) ? await operation.run(call) : await call();
       if (target !== vault || signal.aborted) return;
       comparison.hidden = !result?.comparison;
@@ -1203,6 +1206,8 @@ export function bindSourceAuthor(api, signal, { bound, openGit } = {}) {
     }
   }
   return { panel, publication, gitScope, gitOpen,
+    /** Resolves once no status read or Git action of the panel is running. */
+    async idle() { while (busy && running) await running; },
     /** The caller's side panel with the Git fieldset opened or closed: the failure marker shows only while it is closed. */
     gitPanel(open) {
       gitPanelOpen = open;

@@ -981,7 +981,62 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         document.querySelector('#bi-builder-source-status')?.textContent === ${JSON.stringify(switched)}`, 30_000)
         .catch(async error => { throw new Error('Open existing: ' + await browser.evaluate(`document.querySelector('#bi-builder-source-status')?.textContent`), { cause: error }); });
       assert.equal(await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`), listedCount);
+      // Code review 2026-12-16: 開啟此知識庫 right after the page opened, while the selected knowledge base's binding was still
+      // being read, found no copy (that knowledge base was skipped) and made a second one. Every status read is held
+      // here until the test lets it go; the page waits for the binding and switches. No knowledge base's status is
+      // read twice at the same time.
+      await browser.command('Page.enable');
+      const { identifier: slowStatus } = await browser.command<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        const send = window.fetch;
+        window.__statusReads = {};
+        window.__statusMost = {};
+        window.fetch = async (resource, init) => {
+          const body = typeof init?.body === 'string' ? init.body : '';
+          const match = body.includes('"action":"status"') && /"vault":"([^"]+)"/.exec(body);
+          if (!match) return send(resource, init);
+          const vault = match[1];
+          window.__statusReads[vault] = (window.__statusReads[vault] ?? 0) + 1;
+          window.__statusMost[vault] = Math.max(window.__statusMost[vault] ?? 0, window.__statusReads[vault]);
+          try {
+            await window.__statusHeld;
+            return await send(resource, init);
+          } finally { window.__statusReads[vault]--; }
+        };
+        window.__statusHeld = new Promise(resolve => { window.__releaseStatus = resolve; });
+      })()` });
+      try {
+        await reopen();
+        // The knowledge base opens at its next stage (its status is not needed for that); back to stage 1 for the form.
+        await browser.ready(`document.querySelector('[aria-current=step]') && document.querySelector('[aria-current=step]').id !== 'bi-builder-step-convert'`, 30_000);
+        await click(browser, '#bi-builder-step-convert');
+        await browser.ready(`document.querySelector('${serviceMode('clone')}')?.checkVisibility()`, 30_000);
+        if (!await browser.evaluate<boolean>(`document.querySelector('${serviceMode('clone')}').checked`)) await click(browser, serviceMode('clone'));
+        await browser.ready(`[...document.querySelectorAll('${authorPicker} [name=repository] option')].some(option => option.value === ${JSON.stringify(binding.repositoryId)}) &&
+          document.querySelector('${authorPicker} [name=repository]:enabled')`, 30_000);
+        if (await browser.evaluate<string>(`document.querySelector('${authorPicker} [name=repository]').value`) !== binding.repositoryId) {
+          await fill(browser, `${authorPicker} [name=repository]`, binding.repositoryId);
+        }
+        await browser.ready(`document.querySelector('${authorPicker} [name=service-branch]').options.length > 0 && !document.querySelector('#bi-builder-create-workspace').disabled`, 30_000);
+        // The selected knowledge base's status is still being read.
+        assert.equal(await browser.evaluate<number>(`Object.values(window.__statusReads).reduce((total, count) => total + count, 0)`) > 0, true);
+        await press(browser, '#bi-builder-create-workspace');
+        await delay(1000);
+        await browser.evaluate('window.__releaseStatus()');
+        await browser.ready(`document.querySelector('#bi-builder-schema').value === ${JSON.stringify(ownChoice)} && !document.querySelector("#bi-builder-schema").disabled &&
+          document.querySelector('#bi-builder-source-status')?.textContent === ${JSON.stringify(switched)}`, 60_000)
+          .catch(async error => { throw new Error('Open existing while loading: ' + await browser.evaluate(`document.querySelector('#bi-builder-source-status')?.textContent`), { cause: error }); });
+        assert.equal(await browser.evaluate<number>(`document.querySelector('#bi-builder-schema').options.length`), listedCount);
+        assert.deepEqual(await browser.evaluate(`Object.values(window.__statusMost).filter(most => most > 1)`), []);
+      } finally {
+        await browser.command('Page.removeScriptToEvaluateOnNewDocument', { identifier: slowStatus });
+      }
+      // Reloaded without the held reads, with the copy just opened selected again as before.
+      await reopen();
+      if (await browser.evaluate<string>('document.querySelector("#bi-builder-schema").value') !== ownChoice) {
+        await fill(browser, '#bi-builder-schema', ownChoice);
+      }
       // The knowledge base opens at its next stage, as when it is chosen in the list; back to stage 1 for the form.
+      await browser.ready(`document.querySelector('[aria-current=step]') && document.querySelector('[aria-current=step]').id !== 'bi-builder-step-convert'`, 30_000);
       await click(browser, '#bi-builder-step-convert');
       await click(browser, serviceMode('init'));
 
