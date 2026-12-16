@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildBuilderUi } from './application-ui.mjs';
 import { packPlugin } from './package.mjs';
+import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 
 // Release file names use the Application extension (DECISIONS 2026-12-08).
 export const biArtifact = 'plugins/BI-Knowledge.oepapp';
@@ -29,7 +31,23 @@ async function packBuilder(source, multiSource, { legacy: old = false } = {}) {
   return packPlugin(source, await buildBuilderUi({ multiSource }));
 }
 
-export const packBiPlugin = options => packBuilder(pluginSource, false, options);
+// BI Knowledge is frozen at 1.9.8 (DECISIONS 2026-12-16): releases and tests use the vendored release bytes, not a
+// rebuild from the shared page code. The file is stored gzip-compressed; its record holds the digest of the .oepapp
+// bytes and of the upstream pdf.js entries the release scan treats as upstream (scripts/release/build-release.mjs).
+const frozenSource = fileURLToPath(new URL('../../plugins/frozen/', import.meta.url));
+export const frozenBi = JSON.parse(readFileSync(join(frozenSource, 'BI-Knowledge-1.9.8.json'), 'utf8'));
+
+export function frozenBiPlugin() {
+  const bytes = gunzipSync(readFileSync(join(frozenSource, frozenBi.file)));
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  if (bytes.length !== frozenBi.size || digest !== frozenBi.sha256) throw new Error('The frozen BI Knowledge package does not match its record');
+  const verified = verifyPackage(bytes);
+  if (verified.manifest.id !== frozenBi.id || verified.manifest.version !== frozenBi.version) throw new Error('Unexpected frozen BI package');
+  return verified;
+}
+
+// The test-only legacy variant (no page code) is still built from plugins/bi-knowledge/.
+export const packBiPlugin = async options => options?.legacy ? packBuilder(pluginSource, false, options) : frozenBiPlugin();
 export const packKbSourcesPlugin = options => packBuilder(kbSourcesSource, true, options);
 
 export function writeBiPlugin(output, bytes, artifact = biArtifact) {

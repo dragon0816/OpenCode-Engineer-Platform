@@ -72,6 +72,15 @@ export const biPlugin = 'oep.bi-knowledge';
 const biPage = biPlugin + '.build';
 /** The first versions of the two builder Applications that ship the builder page themselves (§4.1, owner answer 2). */
 export const builderPageVersions: Readonly<Record<string, string>> = { [biPlugin]: '1.9.0', [kbSourcesPlugin]: '1.2.0' };
+type InboxPlugin = { id: string; status: string; version: string; intake?: readonly IntakeRule[] };
+/** BI Knowledge (any version) and Knowledge-Base from the version that declares the inbox intake (1.2.9). */
+const inboxCapable = (plugin: InboxPlugin) => plugin.id === biPlugin ||
+  plugin.id === kbSourcesPlugin && (plugin.intake ?? []).some(rule => rule.handler.pipeline === 'bi');
+/** Whether an inbox Application (of `owners`, default both) is enabled, installed but disabled, or missing. */
+export function knowledgeInboxStatus(plugins: readonly InboxPlugin[], owners: readonly string[] = [kbSourcesPlugin, biPlugin]) {
+  const installed = plugins.filter(plugin => owners.includes(plugin.id) && inboxCapable(plugin));
+  return installed.some(({ status }) => status === 'enabled') ? 'enabled' as const : installed.length ? 'disabled' as const : 'missing' as const;
+}
 const viewerKey = /^[a-z\d][a-z\d._:-]{0,127}$/i;
 const viewerLimit = { keys: 64, bytes: 4096, file: 512 * 1024 };
 const viewerReserved = new Set(['__proto__', 'constructor', 'prototype']);
@@ -505,9 +514,47 @@ export class PluginRuntime {
     return { ...builder, run, bundles };
   }
 
-  scheduledAvailable() {
-    return Boolean(!this.closed && this.bi && !this.bi.extraction.busy() && this.registry.list().some(({ id, status, version }) =>
-      id === biPlugin && status === 'enabled' && gte(version, '1.2.0')));
+  /**
+   * The knowledge inbox (Telegram `bi` assistant, its schedule and delegation) runs in BI Knowledge or Knowledge-Base
+   * (DECISIONS 2026-12-16). A source or schedule with a target belongs to the Application whose builder lists that
+   * knowledge base: Knowledge-Base for its own knowledge bases, BI Knowledge for every other one (its own and the
+   * earlier BI ones). Intake without a target goes to Knowledge-Base when it runs the inbox, else to BI Knowledge.
+   */
+  inboxOwner(vault?: string) {
+    if (vault) {
+      if (this.multiSource?.extraction.scheduleTarget(vault)) return kbSourcesPlugin;
+      return biPlugin;
+    }
+    return this.inboxEnabled(kbSourcesPlugin) ? kbSourcesPlugin : biPlugin;
+  }
+
+  private inboxEnabled(id: string) {
+    return this.registry.list().some(plugin => plugin.id === id && plugin.status === 'enabled' && inboxCapable(plugin) &&
+      (id !== biPlugin || gte(plugin.version, '1.2.0')));
+  }
+
+  /** Whether the inbox can run for a target (or for untargeted intake): `missing`, `disabled` or `enabled`. */
+  inboxStatus(vault?: string): 'enabled' | 'disabled' | 'missing' {
+    return knowledgeInboxStatus(this.registry.list(), vault ? [this.inboxOwner(vault)] : undefined);
+  }
+
+  /**
+   * The Application a message about a target's inbox should name: its owner, when the other inbox Application is also
+   * installed and a generic "knowledge base Application" would not say which one to install or enable.
+   */
+  inboxNamedOwner(vault?: string) {
+    if (!vault) return;
+    const owner = this.inboxOwner(vault);
+    const other = owner === biPlugin ? kbSourcesPlugin : biPlugin;
+    return this.registry.list().some(plugin => plugin.id === other && inboxCapable(plugin)) ? owner : undefined;
+  }
+
+  private inboxBuilder(id: string) { return id === kbSourcesPlugin ? this.multiSource : id === biPlugin ? this.bi : undefined; }
+
+  scheduledAvailable(vault?: string) {
+    const owner = this.inboxOwner(vault);
+    const builder = this.inboxBuilder(owner);
+    return Boolean(!this.closed && builder && !builder.extraction.busy() && this.inboxEnabled(owner));
   }
 
   originalPDF(grant: Grant, run: string) {
@@ -517,10 +564,11 @@ export class PluginRuntime {
 
   runScheduled(input: DocumentInput, vault: string, reviewId: string, provenance: BiProvenance, signal: AbortSignal,
     inbox?: import('../bi/document-extraction.ts').InboxBuild) {
-    const active = this.registry.list().find(({ id, status, version }) => id === biPlugin && status === 'enabled' && gte(version, '1.2.0'));
+    const owner = this.inboxOwner(inbox?.untargeted ? undefined : vault);
+    const active = this.inboxEnabled(owner) && this.registry.list().find(({ id, status }) => id === owner && status === 'enabled');
     requirePlugin(active, 'runtime-forbidden');
-    const { plugin, generation } = this.registry.active(biPlugin, active.digest);
-    const grant: Grant = { id: biPlugin, page: biPage, owner: 'scheduled-bi-inbox', plugin, generation, expires: Date.now(),
+    const { plugin, generation } = this.registry.active(owner, active.digest);
+    const grant: Grant = { id: owner, page: owner + '.build', owner: 'scheduled-bi-inbox', plugin, generation, expires: Date.now(),
       sources: new Map(), stop: new AbortController() };
     const { extraction, run, bundles } = this.biAccess(grant);
     return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version },
@@ -528,7 +576,26 @@ export class PluginRuntime {
   }
 
   scheduledConversionWarnings(review: string) {
-    return this.bi?.extraction.reviewConversionWarnings(review) ?? [];
+    const warnings = this.bi?.extraction.reviewConversionWarnings(review) ?? [];
+    return warnings.length ? warnings : this.multiSource?.extraction.reviewConversionWarnings(review) ?? [];
+  }
+
+  /**
+   * The one inbox schedule belongs to the Application that owns its target. While that Application can run the inbox,
+   * only its page may replace, pause or resume the schedule; otherwise either inbox Application may take it over.
+   */
+  private inboxScheduleOwner(grant: Grant, inbox: NonNullable<BiBuilder['inbox']>) {
+    const schedule = (inbox.status() as { schedule?: { target?: string } | null } | null)?.schedule;
+    const owner = schedule?.target ? this.inboxOwner(schedule.target) : undefined;
+    // A distinct code, so the frozen BI 1.9.8 page (which shows the host's localized text) says why (DECISIONS 2026-12-16).
+    requirePlugin(!owner || owner === grant.id || !this.inboxEnabled(owner), 'inbox-owned');
+  }
+
+  private inboxState(inbox: NonNullable<BiBuilder['inbox']>, state: unknown) {
+    const value = state as { schedule?: { target?: string } | null } | null;
+    const owner = value?.schedule?.target ? this.inboxOwner(value.schedule.target) : undefined;
+    // `owner` names the Application that holds the schedule while it can run the inbox (pages of the other one show it).
+    return value && owner && this.inboxEnabled(owner) ? { ...value, owner } : value;
   }
 
   private async build(grant: Grant, method: string, params: Record<string, unknown>, client?: AbortSignal) {
@@ -597,17 +664,22 @@ export class PluginRuntime {
       case 'bi.configure': return extraction.configure(params.schema, params.stage, params.value, [...this.knowledge!.benchmarks.keys()], params.domain);
       case 'bi.questions': return extraction.questionSets(text(params.schema, 64),
         params.name === undefined ? undefined : text(params.name, 80), params.domain);
-      case 'bi.inbox': return inbox?.status() ?? null;
+      case 'bi.inbox': return inbox ? this.inboxState(inbox, inbox.status()) : null;
       case 'bi.inboxschedule': {
         const vault = text(params.vault, 192);
         requirePlugin(inbox && extraction.scheduleTarget(vault), 'runtime-input');
-        return inbox.save(vault, text(params.zone, 100), text(params.time, 5));
+        this.inboxScheduleOwner(grant, inbox);
+        return this.inboxState(inbox, inbox.save(vault, text(params.zone, 100), text(params.time, 5)));
       }
-      case 'bi.inboxstate': return inbox?.state(params.state) ?? null;
+      case 'bi.inboxstate': {
+        if (!inbox) return null;
+        this.inboxScheduleOwner(grant, inbox);
+        return this.inboxState(inbox, inbox.state(params.state));
+      }
       case 'bi.inboxresume': {
         const vault = text(params.vault, 192);
         requirePlugin(inbox && extraction.scheduleTarget(vault), 'runtime-input');
-        return inbox.resume(vault);
+        return this.inboxState(inbox, inbox.resume(vault));
       }
       case 'bi.pick': {
         requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');

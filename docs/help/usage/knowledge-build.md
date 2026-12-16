@@ -47,6 +47,8 @@ In the Knowledge Base Application, **Run automatically** with several files or a
 
 Deciding every card is not yet approval. When all cards are decided, the review step says **All N cards are decided**, **Open the review and approve** is highlighted and the review stage shows **Awaiting approval**. Choose **Approve** at the bottom of the review; publishing then turns on in the page. **Approve** needs at least one accepted card: if every card is excluded, accept one or reject the review. The panel on the right of the page uses the same tabs as the workbench: the arrow keys move between them and Delete closes one.
 
+Knowledge Base (multi-source) 1.2.9 and later has the **Telegram inbox schedule** in the conversion settings, as BI Knowledge had. Choose a working knowledge base, a time and a time zone, then save. Scheduled Telegram intakes for that knowledge base are converted and ingested with its settings and arrive in Review. BI Knowledge stays at 1.9.8 and is marked Legacy: installed copies keep working, and new knowledge bases are built in Knowledge Base (multi-source).
+
 ## zh-TW
 
 使用 {{path:1}} 將來源整理成 BI 卡片或 Wiki 文章草稿。輸入或選擇知識庫代號，視需要載入既有知識庫，並選檔或貼上文字。將來源載入草稿。可在附加資料開啟唯讀來源，選取引用文字。
@@ -84,3 +86,5 @@ Git 知識庫或放在 OEP 知識庫服務的知識庫，**建置來源** 只顯
 Git 知識庫使用 SSH 遠端時，OEP 只會使用已載入 `ssh-agent` 的金鑰。Windows 預設停用 OpenSSH Authentication Agent 服務。以系統管理員身分開啟 PowerShell，依序執行 `Set-Service ssh-agent -StartupType Automatic` 和 `Start-Service ssh-agent`。再於一般 PowerShell 工作階段中執行 `ssh-add` 並指定私密金鑰路徑。確認遠端伺服器的指紋後，先將主機金鑰存入使用者的 `.ssh/known_hosts` 檔案，再從 OEP 連線。Git 操作進行時可按 **停止** 取消。[Microsoft OpenSSH 設定](https://learn.microsoft.com/zh-tw/windows-server/administration/openssh/openssh_keymanagement)
 
 知識庫資料夾由多台電腦共用時，其他電腦建立的寫入鎖須經過 24 小時才會自動回收。若要提前清除遺留的寫入鎖，先確認所有電腦都未在儲存該知識庫，並等候 OneDrive 完成同步。刪除知識庫資料夾內的 `.oep-write` 目錄，等候刪除作業同步完成，再重新儲存。
+
+「知識庫（多來源）」1.2.9 以後在轉換設定中也有 **Telegram 收件排程**，與 BI 知識庫相同。選擇工作知識庫、時間與時區後儲存。排定給該知識庫的 Telegram 收件會依其設定轉換及擷取，再送到審核。BI 知識庫停在 1.9.8 並標示「舊版」：已安裝的照常運作，新的知識庫請用「知識庫（多來源）」建立。

@@ -102,6 +102,8 @@ pwsh -NoProfile -File .\scripts\windows\Rollback-OEP.ps1
 
 每次執行 `npm run test:*` 或直接執行端對端測試前，請為該命令建立新的暫存資料夾，並將其完整路徑設定為程序層級的 `OEP_DATA_DIR`。守衛會拒絕未設定的路徑、預設的 `%LOCALAPPDATA%\OEP` 及其子目錄，也會檢查目錄連結的實際位置。`npm test` 的單元及合約測試使用測試程式自行建立的暫存夾，不需設定 `OEP_DATA_DIR`。
 
+會執行應用程式工作程序（例如 BI 知識庫或知識庫（多來源）的轉換）的端對端測試，需要能建立 Windows AppContainer 與 Job 的一般使用者工作階段，以及 `.phase0` 內的 Python 執行環境。無法建立時，轉換會以 `isolation-unavailable` 結束。`test:e2e:kb-inbox` 會先啟動一個簡單的隔離工作程序檢查，失敗時立即說明原因（`tests/e2e/worker-isolation.ts`），不會等到逾時。
+
 `test:upgrade` 包含從模型清單資料表加入前的 WebStore schema 進行的遷移及比對。固定 SQL fixture 取代原本的資料種子步驟，沿用同一輪安裝與回退。單獨執行的跨 schema 合約測試約需 0.32 秒。
 
 ## Phase 5D Windows packages

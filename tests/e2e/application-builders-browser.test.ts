@@ -194,6 +194,7 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // The page is the Application's own: the workbench shows no legacy builder and no update notice.
   assert.equal(await browser.evaluate('document.querySelector("#plugin-page-view #bi-builder-form")'), null);
   assert.equal(await browser.evaluate('document.querySelector(".application-update-notice")'), null);
+  assert.equal(await browser.evaluate(`document.querySelector('${kbEntry} [data-legacy-application]')`), null);
   assert.equal(await frame.dom('document.documentElement.lang'), 'zh-TW');
   await frame.ready(`document.querySelector('${sourceKind}')?.checkVisibility()`);
   assert.deepEqual(await frame.dom(`[...document.querySelector('#bi-builder-top-choices').querySelectorAll(':scope > label')]
@@ -1133,6 +1134,8 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   const frame = await openBuilder(browser, biEntry, 'oep.bi-knowledge');
   // BI Knowledge is frozen at 1.9.8: its side-panel tabs keep their look (the workbench-style tabs are Knowledge-Base's).
   assert.equal(await frame.dom('document.body.dataset.sources ?? null'), null);
+  // BI Knowledge is frozen and marked legacy where Applications are listed (DECISIONS 2026-12-16).
+  assert.equal(await browser.evaluate<string>(`document.querySelector('${biEntry} [data-legacy-application]')?.textContent`), '舊版');
   // BI Knowledge keeps its single-source page: 「來源」 and three stages, no source type and no ⚙ connection.
   assert.deepEqual(await frame.dom(`({
     steps: [...document.querySelectorAll('#bi-builder-steps button')].map(item => item.id),
@@ -1206,6 +1209,60 @@ test('the BI Knowledge builder runs in its Application frame and renders a PDF w
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
   await frame.ready('document.documentElement.scrollWidth <= innerWidth + 1');
   await screenshot('bi-knowledge-en-dark-390');
+});
+
+test('the frozen BI Knowledge page says why it cannot set the Telegram inbox schedule that Knowledge-Base holds', { timeout: 360_000 }, async context => {
+  const root = dataDirectory();
+  const local = join(root, 'folder');
+  mkdirSync(local, { recursive: true });
+  const oep = await launch(join(root, 'oep'), local, memoryCredentials());
+  context.after(() => oep.close());
+  const api = await webAPI(oep.app.pairURL());
+  const install = async (name: string, bytes: Buffer) => {
+    const preview = await api.bytes('/api/applications/preview', name, Uint8Array.from(bytes));
+    const consent = await preview.json();
+    assert.equal(preview.status, 200, JSON.stringify(consent));
+    assert.equal((await api.post('/api/applications/install', { token: consent.token, consent: true })).status, 200);
+  };
+  const kb = await packKbSourcesPlugin();
+  await install('Knowledge-Base.oepapp', kb.bytes);
+  // packBiPlugin() is the frozen 1.9.8 package: its page cannot change, so the host's refusal text is what it shows.
+  await install('BI-Knowledge.oepapp', (await packBiPlugin()).bytes);
+  const page = await api.get(`/api/applications/oep.kb-sources/pages/oep.kb-sources.build/${kb.digest}`);
+  assert.equal(page.status, 200, await page.clone().text());
+  const grant = (await page.json()).token as string;
+  const call = async <T>(method: string, params: Record<string, unknown> = {}) => {
+    const response = await api.post('/api/applications/oep.kb-sources/runtime', { method, params }, undefined, { 'x-oep-plugin': grant });
+    assert.equal(response.status, 200, method + ' ' + await response.clone().text());
+    return await response.json() as T;
+  };
+  type Choice = { vault: string; title: string; builtin: boolean; working: boolean; id: string };
+  const builtin = (await call<{ choices: Choice[] }>('bi.catalog')).choices.find(choice => choice.builtin)!;
+  const picked = await call<{ path: string }>('bi.sourcepick', { kind: 'folder', locale: 'en' });
+  const created = await call<{ choices: Choice[] }>('bi.create', { title: 'Synthetic KB schedule', schema: builtin.id, allowModel: true,
+    source: { kind: 'local', path: picked.path } });
+  const kbVault = created.choices.find(choice => choice.working && choice.title === 'Synthetic KB schedule')!.vault;
+  assert.equal((await call<{ owner?: string }>('bi.inboxschedule', { vault: kbVault, zone: 'UTC', time: '01:00' })).owner, 'oep.kb-sources');
+
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  const screenshot = screenshots(browser);
+  await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await browser.command('Page.navigate', { url: oep.app.pairURL() });
+  await browser.ready('document.readyState === "complete"');
+  await selectLocale(browser, 'zh-TW');
+  const frame = await openBuilder(browser, biEntry, 'oep.bi-knowledge');
+  await frameFill(frame, '#bi-builder-title', 'Synthetic BI schedule workspace');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready('document.querySelector("#bi-builder-source-status")?.textContent.includes("Synthetic BI schedule workspace")', 60_000);
+  // 1.9.8 keeps 儲存排程 enabled while another Application holds the schedule (its section sits in another stage).
+  assert.equal(await frame.dom(`document.querySelector('#bi-builder-inbox-save').disabled`), false);
+  await frame.dom(`document.querySelector('#bi-builder-inbox-save').click()`);
+  await frame.ready(`document.querySelector('#bi-builder-status')?.textContent.includes('Telegram 收件排程目前由另一個知識庫應用程式負責')`, 30_000)
+    .catch(async error => { throw new Error('Status: ' + await frame.dom(`document.querySelector('#bi-builder-status')?.textContent`), { cause: error }); });
+  await screenshot('bi-frozen-inbox-owned-zh-TW');
+  // The schedule is unchanged: Knowledge-Base still holds it.
+  assert.equal((await call<{ schedule: { target: string } }>('bi.inbox')).schedule.target, kbVault);
 });
 
 test('an older Knowledge-Base package keeps the workbench builder with an update notice, and imports alone move between versions', { timeout: 360_000 }, async context => {

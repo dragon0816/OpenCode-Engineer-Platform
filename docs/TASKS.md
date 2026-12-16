@@ -3752,8 +3752,8 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   current patch + 1000); `test:e2e:application-builders` 5/5, lint and typecheck pass.
 - [ ] Rounds from now: bump only `plugins/kb-sources/manifest.json` (next 1.2.9); leave BI at 1.9.8; keep BI behaviour
   and tests unchanged.
-- [ ] Research task (separate): how releases ship the frozen BI 1.9.8 package; whether BI knowledge bases can continue
-  in Knowledge-Base, then decide removal.
+- [x] Research task: how releases ship the frozen BI 1.9.8 package — vendored bytes (see 2026-12-16 below).
+- [ ] Whether BI knowledge bases can continue in Knowledge-Base, then decide removal.
 - [ ] Round 5: waiting for the owner's field feedback.
 
 ## 2026-12-16 · GitHub OAuth App client ID (owner)
@@ -3916,6 +3916,37 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   `Documents/OEP-ops/kb-app-rounds/1.2.16/` (3,614,083 bytes, SHA-256
   `43be4083f8ed406db3c544f60e35cf411f57175812209fb5c7880d20a18fb3d0`; KB 1.2.16, worker 1.7.3). Not pushed, not merged.
 - [ ] Company test PC: import 1.2.16.
+
+## 2026-12-16 · BI frozen bytes, BI hidden from new installs, knowledge inbox in Knowledge-Base 1.2.9
+
+Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 2026-12-16.
+
+- [x] Vendor BI Knowledge 1.9.8 (`plugins/frozen/`), `packBiPlugin()` returns it; frozen package scan test; release
+  scan by recorded pdf.js digests; kb-sources payload test replaced by the frozen digest check.
+- [x] Legacy label (舊版/Legacy) for BI in the Applications list and navigation; Quick Start and colleague guide install
+  Knowledge-Base.
+- [x] Inbox routing by target owner (OEP core, needs OEP 1.0.65): package rule, intake decision, runtime owner and
+  status, schedule ownership, Telegram/Jobs wording.
+- [x] Knowledge-Base 1.2.9: declares the inbox intake; builder shows the inbox schedule and who holds it.
+- [x] Tests: `tests/contract/knowledge-inbox.test.ts` (package rule, shared intake, status, delegation to
+  Knowledge-Base), `tests/e2e/kb-inbox.test.ts` (`npm run test:e2e:kb-inbox`: Telegram text + PDF through a
+  Knowledge-Base schedule without BI; precedence with both; takeover after disabling the owner).
+- [x] Help: knowledge-build, telegram-intake, schedules-jobs, applications (en + zh-TW).
+- [x] Gates: lint, typecheck, scan 0 hits; npm test 1499 (1495 pass, 3 skipped, 1 fail: the kbSources.clean/dirty/
+  merging/ready/ready-collapsed unused-key check, already failing on `t3/compact-kb-builder-header`); e2e kb-inbox 1/1,
+  application-builders 5/5, kb-sources 7/7, bi-plugin 15/15, delegation 4/4, scheduled-tasks 1/1; test:telegram 9/9;
+  test:plugins 32/32; test:desktop 73/73; release determinism 1/1; build:plugin:bi (frozen digest), kb-sources, legacy.
+- [x] Review fixes (DECISIONS 2026-12-16 follow-up): per-target Telegram replies and paused counts with the
+  Application named when both are installed; `plugin-inbox-owned` refusal shown by the frozen BI page; e2e for BI-owned
+  targets (disabled, removed) and an untargeted link through the real Knowledge-Base pipeline; worker isolation
+  precheck; OCR guide and SDK rule text. Gates: lint, typecheck, scan 0 hits; npm test 1500 (1496 pass, 3 skipped,
+  1 fail: the same base-branch kbSources unused-key check); test:telegram 9/9, kb-inbox 2/2, knowledge-inbox contract
+  5/5, application-builders 6/6, kb-sources 7/7, delegation 4/4, scheduled-tasks 1/1, bi-plugin Telegram cases 2/2.
+- [ ] Owner review; not pushed, not merged. Merge after `t3/compact-kb-builder-header`.
+- [ ] Test fragility (not from this branch): `npm run build:help` writes `.phase0/help/v1.json`; with it present, the
+  test:telegram case "paired channel settings verify a third bot..." fails because the help matcher adds a
+  Settings → Input hint to the helper prompt. Delete the generated file before test:telegram, or make the test pin no help.
+- [ ] Company test PC with OEP 1.0.65: Telegram intake into a Knowledge-Base knowledge base with BI uninstalled.
 
 ## 2026-12-17 · Knowledge-Base 1.2.17: Gemini review of 1.2.16 (branch `t3/compact-kb-builder-header`)
 

@@ -61,7 +61,12 @@ type ProposalServices = { store: ProposalStore; complete: NonNullable<Runtime['k
 type DelegatedSource = { id: string; runId: string; workId: string; model: string; task: string;
   files: { name: string; data: Buffer }[] };
 export type BiPluginStatus = 'enabled' | 'disabled' | 'missing';
-export type ScheduledPipeline = { status(): BiPluginStatus; available(): boolean;
+// The knowledge inbox runs in BI Knowledge or Knowledge-Base. A target (knowledge base) selects the Application that
+// owns it; without one the inbox uses Knowledge-Base when it can, else BI Knowledge (DECISIONS 2026-12-16).
+export type ScheduledPipeline = { status(target?: string): BiPluginStatus; available(target?: string): boolean;
+  owner?(target?: string): string;
+  /** The Application to name in messages about this target, when naming it tells the owner which one to fix. */
+  named?(target?: string): string | undefined;
   conversionWarnings?: (review: string) => ConvertIssue[];
   run(input: DocumentInput, target: string, review: string, provenance: BiProvenance, signal: AbortSignal,
     options?: InboxBuild): Promise<string | undefined> };
@@ -84,7 +89,7 @@ export class BiService {
   private readonly intakeRules?: IntakeDispatcher;
   private readonly staging = new Map<number, Promise<void>>();
   scheduledTarget?: () => string | undefined;
-  pluginStatus: () => BiPluginStatus = () => 'enabled';
+  pluginStatus: (target?: string) => BiPluginStatus = () => 'enabled';
   pipeline?: ScheduledPipeline;
   scheduledLinkFailed?: (id: number, destination: Destination) => void;
 
@@ -101,8 +106,9 @@ export class BiService {
   approvedOrigins(): string[] { return JSON.parse(this.config('origins') || '[]'); }
 
   intakeAvailable(text: string) {
-    return !isWebLink(text.trim()) || !this.pipeline || this.pluginStatus() !== 'enabled' ||
-      Boolean(this.scheduledTarget?.()) || this.pipeline.available();
+    const target = this.scheduledTarget?.() || this.config('target') || undefined;
+    return !isWebLink(text.trim()) || !this.pipeline || this.pluginStatus(target) !== 'enabled' ||
+      Boolean(this.scheduledTarget?.()) || this.pipeline.available(target);
   }
 
   // Only the transport can admit owner text. Recheck the exact saved URL when processing later.
@@ -173,7 +179,7 @@ export class BiService {
       if (this.intakeRules && !this.intakeRules.bi({ type: 'telegram', destination: origin }, { text, file })) return 'rejected';
       const scheduledTarget = this.scheduledTarget?.();
       const target = scheduledTarget ?? this.config('target');
-      const parked = this.pluginStatus() !== 'enabled';
+      const parked = this.pluginStatus(target || undefined) !== 'enabled';
       const isLink = !file && isWebLink(text);
       const ref = file ? file.name.slice(0, 200) : isLink ? text : scheduledTarget || parked ? 'telegram-message.txt' : 'Telegram 文字';
       let bytes: Uint8Array | null = null;
@@ -239,7 +245,9 @@ export class BiService {
       try {
         const origins = new Set(this.approvedOrigins());
         approvedLink(link, origins);
-        if (!this.pipeline || this.pluginStatus() !== 'enabled') bytes = Buffer.from(await readApprovedLink(link, origins, signal));
+        if (!this.pipeline || this.pluginStatus(this.config('target') || undefined) !== 'enabled') {
+          bytes = Buffer.from(await readApprovedLink(link, origins, signal));
+        }
         ready = true;
       } catch (error) { signal.throwIfAborted(); reason = linkReason(error); }
     }
@@ -293,7 +301,7 @@ export class BiService {
     const supplement = this.validateSupplement(id, text);
     const source = this.source(id);
     const parked = Boolean(source && (intakeSupplement({ state: source.state, reason: source.reason, supplemented: source.supplement }) ||
-      source.origin === 'telegram' && source.state === 'blocked' && this.pluginStatus() !== 'enabled'));
+      source.origin === 'telegram' && source.state === 'blocked' && this.pluginStatus(String(source.target || '') || undefined) !== 'enabled'));
     const scheduled = source?.origin === 'telegram' && source.target && this.scheduledTarget?.() === source.target;
     this.storage.transaction(() => {
       const state = this.sourceState(id, origin);
@@ -360,9 +368,34 @@ export class BiService {
     }
   }
 
-  scheduledCount() {
-    return Number(this.storage.db.prepare(`SELECT count(*) AS count FROM bi_sources s
-      JOIN bi_source_ownership o ON o.source_id=s.id WHERE ${telegramSources} AND s.state='scheduled'`).get()?.count);
+  /**
+   * Which Application a source's inbox work waits for, and whether it can run: the source's own target, else the
+   * configured inbox target, else the schedule's target (DECISIONS 2026-12-16). `application` is set only when the
+   * message should name it.
+   */
+  inboxAvailability(id?: number) {
+    const row = id === undefined ? undefined : this.storage.db.prepare('SELECT target FROM bi_sources WHERE id=?').get(id);
+    const target = String(row?.target || '') || this.config('target') || this.scheduledTarget?.() || undefined;
+    return { plugin: this.pluginStatus(target), application: this.pipeline?.named?.(target) };
+  }
+
+  /**
+   * Telegram sources that wait for their Application, counted per target: scheduled ones and ones saved while it was
+   * unavailable. A target whose Application can run them is left out.
+   */
+  pausedInbox() {
+    const rows = this.storage.db.prepare(`SELECT s.target, count(*) AS count FROM bi_sources s
+      JOIN bi_source_ownership o ON o.source_id=s.id WHERE ${telegramSources} AND s.state IN ('scheduled','pending_plugin')
+      GROUP BY s.target`).all() as { target: string; count: number }[];
+    const paused = rows.map(({ target, count }) => {
+      const vault = target || this.config('target') || this.scheduledTarget?.() || undefined;
+      return { plugin: this.pluginStatus(vault), application: this.pipeline?.named?.(vault), count: Number(count) };
+    }).filter(({ plugin }) => plugin !== 'enabled');
+    if (!paused.length) return null;
+    const applications = new Set(paused.map(({ application }) => application));
+    return { plugin: paused.some(({ plugin }) => plugin === 'missing') ? 'missing' as const : 'disabled' as const,
+      count: paused.reduce((sum, { count }) => sum + count, 0),
+      ...applications.size === 1 && paused[0].application ? { application: paused[0].application } : {} };
   }
 
   resumableIntakes() {
@@ -394,7 +427,7 @@ export class BiService {
     let staged = 0;
     for (const { id } of items) {
       signal.throwIfAborted();
-      if (!pipeline.available()) throw new Error('BI inbox pipeline unavailable');
+      if (!pipeline.available(target)) throw new Error('BI inbox pipeline unavailable');
       const source = this.source(Number(id));
       if (source?.state !== 'scheduled') continue;
       const provenance = this.provenance(source);
@@ -411,7 +444,8 @@ export class BiService {
           continue;
         }
         const input: DocumentInput = payload instanceof Uint8Array ? { ref, bytes: Buffer.from(payload) } : { url: ref };
-        if (this.intakeRules && !this.intakeRules.bi({ type: 'schedule', plugin: 'oep.bi-knowledge' }, 'url' in input ?
+        const plugin = pipeline.owner?.(target) ?? 'oep.bi-knowledge';
+        if (this.intakeRules && !this.intakeRules.bi({ type: 'schedule', plugin }, 'url' in input ?
           { text: input.url } : { file: { name: input.ref, size: input.bytes.length, read: async () => input.bytes } })) {
           throw new Error('BI scheduled intake rule unavailable');
         }
