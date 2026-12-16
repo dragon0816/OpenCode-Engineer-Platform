@@ -3777,3 +3777,13 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] 4: 建置來源 status retry cancelled on switch; error stays visible after the last retry.
 - [x] 5: focus kept on 展開 or the 知識庫 list after 切換到該知識庫.
 - [ ] Decide on Knowledge-Base 1.2.13 after the 1.2.12 field test (no bump in this round). Not pushed, not merged.
+
+## 2026-12-16 · Knowledge-Base 1.2.13: Markdown table rows and re-check fixes (branch `t3/compact-kb-builder-header`)
+
+- [x] Owner: the OEP core commits `29764c0`, `9a3bf93`, `aa53c98`, `3bf6ace`, `fa73c76` go into OEP 1.0.65.
+- [x] Owner option A: one card per Markdown table row, in Knowledge-Base's own worker only (works on OEP 1.0.64).
+- [x] BI Knowledge unchanged at 1.9.8 (digest test, `test:e2e:bi-plugin`).
+- [x] Re-check 1: a busy status read is read again, not cached as unbound.
+- [x] Re-check 2: focus returns to the 知識庫 list after 切換到該知識庫 with the header open.
+- [ ] Re-check 3: the 700 px stage 1 bound depends on fonts (642 px here, 714 px elsewhere); not changed, decision open.
+- [ ] Company test PC: import 1.2.13. Not pushed, not merged.

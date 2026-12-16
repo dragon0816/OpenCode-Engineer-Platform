@@ -8085,3 +8085,37 @@ of the page but is rarely changed.
   `[data-sources="multi"]`. Those unscoped rules came with `3f79535`, which is already in BI Knowledge 1.9.8 (`da73dcd`);
   scoping them now would change BI's frozen layout on its next rebuild. Round 7's one-line row is already scoped.
 - **Version.** No bump: Knowledge-Base stays 1.2.12 until the 1.2.12 field test decides whether 1.2.13 is needed.
+
+## 2026-12-16 · Markdown tables, re-check fixes and Knowledge-Base 1.2.13 (owner decisions 2026-12-16, branch `t3/compact-kb-builder-header`)
+
+- **OEP 1.0.65 core commits (owner decision).** `29764c0`, `9a3bf93`, `aa53c98`, `3bf6ace` and `fa73c76` ship in OEP
+  1.0.65.
+- **Markdown table rows (owner decision, option A).** In Knowledge-Base's own worker copy
+  (`plugins/kb-sources/payload/extract.py`), each data row of a Markdown table is its own excerpt part: a first line
+  `Table row N of M (under <nearest heading>; <segment locator>)`, the header line and the row line. The prompt says
+  to propose one candidate per row, use the header cells as field labels, quote the row's line and leave an empty cell
+  empty. The quote is checked against the source segment as before, so the card's citation is the row itself (its
+  locator and start offset); the source file is the run's source, as for every card.
+  - Skipped: separator rows (also inside the table), rows whose cells are all empty, tables in code fences. A table with
+    only a header sends nothing.
+  - Existing limits only: at most six rows per excerpt (the prompt's six-candidate limit, which is also why a whole
+    table gave few cards), never mixed with prose. When the rows would need more than the existing 48 excerpts, or one
+    row is larger than an excerpt, the plan falls back to the whole table as before. No new limit.
+  - Merged-looking cells (empty, 〃) are kept as written in their own row and never filled from another row: filling
+    them would put a value on a card that its row does not state.
+  - Only the `.oepapp` payload changes (the host takes the prompt and the excerpts from the package's worker), so it
+    works on OEP 1.0.64. BI Knowledge keeps its 1.9.8 copy: `tests/contract/kb-table-rows.test.ts` pins the digest of
+    BI's tracked sources (equal to `da73dcd`) and checks that BI still sends a table whole. The worker version moves to
+    1.7.0, as with the last worker change (`82d355a`).
+  - Rejected: changing the adapter (needs 1.0.65), and one card per table with the rows as a list (not option A).
+- **Re-check of the review fixes (Gemini, 2026-12-16).**
+  - A status read answered with an issue (busy during a push from 審核) was cached as "not bound", so
+    開啟此知識庫 made a second copy again. Such a read is now unsettled: nothing is cached and it is read again.
+  - With the header open, the top 知識庫 list got the focus but is disabled while the switch loads, so the focus fell to
+    the page body. The page gives the focus back once it is idle.
+  - `kb-sources.test.ts` bounds the stage 1 source block at 700 px at 1366×768. It measures 642 px here and 714 px in
+    Gemini's environment (also on `9932d47`, so not caused by this branch): 58 px of headroom is about two or three
+    wrapped lines, so fonts decide it. The bound is not changed: the change it guards (the Git block moved to the
+    side panel, 1037 → 642 px) is also covered by the 200 px bound on 建置來源 and the hidden Git fieldset. A
+    font-independent bound needs the owner's or orchestrator's OK.
+- **Version.** Knowledge-Base 1.2.13 (table rows plus the review fixes); BI Knowledge stays at 1.9.8.
