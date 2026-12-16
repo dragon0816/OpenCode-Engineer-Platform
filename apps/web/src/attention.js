@@ -89,6 +89,7 @@ const kindText = {
   'chat-proposal': () => message('chatProposal.review_required'),
   'helper-path-request': () => message('attention.kind.helper-path-request'),
   'agent-path-request': () => message('attention.kind.agent-path-request'),
+  'agent-command-request': () => message('attention.kind.agent-command-request'),
   'plugin-event': (values) => message('attention.kind.plugin-event', values),
   'plugin-important': (values) => message('attention.kind.plugin-important', values),
   'plugin-failed': (values) => message('attention.kind.plugin-failed', values),

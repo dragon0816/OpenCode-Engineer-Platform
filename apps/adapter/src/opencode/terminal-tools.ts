@@ -1,12 +1,20 @@
 import { win32 } from 'node:path';
 import { blockedExternalName } from '../runs/external-sources.ts';
 import { scopedPath } from '../runs/workspace.ts';
+import { programBase } from './terminal-shell.ts';
 import { objectRecord } from './tool-transport.ts';
 
 export const terminalTool = 'oep_terminal';
 const maxArgs = 48;
 const maxArgLength = 4096;
 export const terminalMaxFiles = 48;
+/**
+ * Time limits of one command, in seconds (owner decision 2026-12-16). A folder command may run up to 300 s: a cold-cache
+ * `npm install` took about 85 s in the field and was ended at the old 75 s cap. A command that runs longer than one tool
+ * call may wait (the broker's 80 s MCP deadline, unchanged) answers `running`, and the same call again keeps waiting
+ * (`terminal-runs.ts`). The sandbox copy (`cwd: "project"`) has no such re-attach and keeps its 75 s chat cap.
+ */
+export const terminalLimits = { minSeconds: 5, maxSeconds: 300, defaultSeconds: 75, sandboxSeconds: 75 } as const;
 const gitOptions: Record<string, RegExp> = {
   status: /^(?:--short|--porcelain(?:=v[12])?|--branch|--(?:untracked-files)(?:=(?:no|normal|all))?|-s|-b)$/,
   log: /^(?:--oneline|--stat|--name-only|--name-status|--graph|--all|--decorate(?:=short)?|-n[1-9]\d{0,2}|--max-count=[1-9]\d{0,2})$/,
@@ -27,7 +35,32 @@ const revision = /^(?:HEAD|@|[\w][\w./-]*)(?:[~^]\d{0,3})?(?:\.\.\.?[\w][\w./-]*
  */
 export type TerminalCommand = {
   program: string; args: string[]; files: string[]; timeoutSeconds?: number; highRisk: boolean; folder: boolean;
+  /** A folder inside the bound project folder to run in (`cwd: "folder"` only), relative, with `/` separators. */
+  subfolder?: string;
 };
+
+/** Windows device names that open a device instead of a file or folder, also with extensions (`CON.tar.gz`). */
+const reservedDevice = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$/i;
+
+/**
+ * The `subfolder` argument of a folder command, spelled as a plain relative folder of the project (owner decision
+ * 2026-12-16): no drive (`C:`, also drive-relative `C:web`), no root or UNC start, no `.` or `..` part, no `:` (NTFS
+ * streams), no device names, wildcards, control characters, or parts that end in a dot or space (Windows drops those).
+ * Returns the folder with `/` separators, or undefined. Whether it exists, is a folder, and stays inside the project after
+ * links and junctions are followed is checked at use (`resolveTerminalSubfolder`).
+ */
+export function terminalSubfolder(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value || value.length > 240 || !value.isWellFormed()) return;
+  const parts = value.replace(/\x5c/g, '/').replace(/\/+$/, '').split('/');
+  if (!parts[0] || parts.length > 16) return;
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..' || /[\p{Cc}\p{Cf}<>:"|?*]/u.test(part) ||
+        /[. ]$/.test(part) || /^ /.test(part) || reservedDevice.test(part)) return;
+  }
+  const normal = parts.join('/');
+  return normal === '' ? undefined : normal;
+}
+
 
 const programName = /^[A-Za-z0-9][\w.+-]{0,63}$/;
 const elevation = new Set(['runas', 'sudo', 'gsudo', 'psexec', 'psexec64']);
@@ -39,11 +72,13 @@ const powershell = /^(?:powershell|pwsh)(?:\.exe)?$/i;
  */
 export function refusedTerminalCommand(program: string, args: readonly string[]) {
   const text = args.join(' ');
-  const shell = cmdShell.test(program) ? args.findIndex(arg => /^\/[ck]$/i.test(arg)) : -1;
-  return elevation.has(program.toLowerCase().replace(/\.exe$/, '')) ||
-    /(?:^|\s)-Verb(?::|\s+)['"]?RunAs\b/i.test(text) ||
+  // Matched by the name Windows runs: `CMD.EXE`, `cmd.com` and a full path are `cmd` (review fix 2026-12-17).
+  const base = programBase(program);
+  const shell = base === 'cmd' ? args.findIndex(arg => /^\/[ck]$/i.test(arg)) : -1;
+  return elevation.has(base) ||
+    /(?:^|\s)[-\u2013\u2014\u2015]Verb(?::|\s+)['"]?RunAs\b/i.test(text) ||
     /\b(?:iex|Invoke-Expression)\b/i.test(text) ||
-    powershell.test(program) && args.some(arg => encodedCommand.test(arg)) ||
+    powershell.test(base) && args.some(arg => encodedCommand.test(arg)) ||
     shell >= 0 && refusedShellText(args.slice(shell + 1).join(' ')) ||
     /\|\s*(?:sh|bash|zsh|cmd|powershell|pwsh|python|py|node)(?:\.exe)?\b/i.test(text);
 }
@@ -57,9 +92,11 @@ export function refusedPowerShellScript(script: string) {
   return refusedTerminalCommand('powershell', ['-Command', script]) || refusedShellText(script.replace(/;/g, '\n'));
 }
 
-const cmdShell = /^cmd(?:\.exe)?$/i;
-/** PowerShell's -EncodedCommand in every abbreviation it accepts (-e, -ec, -en, -enc, ...). */
-const encodedCommand = /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
+/**
+ * PowerShell's -EncodedCommand in every abbreviation it accepts (-e, -ec, -en, -enc, ...). PowerShell also reads the en
+ * dash, em dash and horizontal bar (U+2013–U+2015) as `-` (review fix 2026-12-17).
+ */
+const encodedCommand = /^[-/\u2013\u2014\u2015]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
 
 /**
  * The same two refusals for a command line that cmd.exe runs (`cmd /c ...`, `cmd /k ...`). The checks above look at
@@ -71,7 +108,8 @@ const encodedCommand = /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n
 function refusedShellText(text: string, depth = 0): boolean {
   for (const command of text.split(/&&?|\|\|?|[()\r\n]/)) {
     const words = command.match(/"[^"]*"?|[^\s"]+/g) ?? [];
-    const name = (word: string) => word.replace(/"/g, '').replace(/^@+/, '').replace(/^.*[\\/]/, '').toLowerCase().replace(/\.exe$/, '');
+    // The name Windows runs, as for the program itself: `runas.com`, `CMD.EXE` (review fix 2026-12-17).
+    const name = (word: string) => programBase(word.replace(/"/g, '').replace(/^@+/, ''));
     for (let first = words[0]; first !== undefined && ['', 'call', 'start'].includes(name(first)); first = words[0]) {
       words.shift();
       const starter = name(first) === 'start';
@@ -85,7 +123,7 @@ function refusedShellText(text: string, depth = 0): boolean {
     const rest = others.map(word => word.replace(/"/g, ''));
     if (elevation.has(started)) return true;
     if (powershell.test(started) && rest.some(word => encodedCommand.test(word))) return true;
-    const nested = cmdShell.test(started) ? rest.findIndex(word => /^\/[ck]$/i.test(word)) : -1;
+    const nested = started === 'cmd' ? rest.findIndex(word => /^\/[ck]$/i.test(word)) : -1;
     if (nested >= 0 && depth < 4 && refusedShellText(rest.slice(nested + 1).join(' '), depth + 1)) return true;
   }
   return false;
@@ -114,18 +152,23 @@ export function readOnlyGit(args: readonly string[]) {
 
 export function parseTerminalCommand(value: unknown): TerminalCommand | undefined {
   const input = objectRecord(value);
-  if (!input || Object.keys(input).some(key => !['program', 'args', 'cwd', 'files', 'timeoutSeconds'].includes(key))) return;
-  const { program, args, cwd, files = [], timeoutSeconds } = input;
+  if (!input || Object.keys(input).some(key => !['program', 'args', 'cwd', 'files', 'timeoutSeconds', 'subfolder'].includes(key))) return;
+  const { program, args, cwd, files = [], timeoutSeconds, subfolder } = input;
   if (typeof program !== 'string' || cwd !== undefined && cwd !== 'project' && cwd !== 'folder' ||
       !Array.isArray(args) || args.length > maxArgs || !args.every(arg => typeof arg === 'string' &&
         arg.length <= maxArgLength && arg.isWellFormed() && !arg.includes('\0')) ||
       Buffer.byteLength(JSON.stringify(args)) > 12_000 || !Array.isArray(files) || files.length > terminalMaxFiles ||
       !files.every(terminalPath) || new Set(files.map(file => file.toLowerCase())).size !== files.length ||
-      timeoutSeconds !== undefined && (typeof timeoutSeconds !== 'number' || !Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < 5 || timeoutSeconds > 75)) return;
+      timeoutSeconds !== undefined && (typeof timeoutSeconds !== 'number' || !Number.isSafeInteger(timeoutSeconds) || timeoutSeconds < terminalLimits.minSeconds || timeoutSeconds > terminalLimits.maxSeconds)) return;
   if (cwd === 'folder') {
     if (!programName.test(program) || files.length) return;
-    return { program, args, files, timeoutSeconds, highRisk: true, folder: true };
+    if (subfolder === undefined) return { program, args, files, timeoutSeconds, highRisk: true, folder: true };
+    const folder = terminalSubfolder(subfolder);
+    if (!folder) return;
+    return { program, args, files, timeoutSeconds, highRisk: true, folder: true, subfolder: folder };
   }
+  // The isolated copy has no subfolder, and one call there still ends within the broker's tool deadline.
+  if (subfolder !== undefined || timeoutSeconds !== undefined && timeoutSeconds > terminalLimits.sandboxSeconds) return;
   if (program !== 'python' && program !== 'git' || !args.length) return;
   if (program === 'git') {
     if (files.length || !readOnlyGit(args)) return;
@@ -145,9 +188,19 @@ export function parseTerminalCommand(value: unknown): TerminalCommand | undefine
 
 export const terminalToolDefinition = {
   name: terminalTool, readOnly: false, required: ['program', 'args'],
-  description: 'Run a command for the owner. With cwd "folder", run any normal program (for example npm, node, dotnet, py, ' +
+  description: 'Run a command for the owner. With cwd "folder", run any normal program (for example npm, npx, node, dotnet, py, ' +
     'pytest or git) directly in the bound project folder (Main without a project: its own work folder for this conversation); the argument array goes to the program without a shell, and ' +
-    'elevated or download-and-run commands are refused; delegated work cannot use it. Without cwd, or with cwd "project", run Python or read-only Git in an ' +
+    'elevated or download-and-run commands are refused; delegated work cannot use it. To run in a folder inside it, pass subfolder ' +
+    '(relative, for example "web"); do not use cd for that. timeoutSeconds is 5-300 (default 75); give installs and builds 300. ' +
+    'If the result says running, call again with exactly the same arguments to keep waiting; it is not started twice. ' +
+    'program "cmd" with /c runs without asking only when every part is cd/pushd/popd inside the project, mkdir inside the project, ' +
+    'echo, dir, type, where, set (read only), or npm, npx, pnpm, yarn, node, corepack, git, python, py, pip, dotnet or oep-app, ' +
+    'joined by &&, || or &; anything else (del, rmdir, move, ren, > to a file, pipes, %VAR%, ^, start, call, for, other shells, ' +
+    'paths outside the project) shows the owner an approval card and waits for their answer. program powershell, pwsh or another ' +
+    'shell or script host always shows the card, except the Outlook Skill\'s oep-outlook-draft.ps1 helper run exactly as the ' +
+    'Skill says; prefer npm, node, git or cmd for routine work. After a timeout or failure, check ' +
+    'the folder, then rerunning the same command once is usually fine (npm reuses its cache); do not combine deleting files with ' +
+    'installing in one command. Without cwd, or with cwd "project", run Python or read-only Git in an ' +
     'isolated copy of the project: Python accepts --version, -c with Python source, -m unittest, or a project .py file; list ' +
     'other project files to copy in files and use output/ for files the owner can download. Project edits from the copy follow ' +
     'the project setting (applied directly, or listed for the owner). Git in the copy supports status, log, diff, show, ' +
@@ -158,7 +211,8 @@ export const terminalToolDefinition = {
     args: { type: 'array', maxItems: maxArgs, items: { type: 'string', maxLength: maxArgLength } },
     cwd: { type: 'string', enum: ['project', 'folder'] },
     files: { type: 'array', maxItems: terminalMaxFiles, items: { type: 'string' } },
-    timeoutSeconds: { type: 'integer', minimum: 5, maximum: 75 },
+    subfolder: { type: 'string', maxLength: 240 },
+    timeoutSeconds: { type: 'integer', minimum: terminalLimits.minSeconds, maximum: terminalLimits.maxSeconds },
   },
   validate: (value: unknown) => Boolean(parseTerminalCommand(value)),
 };

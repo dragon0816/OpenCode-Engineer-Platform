@@ -64,14 +64,15 @@ const parsed = (value: unknown): Json => {
 
 /** The commands the synthetic model runs, in order, and what it saw after each. */
 const desktopCommands = [
-  { program: 'cmd', cwd: 'folder', args: ['/d', '/c', 'cd & echo synthetic-work> made.txt'] },
+  // Inside the cmd scope (owner decision 2026-12-16): a redirection into a file would ask the owner, so node writes it.
+  { program: 'cmd', cwd: 'folder', args: ['/d', '/c', 'cd & node -e "require(`fs`).writeFileSync(`made.txt`, `synthetic-work`)"'] },
   { program: 'powershell', cwd: 'folder', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', outlookDraftHelper, '-LoadOnly'] },
   { program: 'powershell', cwd: 'folder', args: ['-NoProfile', '-EncodedCommand', 'SQBFAFgA'] },
   { program: 'cmd', cwd: 'folder', args: ['/c', 'runas /user:Administrator cmd'] },
   { program: 'powershell', cwd: 'folder', args: ['-NoProfile', '-Command', 'iex "Get-Date"'] },
 ];
 const telegramCommands = [
-  { program: 'cmd', cwd: 'folder', args: ['/d', '/c', 'cd & type made.txt 2>nul & echo telegram-work> telegram.txt'] },
+  { program: 'cmd', cwd: 'folder', args: ['/d', '/c', 'cd & type made.txt 2>nul & node -e "require(`fs`).writeFileSync(`telegram.txt`, `telegram-work`)"'] },
   { program: 'python', args: ['-c', 'print("sandbox")'] },
   { program: 'powershell', cwd: 'folder', args: ['-NoProfile', '-enc', 'SQBFAFgA'] },
 ];

@@ -6,7 +6,7 @@ import type { WorkItem } from '../runs/work-items.ts';
 import type { TelegramAccounts } from './accounts.ts';
 import type { Intake, Message, TelegramInbox } from './inbox.ts';
 import { maxWorkAttempts, retryInterval } from './poller.ts';
-import { biProgressResult, intakeProgressResult, pathCallback, turnId } from './router.ts';
+import { biProgressResult, commandCallback, intakeProgressResult, pathCallback, turnId } from './router.ts';
 import type { TelegramRouter } from './router.ts';
 import { TurnProgress, type ProgressResult } from './progress.ts';
 
@@ -159,7 +159,7 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
     const supplement = bot === 'bi' && /^\/supplement(?:\s|$)/.test(text.trim());
     const sourceId = bot === 'bi' && !status ? supplement ? Number(text.trim().match(/^\/supplement\s+(\d+)\s+/)?.[1]) : id : undefined;
     // Allow or Deny on an outside-path request is a chat turn (2026-12-10): it has no deadline once it starts.
-    const pathAnswer = bot === 'main' && Boolean(pathCallback(message.callback));
+    const pathAnswer = bot === 'main' && Boolean(pathCallback(message.callback) || commandCallback(message.callback));
     const workflowForm = bot === 'main' && !pathAnswer && router.workflows?.wants(destination, text);
     const salesNote = bot === 'main' && !pathAnswer && !workflowForm && router.salesNotes?.wants(destination, message) === true;
     const pluginIntake = bot === 'main' && !pathAnswer && !workflowForm && !salesNote && router.wantsIntake(destination, message);

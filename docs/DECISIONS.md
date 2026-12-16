@@ -7972,3 +7972,111 @@ A review of the Copilot helper found that Copilot 1.0.119 loads more configurati
 - **Rejected alternatives:**
   - An empty `.git` folder in the working copy to stop the search. It works in `copilot skill list`, but it changes the edit area that OEP collects, and a repository root may change what else Copilot does.
   - Listing only the drive of the working copy. Every drive root costs nothing and also covers a data folder moved to another drive.
+
+## 2026-12-16 · Agent terminal: subfolders, 300 s commands and an approval card for cmd lines past a set scope (owner decision, branch `t3/terminal-npm`)
+
+Field test on 1.0.64: asked to create projects with npm, the agent could not run in a subfolder and used
+`cmd /c "cd /d web && npm install && npm run build"` instead (so `del /f` and `rmdir /s /q` ran as well, although the tool
+said "no shell"); a cold-cache `npm install` (~85 s) was ended at 75 s; and the timeout came back empty with no guidance.
+Owner decisions of 2026-12-16, in the owner's words for the shell: 「承認 agent 可用的 cmd 指令，如果有超過定義的權限，需經跳出卡片要求使用者的同意」.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **Subfolder.** `cwd: "folder"` takes `subfolder` (relative). Refused before use: `..`, `.`, drives (also `C:x`), roots,
+  UNC and device paths, `:` (streams), device names, wildcards, control/bidi characters, trailing dot or space. At use the
+  real folder must exist, be a folder, and lie inside the real bound folder after links and junctions.
+- **300 s.** `timeoutSeconds` 5–300 for folder commands, default 75; the sandbox copy keeps 75. The broker's 80 s MCP
+  deadline stays (raising it broke delegation turns); a folder command runs on the turn's signal and a call answers
+  `running` with the output so far before the broker's deadline; the same call again re-attaches (the
+  `oep_request_secret` pattern). Commands still running when their turn ends are stopped. The empty field result was the
+  broker's own timeout (75 s plus overhead > 79 s), not the command's.
+- **Timeout and failure.** The output so far (redacted, capped) comes back with a short note: may have partly changed
+  files, check the folder, rerunning once is usually fine (npm cache), do not combine deleting with installing.
+- **cmd scope.** Runs without a card only when every part is cd/chdir/pushd/popd or mkdir inside the project, echo, dir,
+  type, where, set (read), or npm/npx/pnpm/yarn/node/corepack/git/python/py/pip/dotnet/oep-app with no argument outside
+  the project, joined by `&&`, `||`, `&`, with only `>nul`/`2>nul`/`2>&1` redirections. Everything else (delete, move,
+  rename, `>` to a file, pipes, `%…%`/`!…!`, `^`, `start`, `call`, `for`, `if`, other shells inside the line, outside
+  paths, unparseable text, cmd options other than `/d /s /q`) asks. Elevation and download-and-run stay refused before the
+  scope, card or not. Delegated, sub-agent, scheduled and agent-task turns have no folder command and no card.
+- **Card.** Reuses the outside-path consent card: `commandRequest` on the turn, `grantCommand`/`denyCommand` answer
+  turns saved with the decision in one transaction (409 on a second answer), attention entry `agent-command-request`.
+  Allow once runs exactly that program, arguments and subfolder once in the answer turn; Deny is told to the model and the
+  same command is not asked again in the conversation. No "always allow". **Telegram:** the reply carries Allow once /
+  Deny buttons (`oepcmd:`), as for outside paths; Telegram conversations are not visible on the desktop.
+- **This overrides** the 2026-12-10 note "`oep_terminal` does not ask" for cmd lines only, at the owner's request. No
+  other gate, permission, time or turn limit was added.
+- **Behaviour change.** Lines that worked before now ask, e.g. `echo x> file.txt`, `rmdir /s /q node_modules`. The
+  main-terminal e2e wrote its file with `echo … >`; it now writes it with `node -e` inside the scope.
+- **Not changed / open for the owner.** A program run directly (`program: "powershell"`, `"node"`, …) is outside the
+  cmd scope and runs as before; the Outlook fallback Skill depends on direct PowerShell. So the scope is a consent
+  boundary for shell lines, not a sandbox. Owner to confirm whether direct PowerShell should also ask. Chat terminal
+  cards (the owner's 「執行」) keep their 75 s default.
+- **Rejected.** Raising the broker/OpenCode deadline; a terminal-only MCP server; a `wait` argument or status tool; a card
+  for every cmd line; allowing every program inside cmd lines; "always allow".
+
+## 2026-12-17 · Agent terminal: PowerShell always asks except the Outlook helper, and review fixes to the cmd scope (owner decision, branch `t3/terminal-npm`)
+
+Owner decision of 2026-12-17 on the open question of the 2026-12-16 entry, in the owner's words:
+「PowerShell 一律跳卡片，Outlook 技能例外」. Together with fixes from an independent review of the branch.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **Direct shells ask.** A folder command whose program is PowerShell (`powershell`, `pwsh`) or another shell or script
+  host (`bash`, `sh`, `wsl`, `cscript`, `wscript`, `mshta`, `rundll32`, `regsvr32`, `forfiles`, …) always waits for
+  Allow once on the same card (reason `shell`). Program names are compared as Windows runs them: the last part of a path,
+  lower case, without `.exe`/`.com`/`.bat`/`.cmd`, so `CMD.EXE` and `cmd.com` are read by the cmd scope and `PowerShell.EXE`
+  asks. The refusals (elevation, download-and-run, encoded PowerShell) use the same names and stay before the card.
+- **The one exception** is the Outlook Skill's helper, matched exactly: Main's own work folder (no subfolder),
+  `powershell -NoProfile -ExecutionPolicy Bypass -File oep-outlook-draft.ps1` followed only by the helper's own
+  parameters (`-Keyword -To -Cc -Subject -Body -Folders -Days -MaxThreads` with a value not starting with `-`, the switches
+  `-List` and `-LoadOnly`, each once; never `-OutDir`), and the file at that name must be a plain file at its own real path
+  with exactly the bytes OEP ships (the assistant can write to that folder). Any other `-File`, `-Command` or script asks.
+- **cmd scope fixes.** A `cd`/`pushd` that fails leaves cmd.exe in the earlier folder and `&`/`||` still run the next
+  command there, so after the first `&` or `||` a path must stay inside the project from every folder the line reached
+  (with only `&&` the folder is known exactly). Unquoted `,` `;` `=` (and other blank separators) in the arguments of
+  cd/pushd/popd/mkdir/dir/type/where ask, since cmd.exe splits there. Program arguments are checked on the real folder (a
+  junction inside the project that leads out asks) and option values written together with their option are read
+  (`-CC:\x`, `-C..\..`, `--prefix:C:\x`). Device names with any extension (`CON.tar.gz`) are refused.
+- **Card and answer.** An answer binds also to the bound folder, so an Allow never applies after a rebind. The Telegram
+  question shows a long command's start and end and always keeps the folder and the reason within 4,096 characters.
+- **Long commands.** The output kept for a `running` answer is redacted again as one text before the assistant sees it (a
+  secret split over two chunks was missed), and stays well-formed after it is cut. At the end of a turn OEP waits (up to
+  15 s) until its stopped commands have ended, since Main's work folder has no folder lock.
+- **Start.** The subfolder is checked again right before the program starts and the program starts in the real folder that
+  check found. Without a Job wrapper, cmd.exe and batch files get the command line OEP built as it is.
+- **Rejected.** Exempting any `-File` script (the assistant writes scripts into the folder); matching the helper by name
+  only (it can be overwritten); a separate card kind for shells (the same card and reason list serve).
+
+## 2026-12-17 · Agent terminal: second review of the cmd scope and the PowerShell exception (branch `t3/terminal-npm`)
+
+Fixes from a second independent review of the branch; the owner decisions of 2026-12-16 and 2026-12-17 are unchanged.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **No program from the current folder.** Every terminal command gets `NoDefaultCurrentDirectoryInExePath=1`. Without
+  it cmd.exe ran a `npm.cmd` or `node.exe` placed in its current folder before PATH, so a repository file could run for a
+  card-free `cd web && npm install`. OEP's own program lookup already took only absolute PATH entries.
+- **The Outlook exception starts the shipped helper.** When the helper call matches, `-File` is replaced by the real path
+  of the helper in OEP's installed release; the copy in Main's work folder is never run, because another command of the
+  same turn could change it between the check and the start. The match no longer looks at that copy.
+- **More arguments read as paths:** response files (`@C:\x.rsp`), `key:path` values (`OutDir:C:\x`, `-f:link`), every
+  value attached to a short option on the real folder (`-qtlink`), and `file://` URLs (always ask). npm's `file:<path>`
+  is checked as its path.
+- **More programs always ask (reason `shell`):** `cmstp`, `installutil`, `ftp`, `bitsadmin`, `schtasks`, `explorer`,
+  `syncappvpublishingserver`, `pcalua`, `wmic`, `hh`, `msbuild`, `msiexec`, `odbcconf`, `regasm`, `regsvcs`, `msxsl`,
+  `scriptrunner`, `at`. Nothing in OEP runs msbuild directly; `dotnet` covers builds.
+- **Refusals:** en dash, em dash and horizontal bar count as `-` (`–ec`, `–Verb RunAs`); programs inside a cmd line are
+  matched by the name Windows runs (`runas.com`).
+- **Fewer needless cards.** OEP starts cmd.exe with `/v:off` (unless the line has its own `/v`, which asks), so `^` and `!`
+  inside double quotes are plain text and run without a card (`npx jest -t "^Login"`, `node -e "if (!ok) …"`);
+  `/name:value` switches such as `dotnet build /p:Configuration=Release` run, with their values checked. Still asking on
+  purpose: `%` anywhere, `^`/`!` outside quotes, and root paths such as `--base=/app/` (a root of the drive on Windows;
+  OEP cannot tell what the tool means by it).
+
+## 2026-12-17 · Agent terminal: third review (branch `t3/terminal-npm`)
+
+Small fixes from a third independent review; no decision changed. Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- A `file://` URL under a compound scheme (`git+file:///C:/repo`, `hg+file://server/share`) asks like `file://`;
+  `git+https://` and `git+ssh://` stay remote URLs.
+- Terminal commands get PATH with absolute folders only: cmd.exe searched a `.` or relative entry against its current
+  folder even with NoDefaultCurrentDirectoryInExePath.
+- cmd.exe always starts with `/d`, so no AutoRun command from the registry runs before the line.
+- Follow-up recorded in TASKS, not fixed here: `scripts/phase0/fetch-pins.ps1` needs PowerShell 7 (`-AsHashtable`).

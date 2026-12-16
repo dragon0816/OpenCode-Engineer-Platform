@@ -13,6 +13,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync
 import type { Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { programBase } from '../opencode/terminal-shell.ts';
 import { checkDirectory, scopedPath } from './workspace.ts';
 
 /** The no-send Outlook helper of the oep-office-automation Skill, copied into every work folder. */
@@ -85,6 +86,48 @@ export function prepareTerminalWorkFolder(workspace: string, helper = atRepo('sc
   try { writeHelper(folder, readFileSync(helper)); }
   catch { /* The folder works without the helper; the Skill then writes its own script. */ }
   return folder;
+}
+
+/** The helper's parameters that take a value; `-List` and `-LoadOnly` are its switches. `-OutDir` (a folder anywhere) is not here. */
+const helperValues = new Set(['-keyword', '-to', '-cc', '-subject', '-body', '-folders', '-days', '-maxthreads']);
+const helperStart = ['-noprofile', '-executionpolicy', 'bypass', '-file'];
+
+/** The helper as OEP ships it, in the installed release, outside every folder the assistant's commands run in. */
+export const shippedOutlookHelper = () => atRepo('scripts', 'windows', outlookDraftHelper);
+
+/**
+ * Whether a folder command is the Outlook Skill's own helper, the one direct PowerShell call that runs without a card
+ * (owner decision 2026-12-17: 「PowerShell 一律跳卡片，Outlook 技能例外」). It must be exactly what the Skill writes:
+ * `powershell -NoProfile -ExecutionPolicy Bypass -File oep-outlook-draft.ps1` and then only the helper's own parameters,
+ * each once, a value never starting with `-`; and run in Main's work folder (no subfolder, checked by the caller).
+ * Any other `-File` or script goes to the card. What runs is the shipped helper (`outlookHelperLaunch`), never the
+ * copy in the work folder: another command of the turn could change that copy between a check and the start
+ * (review fix 2026-12-17).
+ */
+export function outlookHelperCommand(command: { program: string; args: readonly string[]; subfolder?: string },
+  helper = shippedOutlookHelper()) {
+  if (programBase(command.program) !== 'powershell' || command.subfolder !== undefined) return false;
+  const { args } = command;
+  if (args.length < 5 || helperStart.some((word, index) => args[index].toLowerCase() !== word) ||
+      args[4].toLowerCase() !== outlookDraftHelper) return false;
+  const seen = new Set<string>();
+  for (let index = 5; index < args.length; index++) {
+    const name = args[index].toLowerCase();
+    if (seen.has(name)) return false;
+    seen.add(name);
+    if (name === '-list' || name === '-loadonly') continue;
+    const value = args[++index];
+    if (!helperValues.has(name) || value === undefined || value.startsWith('-')) return false;
+  }
+  try { return lstatSync(helper).isFile(); } catch { return false; }
+}
+
+/**
+ * The helper command as it starts: `-File` names the shipped helper by its real path. The command still runs in Main's
+ * work folder, where the helper saves its .msg files (it uses the current folder).
+ */
+export function outlookHelperLaunch<T extends { args: readonly string[] }>(command: T, helper = shippedOutlookHelper()): T & { args: string[] } {
+  return { ...command, args: [...command.args.slice(0, 4), realpathSync.native(helper), ...command.args.slice(5)] };
 }
 
 /**

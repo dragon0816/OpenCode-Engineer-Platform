@@ -299,9 +299,13 @@ async function body(request: IncomingMessage, limit = 128 * 1024) {
 }
 
 function parseTurn(input: Record<string, unknown>): Turn {
-  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route, grantPath, denyPath, pathAccess, pathRunId } = input;
+  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route, grantPath, denyPath, pathAccess, pathRunId,
+    grantCommand, denyCommand } = input;
   if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles', 'route',
-    'grantPath', 'denyPath', 'pathAccess', 'pathRunId'].includes(key)) ||
+    'grantPath', 'denyPath', 'pathAccess', 'pathRunId', 'grantCommand', 'denyCommand'].includes(key)) ||
+      // The owner's answer to a command card names the turn that asked (owner decision 2026-12-16).
+      (grantCommand !== undefined && (typeof grantCommand !== 'string' || !uuid.test(grantCommand))) ||
+      (denyCommand !== undefined && (typeof denyCommand !== 'string' || !uuid.test(denyCommand) || grantCommand !== undefined)) ||
       // Which outside-path card the answer is for; only with grantPath or denyPath.
       (pathAccess !== undefined && ((pathAccess !== 'read' && pathAccess !== 'write') || (grantPath === undefined && denyPath === undefined))) ||
       (pathRunId !== undefined && (typeof pathRunId !== 'string' || !uuid.test(pathRunId) || (grantPath === undefined && denyPath === undefined))) ||
@@ -323,7 +327,8 @@ function parseTurn(input: Record<string, unknown>): Turn {
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }),
     ...(isBusyInputMode(route) && { route }), ...(typeof grantPath === 'string' && { grantPath }),
     ...(typeof denyPath === 'string' && { denyPath }), ...((pathAccess === 'read' || pathAccess === 'write') && { pathAccess }),
-    ...(typeof pathRunId === 'string' && { pathRunId }) };
+    ...(typeof pathRunId === 'string' && { pathRunId }), ...(typeof grantCommand === 'string' && { grantCommand }),
+    ...(typeof denyCommand === 'string' && { denyCommand }) };
 }
 
 function secureHeaders(response: ServerResponse, styleNonce?: string) {
@@ -697,6 +702,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }),
     // A Gateway assistant's request to read or write outside the project waits for the owner like an approval (2026-12-10).
     agentPathRequests: () => store.outsidePathRequests().flatMap(request => {
+      const session = sessions.get(request.sessionId);
+      const owner = session && store.sessionOwner(session);
+      return owner?.origin === 'web' ? [{ ...request, assistant: owner.agentID, workspace: owner.workspaceID }] : [];
+    }),
+    // A Gateway assistant's request to run a command past the terminal's scope waits for the owner the same way (2026-12-16).
+    agentCommandRequests: () => store.commandRequests().flatMap(request => {
       const session = sessions.get(request.sessionId);
       const owner = session && store.sessionOwner(session);
       return owner?.origin === 'web' ? [{ ...request, assistant: owner.agentID, workspace: owner.workspaceID }] : [];

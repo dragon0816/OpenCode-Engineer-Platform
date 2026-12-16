@@ -95,10 +95,12 @@ import { BuildError } from '../runs/builder/build-store.ts';
 import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
-import { parseTerminalCommand, terminalTool, type TerminalCommand } from '../opencode/terminal-tools.ts';
-import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
+import { parseTerminalCommand, refusedTerminalCommand, terminalTool, type TerminalCommand } from '../opencode/terminal-tools.ts';
+import { cmdArgument, folderCommandScope, programBase } from '../opencode/terminal-shell.ts';
+import { insideProjectFolder, resolveTerminalSubfolder, runTerminalFolder, terminalFailure, terminalOutputRedaction } from '../runs/terminal-folder.ts';
+import { TerminalRuns, terminalRunKey, type TerminalRunning } from '../runs/terminal-runs.ts';
 import { runProjectCardCommand } from '../runs/card-commands.ts';
-import { prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
+import { outlookHelperCommand, outlookHelperLaunch, prepareTerminalWorkFolder, removeTerminalWorkFolder } from '../runs/terminal-work-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { conversationPathGrants, coveringGrant, insidePath, installRoot, OutsidePathError, outsidePathAskable, outsidePathGate, outsidePathTarget,
   type PathAccess, pathKey, pinnedGrantLocation, plainWindowsPath, projectRelative, readOutsidePath, samePath, withRealRoots,
@@ -170,6 +172,12 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
    */
   pathAccess?: PathAccess;
   pathRunId?: string;
+  /**
+   * The turn whose command card (a `cmd /c` line past the terminal's scope, owner decision 2026-12-16) the owner allowed
+   * once (`grantCommand`) or refused (`denyCommand`) with this turn.
+   */
+  grantCommand?: string;
+  denyCommand?: string;
   /** The owner's own choice for a message sent while a turn runs; absent means OEP decides (owner decision 2026-12-02). */
   route?: BusyInputMode;
   /** Set by OEP when it expanded a `/plugin:command`: the plugin version, checked again when the turn starts. */
@@ -367,6 +375,27 @@ const outsideErrorNotes: Record<string, string> = {
   'outside-path-not-file': 'The path is not a regular file.',
   'outside-path-failed': 'OEP could not use this path.',
 };
+/** Said to the assistant when a cmd line went past the terminal's scope and the owner was asked (owner decision 2026-12-16). */
+export const commandWaitingNote = (channel: boolean) => 'This cmd line goes past what the terminal runs without asking, so OEP ' +
+  'asked the owner to allow it once. End your turn now: tell the owner in one short sentence that you are waiting for their ' +
+  `answer${channel ? ' on the buttons OEP adds under your reply' : ' on the card'}. OEP starts your next turn when they answer; ` +
+  'after Allow, run exactly the same command again. Do not ask again or poll.';
+const commandDeniedNote = 'The owner refused this command in this conversation. Do not run it, or another command to get around ' +
+  'the answer; continue without it, or ask the owner what to do instead.';
+const commandOneRequestNote = 'This turn already asked the owner about another command. End your turn now; ask about the next ' +
+  'command after the answer.';
+/** The command as the card shows it: the program and its arguments, quoted where they hold spaces or quotes. */
+export const terminalCommandText = (command: Pick<TerminalCommand, 'program' | 'args'>) =>
+  [command.program, ...command.args.map(arg => !arg || /[\s"]/.test(arg) ? cmdArgument(arg) : arg)].join(' ');
+/**
+ * What an answer binds to: the program, its arguments, the subfolder and the folder the assistant is bound to (review
+ * fix 2026-12-17: an Allow given for one project never applies after the assistant was bound to another), not the time
+ * limit.
+ */
+export const terminalCommandKey = (command: Pick<TerminalCommand, 'program' | 'args' | 'subfolder'>, folder: string) =>
+  createHash('sha256').update(JSON.stringify([programBase(command.program), command.args, command.subfolder ?? '',
+    folder.toLowerCase()])).digest('hex');
+
 export const outsideWaitingNote = (access: PathAccess, channel: boolean) =>
   `OEP asked the owner to allow ${access === 'read' ? 'reading' : 'writing'} this path. End your turn now: tell the owner in one ` +
   `short sentence that you are waiting for their answer${channel ? ' on the buttons OEP adds under your reply' : ' on the card'}. OEP starts your next turn ` +
@@ -418,6 +447,9 @@ export function publicRun(run: RunRecord) {
     externalModelFallback: run.external?.modelFallback,
     ...(run.external?.pathRequest && { externalPathRequest: run.external.pathRequest }),
     ...(run.pathRequest && { agentPathRequest: run.pathRequest }),
+    ...(run.commandRequest && { agentCommandRequest: { command: run.commandRequest.command, folder: run.commandRequest.folder,
+      reason: run.commandRequest.reason, segment: run.commandRequest.segment,
+      ...(run.commandRequest.decision && { decision: run.commandRequest.decision }) } }),
     ...(run.continuation && { continuation: true }),
     ...(run.external?.notice && { externalNotice: run.external.notice }),
     // OEP's note on a Teams question a helper cannot answer (owner decision 2026-12-12), with the helper's name.
@@ -1423,7 +1455,10 @@ export class ChatService {
     // A sub-agent's narrowed grants, instructions and limits apply only on Gateway: an external helper would ignore them.
     if (lease?.delegation?.subagent && source !== 'gateway') throw new SubagentStop('subagent-gateway-only');
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
-    if (source === 'gateway') this.outsideAnswer(session, input);
+    if (source === 'gateway') {
+      this.outsideAnswer(session, input);
+      this.commandAnswer(session, input);
+    } else if (input.grantCommand !== undefined || input.denyCommand !== undefined) throw new HttpError(409, 'terminal-request-missing');
     else if (input.denyPath !== undefined) throw new HttpError(409, 'outside-path-request-missing');
     else if (input.grantPath !== undefined && !this.pendingPathRequest(session, input.grantPath)) {
       throw new HttpError(409, 'external-path-request-missing');
@@ -1491,11 +1526,20 @@ export class ChatService {
       }
       // The owner's answer to an outside-path card and the turn that carries it are saved together (409 on a second answer).
       const answer = this.outsideAnswer(session, input);
-      const accepted = answer ? (run: RunRecord) => {
-        const { request, decision } = answer;
-        this.store.decideOutsidePath(request.id, request.path, decision, true);
-        if (decision === 'allowed') run.pathGrant = { path: request.path, access: request.access, ...(pinned && { real: pinned }) };
-        else run.pathDenied = { path: request.path, access: request.access };
+      // The same holds for the owner's answer to a command card (owner decision 2026-12-16).
+      const command = this.commandAnswer(session, input);
+      const accepted = answer || command ? (run: RunRecord) => {
+        if (answer) {
+          const { request, decision } = answer;
+          this.store.decideOutsidePath(request.id, request.path, decision, true);
+          if (decision === 'allowed') run.pathGrant = { path: request.path, access: request.access, ...(pinned && { real: pinned }) };
+          else run.pathDenied = { path: request.path, access: request.access };
+        }
+        if (command) {
+          this.store.decideCommand(command.id, command.decision, true);
+          if (command.decision === 'allowed') run.commandGrant = { key: command.key };
+          else run.commandDenied = { key: command.key };
+        }
         onAccept?.(run);
       } : onAccept;
       try { return this.acceptTurn(session, input, hash, reply, channel, lease, undefined, accepted); }
@@ -1535,7 +1579,10 @@ export class ChatService {
   private async route(session: WebSession, input: Turn, hash: string, reply: { id: string; text: string } | undefined,
     running: RunRecord, agentID: string, signal: AbortSignal, pair?: Pairing): Promise<SubmitResult> {
     const gateway = this.ledger.conversationModel(session, agentID).provider === 'gateway';
-    if (gateway) this.outsideAnswer(session, input);
+    if (gateway) {
+      this.outsideAnswer(session, input);
+      this.commandAnswer(session, input);
+    } else if (input.grantCommand !== undefined || input.denyCommand !== undefined) throw new HttpError(409, 'terminal-request-missing');
     else if (input.denyPath !== undefined) throw new HttpError(409, 'outside-path-request-missing');
     if (gateway && (input.externalConfirmation || input.projectFiles?.length)) throw new HttpError(409, 'external-settings-changed');
     if (input.workbook && !this.ledger.workbookEnabled(agentID)) throw new HttpError(403, 'workbook-capability-disabled');
@@ -1562,6 +1609,11 @@ export class ChatService {
       this.outsideAnswerMatches(session, record.input, answering.request))) {
       throw new HttpError(409, 'outside-path-request-missing');
     }
+    const commandRun = input.grantCommand ?? input.denyCommand;
+    if (gateway && commandRun !== undefined && routed.forSession(session.id).some(record => (record.state === 'pending' ||
+      record.state === 'follow-up') && (record.input.grantCommand ?? record.input.denyCommand) === commandRun)) {
+      throw new HttpError(409, 'terminal-request-missing');
+    }
     const current = this.runningTurn(session);
     const target = current ?? this.store.turns(session.id).at(-1) ?? running;
     let decision = mode === 'interrupt' ? 'queue' as const : mode;
@@ -1580,7 +1632,7 @@ export class ChatService {
       reason = 'input-needs-follow-up';
     }
     // An Allow answer belongs to this conversation's pending card: it waits its turn here and is never forked.
-    if ((input.grantPath || input.denyPath) && decision !== 'queue') {
+    if ((input.grantPath || input.denyPath || input.grantCommand || input.denyCommand) && decision !== 'queue') {
       decision = 'queue';
       reason = 'input-needs-follow-up';
     }
@@ -2368,6 +2420,20 @@ export class ChatService {
     const request = this.pendingOutsideRequest(session, path, input.pathAccess, input.pathRunId);
     if (!request) throw new HttpError(409, 'outside-path-request-missing');
     return { request, decision: input.grantPath !== undefined ? 'allowed' as const : 'denied' as const };
+  }
+
+  /**
+   * The command card a Gateway turn answers with `grantCommand` (Allow once) or `denyCommand` (Deny), or undefined for an
+   * ordinary turn. The answer names the asking turn; one without a waiting card of this conversation is a conflict.
+   */
+  private commandAnswer(session: WebSession, input: Pick<Turn, 'grantCommand' | 'denyCommand' | 'grantPath' | 'denyPath'>) {
+    const runId = input.grantCommand ?? input.denyCommand;
+    if (runId === undefined) return;
+    if (input.grantCommand !== undefined && input.denyCommand !== undefined ||
+        input.grantPath !== undefined || input.denyPath !== undefined) throw new HttpError(400, 'invalid-message');
+    const request = this.store.turn(session.id, runId)?.run.commandRequest;
+    if (!request || request.decision) throw new HttpError(409, 'terminal-request-missing');
+    return { id: runId, key: request.key, decision: input.grantCommand !== undefined ? 'allowed' as const : 'denied' as const };
   }
 
   /** The finished helper turn of this conversation that asked to read `path` and is still waiting for the owner. */
@@ -3183,6 +3249,11 @@ export class ChatService {
     let recheck: NodeJS.Timeout | undefined;
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
+    // Folder commands of this turn that may outlast one tool call; stopped when the turn ends (owner decision 2026-12-16).
+    // The output of a command that still runs is redacted again as a whole before the assistant sees it.
+    const terminalRuns = new TerminalRuns(terminalOutputRedaction(this.runtime.redact));
+    // The owner's Allow on a command card runs that command once, in the turn that carries the answer.
+    let commandGrantUsed = false;
     let endBoundary: (() => void) | void = undefined;
     let boundarySet = false;
     // Sizes of this turn's appended context and the history limits it used, for its context manifest (2026-12-10).
@@ -3914,62 +3985,110 @@ export class ChatService {
               return { id: record.id, name: file.name, data: file.data };
             } }, building.builder, building.sandbox, this.pythonEnvironment(scope.agentID, session.project));
         }
+        const folderCommand = name === terminalTool ? parseTerminalCommand(args) : undefined;
+        if (folderCommand?.folder) {
+          const command = folderCommand;
+          const projects = this.ledger.assistantProjects;
+          const binding = projects?.get(scope.agentID);
+          // Delegated work runs its commands only in the sandbox copy, in direct and review mode alike (Tech Lead
+          // decision 2026-12-04): a folder command runs any program as the owner, with network and without a sandbox.
+          // Delegated and sub-agent turns get no command card either (owner decision 2026-12-16).
+          if (!allowsFolderCommand({ delegated: Boolean(delegation), paired: Boolean(pairing?.current()), channel: Boolean(channel) }) ||
+              task || !liveScope() || !allowedModelTool(scope.permissions, name)) {
+            return { isError: true, error: 'terminal-command-unavailable' };
+          }
+          // Main without a project runs in its own work folder for this conversation (owner decision 2026-12-10).
+          const main = !binding && scope.agentID === 'main';
+          if (!main && (!binding || !projects)) return { isError: true, error: 'terminal-project-unavailable' };
+          const runKey = terminalRunKey(command);
+          // What starts: the command, or for the Outlook helper the same call with OEP's shipped helper file.
+          let launch: TerminalCommand = command;
+          // A repeated call of a command that still runs re-attaches to it: it was checked when it started.
+          if (!terminalRuns.has(runKey)) {
+            let folder: string;
+            try {
+              folder = main ? this.terminalWorkFolder(session) : binding!.path;
+              resolveTerminalSubfolder(folder, command.subfolder);
+              if (refusedTerminalCommand(command.program, command.args)) throw new HttpError(403, 'terminal-command-refused');
+            } catch (error) {
+              const result = terminalFailure(error);
+              this.help?.observe(result.error);
+              return result;
+            }
+            // A cmd line past the scope waits for the owner's Allow on a card (owner decision 2026-12-16), and so does
+            // PowerShell or another shell named directly, except the Outlook Skill's helper (owner decision 2026-12-17).
+            const outlookHelper = main && outlookHelperCommand(command);
+            if (outlookHelper) launch = outlookHelperLaunch(command);
+            const verdict = folderCommandScope(command.program, command.args, command.subfolder?.split('/') ?? [],
+              insideProjectFolder(folder), () => outlookHelper);
+            if (verdict.kind === 'ask') {
+              const key = terminalCommandKey(command, folder);
+              const turns = this.store.turns(session.id);
+              if (turns.some(turn => turn.commandDenied?.key === key)) {
+                return { isError: true, error: 'terminal-command-denied', message: commandDeniedNote };
+              }
+              if (!commandGrantUsed && this.store.get(run.id).commandGrant?.key === key) commandGrantUsed = true;
+              else {
+                const request = { key, command: this.runtime.redact(terminalCommandText(command)),
+                  folder: this.runtime.redact(command.subfolder ? join(folder, ...command.subfolder.split('/')) : folder),
+                  reason: verdict.reason, segment: this.runtime.redact(verdict.segment) };
+                if (!this.store.askCommand(run.id, request)) {
+                  return { isError: true, error: 'terminal-command-one-request', message: commandOneRequestNote };
+                }
+                this.notify(session.id);
+                return { status: 'waiting-for-owner', reason: verdict.reason, segment: request.segment,
+                  message: commandWaitingNote(Boolean(channel)) };
+              }
+            }
+          }
+          // The command may run longer than one tool call may wait (up to 300 s): the call answers `running` shortly
+          // before the broker's deadline, and the same call again keeps waiting (terminal-runs.ts).
+          const budget = this.runtime.toolBudgetMs;
+          const waitMs = budget === undefined ? Infinity : Math.max(1_000, budget - (performance.now() - invokedAt) - 5_000);
+          try {
+            const outcome = await terminalRuns.call(runKey, (stop, onOutput) => {
+              const active = AbortSignal.any([signal, stop]);
+              if (main) {
+                const folder = this.terminalWorkFolder(session);
+                return runTerminalFolder(folder, launch, active, this.runtime.redact, process.env, undefined,
+                  this.ledger.pluginBindings?.terminalEnvironment(scope.agentID, command.program, command.args, folder), onOutput);
+              }
+              const bound = binding!;
+              return withWriter(active, writer => {
+                const folder = bound.path;
+                const tracksMemory = projectMemory?.capture.identity === bound.identity && projectMemory.capture.bindingRevision === bound.revision;
+                return projects!.writerJobs.run(bound.identity, writer,
+                  { kind: 'command', project: scope.agentID, session: session.id }, active, async (job, running) => {
+                    const before = tracksMemory ? await projectCommandFingerprint(folder, running) : undefined;
+                    const outcome = await runTerminalFolder(folder, command, running, this.runtime.redact, process.env, job,
+                      this.ledger.pluginBindings?.terminalEnvironment(scope.agentID, command.program, command.args, folder), onOutput);
+                    if (!outcome.isError && !outcome.stopped && before) {
+                      const after = await projectCommandFingerprint(folder, running);
+                      if (after && after !== before) recordMemoryChange('commands');
+                    }
+                    if (tracksMemory && !outcome.isError && !outcome.stopped && isProjectTestCommand(command.program, command.args)) recordMemoryChange('tests');
+                    return outcome;
+                  });
+              });
+            }, waitMs, toolSignal) as Awaited<ReturnType<typeof runTerminalFolder>> | TerminalRunning;
+            if ('status' in outcome) return outcome;
+            // A command the turn's own stop ended has no reader. One that ended by itself is returned as it ended.
+            if (outcome.stopped) toolSignal.throwIfAborted();
+            this.help?.observe(outcome.error);
+            return outcome;
+          } catch (error) {
+            toolSignal.throwIfAborted();
+            // The real code is told and logged. Everything used to be reported as "terminal-stopped" here.
+            const result = terminalFailure(error);
+            this.help?.observe(result.error);
+            return result;
+          }
+        }
         if (name === terminalTool) return withWriter(toolSignal, async writer => {
           const command = parseTerminalCommand(args);
           const projects = this.ledger.assistantProjects;
           const binding = projects?.get(scope.agentID);
           const pairedOrDelegated = () => pairing?.current() || delegation?.project?.writable && delegation.project.current();
-          if (command?.folder) {
-            // Delegated work runs its commands only in the sandbox copy, in direct and review mode alike (Tech Lead
-            // decision 2026-12-04): a folder command runs any program as the owner, with network and without a sandbox.
-            if (!allowsFolderCommand({ delegated: Boolean(delegation), paired: Boolean(pairing?.current()), channel: Boolean(channel) }) ||
-                task || !liveScope() || !allowedModelTool(scope.permissions, name)) {
-              return { isError: true, error: 'terminal-command-unavailable' };
-            }
-            if (!binding && scope.agentID === 'main') {
-              // Main without a project runs in its own work folder for this conversation (owner decision 2026-12-10).
-              try {
-                const folder = this.terminalWorkFolder(session);
-                const outcome = await runTerminalFolder(folder, command, toolSignal, this.runtime.redact, process.env, undefined,
-                  this.ledger.pluginBindings?.terminalEnvironment(scope.agentID, command.program, command.args, folder));
-                if (outcome.stopped) toolSignal.throwIfAborted();
-                this.help?.observe(outcome.error);
-                return outcome;
-              } catch (error) {
-                toolSignal.throwIfAborted();
-                const result = terminalFailure(error);
-                this.help?.observe(result.error);
-                return result;
-              }
-            }
-            if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
-            try {
-              const folder = binding.path;
-              const tracksMemory = projectMemory?.capture.identity === binding.identity && projectMemory.capture.bindingRevision === binding.revision;
-              const outcome = await projects.writerJobs.run(binding.identity, writer,
-                { kind: 'command', project: scope.agentID, session: session.id }, toolSignal, async (job, active) => {
-                  const before = tracksMemory ? await projectCommandFingerprint(folder, active) : undefined;
-                  const outcome = await runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job,
-                    this.ledger.pluginBindings?.terminalEnvironment(scope.agentID, command.program, command.args, folder));
-                  if (!outcome.isError && !outcome.stopped && before) {
-                    const after = await projectCommandFingerprint(folder, active);
-                    if (after && after !== before) recordMemoryChange('commands');
-                  }
-                  if (tracksMemory && !outcome.isError && !outcome.stopped && isProjectTestCommand(command.program, command.args)) recordMemoryChange('tests');
-                  return outcome;
-                });
-              // A command the turn's own stop ended has no reader. One that ended by itself is returned as it ended.
-              if (outcome.stopped) toolSignal.throwIfAborted();
-              this.help?.observe(outcome.error);
-              return outcome;
-            } catch (error) {
-              toolSignal.throwIfAborted();
-              // The real code is told and logged. Everything used to be reported as "terminal-stopped" here.
-              const result = terminalFailure(error);
-              this.help?.observe(result.error);
-              return result;
-            }
-          }
           const sandbox = this.building?.sandbox;
           const environment = this.pythonEnvironment(scope.agentID, session.project);
           // Telegram turns have folder commands only: the sandbox copy belongs to the paired desktop.
@@ -4391,6 +4510,8 @@ export class ChatService {
       appendFileSync(this.audit, `${JSON.stringify({ runID: run.id, sessionID, submissionID: run.submissionID, alias: run.alias,
         state, error, elapsedMs: Date.now() - run.createdAt, modelCalls, timing, artifact: result.artifact })}\n`);
     } finally {
+      // Commands still running are stopped, and the turn ends only when they have (Main's work folder has no lock).
+      await terminalRuns.closed();
       // Ends only this turn's boundary; other conversations' turns keep running.
       if (typeof endBoundary === 'function') endBoundary();
       else if (boundarySet) this.runtime.setTurnBoundary();

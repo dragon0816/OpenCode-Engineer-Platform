@@ -707,6 +707,60 @@ function agentPathCard(context, run, assistant, readOnly, previous) {
   return card;
 }
 
+/**
+ * A Gateway assistant asked to run a `cmd /c` line that goes past what the terminal runs without asking (owner decision
+ * 2026-12-16): the card shows the exact command, the folder and which part went past the scope, with Allow once and Deny.
+ * Each sends a short turn; after Allow the assistant runs exactly that command once. There is no "always allow".
+ */
+const agentCommandReasons = {
+  switch: () => t('chat.agent-command-reason.switch'),
+  unparsed: () => t('chat.agent-command-reason.unparsed'),
+  group: () => t('chat.agent-command-reason.group'),
+  expansion: () => t('chat.agent-command-reason.expansion'),
+  escape: () => t('chat.agent-command-reason.escape'),
+  redirect: () => t('chat.agent-command-reason.redirect'),
+  pipe: () => t('chat.agent-command-reason.pipe'),
+  outside: () => t('chat.agent-command-reason.outside'),
+  command: () => t('chat.agent-command-reason.command'),
+  set: () => t('chat.agent-command-reason.set'),
+  shell: () => t('chat.agent-command-reason.shell'),
+};
+
+function agentCommandCard(context, run, assistant, readOnly, previous) {
+  const { command, folder, reason, segment, decision } = run.agentCommandRequest;
+  if (previous && previous.dataset.decision === (decision ?? '')) return previous;
+  const card = node('section', undefined, 'helper-project-notice');
+  card.dataset.agentCommandRequest = run.id;
+  card.dataset.decision = decision ?? '';
+  const question = node('p', message('chat.agent-command-ask', { agent: agentName(assistant) }));
+  question.setAttribute('role', 'status');
+  const code = node('pre', command);
+  code.dataset.agentCommand = '';
+  card.append(question, code, node('p', message('chat.agent-command-folder', { folder })),
+    node('p', message('chat.agent-command-reason', { reason: (agentCommandReasons[reason] ?? agentCommandReasons.command)(), segment })));
+  if (decision) {
+    card.append(node('p', decision === 'allowed' ? message('chat.agent-command-allowed') : message('chat.agent-command-denied')));
+    return card;
+  }
+  if (readOnly) return card;
+  const buttons = [];
+  const answer = async (allow) => {
+    for (const button of buttons) button.disabled = true;
+    try {
+      const text = allow ? t('chat.agent-command-continue', { command }) : t('chat.agent-command-refused', { command });
+      await request(`${context.path}/turns`, { data: { id: crypto.randomUUID(), text, attachments: [], workbook: false,
+        ...(allow ? { grantCommand: run.id } : { denyCommand: run.id }) } });
+      if (current === context) refresh(context);
+    } catch (error) {
+      if (current === context) { showError(error); refresh(context); }
+    } finally { for (const button of buttons) button.disabled = false; }
+  };
+  buttons.push(action(message('chat.agent-command-allow'), () => void answer(true)),
+    action(message('chat.helper-path-deny'), () => void answer(false)));
+  card.append(...buttons);
+  return card;
+}
+
 function helperTimingDetails(timing, runId, previous, handoff) {
   if (previous) return previous;
   const details = node('details', undefined, 'helper-turn-timing');
@@ -778,6 +832,7 @@ function render(context) {
     const priorChanges = new Map([...messages.querySelectorAll('[data-helper-project-change]')].map(card => [card.dataset.helperProjectChange, card]));
     const priorPathCards = new Map([...messages.querySelectorAll('[data-helper-path-request]')].map(card => [card.dataset.helperPathRequest, card]));
     const priorAgentPathCards = new Map([...messages.querySelectorAll('[data-agent-path-request]')].map(card => [card.dataset.agentPathRequest, card]));
+    const priorAgentCommandCards = new Map([...messages.querySelectorAll('[data-agent-command-request]')].map(card => [card.dataset.agentCommandRequest, card]));
     const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
     const priorTurnTimings = new Map([...messages.querySelectorAll('.turn-timing')].map(card => [card.dataset.timing, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
@@ -1034,6 +1089,7 @@ function render(context) {
       }
       if (run.externalPathRequest) anchor.after(helperPathCard(context, run, readOnly, priorPathCards.get(run.id)));
       if (run.agentPathRequest) anchor.after(agentPathCard(context, run, assistant, readOnly, priorAgentPathCards.get(run.id)));
+      if (run.agentCommandRequest) anchor.after(agentCommandCard(context, run, assistant, readOnly, priorAgentCommandCards.get(run.id)));
     }
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
       const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));

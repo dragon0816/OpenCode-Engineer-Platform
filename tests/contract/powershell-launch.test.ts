@@ -6,6 +6,9 @@ import { isWindowsSecurityBlock } from '../../packages/contracts/src/windows-sec
 
 // The explicitly requested vendor bootstrap launches a remote installer with -Command.
 const interactiveBypass = 'apps/adapter/src/runs/external-install.ts';
+// Not a launch: the agent terminal recognizes the Outlook Skill's helper call by the exact words the Skill gives the
+// assistant (owner decision 2026-12-17), and that call shows no card. OEP starts nothing with these words.
+const helperRecognizer = ['apps/adapter/src/runs/terminal-work-folder.ts', "const helperStart = ['-noprofile', '-executionpolicy', 'bypass', '-file'];"];
 const sharedFilePolicies = new Map([
   ['...powerShellSwitches', 'apps/adapter/src/llm-gateway/lan.ts'],
   ['*POWERSHELL_SWITCHES', 'workers/python/oep_gateway/token_refresh.py'],
@@ -26,7 +29,8 @@ test('OEP launches no encoded PowerShell and uses RemoteSigned for every script 
       for (const [index, line] of source.split(/\r?\n/).entries()) {
         if (/^\s*(?:\/\/|\/\*|#|\*)/.test(line)) continue;
         const location = path + ':' + (index + 1);
-        if (encodedSwitch.test(line) || (bypass.test(line) && (path !== interactiveBypass || !line.includes("'-Command', command")))) {
+        if (encodedSwitch.test(line) || (bypass.test(line) && (path !== interactiveBypass || !line.includes("'-Command', command")) &&
+          !(path === helperRecognizer[0] && line.trim() === helperRecognizer[1]))) {
           failures.push(location + ' uses encoded arguments or Bypass');
         }
         const file = /(['"\x60])-File\1\s*,|\s-File(?=\s|$)/i.exec(line);

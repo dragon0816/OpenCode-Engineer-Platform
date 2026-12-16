@@ -142,6 +142,9 @@ export type WorkflowRound = {
   step?: number;
 };
 
+/** Why a `cmd /c` line needs the owner's answer (owner decision 2026-12-16). */
+export type TerminalShellReason = 'switch' | 'unparsed' | 'group' | 'expansion' | 'escape' | 'redirect' | 'pipe' | 'outside' | 'command' | 'set' | 'shell';
+
 export type RunRecord = {
   id: string;
   state: RunState;
@@ -180,6 +183,17 @@ export type RunRecord = {
   pathGrant?: { path: string; access: 'read' | 'write'; real?: string };
   /** The path this turn's owner answer refused, so the model is told and continues without it. */
   pathDenied?: { path: string; access: 'read' | 'write' };
+  /**
+   * A Gateway turn's request to run a `cmd /c` line that goes past the agent terminal's scope, and the owner's answer
+   * (owner decision 2026-12-16). One card per turn. `command` is the exact command as shown, `folder` where it runs,
+   * `reason` the scope rule it went past and `segment` the part of the line that did. `key` binds the answer to it.
+   */
+  commandRequest?: { key: string; command: string; folder: string; reason: TerminalShellReason; segment: string;
+    decision?: 'allowed' | 'denied' };
+  /** The command this turn's owner answer allowed: once, in this turn only. */
+  commandGrant?: { key: string };
+  /** The command this turn's owner answer refused; it is not asked again in the conversation. */
+  commandDenied?: { key: string };
   /** Validated text from the model response interrupted before OpenCode received it. */
   partialReply?: string;
   workflowRounds?: (WorkflowRound & { group: string; at: number })[];
