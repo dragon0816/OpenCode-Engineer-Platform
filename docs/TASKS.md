@@ -3804,4 +3804,10 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
   after a branch change; spec-sheet Markdown test.
 - [ ] 1.2.12 field test: 「應用程式」 rail entry after 從檔案更新 not reproduced; OEP core if real (1.0.65); field data
   needed (see `docs/DECISIONS.md`).
+- [x] Gates 2026-12-16 on `e8b52c1` (fresh `OEP_DATA_DIR` per suite): lint, typecheck, scan 0 hits, the three builds,
+  `test:e2e:application-builders` 5/5, `test:e2e:kb-sources` 5/7 then the failed test alone 3/3 (the en case timed out
+  on the reopened page's stage jump at line 1270, a timing race the test already notes), `test:e2e:application-ui` 1/1,
+  `test:e2e:bi-plugin` 15/15, repair 11/11, table rows 11/11, `web-i18n` 1/1, full `npm test` 1504 pass, 0 fail,
+  3 skipped. Package in `Documents/OEP-ops/kb-app-rounds/1.2.14/` (3,595,975 bytes, SHA-256
+  `381cccfa8b5fc5b71cb52c70cd2111ab5904367b002f6ee47d3e94bd51dfec30`).
 - [ ] Company test PC: import 1.2.14.
