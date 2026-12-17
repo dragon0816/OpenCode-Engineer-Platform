@@ -4289,3 +4289,62 @@ so the fixes are on this branch.
 - [ ] Owner decision: the shared helper working copy accepts only `[a-z0-9._-]` names (all external helpers, chat
   included); a helper file such as `筆記.md` fails the run as `stop-unverified`. Not changed here.
 - [ ] Not pushed, not merged.
+
+## 2026-12-17 · Release 1.0.66 (branch `t3/release-1.0.66`, from `t3/kb-pipeline-review-fixes` `3480fcf`)
+
+Content since 1.0.65 (`git log 6d5cad5..3480fcf`, plus the commits below): the new Knowledge pipeline Application
+`oep.knowledge` 1.0.0 and its generic core services (design `docs/design/KNOWLEDGE_PIPELINE_APP.md`, DECISIONS S14 and
+"Knowledge pipeline: review fixes"); legacy Knowledge-Base 1.2.21 (worker 1.7.6) and BI Knowledge 1.9.8 bundled and
+labelled 舊版; the upgrade stop-hang fix (launcher closes workspace workers, 2 s exit, upgrader ends a lingering
+launcher after a clean stop; faster installed-check); KB server long paths for hidden history refs. Not in 1.0.66
+(deferred to 1.0.67, branch `t3/1066-field-fixes`): Copilot sign-in classification, installer Finish launch, issue
+report via connector token, Telegram 收件 summary.
+
+- [x] Nits (one commit each, with tests): the Knowledge page shows its own message for helper failure
+  `output-invalid` (`8544ce3`, en and zh-TW); the knowledge service's `push`, `remote add`, `remote set-url` and
+  `fetch` pass `--` before the remote (`6748e67`; the new contract test fails without the change).
+- [x] Versions: no new bump needed, `4a6b7fa` already set them. Bundled: `Knowledge.oepapp` `oep.knowledge` 1.0.0
+  (`>=1.0.66`), `Knowledge-Base.oepapp` 1.2.21 (worker 1.7.6), `BI-Knowledge.oepapp` 1.9.8 (frozen digest, same as
+  1.0.65). OEP version comes from the build argument (`build:desktop -- 1.0.66`).
+- [x] Release notes `docs/releases/1.0.66.md` (`fbb9169`), upgrades from 1.0.60–1.0.65.
+- [x] Gates on `6748e67` / `fbb9169` (fbb9169 adds only the notes; fresh `OEP_DATA_DIR` per suite under %TEMP%,
+  `ELECTRON_RUN_AS_NODE` unset, Applications built first; `.phase0` test assets copied from the review-fixes worktree):
+  `build:plugin:bi` 9/9 (frozen digest), `build:plugin:kb-sources` 9/9, `build:plugin:knowledge` (175 Python tests OK),
+  `build:plugin:legacy` 18/18; lint (1470 files), typecheck, scan 0 hits; `test:app:knowledge` 175/175;
+  `test:e2e:knowledge-page` 16/16; `tests/e2e/knowledge-pipeline.test.ts` 4/4; KB/BI contract tests (kb-sources,
+  knowledge-inbox, kb-table-rows, bi-repair-passages, kb-marketplace) 62 pass / 1 skipped (the Electron case, run
+  below); `test:e2e:kb-inbox` 2/2; `test:e2e:bi-plugin` 15/15; `test:e2e:application-builders` 8/8 and
+  `test:e2e:kb-sources` 7/7 on rerun; full `npm test` 1652 (1640 pass, 6 fail, 5 skipped), the six failed files rerun
+  alone all pass (app-helpers 7/7, chat-workflow-preview 1/1, extract-fields 8/8, opencode-delivery 3/3, outlook-com
+  6/6, project-terminal 14/14).
+  Notes on the first-run failures: the PC was at 100% CPU with other sessions' tests and OEP running. All failures were
+  timing: application-builders expected the ingest stage time 0–3 s and saw 「5 秒」; kb-sources' English case timed out
+  opening the Git panel (known flake, see the 1.2.19 round); npm test: a helper timeout reported instead of
+  output-missing, probe deadlines, a PowerShell spawn timeout and terminal/OpenCode timing asserts.
+- [x] Builds: `dist/` had no old test ZIP/setup. `build:desktop -- 1.0.66` (public), then the company build with
+  `--company-config`: company config present/valid; release payload scan passed (敏感資料掃描通過); 128 executables and
+  libraries on the allowlist. Public setup and ZIP hashes identical in both runs.
+- [x] Release tests on the ZIP (`OEP_TEST_RELEASE=dist/OEP-1.0.66-windows-x64-desktop.zip`): `test:install` 2/2 and
+  `test:upgrade` 9/9, both with `OEP_TEST_ISOLATED_INSTALL=1` because the owner's own OEP 1.0.65 was running on this PC
+  (Install-OEP's running-OEP guard then only looks at the tests' temp roots; the owner's OEP was not stopped);
+  `test:release:determinism` 1/1; kb-marketplace contract 17/17 with `OEP_TEST_ELECTRON` set to `OEP.exe` extracted
+  from the 1.0.66 ZIP; `test:plugins` 33/33 with `OEP_PREVIOUS_REF=aa80e76`.
+- Artifacts (SHA-256, size in bytes):
+  - `OEP-1.0.66-windows-x64-desktop-setup.exe` 73d62d14683425c1408bd2fd993c0f178a844aab689e8fd0992b47ddf479d5d6, 477028257
+  - `OEP-1.0.66-windows-x64-desktop-company-setup.exe` 512f64120668c0f94c30f0eb1fc72794d40630a5c6772a11cd97b7c6b78c9dee,
+    477028452 (internal distribution only; left in `dist/` of the build worktree, not copied anywhere)
+  - `OEP-1.0.66-windows-x64-desktop.zip` a2735dce4b3478d8a472c44d12f4d6b1bce727493d8f71ba7a78fbead7d561c9, 932231687
+  - `Knowledge.oepapp` 1.0.0 2d7814ba87c95ad4950dcfbcce58ec9f1d11ad027824e136db8e5439b35e041b, 326462
+  - `Knowledge-Base.oepapp` 1.2.21 27660b4df5c4ee30e89f6004e7ec111c32c3149e3391dca27a6bf0c181431f7f, 3643585
+  - `BI-Knowledge.oepapp` 1.9.8 ba3d28a739c129377bfdd9cd5a70a872f7f87a5d4f41900c8857610b4944fd8e, 3568219
+  (the copies inside the ZIP have the same digests)
+- [ ] Not pushed, not merged to `main`.
+- [ ] Field checks on the company test PC with 1.0.66 (GUI only, synthetic data):
+  - [ ] upgrade 1.0.65 → 1.0.66 completes without 「OEP 未在 30 秒內停止」; installed-check time;
+  - [ ] install `Knowledge.oepapp` 1.0.0; Git missing message on a PC without Git;
+  - [ ] one 加入原始資料 run with a Skill (Gateway, Claude Code, Codex) and one 匯入已做好的卡片; a rejected card shows
+    its reason; 撤銷上一次;
+  - [ ] a scanned PDF read with OCR;
+  - [ ] grant a KB on 智能體 and query it from a Gateway conversation, Claude Code and Codex (`oep_kb_*`);
+  - [ ] knowledge service: put a KB on the service, 推送, 取得更新, 從知識服務複製;
+  - [ ] update legacy Knowledge-Base to 1.2.21; legacy KB and BI show 舊版.
