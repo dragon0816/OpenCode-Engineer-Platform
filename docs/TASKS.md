@@ -4137,7 +4137,8 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
 - [ ] Steps S1–S15 (§9 of the design, 71 agent-hours, critical path about 27): core A S1 `repo.*` → S2 picks, staging, preview, error codes → S3 `agentTools` and grants → S7 helper MCP
   bridge; core B S5 `models.generate` → S15 `documents.ocr` for every Application → S4 `helpers.run` → S6 service
   connection and KB server `kind: "repo"` → S8 release; app A S9 card check → S10 placement, undo, Skill redo → S11
-  converter (with OCR) and runner → S12 index and tools; app B S13 page; then S14 end to end, labels and review.
+  converter (with OCR) and runner → S12 index and tools; app B S13 page (done on `t3/kb-pipeline-app-page`, see below); then
+  S14 end to end, labels and review.
 - [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
   with the owner's OK.
 
@@ -4153,3 +4154,19 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
 - [ ] Decide the number of the bundled Knowledge-Base package (DECISIONS: rebuilt bundle differs in `payload/ui/main.js`).
 - [ ] Find the cause of the intermittent `update-ref` failure in the KB server history test.
 - [ ] S6: owner decision on knowledge bases whose push exceeds the service's 95 MB per-request limit (S0 finding).
+
+## 2026-12-17 · Knowledge pipeline S13: the page (app B, branch `t3/kb-pipeline-app-page`)
+
+- [x] Two screens and the card panel in `plugins/knowledge/payload/ui/` (design §1): list, new knowledge base with the
+  Skill check, ① raw data with Gateway / Claude Code / Codex, ② ready cards, last result with reasons, 撤銷上一次 with
+  the reason when disabled, the C1 removed-card list after 更換 Skill, card filters, the read-only card panel, ⋯ menu
+  (更換 Skill, 重建索引, 開啟資料夾, push / pull / put on the service, delete), Git-missing message, help in the page.
+- [x] Messages: Git missing; scans and 「請先把圖片轉成 PNG 或 JPEG」, 「這個檔案沒有可讀的文字」 with the OCR warning;
+  knowledge-service refusals (size with the limit, behind, secret, outdated server, signed out, unreachable);
+  helpers not ready (probe-failed, probe-timeout, …) with 重新檢查; helper failures during a run; manual edits.
+- [x] Contract notes and questions: `docs/design/KNOWLEDGE_PIPELINE_PAGE.md`.
+- [x] Tests: `npm run test:e2e:knowledge-page` (4 contract + 12 browser tests, fake core); the contract file also runs
+  in `npm test`.
+- [ ] S14: run the page against app A's worker and the real core calls; settle the contract questions (page note §5).
+- [ ] S8/S14: the Application manifest (`components.pages[].ui`, `ui/` files in `manifest.files`) is app A's and the
+  release step's; the page assumes entry `ui/index.html` and worker `oep.knowledge.worker`.

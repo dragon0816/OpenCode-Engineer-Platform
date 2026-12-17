@@ -8883,3 +8883,27 @@ Measured on the Windows 11 development PC (Python 3.12.7, Git 2.53, Node 24), sy
   Python stage between jobs to save about 0.55 s. It would change the sandbox's one-job-one-stage rule for a gain users
   hardly notice; revisit only if field use shows tool calls queueing.
 - **Go** for the parallel phase (core A, core B, app A, app B).
+
+## 2026-12-17 · Knowledge pipeline S13: the page drives runs as a worker-defined chain (branch `t3/kb-pipeline-app-page`)
+
+- **Where.** The page is `plugins/knowledge/payload/ui/` (plain ES modules, no build step, the SDK's `app-bridge.js`,
+  `oep-tokens.css` and `oep-base.css` copied unchanged and checked equal by `tests/contract/knowledge-page.test.ts`).
+  Its strings are its own zh-TW and en catalogues (`ui/i18n/*.js`), its help is in the page. A fake core and worker in
+  `plugins/knowledge/dev/` (not packaged) serve development and `tests/e2e/knowledge-app-page-browser.test.ts`, which
+  runs the page in the same sandboxed frame and CSP as OEP behind OEP's own bridge host.
+- **Runs are a chain the worker drives.** The page starts a run's first job and follows each result: `{ next: { input,
+  stage, picks, outputs, helpers } }` or `{ summary }`. Helper tasks in `next.helpers` run with the processor the person
+  chose (`helpers.run`), `$self` naming the returning job's output. The page therefore does not know the convert,
+  process and place steps; app A can change them without a page change. Rejected: a page that sequences the steps
+  itself (it would duplicate app A's batching rules of design §6.3 in two places).
+- **Undo state from HEAD.** 撤銷上一次 is enabled only when `repo.list` reports HEAD `kind: 'import'` (and not
+  `undoable: false`, for a clone whose HEAD is an import); otherwise it is disabled with the reason. Undo asks for a
+  confirmation first, as the only step that removes cards in one click.
+- **Reasons are words, not codes.** Worker rejections carry a code and params; the page words the known ones in the
+  person's language and shows the worker's own text for any other. Service refusals, helper failures and Git or folder
+  problems each get one plain sentence, with one action button where one helps (連線, 取得更新, 重新檢查,
+  捨棄資料夾中的手動修改).
+- **Per-viewer state only through `viewer.*`.** The processor choice, list counts and the last result (cut to the
+  4 KiB value limit). Rejected: `localStorage` (an opaque-origin frame has none).
+- No new permission, approval or classification gates and no new time, turn, count or rate limits. Open contract
+  questions for S14 are listed in [KNOWLEDGE_PIPELINE_PAGE](design/KNOWLEDGE_PIPELINE_PAGE.md) §5.
