@@ -164,5 +164,31 @@ class ExampleSkillTests(unittest.TestCase):
         self.assertEqual([section.name for section in skill.sections], ["規格表"])
 
 
+class CardPanelNameTests(ChainCase):
+    """1.0.3: the card panel names cited raw files as people gave them (pageops.shown_name), like stage 1."""
+
+    def setUp(self):
+        super().setUp()
+        panel = support.card_text(card_id="x100-front-panel", title="X100 front panel",
+                                  tags="  product: [X100]\n  topic: [interface]\n")
+        picks = {"p1": {"x100-calibration-interval.md": support.card_text(), "x100-front-panel.md": panel,
+                        "manual.txt": support.RAW_A}}
+        self.assertEqual(self.page.run("cards", picks=picks)["summary"]["accepted"], 2)
+
+    def test_card_panel_names_raw_files_without_the_hash_prefix(self):
+        _, card = self.page.job({"op": "card", "id": "x100-calibration-interval"}, stage=[".index/"])
+        self.assertEqual(card["raw"][0]["name"], "manual.txt")
+        self.assertTrue(card["raw"][0]["path"].endswith("-manual.txt"))
+        # A card left out of the index (選用) is read from its file with the same name.
+        self.page.job({"op": "select", "cards": {"x100-front-panel": False}, "expectedHead": self.core.head()},
+                      stage=["selection.json"])
+        self.page.follow({"op": "index", "expectedHead": self.core.head()},
+                         stage=["kb.json", "skill/", "cards/", ".index/text/"])
+        _, unused = self.page.job({"op": "card", "id": "x100-front-panel"},
+                                  stage=[".index/", "cards/x100-front-panel.md"])
+        self.assertEqual((unused["used"], unused["raw"][0]["name"]), (False, "manual.txt"))
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -121,7 +121,7 @@ def _unindexed_card(job, index, card_id):
     for number, item in enumerate(header.get("raw") if isinstance(header.get("raw"), list) else [], 1):
         if isinstance(item, dict) and isinstance(item.get("sha256"), str):
             entry = {"n": number, "sha256": item["sha256"], "path": paths.get(item["sha256"], item.get("path") or "")}
-            entry["name"] = str(entry["path"]).rsplit("/", 1)[-1]
+            entry["name"] = shown_name(str(entry["path"]))
             if isinstance(item.get("locator"), str) and item["locator"]:
                 entry["locator"] = item["locator"]
             raw.append(entry)
@@ -170,7 +170,7 @@ def card_job(job, host, request):
         for r in db.execute("SELECT cr.n, cr.raw_path, cr.locator, w.sha256 FROM card_raw cr JOIN raw w "
                             "ON w.path = cr.raw_path WHERE cr.card_id = ? ORDER BY cr.n", (card_id,)):
             item = {"n": r["n"], "sha256": r["sha256"], "path": r["raw_path"],
-                    "name": r["raw_path"].rsplit("/", 1)[-1]}
+                    "name": shown_name(r["raw_path"])}
             if r["locator"]:
                 item["locator"] = r["locator"]
             raw.append(item)
