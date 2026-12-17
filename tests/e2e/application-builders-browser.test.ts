@@ -720,7 +720,8 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   const frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   // The form's button is not named like the 建立知識庫 menu entry (two controls with the same name before 1.0.63).
   assert.equal(await frame.dom(`document.querySelector('#bi-builder-create-workspace').textContent`), '建立此知識庫');
-  assert.equal(await browser.evaluate(`document.querySelector('${kbEntry}').textContent.trim()`), '建立知識庫');
+  // The entry is 建立知識庫 followed by the 舊版 badge of a legacy Application (DECISIONS 2026-12-17, S14).
+  assert.equal(await browser.evaluate(`document.querySelector('${kbEntry}').textContent.trim()`), '建立知識庫 舊版');
   const selected = () => frame.dom<string>(`document.querySelector('#bi-builder-schema').selectedOptions[0]?.label`);
   for (const title of ['Synthetic first knowledge', 'Synthetic second knowledge']) {
     await frameFill(frame, sourceKind, 'local');
