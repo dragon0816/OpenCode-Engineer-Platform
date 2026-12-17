@@ -23,6 +23,7 @@
     "test:e2e:application-ui": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/application-ui-browser.test.ts",
     "test:e2e:application-builders": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/application-builders-browser.test.ts",
     "test:e2e:knowledge-page": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/contract/knowledge-page.test.ts tests/e2e/knowledge-app-page-browser.test.ts",
+    "test:e2e:knowledge-pipeline": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/knowledge-pipeline.test.ts",
     "test:e2e:application-sdk": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/app-sdk-page-ui-browser.test.ts",
     "test:e2e:kb-sources": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/kb-sources.test.ts",
     "test:bi-parity": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-name-pattern=\"runs BI stage|schedules BI Telegram\" tests/e2e/bi-plugin.test.ts",

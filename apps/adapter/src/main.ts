@@ -4096,6 +4096,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     desktopAttention: () => attention.desktop(),
     /** The Application agent tools chat turns use (Knowledge pipeline §5); the same object, for in-process callers. */
     applicationTools: chat.applicationTools,
+    /** Core's knowledge-service connection (design KNOWLEDGE_PIPELINE_APP §3.5), for in-process callers and tests. */
+    knowledgeService: serviceConnection,
     /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
     projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),
     async close(keepPairing = false) {
