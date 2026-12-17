@@ -4202,3 +4202,28 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
 - [x] S14: run the page against app A's worker and the real core calls; settle the contract questions (page note §5).
 - [x] (S14) S8/S14: the Application manifest (`components.pages[].ui`, `ui/` files in `manifest.files`) is app A's and the
   release step's; the page assumes entry `ui/index.html` and worker `oep.knowledge.worker`.
+
+## 2026-12-17 · Knowledge pipeline S14: integration and end to end (branch `t3/kb-pipeline`, not pushed)
+
+- [x] Merged core A, core B (with app A) and app B; contract aligned end to end (DECISIONS 2026-12-17, S14).
+- [x] SDK contract 1.4.0 in `contract.json`, the SDK preview and the SDK test; external SDK repository change prepared
+  as two local patches (not pushed): `docs/host-contract-1.4.0.md` in that repository lists what remains there.
+- [x] `npm run test:e2e:knowledge-pipeline` (4 tests, real core, real worker, page code and the real page in
+  Chromium): create with a Skill; path ① on a Gateway stand-in with a context split and a scanned PDF page through
+  `documents.ocr`; path ② with hash matching, `tag-required` and `raw-missing`; undo; Skill change with C1; index
+  and summary; the four `oep_kb_*` tools after the Agents-page grant, and again after a restart; Git missing in the
+  real page; knowledge service connect, create, clone, push, fast-forward pull and the 413 refusal on the Gitea test
+  server; Knowledge 1.0.0 beside Knowledge-Base 1.2.21 and BI Knowledge 1.9.8. Needs `OEP_PYTHON` with pypdfium2.
+- [x] Six real mismatches found by it and fixed (DECISIONS S14 lists them), each with a unit or contract test.
+- [x] Legacy 「舊版」 label for Knowledge-Base 1.2.x beside BI 1.9.8 in Applications.
+- [x] Gates, each with a fresh `OEP_DATA_DIR` under `%TEMP%`: scan 0 hits; lint (1,463 files); typecheck; plugin builds
+  knowledge, bi (9/9), kb-sources (9/9), legacy (9/9 twice); `test:app:knowledge` (166 Python tests); `test:knowledge`
+  61/61; `test:plugins` 33/33; `test:knowledge-service` 3/3; `test:e2e:knowledge-page` 16/16;
+  `test:e2e:knowledge-pipeline` 4/4; `test:e2e:kb-sources` 7/7; `test:e2e:bi-plugin` 15/15; `test:e2e:kb-inbox` 2/2;
+  `test:e2e:application-builders` 8/8; `npm test` 1,625: 1,620 pass, 5 skipped, 0 fail; `test:release:determinism`
+  1/1; `build:release` (release scan passed), `test:install` 2/2 and `test:upgrade` 9/9 with `OEP_TEST_RELEASE` set
+  to the local zip. bi-plugin and kb-inbox first failed on a missing git-ignored `.phase0/source`; they pass with it
+  copied from another worktree (not committed).
+- [ ] Field test: Claude Code and Codex helper runs and the app tools in a real signed-in helper turn (unit coverage only).
+- [ ] Field test: Git with a very long OEP data folder path (`'$GIT_DIR' too big` seen with a 110-character test path).
+- [ ] Owner: review, then merge `t3/kb-pipeline` into main and apply the external SDK patches.
