@@ -210,7 +210,7 @@ def _check_raw(raw, known_raw, reasons):
             if locator.strip():
                 entry["locator"] = locator.strip()
         if sha not in known_raw:
-            reasons.append(reason("card-raw-missing", short=sha[:12]))
+            reasons.append(reason("card-raw-missing", short=sha[:12], sha256=sha))
             continue
         result.append(entry)
     return result

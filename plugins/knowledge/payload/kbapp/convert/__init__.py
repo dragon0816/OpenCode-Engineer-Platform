@@ -88,7 +88,7 @@ def _content(text):
 
 def _no_text(warnings):
     detail = " [OCR: " + ", ".join(sorted(set(warnings))) + "]" if warnings else ""
-    return Refusal("raw-no-text", warning=detail)
+    return Refusal("raw-no-text", warning=detail, ocr=",".join(sorted(set(warnings))))
 
 
 def convert(name, data, ocr, state=None):

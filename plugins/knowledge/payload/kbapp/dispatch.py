@@ -16,10 +16,12 @@ from core with ``{tool, args, kb, head}``.
 import json
 
 from . import index
+from .chain import page_reason, run_step
 from .convertjob import run_convert
 from .db import connect_readonly
 from .host import Host
 from .jobdir import Job, walk_files
+from .pageops import browse_job, card_job, index_job, summary_job
 from .place import existing_cards, init, place, raw_inventory
 from .reasons import Refusal, reason
 from .runner import prepare_helper, run_generate
@@ -31,11 +33,24 @@ RESULT_BYTES = 192 * 1024  # a result above this goes to out/files/result.json; 
 
 
 def _skill_check(job, host, request):
-    files, _ = walk_files(job.pick(request.get("skill", "")))
+    """``{ok: true, name, tags, sections, skill}`` (counts for the page's 「✓ 2 種標籤、2 個段落」) or
+    ``{ok: false, code, params, reason}``. The Skill is the named pick, else the only staged pick."""
+    handle = request.get("skill")
+    if not handle:
+        staged = job.staged("picks")
+        handle = staged[0] if len(staged) == 1 else ""
+    files, _ = walk_files(job.pick(handle)) if handle else ([], [])
     files = [item for item in files if item[0].lower().endswith("skill.md")] or files
     if len(files) != 1:
-        return {"ok": False, "reason": reason("run-invalid", detail="pick one SKILL.md")}
-    return check_skill(files[0][1].read_bytes())
+        checked = {"ok": False, "reason": reason("run-invalid", detail="pick one SKILL.md")}
+    else:
+        checked = check_skill(files[0][1].read_bytes())
+    if not checked["ok"]:
+        return dict(checked, **{key: value for key, value in page_reason(checked["reason"]).items()
+                                if key != "reason"})
+    skill = checked["skill"]
+    return {"ok": True, "name": skill["name"], "tags": skill["counts"]["tags"],
+            "sections": skill["counts"]["sections"], "skill": skill}
 
 
 def _rebuild(job, host, request):
@@ -87,7 +102,16 @@ OPERATIONS = {
     "place": place,
     "rebuild": _rebuild,
     "index-status": _index_status,
+    # The page's jobs (KNOWLEDGE_PIPELINE_PAGE.md §3).
+    "run": run_step,
+    "index": lambda job, host, request: index_job(job, host, request, _rebuild),
+    "summary": summary_job,
+    "browse": browse_job,
+    "card": card_job,
 }
+
+
+PAGE_OPS = ("run", "index", "summary", "browse", "card")
 
 
 def _fit(job, result):
@@ -122,7 +146,11 @@ def handle(request, job=None, host=None):
     try:
         result = operation(job, host, request)
     except Refusal as refusal:
+        if request.get("op") in PAGE_OPS:
+            mapped = page_reason(refusal.reason)
+            return {"error": mapped["code"], "params": mapped["params"], "reason": refusal.reason}
         return {"ok": False, "reason": refusal.reason}
     result = dict(result)
-    result.setdefault("ok", "error" not in result)
+    if request.get("op") not in PAGE_OPS:
+        result.setdefault("ok", "error" not in result)
     return _fit(job, result)

@@ -91,6 +91,11 @@ class Job:
     def output(self, handle):
         return self.inputs / "outputs" / _handle(handle)
 
+    def staged(self, kind):
+        """Names of the staged pick (``picks``) or output (``outputs``) handles, sorted."""
+        folder = self.inputs / kind
+        return sorted(entry.name for entry in folder.iterdir() if entry.is_dir()) if folder.is_dir() else []
+
     def summary(self, kb_id):
         return self.inputs / "kbs" / _handle(kb_id) / "summary.json"
 

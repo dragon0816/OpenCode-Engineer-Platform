@@ -1,0 +1,240 @@
+"""A run as a chain the worker drives (page contract, KNOWLEDGE_PIPELINE_PAGE.md §3).
+
+The page starts ``{op: 'run', kind, processor, expectedHead}`` and follows each result: ``{next: {input, stage?,
+picks?, helpers?}}`` starts another job (after the helper tasks), ``{summary}`` ends the run. The page knows no steps;
+this module does:
+
+| kind | jobs |
+| --- | --- |
+| ``create`` | init (first commit) |
+| ``raw`` (path ①) | convert … → generate … (Gateway) or prepare + helper tasks → place |
+| ``cards`` (path ②) | convert … (raw files among the picks) → place |
+| ``skill`` (更換 Skill) | generate … or prepare + helper tasks (on the renditions of ``skillRaw``) → place |
+
+The worker does not learn handle names from the page; it sees the staged folders. Every chain job marks its output
+with ``step.json`` ``{run, step, seq}``, so a later job finds the latest conversion or generation output among all the
+staged outputs; outputs without a mark are helper outputs (cards). A failure is answered as ``{error, params, reason}``
+(the page treats it as the job's error code).
+"""
+
+import json
+import uuid
+
+from .commit import valid_run
+from .convertjob import STATE as CONVERT_STATE, run_convert
+from .kbmeta import load as load_kb
+from .place import init, place
+from .reasons import Refusal, reason
+from .runner import STATE as GENERATE_STATE, prepare_helper, run_generate
+
+MARK = "step.json"
+PLACE_STAGE = ["kb.json", "skill/", "cards/", "raw/", ".index/"]
+KINDS = ("create", "raw", "cards", "skill")
+PROCESSORS = ("gateway", "claude-code", "codex")
+
+# Our reason codes -> the codes the page words itself (§3 run summary); other codes keep their worker reason.
+PAGE_CODES = {
+    "raw-image-format": "image-format",
+    "raw-no-text": "no-text",
+    "raw-unsupported": "format-unsupported",
+    "card-raw-missing": "raw-missing",
+    "card-tag-required": "tag-required",
+    "card-tag-closed": "tag-value",
+    "card-section-missing": "section-missing",
+    "raw-paragraph": "paragraph-too-long",
+    "card-skill-failed": "skill-mismatch",
+}
+
+
+def page_reason(item):
+    """``{code, params, reason}`` for the page from one of our reason dicts."""
+    code = item["code"]
+    params = dict(item.get("params") or {})
+    if code.startswith("header-") and "line" in params:
+        page_code = "header-invalid"
+    else:
+        page_code = PAGE_CODES.get(code, code)
+    if code == "card-raw-missing":
+        params = {"sha256": params.get("sha256", "")}
+    elif code == "card-section-missing":
+        params = {"section": params.get("name", "")}
+    elif code == "raw-no-text":
+        warnings = [value for value in params.get("ocr", "").split(",") if value]
+        params = {"warning": warnings[0]} if warnings else {}
+    elif page_code == "header-invalid":
+        params = {"line": int(params["line"])} if str(params["line"]).isdigit() else params
+    return {"code": page_code, "params": params, "reason": item}
+
+
+def failure(code, params=None, detail=None):
+    item = reason("run-invalid", detail=detail) if detail else None
+    return {"error": code, "params": params or {}, "reason": item}
+
+
+def _mark(job, run, step, seq):
+    job.write_file(MARK, json.dumps({"run": run, "step": step, "seq": seq}))
+
+
+def _marked(job, run):
+    """step -> [handles] of this run's staged outputs, oldest first; plus the unmarked (helper) outputs."""
+    steps = {}
+    helpers = []
+    for handle in job.staged("outputs"):
+        try:
+            mark = json.loads((job.output(handle) / MARK).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            helpers.append(handle)
+            continue
+        if isinstance(mark, dict) and mark.get("run") == run:
+            steps.setdefault(mark.get("step"), []).append((mark.get("seq", 0), handle))
+    return {step: [handle for _, handle in sorted(items)] for step, items in steps.items()}, helpers
+
+
+def _latest(marked, step):
+    handles = marked.get(step) or []
+    return handles[-1] if handles else None
+
+
+def _next(base, step, seq, stage=None, picks=True, helpers=None):
+    data = {"input": dict(base, step=step, seq=seq + 1), "picks": picks}
+    if stage is not None:
+        data["stage"] = stage
+    if helpers is not None:
+        data["helpers"] = helpers
+    return {"next": data}
+
+
+def _skill_pick(job):
+    picks = job.staged("picks")
+    if len(picks) != 1:
+        raise Refusal("run-invalid", detail="pick one SKILL.md")
+    return picks[0]
+
+
+def run_step(job, host, request):
+    kind = request.get("kind")
+    processor = request.get("processor") or "gateway"
+    if kind not in KINDS or processor not in PROCESSORS:
+        return failure("run-invalid", detail="kind or processor")
+    run = request.get("run") or "r" + uuid.uuid4().hex[:20]
+    if not valid_run(run):
+        return failure("run-invalid", detail="run")
+    step = request.get("step") or "start"
+    seq = int(request.get("seq") or 0)
+    head = request.get("expectedHead")
+    base = {"op": "run", "kind": kind, "processor": processor, "expectedHead": head, "run": run}
+    if kind == "create":
+        return _create(job, host, request, run, head)
+    marked, helper_outputs = _marked(job, run)
+    if step == "start" and kind in ("raw", "cards"):
+        step = "convert"
+    _mark(job, run, step, seq)
+
+    if step == "convert":
+        converted = run_convert(job, host, {"run": run, "source": "picks", "picks": job.staged("picks"),
+                                            "previous": _latest(marked, "convert"), "skipCards": kind == "cards"})
+        if "error" in converted:
+            return failure(converted["error"])
+        if not converted["done"]:
+            return _next(base, "convert", seq)
+        if kind == "cards":
+            return _next(base, "place", seq, stage=PLACE_STAGE)
+        if processor == "gateway":
+            return _next(base, "generate", seq, stage=["kb.json", "skill/"], picks=False)
+        return _next(base, "prepare", seq, stage=["kb.json", "skill/"], picks=False)
+
+    skill_handle = _skill_pick(job) if kind == "skill" else None
+    if step == "start" and kind == "skill":
+        raw = load_kb(job.repo / "kb.json")["skillRaw"]
+        base["raw"] = raw
+        stage = ["kb.json", "skill/", ".index/"]
+        return _next(base, "generate" if processor == "gateway" else "prepare", seq, stage=stage)
+
+    runner_request = {"run": run, "conversions": marked.get("convert", []), "skill": skill_handle}
+    if kind == "skill":
+        runner_request["raw"] = request.get("raw") or []
+    if step == "generate":
+        generated = run_generate(job, host, dict(runner_request, previous=_latest(marked, "generate")))
+        stage = ["kb.json", "skill/", ".index/"] if kind == "skill" else ["kb.json", "skill/"]
+        if not generated["done"]:
+            return _next(base, "generate", seq, stage=stage, picks=kind == "skill")
+        return _next(base, "place", seq, stage=PLACE_STAGE)
+    if step == "prepare":
+        prepared = prepare_helper(job, host, runner_request)
+        tasks = [{"label": f"{item['name']} ({item['part']}/{item['of']})" if item["of"] > 1 else item["name"],
+                  "prompt": prepared["prompt"],
+                  "inputs": [{"output": "$self", "path": prepared["skill"]}, {"output": "$self", "path": item["input"]}]}
+                 for item in prepared["runs"]]
+        job.write_file("prepare.json", json.dumps({"missing": prepared["missing"]}, ensure_ascii=False))
+        return _next(base, "place", seq, stage=PLACE_STAGE, helpers=tasks)
+    if step == "place":
+        return _place(job, host, request, kind, run, head, marked, helper_outputs, skill_handle)
+    return failure("run-invalid", detail="step")
+
+
+def _create(job, host, request, run, head):
+    try:
+        result = init(job, host, {"run": run, "skill": _skill_pick(job), "id": request.get("id"),
+                                  "title": request.get("title"), "about": request.get("about", ""), "head": head})
+    except Refusal as refusal:
+        return dict(failure(refusal.reason["code"]), reason=refusal.reason)
+    if not result.get("committed"):
+        return failure(result.get("error") or "commit-failed")
+    return {"summary": {"kind": "create", "commit": result["head"], "accepted": 0, "updated": 0, "ocr": 0,
+                        "rejected": [], "removed": [], "index": result.get("index")}}
+
+
+def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_handle):
+    cards = list(helper_outputs)
+    generated = _latest(marked, "generate")
+    if generated:
+        cards.append(generated)
+    conversions = marked.get("convert", [])
+    place_request = {"run": run, "head": head, "cards": cards, "conversions": conversions}
+    if kind == "skill":
+        place_request.update(kind="skill", skill=skill_handle)
+    else:
+        place_request.update(kind="import", path="skill" if kind == "raw" else "import", picks=job.staged("picks"))
+    result = place(job, host, place_request)
+    if result.get("error"):
+        return failure(result["error"])
+
+    rejected = []
+    ocr = 0
+    names = {}
+    latest_convert = _latest(marked, "convert")
+    if latest_convert:
+        state = json.loads((job.output(latest_convert) / CONVERT_STATE).read_text(encoding="utf-8"))
+        for sha, entry in state.get("entries", {}).items():
+            names[sha] = entry.get("name", sha)
+            if entry.get("status") == "rejected":
+                rejected.append(dict(name=entry["name"], **page_reason(entry["reason"])))
+            elif entry.get("ocrPages"):
+                ocr += 1
+    for handle in marked.get("generate", [])[-1:]:
+        try:
+            state = json.loads((job.output(handle) / GENERATE_STATE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        for sha, item in (state.get("rejected") or {}).items():
+            rejected.append(dict(name=names.get(sha, sha), **page_reason(item)))
+    for handle in marked.get("prepare", [])[-1:]:
+        try:
+            missing = json.loads((job.output(handle) / "prepare.json").read_text(encoding="utf-8"))["missing"]
+        except (OSError, ValueError, KeyError):
+            missing = []
+        rejected += [dict(name=names.get(item["sha256"], item["sha256"]), **page_reason(item["reason"])) for item in missing]
+    for entry in result["rejected"]:
+        first = entry["reasons"][0] if entry["reasons"] else reason("run-invalid", detail="card")
+        rejected.append(dict(name=entry["file"], **page_reason(first), reasons=entry["reasons"]))
+    removed = []
+    for entry in result["removed"]:
+        first = entry["reasons"][0] if entry["reasons"] else reason("card-skill-failed", detail="")
+        removed.append(dict(id=entry["id"], title=entry.get("title") or entry["id"], **page_reason(first)))
+    return {"summary": {
+        "kind": kind, "commit": result["head"] if result["committed"] else None,
+        "accepted": sum(1 for item in result["accepted"] if item["status"] == "new"),
+        "updated": sum(1 for item in result["accepted"] if item["status"] == "updated"),
+        "ocr": ocr, "rejected": rejected, "removed": removed,
+        "stored": result["raw"]["stored"], "unused": result["raw"]["unused"], "index": result.get("index"),
+    }}

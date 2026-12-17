@@ -84,7 +84,8 @@ def build(path, cards, raw, texts, skill, kb, head, built_at=None):
         connection.executescript(SCHEMA)
         built_at = built_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         connection.executemany("INSERT INTO meta VALUES (?, ?)", [
-            ("format", FORMAT), ("built_from", head or ""), ("skill_sha256", skill.sha256), ("built_at", built_at)])
+            ("format", FORMAT), ("built_from", head or ""), ("skill_sha256", skill.sha256), ("skill_name", skill.name),
+            ("built_at", built_at)])
         vocabulary = []
         for name, tag in skill.tags.items():
             vocabulary.append(("tag", name, ""))
