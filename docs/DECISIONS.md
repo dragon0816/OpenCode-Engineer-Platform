@@ -8835,3 +8835,51 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
 - **Risks.** Reading quality is Windows OCR's. Traditional Chinese needs the Windows OCR language installed (otherwise
   the image model or `local-unavailable`). After 8 image-model pages in a job, the remaining pages of that job keep the
   local reading, marked `vision-budget`.
+
+## 2026-12-17 · Knowledge pipeline S0 spike: tool jobs stay worker jobs; go for the parallel phase (branch `t3/kb-pipeline-s0`)
+
+Measured on the Windows 11 development PC (Python 3.12.7, Git 2.53, Node 24), synthetic data, temporary
+`OEP_DATA_DIR` folders only. Code: `spike/kb-pipeline-s0/` (throwaway, README there).
+
+- **(a) Tool-job start.** A minimal worker under `runPythonJob` (AppContainer + Job, `stagePython`, bootstrap isolation
+  probe) that sends one `progress.emit` and returns:
+  - cold (a new Node process per run, 10 runs): first RPC median **1,438 ms**, p95 1,579 ms; sandbox ready median
+    1,343 ms; job finished and cleaned up median 1,525 ms, p95 1,663 ms;
+  - warm (one process, 10 runs after one discarded): first RPC median **1,357 ms**, p95 1,398 ms; finished median
+    1,419 ms, p95 1,480 ms;
+  - with a staged 21 MB `index.sqlite` (5,000 synthetic cards, §4 schema) and one tag query (5 runs): first RPC median
+    1,331 ms, p95 1,424 ms; the query itself 1.8–3.8 ms.
+  - Where the time goes: copying the Python standard library into the stage (667 files) median 564 ms; the interpreter
+    inspection 48 ms; the rest (about 0.7 s) is AppContainer and Job set-up, Python start and the isolation probe;
+    profile removal and folder deletion about 70–90 ms after the answer.
+- **(b) Staging.** Disk-to-disk copy into a job folder runs at about **1,300 files per second**, nearly independent of
+  size: 10 files / 10 MB 12 ms; 100 / 10 MB 75 ms; 1,000 / 10 MB 781 ms; 100 / 100 MB 120 ms; 1,000 / 100 MB 764 ms;
+  5,000 / 50 MB 3.7 s; 20 / 500 MB 178 ms. Through today's in-memory workspace of `runPythonJob`: 100 files / 10 MB add
+  about 0.1 s to the start, 1,000 files / 10 MB about 0.65 s, 100 files / 100 MB about 0.2 s. The per-file cost
+  dominates, so a tool job must stage only `index.sqlite` or `summary.json` (as designed), never `cards/` or `raw/`.
+- **(c) `kind: "repo"` push** against a local test KB server (pinned Gitea, synthetic Marketplace, loopback):
+  - today `POST /v1/kbs { kind: "repo" }` answers 400, and a local root commit pushed to a legacy `document` KB is
+    rejected (`fetch first`), because of the `auto_init` + `manifest.json` commit. This confirms the design's empty
+    repository.
+  - Simulated S6: the forge repository recreated empty (no `auto_init`) and the server restarted to re-install its
+    hooks. The root commit then pushes as a fast-forward through the server's Git route, including its secret scan:
+    9.5 MB of raw data 2.5 s, 80 MB 9.2 s; clone 0.8 s / 3.6 s; an incremental push 1.5–1.6 s; a fast-forward pull
+    0.26 s. A diverged `pull --ff-only` is refused ("Not possible to fast-forward"), and a diverged push is rejected
+    as non-fast-forward.
+  - **Finding for S6:** a push of 100 MB fails with HTTP 413, because the server limits one Git request to
+    `gitBodyLimit` = 95,000,000 bytes (the tunnel's 100 MB cap). A KB whose first push, or one run's commit, is larger
+    cannot be pushed in one request. S6 must report this as `service-refused` with a clear reason. Pushing commit by
+    commit helps only when each commit fits. Whether larger KBs need more (for example, smaller runs) is an owner
+    question for S6, not a blocker.
+  - Also for S6: after the repository was replaced, the server logged "Could not reconcile KB branch refs" (its ref
+    baseline still named the deleted repository's commit). This comes from the simulation; a real `repo` KB must
+    start with an empty ref baseline.
+- **Pitfall for S12.** The worker's runtime path has the `\?\` long-path prefix. A SQLite URI built from it is read as
+  a network path, and inside the no-network sandbox it failed only after about 20 s. The app must build index URIs from
+  a plain drive path.
+- **Decision.** Keep tool calls as read-only worker jobs (design §5, §6.1). A tool call costs about 1.4 s (p95 under
+  1.7 s), far below "a few seconds" and the at-least-79 s tool budget, so the design's fallback (core answering index
+  queries with declared SQL) is not needed and no owner decision is required. Rejected for now: caching a prepared
+  Python stage between jobs to save about 0.55 s. It would change the sandbox's one-job-one-stage rule for a gain users
+  hardly notice; revisit only if field use shows tool calls queueing.
+- **Go** for the parallel phase (core A, core B, app A, app B).

@@ -4131,8 +4131,10 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   cards in one commit; tools also for Claude Code and Codex. Design revision 3 (final) after the Gemini re-check.
 - [x] Owner confirmations (2026-12-17): C1 as recommended; C2 changed, so scanned PDFs and images are in 1.0.0 through
   a generic core `documents.ocr` (new step S15, core B; estimate 65.5 → 71 agent-hours).
-- [ ] S0 spike first (on `t3/kb-pipeline-s0`), then steps S1–S15 (§9 of the design, 71 agent-hours, critical path
-  about 27): core A S1 `repo.*` → S2 picks, staging, preview, error codes → S3 `agentTools` and grants → S7 helper MCP
+- [x] S0 spike (branch `t3/kb-pipeline-s0`): tool job about 1.4 s to the first RPC (p95 under 1.7 s), staging
+  about 1,300 files per second, `kind: "repo"` root push works against an empty repository; 95 MB per-push limit
+  noted for S6. Go (DECISIONS 2026-12-17, Knowledge pipeline S0 spike).
+- [ ] Steps S1–S15 (§9 of the design, 71 agent-hours, critical path about 27): core A S1 `repo.*` → S2 picks, staging, preview, error codes → S3 `agentTools` and grants → S7 helper MCP
   bridge; core B S5 `models.generate` → S15 `documents.ocr` for every Application → S4 `helpers.run` → S6 service
   connection and KB server `kind: "repo"` → S8 release; app A S9 card check → S10 placement, undo, Skill redo → S11
   converter (with OCR) and runner → S12 index and tools; app B S13 page; then S14 end to end, labels and review.
@@ -4150,3 +4152,4 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   the test are identical to main, so the merge did not cause it.
 - [ ] Decide the number of the bundled Knowledge-Base package (DECISIONS: rebuilt bundle differs in `payload/ui/main.js`).
 - [ ] Find the cause of the intermittent `update-ref` failure in the KB server history test.
+- [ ] S6: owner decision on knowledge bases whose push exceeds the service's 95 MB per-request limit (S0 finding).
