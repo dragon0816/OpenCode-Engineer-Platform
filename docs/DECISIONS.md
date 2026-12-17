@@ -9275,3 +9275,54 @@ rate limits.
   132-character data path and passed with a 51-character one. This matches the known S14 field-test item (Git and a
   very long OEP data folder, `'$GIT_DIR' too big`); the log did not carry Git's message, so that cause is inferred.
   Gates here use short fresh folders under `%TEMP%`.
+
+## 2026-12-18 · Knowledge 1.0.1: lenient Skill, built-in Skill, stage tabs, 選用 and settings (branch `t3/knowledge-1-0-1-skill-fallback`)
+
+App-only release of `oep.knowledge` 1.0.1 (worker and page components 1.0.1); OEP compatibility unchanged
+(`>=1.0.66`). No core, adapter or desktop change.
+
+- **The Skill is never validated (owner).** Any file is accepted. A file whose header the strict reader accepts is
+  stored byte for byte. Any other file is read leniently: no header → the whole file is the body under a default
+  header; a parseable header → the recognised keys are used; unknown keys, bad values or broken YAML are ignored
+  silently and the full text stays the body. Such a file is stored as a normalised, conforming `skill/SKILL.md`, so
+  the helpers and every strict reader see the same Skill. An empty file means no Skill. The Skill check step and its
+  errors are gone from the create and change flows; the page shows only 「已選擇：…」 and, when the Skill declares no
+  tags, 「未使用自訂標籤」. When a Skill declares no tags, relations or sections, the generation prompt says so, so the
+  model does not copy the example tags. *Rejected:* a softer validator with warnings (owner: no validation at all).
+- **The Skill is optional.** Without one the built-in general Skill (`payload/skills/general/SKILL.md`, an optional
+  `topic` tag and a `see-also` relation) is used. 「下載範例 Skill」 saves a commented, conforming example for a
+  synthetic product-datasheet domain through `ui.download`; a Python test proves it parses exactly.
+- **Stage model (owner, final):** the KB screen's stage row is also its tab list: 1 原始資料 → 2 擷取卡片 → 3 建立關聯資料庫
+  → 4 產出知識庫 → (測試, 1.0.2: a key between 4 and 推送 in `stageKeys`) → 推送 (only for linked KBs), plus a separate
+  設定 tab. 「全部自動執行」 runs 1→2→3→4→推送 unattended; every stage tab has 執行此階段; a failed stage is marked and
+  stops the automatic run without touching earlier results. Worker side: new run kinds `store` (convert and keep the
+  picked raw files, no cards; `Kind: import`, so 撤銷上一次 can take it back) and `generate` (cards for the raw files
+  that are used and have no cards yet; ends at once without a commit when there are none). A ② run still checks,
+  commits and indexes in its own placement step (the page shows it passing through 3), because outputs do not persist
+  between runs; *rejected:* stopping ② before placement and merging in a separate run (needs a store for unplaced
+  cards). Stage 1 converts when files are added so it can show conversion state and a text preview.
+- **選用 storage:** `selection.json` at the repository root, `{"format":"oep.kb-selection/1","rawExcluded":[sha256],
+  "cardsExcluded":[id]}`, committed with `Kind: settings`. The card format is unchanged. Unselected raw files are left
+  out of ②; unselected cards stay in `cards/` but the index leaves them out, so the agent tools never return them; ②
+  lists cards from the files and the card panel reads an unselected card from its file. A missing or invalid file
+  excludes nothing. *Rejected:* a header field on each card (changes the card format) and viewer storage (not shared
+  with colleagues or the agent tools).
+- **Settings storage:** name and about (給 AI) are committed to `kb.json` by the worker job `settings`
+  (`Kind: settings`, a new commit kind that blocks 撤銷上一次 like a Skill change) and then written to core's record with
+  `repo.update`, so the list and the agent tools see them. 預設處理方式 and 跑完自動推送 are per person and per KB, in
+  one viewer value `settings` (`{kbId: {processor, autoPush, lastPush}}`), so many KBs do not use up the 64 viewer
+  values. *Rejected:* per-KB viewer keys (64-value limit) and committing them (they are personal, not the KB's).
+- **Auto-push:** on by default for linked KBs; after a stage that commits, the page pushes; a failed push keeps the
+  local result and shows 「結果已存在這台電腦，但沒有推送到知識服務：…」 with 重試推送.
+- **Service errors in plain words:** `service-protocol` (and the other outdated-service issues) reads exactly
+  「公司知識服務的版本較舊，需要管理員更新後才能使用這個功能。存在『這台電腦』的知識庫不受影響。」; unreachable, signed-out and
+  unavailable say the same about local KBs; certificate problems have their own sentence; no message shows an issue
+  code or raw worker text (an unknown failure names its code only as 「請告訴管理員代碼」). None of them blocks a local
+  stage.
+- **Job budget:** OEP's bridge starts at most 20 jobs a minute per page. The index rebuild now stages everything it
+  needs in its first job (one job instead of two), the rebuild no longer reads the summary separately, and 全部自動執行
+  does not rebuild an index placement has just written.
+- **Legacy UI reused (copied, not imported):** the safe Markdown renderer (`apps/web/src/markdown.js` →
+  `ui/markdown.js`, links shown as text), the stage-chip row of the BI builder (`#bi-builder-steps` styles in
+  `apps/web/src/style.css` → `.stage-row`), and the earlier Knowledge page's card panel, tabs and run code, extended
+  in place.

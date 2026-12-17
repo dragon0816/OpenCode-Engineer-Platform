@@ -4348,3 +4348,24 @@ report via connector token, Telegram 收件 summary.
   - [ ] grant a KB on 智能體 and query it from a Gateway conversation, Claude Code and Codex (`oep_kb_*`);
   - [ ] knowledge service: put a KB on the service, 推送, 取得更新, 從知識服務複製;
   - [ ] update legacy Knowledge-Base to 1.2.21; legacy KB and BI show 舊版.
+
+
+## 2026-12-18 · Knowledge 1.0.1 (branch `t3/knowledge-1-0-1-skill-fallback`, app-only, not pushed)
+
+`oep.knowledge` 1.0.1 for OEP 1.0.66 (no core change). DECISIONS 2026-12-18 「Knowledge 1.0.1」.
+
+- [x] A. Any file is a Skill (no header, broken header, unknown keys); an empty file means the built-in Skill; no
+  Skill check step or errors left in the flows.
+- [x] B. Skill optional: the built-in general Skill.
+- [x] C. 「下載範例 Skill」 (create dialog and 設定): a commented, conforming product-datasheet example.
+- [x] D. Service errors in plain words; `service-protocol` reads the owner's sentence; none blocks local stages.
+- [x] E. Fresh-user walk-through fixes (see the DECISIONS entry and the final report).
+- [x] G–J and the owner's stage model: stage row = tabs (原始資料, 擷取卡片, 建立關聯資料庫, 產出知識庫, 推送 for linked KBs,
+  設定), 全部自動執行, 執行此階段 per tab, 選用 in `selection.json`, auto-push with 重試推送, settings per KB, card
+  panel with Markdown, chips and the raw text side by side.
+- [x] Tests: Python, page contract, page browser (fake host), Knowledge pipeline e2e on real core, lint, typecheck.
+- [ ] 1.0.2: question-set testing (題庫), as a stage between 產出知識庫 and 推送 (`stageKeys` in `ui/kb.js`).
+- [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.1.oepapp` over 1.0.0; create a KB
+  without a Skill; 全部自動執行 with Gateway and with Claude Code; 選用 on a raw file and a card; push to the
+  knowledge service and an outdated service's message.
+- [ ] Not pushed, not merged to `main`.
