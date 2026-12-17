@@ -3970,3 +3970,23 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
      `loadSettings()` leaves the previous knowledge base's helper notice; redraw it there. Consider a compact notice
      or tooltip on 自動執行, which is visible from stages 3–5 while the helper notice is on stages 1–2.
 - [ ] OEP 1.0.65 core plan (see the 1.2.16 section) unchanged.
+
+## 2026-12-17 · 1.0.65 integration (branch `t3/release-1.0.65`, from local `main` `da61d13`)
+
+- [x] Merged in order, no fast-forward: `t3/installer-missing-version` (`04d6178`), `t3/weekly-member-chart` (`a25857e`),
+  `t3/copilot-provider` (`c9130b7`), `t3/terminal-npm` (`46448ec`), `t3/compact-kb-builder-header` at `22f8748`
+  (`7ff48a2`, Knowledge-Base 1.2.17), `t3/bi-freeze-kb-inbox` (`465db04`).
+- [x] Conflicts: DECISIONS and TASKS kept every entry from both sides, in date order. The BI/KB merge kept the longer
+  `plugin-runtime-forbidden` text from the KB branch and added `plugin-inbox-owned` (en, zh-TW, server messages); the
+  Knowledge-Base manifest keeps 1.2.17 with worker 1.7.4 and the inbox intake; the kb-sources contract test uses the
+  frozen-BI check (the old byte-identical worker loop no longer applies); the BI builder browser test keeps both checks.
+- [x] Integration fix: a test machine name in the 1.2.14 decision replaced with generic wording (`862e8b5`).
+- [x] Gates (fresh `OEP_DATA_DIR`, `ELECTRON_RUN_AS_NODE` unset): lint, typecheck, scan 0 hits; `npm test` 1587
+  (1582 pass, 5 skipped); `test:desktop` 78 (76 pass, 2 skipped); external-helpers 56/56; helper-install 9/9;
+  company-workflows 8/8; application-ui 1/1; application-builders 8/8; kb-sources 7/7; kb-inbox 2/2; bi-plugin 15/15;
+  bi-extraction 7/7; main-terminal 1/1; terminal-copy 6/6; assistant-project-browser 1/1; `test:plugins` 32/32;
+  plugin builds kb-sources 9/9, bi 9/9, legacy 18/18; `test:install` 2/2 and `test:upgrade` 9/9 against a local
+  test-only `dist/OEP-1.0.65-windows-x64-desktop.zip` (no company config, not distributed).
+- [ ] Owner/coordinator: the integrated Knowledge-Base package is still numbered 1.2.17 but now also carries the
+  Telegram inbox, so it differs from the 1.2.17 in field test. Choose its version with the KB loop before release.
+- [ ] Not pushed. Release build, release notes and the 1.0.65 field checks are still to do.
