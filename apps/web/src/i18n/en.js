@@ -2408,6 +2408,8 @@ export default {
   'server.plugin-repo-failed': 'OEP could not complete this data change. The data was left as it was.',
   'server.plugin-file-not-found': 'The file was not found.',
   'server.plugin-service-refused': 'The knowledge service refused the request.',
+  'server.plugin-service-unavailable': 'The knowledge service is not available right now. Check the connection and sign-in.',
+  'server.plugin-repo-invalid': 'This knowledge base does not have the expected format and cannot be used.',
   'server.plugin-index-unavailable': 'The index is not available. Rebuild it and try again.',
   'server.plugin-helper-missing': 'The chosen external helper is not installed. Install it in OEP first.',
   'server.plugin-helper-signed-out': 'The chosen external helper is signed out. Sign in and try again.',

@@ -301,8 +301,8 @@ knowledge service. Push and pull are manual; pull is fast-forward only; there is
 - **Additive service change** (the KB server is shared with the frozen legacy app, so nothing existing changes):
   `POST /v1/kbs` accepts a new `kind: "repo"` (today only `bi` and `document`, `repositories.ts:221-263`). For
   `repo`, the server creates an **empty** repository (no `auto_init`, no `manifest.json` commit), so the local root
-  commit pushes as a fast-forward. `GET /v1/kbs` already returns `kind`; the app lists only `kind: "repo"`, so legacy
-  repositories never appear and legacy listings are unchanged.
+  commit pushes as a fast-forward. `GET /v1/kbs` lists `repo` KBs only when asked with `?kind=repo` (S6), so legacy
+  repositories never appear in the app and legacy listings, including those of older OEP clients, are unchanged.
 - **建立在知識服務**: `repo.remote { id, action: create }` creates the service repository, sets `origin` and pushes.
 - **從知識服務複製**: `repo.serviceList` lists the member's `repo` repositories; `repo.clone { repositoryId }` clones
   one into `repos/<id>`. Core refuses a clone whose `kb.json` is not `oep.kb/1` with a matching id and deletes the
@@ -440,6 +440,36 @@ Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `setting
   cap), `output-missing`, `output-invalid`, `cancelled` (the page went away) or `failed`. Input and scope errors are
   `PluginError` codes (`runtime-input`, `runtime-forbidden`). The page maps `unavailable` to its helper messages
   (`helper-missing`, `helper-signed-out`) and the rest to `helper-failed`.
+
+**The knowledge-service calls in detail (core B, S6).** All four are page calls with the same scope as the other
+`repo.*` calls (`dataScope: plugin-workspace`); a worker job cannot reach them, and no address secret, token or
+certificate reaches the page or a worker.
+
+- `repo.service { action: 'status' }` → `{ connection: null | { serviceId, origin, username, auth, actor, fingerprint } }`.
+  `{ action: 'connect', url }` signs in with OEP's Marketplace account (no operator token from a page). A new address is
+  trusted on first use (`trustedNow: true`); a changed or system-trusted certificate comes back as
+  `{ connection: null, issue: 'service-pin-changed' | 'service-use-system-trust' | 'service-trust', origin, fingerprint,
+  previous?, issuer? }`, and the host (`app-frame.js` `repo.service`, the same `serviceCall` as `sources.service`)
+  shows OEP's own trust dialog and sends `fingerprint` (and `useSystemTrust`) only after the person trusted it. Other
+  sign-in failures come back as `{ connection: null, issue, … }` with the legacy broker's issue codes.
+  `{ action: 'disconnect' }` deletes the stored token and keeps the address and trusted certificate.
+- `repo.serviceList` → `{ repositories: [{ repositoryId, kbId, name, local }] }`, `local` being the id of this app's
+  copy or `null`.
+- `repo.clone { repositoryId }` → the `repo.list` view of the new repository. Its id, `title` and `about` come from the
+  clone's `kb.json`; a missing or invalid `kb.json` (including a KB nobody pushed to yet) is `repo-invalid`, an id that
+  exists here is `repo-exists`, and the partial folder is deleted in both cases.
+- `repo.remote { id, action, expectedHead }`: `create` → `{ head, remote: { repositoryId, kbId }, pushed: true }` (needs a
+  first commit; the request key is derived from the local repository, so a retry reuses the same service KB); `push` →
+  `{ head, pushed: true }`; `pull` → `{ head, updated, ahead? }` (refused with `repo-dirty` on manual edits and
+  `repo-diverged` when not a fast-forward). Core's record keeps `remote: { serviceId, repositoryId, kbId }`.
+- Failures: `service-refused` carries `params.reason`: `non-fast-forward`, `secret` (the service's secret scan),
+  `too-large` (HTTP 413: one Git request is limited to 95,000,000 bytes, S0), `service-outdated` (a server from before
+  `kind: "repo"` answers 400; the page shows 「知識服務版本太舊」) or `refused`. Connection problems are
+  `service-unavailable` with `params.issue` (for example `service-connect` when not signed in, `service-offline`,
+  `service-auth`, `service-pin-changed`).
+- **Contract change to §3.5:** `GET /v1/kbs` lists `repo` KBs only with `?kind=repo`, and without it keeps listing only
+  `bi` and `document`. The legacy client (OEP 1.0.65 and older, still in use) refuses a listing with an unknown kind,
+  so filtering on the client alone would break their listings as soon as a member creates a `repo` KB.
 
 `models.generate`, `documents.ocr`, `repo.read` and `repo.apply` are worker-only: they join the `reserved` set of
 `app-bridge-host.js:11-12`, so a page frame cannot call them. Nothing else is added: no `net.request`, no signing, no

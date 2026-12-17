@@ -17,7 +17,7 @@ export type Member = {
 };
 export type MarketplaceToken = { id: number; username: string; tokenName: string; hash: string | null; expires: number };
 export type KB = {
-  id: string; kbId: string; name: string; kind: 'bi' | 'document'; createdAt: string;
+  id: string; kbId: string; name: string; kind: 'bi' | 'document' | 'repo'; createdAt: string;
   owner: string; requestKey: string | null; requestHash: string; ready: number;
 };
 export type Push = { kb: string; branch: string; oldOid: string; newOid: string; pusher: string; time: string };

@@ -106,17 +106,19 @@ const serviceFields = Object.freeze({
   'create-branch': ['serviceId', 'repositoryId', 'branch', 'from'],
 });
 const certificateIssues = new Set(['service-trust', 'service-pin-changed', 'service-use-system-trust']);
+// repo.service of the Knowledge pipeline design §3.5: only the address comes from the page, as for sources.service.
+export const repoServiceFields = Object.freeze({ status: [], connect: ['url'], disconnect: [] });
 
 /**
  * sources.service for a builder page. `send(data)` posts to the Knowledge Server broker; `confirm(offer)` shows OEP's
  * own trust dialog with the server origin, fingerprint and issuer the adapter reported, and resolves true only when
  * the person trusts it there. Only then is the connect sent again with that fingerprint.
  */
-export async function serviceCall(params, { send, confirm }) {
-  const action = typeof params.action === 'string' && Object.hasOwn(serviceFields, params.action) ? params.action : undefined;
+export async function serviceCall(params, { send, confirm, fields = serviceFields }) {
+  const action = typeof params.action === 'string' && Object.hasOwn(fields, params.action) ? params.action : undefined;
   if (!action) throw new BridgeError('bridge-forbidden', 'Unknown Knowledge Server action.');
   const data = { action };
-  for (const key of serviceFields[action]) {
+  for (const key of fields[action]) {
     if (params[key] === undefined) continue;
     if (typeof params[key] !== 'string') throw new BridgeError('bridge-invalid', key + ' must be a text.');
     data[key] = params[key];

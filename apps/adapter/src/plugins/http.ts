@@ -50,6 +50,8 @@ export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'repo-failed': [422, 'plugin-repo-failed'],
   'file-not-found': [404, 'plugin-file-not-found'],
   'service-refused': [502, 'plugin-service-refused'],
+  'service-unavailable': [503, 'plugin-service-unavailable'],
+  'repo-invalid': [422, 'plugin-repo-invalid'],
   'index-unavailable': [409, 'plugin-index-unavailable'],
   'helper-missing': [409, 'plugin-helper-missing'],
   'helper-signed-out': [409, 'plugin-helper-signed-out'],
@@ -234,7 +236,9 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+(?:\.[a-z]+)?$/.test(method) || Object.keys(rest).length ||
           !params || typeof params !== 'object' || Array.isArray(params)) throw new HttpError(400, 'plugin-runtime-input');
         if (method.startsWith('knowledge.') || method.startsWith('settings.')) response.setHeader('Cache-Control', 'no-store');
-        if (method === 'bi.inspect' || method === 'bi.source' || method === 'bi.create' || method === 'bi.attach' || method === 'helpers.run') {
+        if (method === 'bi.inspect' || method === 'bi.source' || method === 'bi.create' || method === 'bi.attach' || method === 'helpers.run' ||
+          // A closed page stops a sign-in or listing; a clone, push or pull runs to its end (only disabling the app stops it).
+          method === 'repo.service' || method === 'repo.serviceList') {
           const client = new AbortController();
           const disconnect = () => client.abort();
           response.once('close', disconnect);
@@ -263,7 +267,7 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
     }
     throw new HttpError(404, 'plugin-not-installed');
   } catch (error) {
-    if (error instanceof PluginError && Object.hasOwn(pluginErrors, error.code)) throw new HttpError(...pluginErrors[error.code]);
+    if (error instanceof PluginError && Object.hasOwn(pluginErrors, error.code)) throw new HttpError(...pluginErrors[error.code], error.params);
     if (runtimeRoute && !(error instanceof HttpError)) throw new HttpError(422, 'plugin-runtime-failed');
     throw error;
   }

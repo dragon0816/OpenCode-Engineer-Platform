@@ -7,12 +7,15 @@ export const expandedLimit = 32 * 1024 * 1024;
 export const entryLimit = 258;
 
 export class PluginError extends Error {
-  constructor(readonlyCode: string) {
+  /** `params` reach the page with the message (for example the reason of `service-refused`); never a secret. */
+  constructor(readonlyCode: string, params?: Record<string, string | number>) {
     super(readonlyCode);
     this.code = readonlyCode;
+    if (params) this.params = params;
   }
 
   readonly code: string;
+  readonly params?: Record<string, string | number>;
 }
 
 export function requirePlugin(condition: unknown, code = 'invalid-package'): asserts condition {

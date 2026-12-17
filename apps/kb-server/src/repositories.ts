@@ -221,7 +221,7 @@ export class Repositories {
   async create(value: unknown, owner: string, key?: string) {
     const { name, kind = 'document', kbId } = bodyObject(value);
     if (typeof name !== 'string' || !name.trim() || name.length > 120 || /[\u0000-\u001f\u007f]/.test(name) ||
-        sensitive(name) || kind !== 'bi' && kind !== 'document' || kbId !== undefined &&
+        sensitive(name) || kind !== 'bi' && kind !== 'document' && kind !== 'repo' || kbId !== undefined &&
         (typeof kbId !== 'string' || !idPattern.test(kbId))) throw new HttpError(400, 'Invalid knowledge base metadata.');
     if (key && !/^[A-Za-z0-9._-]{1,128}$/.test(key)) throw new HttpError(400, 'Invalid idempotency key.');
     const requestHash = sha256(canonical({ name, kind, kbId: kbId ?? null }));
@@ -243,10 +243,13 @@ export class Repositories {
   async #initializeRepo(kb: KB) {
     const forge = this.forge;
     const base = repoApi(kb.id);
+    // A `repo` KB (the Knowledge Application, design KNOWLEDGE_PIPELINE_APP §3.5) starts empty: no initial commit and an
+    // empty ref baseline, so the first push of a locally made root commit is a fast-forward. Legacy kinds are unchanged.
+    const empty = kb.kind === 'repo';
     const repo = await forge.api<{ private: boolean }>(base).catch(allowMissing) ?? await forge.api<{ private: boolean }>(
-      '/orgs/' + org + '/repos', 'POST', { name: repoName(kb.id), auto_init: true, private: true, default_branch: 'main' });
+      '/orgs/' + org + '/repos', 'POST', { name: repoName(kb.id), auto_init: !empty, private: true, default_branch: 'main' });
     if (!repo.private) throw new HttpError(503, 'Gitea repository must be private.');
-    const existing = await forge.api(base + '/contents/manifest.json').catch(allowMissing);
+    const existing = empty || await forge.api(base + '/contents/manifest.json').catch(allowMissing);
     if (!existing) {
       const schema = Buffer.from(canonical({ id: 'default', version: 1, kind: kb.kind }) + '\n');
       const manifest = { format: 'oep-kb-source/1', kbId: kb.kbId, kind: kb.kind, schema: { id: 'default', version: 1 },

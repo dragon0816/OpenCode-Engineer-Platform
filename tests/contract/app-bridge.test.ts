@@ -8,7 +8,7 @@ import { bridgeVersion, sha256, uiMinimumOep, verifyPackage } from '../../apps/a
 import { applicationUiPolicy } from '../../apps/adapter/src/plugins/http.ts';
 import { applicationUiPrefix, externalURL as desktopExternalURL, frameNavigationAllowed } from '../../apps/desktop/src/policy.ts';
 import { browserURL } from '../../apps/adapter/src/http/document-preview.ts';
-import { bridgeLimits, bridgeMajor, bridgeRates, cleanValue, exclusive, parseRequest, requiredText, serveBridge, serviceCall,
+import { bridgeLimits, bridgeMajor, bridgeRates, cleanValue, exclusive, parseRequest, repoServiceFields, requiredText, serveBridge, serviceCall,
   bridgeVersion as hostBridgeVersion } from '../../apps/web/src/app-bridge-host.js';
 import { bridgeCompatible, bridgeOverPort, cleanResult, clientVersion, jsonParams } from '../../apps/app-sdk/lib/app-bridge.js';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
@@ -249,6 +249,37 @@ test('host methods refuse a missing or unusable text instead of passing undefine
   assert.equal(requiredText('job-1', 36), 'job-1');
   for (const value of [undefined, null, '', '   ', 'x'.repeat(37), 'a\u0000b', 12, {}]) {
     assert.throws(() => requiredText(value, 36, 'A job id'), code('bridge-invalid'), String(value));
+  }
+});
+
+test('repo.service sends only the address and trusts a certificate only after OEP\'s own confirmation', async () => {
+  const sent: unknown[] = [];
+  const offer = { connection: null, issue: 'service-pin-changed', fingerprint: 'AA:BB', origin: 'https://kb.example.invalid',
+    previous: '11:22' };
+  let answer = false;
+  const options = {
+    fields: repoServiceFields,
+    send: async (data: Record<string, unknown>) => {
+      sent.push(data);
+      return data.action === 'connect' && data.fingerprint === undefined ? offer : { connection: { serviceId: 's' } };
+    },
+    confirm: async () => answer,
+  };
+  // The page's fingerprint, system trust and token are dropped; a declined trust sends nothing more.
+  assert.deepEqual(await serviceCall({ action: 'connect', url: 'https://kb.example.invalid', fingerprint: 'EVIL', useSystemTrust: true,
+    token: 'x' }, options), { ...offer, declined: true });
+  assert.deepEqual([...sent], [{ action: 'connect', url: 'https://kb.example.invalid' }]);
+  answer = true;
+  sent.length = 0;
+  assert.deepEqual(await serviceCall({ action: 'connect', url: 'https://kb.example.invalid' }, options), { connection: { serviceId: 's' } });
+  assert.deepEqual([...sent].at(-1), { action: 'connect', url: 'https://kb.example.invalid', fingerprint: 'AA:BB', useSystemTrust: false });
+  sent.length = 0;
+  await serviceCall({ action: 'status', url: 'x' }, options);
+  await serviceCall({ action: 'disconnect', serviceId: 's' }, options);
+  assert.deepEqual([...sent], [{ action: 'status' }, { action: 'disconnect' }]);
+  // The legacy broker's actions are not repo.service actions.
+  for (const action of ['repositories', 'branches', 'create-branch', 'reconnect', 'connection', '__proto__']) {
+    await assert.rejects(serviceCall({ action }, options), code('bridge-forbidden'), action);
   }
 });
 

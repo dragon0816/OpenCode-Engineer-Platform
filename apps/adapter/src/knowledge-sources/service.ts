@@ -17,6 +17,7 @@ import { AttachmentSecretError, gitBranch, SourceDivergence, SourceGit, sourceRe
 import { projectAttachments, type AttachmentBinding } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { OpenLab, type CredentialStore, type ManagedSource } from './openlab.ts';
+import type { ServiceConnection } from '../knowledge-service/connection.ts';
 import { CertificateOffer, type Repository, ServiceFailure } from './openlab-client.ts';
 
 export const kbSourcesPlugin = 'oep.kb-sources';
@@ -43,7 +44,7 @@ function folderSource(input: Record<string, unknown>): FolderSource {
 
 const origin = (remote: string) => new URL(remote).origin;
 const credentialName = (remote: string, account: string) => 'OEP_KB_GIT_' + sha256(origin(remote) + '\0' + account).toUpperCase();
-const credentialManager: CredentialStore = {
+export const credentialManager: CredentialStore = {
   read: (name) => windowsCredentials({ git: name }, false).readCredentials(['git']).git,
   write: (name, value) => windowsCredentials({ git: name }, false).writeCredential('git', value),
   delete: (name) => windowsCredentials({ git: name }, false).writeCredential('git', null),
@@ -136,14 +137,17 @@ export class KnowledgeSources {
   readonly openLab: OpenLab;
   #attachments?: AttachmentStore;
 
-  constructor(dataRoot: string, knowledge: KnowledgeStore, portable: PortableContext, credentials: CredentialStore = credentialManager) {
+  /** `connection` is core's knowledge-service connection (design KNOWLEDGE_PIPELINE_APP §3.5), shared with the Knowledge app. */
+  constructor(dataRoot: string, knowledge: KnowledgeStore, portable: PortableContext, credentials: CredentialStore = credentialManager,
+    connection?: ServiceConnection) {
     this.knowledge = knowledge;
     this.portable = portable;
     this.credentials = credentials;
     this.root = join(dataRoot, 'plugin-data', kbSourcesPlugin, 'sources');
     this.checkouts = join(this.root, 'c');
     this.git = new GitRunner(this.root, { authoring: true, checkouts: this.checkouts });
-    this.openLab = new OpenLab(this.root, knowledge, credentials, (id, repo, signal) => this.checkout(id, signal, repo), sourceFailure);
+    this.openLab = new OpenLab(this.root, knowledge, credentials, (id, repo, signal) => this.checkout(id, signal, repo), sourceFailure,
+      connection);
   }
 
   /** HTML attachments travel with Git and Knowledge Service publishing as a companion branch (DECISIONS 2026-12-08). */

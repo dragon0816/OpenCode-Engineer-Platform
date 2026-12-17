@@ -300,6 +300,9 @@ export async function currentFingerprint(origin: string, signal: AbortSignal) {
 
 export type ServiceInfo ={ serviceId: string; version: string; giteaVersion: string; events: boolean; serviceEvents: boolean; maxPushBytes: number };
 export type Repository = { id: string; kbId: string; name: string; kind: 'bi' | 'document'; defaultBranch: string; remote: string };
+export type RepoKind = Omit<Repository, 'kind'> & { kind: 'repo' };
+/** The KB kinds the frozen legacy app reads; `repo` belongs to the Knowledge app (design KNOWLEDGE_PIPELINE_APP §3.5). */
+const legacyKinds = ['bi', 'document'];
 export type Branch = { name: string; oid: string };
 type EventTarget = { kb: string; branch: string };
 export type LiveEvent = { kind: 'ready' | 'reset'; cursor: string } |
@@ -446,12 +449,16 @@ export class OpenLabClient {
     return username;
   }
 
-  private repository(value: unknown): Repository {
+  private repository(value: unknown, kinds = legacyKinds): Repository {
+    return this.anyRepository(value, kinds) as Repository;
+  }
+
+  private anyRepository(value: unknown, kinds: string[]) {
     const { id, repositoryId: other, kbId, name, kind, defaultBranch, cloneUrl: advertised } = record(value);
     const key = repositoryId(id);
     const remote = cloneUrl(this.origin, key);
     if (other !== key || advertised !== remote || typeof name !== 'string' || !name.trim() || name.length > 120 ||
-        kind !== 'bi' && kind !== 'document') throw new SourceError('service-protocol');
+        typeof kind !== 'string' || !kinds.includes(kind)) throw new SourceError('service-protocol');
     return { id: key, kbId: repositoryId(kbId), name, kind, defaultBranch: gitBranch(defaultBranch), remote };
   }
 
@@ -463,6 +470,23 @@ export class OpenLabClient {
 
   async get(id: string, signal: AbortSignal) {
     return this.repository(await this.json('/v1/kbs/' + repositoryId(id), signal));
+  }
+
+  /** The member's `repo` KBs of the Knowledge app; a server lists them only when asked with `?kind=repo`. */
+  async repoKinds(signal: AbortSignal) {
+    const { kbs } = await this.json('/v1/kbs?kind=repo', signal);
+    if (!Array.isArray(kbs)) throw new SourceError('service-protocol');
+    return kbs.map(value => this.anyRepository(value, ['repo']) as RepoKind);
+  }
+
+  /** One `repo` KB of the Knowledge app; any other kind is a protocol failure. */
+  async getRepoKind(id: string, signal: AbortSignal) {
+    return this.anyRepository(await this.json('/v1/kbs/' + repositoryId(id), signal), ['repo']) as RepoKind;
+  }
+
+  /** Creates an empty `repo` KB. An older server refuses the kind with 400 (`service-outdated` for the caller). */
+  async createRepoKind(name: string, key: string, signal: AbortSignal) {
+    return this.anyRepository(await this.json('/v1/kbs', signal, { name, kind: 'repo' }, key), ['repo']) as RepoKind;
   }
 
   private cached<T>(cache: Map<string, Cached<T>>, id: string, ttl: number, read: (signal: AbortSignal) => Promise<T>) {

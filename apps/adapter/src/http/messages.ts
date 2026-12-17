@@ -384,6 +384,8 @@ const messages = {
   'plugin-repo-failed': 'OEP 無法完成這次的資料變更，資料維持原狀。',
   'plugin-file-not-found': '找不到這個檔案。',
   'plugin-service-refused': '知識服務拒絕了這個要求。',
+  'plugin-service-unavailable': '目前無法使用知識服務，請檢查連線與登入狀態。',
+  'plugin-repo-invalid': '這個知識庫的內容格式不正確，無法使用。',
   'plugin-index-unavailable': '索引目前無法使用。請重建索引後再試。',
   'plugin-helper-missing': '找不到選擇的外部助手。請先在 OEP 安裝它。',
   'plugin-helper-signed-out': '選擇的外部助手尚未登入。請先登入後再試。',

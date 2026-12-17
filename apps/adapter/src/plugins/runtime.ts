@@ -34,6 +34,7 @@ import type { PluginKnowledge } from './knowledge.ts';
 import { JobOutputs, handlePattern, stageJob, type FilePick, type JobStaging } from './job-staging.ts';
 import { pluginRequest } from './network.ts';
 import { AppRepositories, repositoryId, repositoryPath, type Identity } from './repositories.ts';
+import type { ServiceRepositories } from '../knowledge-service/repos.ts';
 import { runPython } from './python.ts';
 import { helperInputName, readTree, writeTree } from './app-files.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
@@ -76,6 +77,8 @@ type DashboardServices = {
   /** The generic Application calls of §6.2: repositories, job outputs, the host's file dialog and Explorer. */
   repositories?: AppRepositories;
   outputs?: JobOutputs;
+  /** repo.service, repo.serviceList, repo.clone, repo.remote: the knowledge service of §3.5 (core holds the connection). */
+  service?: ServiceRepositories;
   picker?: ReferencePicker;
   openFolder?: (path: string) => Promise<void>;
 };
@@ -1406,6 +1409,21 @@ export class PluginRuntime {
       case 'repo.update': return this.repositories(grant).update(grant.id, params);
       case 'repo.delete': return this.repositories(grant).delete(grant.id, params);
       case 'repo.revert': return this.repositories(grant).revert(grant.id, params, this.identity(grant));
+      case 'repo.service':
+      case 'repo.serviceList':
+      case 'repo.clone':
+      case 'repo.remote': {
+        // The knowledge service for the Application's own repositories (§3.5); the same scope as the other repo calls.
+        this.repositories(grant);
+        const service = this.dashboard.service;
+        requirePlugin(service, 'runtime-forbidden');
+        const signal = AbortSignal.any([grant.stop.signal, ...client ? [client] : []]);
+        const result = method === 'repo.service' ? await service.service(params, signal) :
+          method === 'repo.serviceList' ? await service.list(grant.id, signal) :
+            method === 'repo.clone' ? await service.clone(grant.id, params, signal) : await service.remote(grant.id, params, signal);
+        this.active(grant);
+        return result;
+      }
       case 'repo.discard': return this.repositories(grant).discard(grant.id, params);
       case 'repo.preview': {
         // nav.open { target: 'repo-file' }: a short-lived link to the read-only preview endpoint (§6.2).

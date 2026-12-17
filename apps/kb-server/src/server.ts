@@ -508,7 +508,10 @@ export async function startServer(config: Config) {
           if (route === 'tunnel' && config.quick) throw new HttpError(501, 'Cloudflare Quick Tunnels do not support SSE. Use a named tunnel.');
           events(request, response, url, member, hash);
         } else if (path === '/v1/kbs' && request.method === 'GET') {
-          json(response, 200, { kbs: db.kbs().map(kb => view(kb, origin)) });
+          // `repo` KBs are listed only on request (`?kind=repo`), so clients that know only `bi` and `document` keep
+          // seeing the listing they always saw.
+          const repo = url.searchParams.get('kind') === 'repo';
+          json(response, 200, { kbs: db.kbs().filter(kb => (kb.kind === 'repo') === repo).map(kb => view(kb, origin)) });
         } else if (path === '/v1/kbs' && request.method === 'POST') {
           if (!backend.ready) throw new HttpError(503, 'Gitea is restarting. Retry shortly.');
           const key = request.headers['idempotency-key'];
