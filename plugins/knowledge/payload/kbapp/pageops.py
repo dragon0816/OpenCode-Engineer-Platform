@@ -1,15 +1,19 @@
-"""The page's own jobs besides runs (KNOWLEDGE_PIPELINE_PAGE.md §3): index, summary, browse and card.
+"""The page's own jobs besides runs (KNOWLEDGE_PIPELINE_PAGE.md §3): index, summary, browse, card, raw-text (the
+card panel's side view of a cited raw file) and settings (名稱與說明).
 
 They answer the shapes the page codes against; failures are ``{error, params, reason}`` like run jobs.
 """
 
 import json
+import re
 import uuid
 
+from . import kbmeta
 from .card import valid_id
 from .chain import _latest, _mark, _marked, failure
-from .commit import valid_run
+from .commit import message, valid_run
 from .header import parse_document
+from .host import HostError
 from .reasons import Refusal
 from .tools import Index, find
 
@@ -140,3 +144,67 @@ def card_job(job, host, request):
                 "header": header}
     finally:
         index.close()
+
+
+RAW_WINDOW = 40000  # characters of a rendition the side view shows at once (within the worker frame)
+SHA256 = re.compile(r"[0-9a-f]{64}")
+WORD = re.compile(r"\S+")
+
+
+def locate(text, quote):
+    """(start, end) of ``quote`` in ``text`` with any run of white space matching any other, else None. A long quote
+    is located by its first 40 words."""
+    words = WORD.findall(quote)[:40]
+    if not words:
+        return None
+    match = re.search(r"\s+".join(re.escape(word) for word in words), text)
+    return (match.start(), match.end()) if match else None
+
+
+def raw_text_job(job, host, request):
+    """The text rendition of one raw file for the card panel's side view (read-only). The page stages
+    ``.index/text/<sha256>.txt`` and sends the card's quotes; the answer is a window of the text around the first
+    quote found, with the ranges of every quote found in it: ``{sha256, text, offset, length, marks: [[start, end]],
+    found}``. ``found`` is false when no quote could be located (the window is then the start of the text)."""
+    sha = request.get("sha256")
+    if not isinstance(sha, str) or not SHA256.fullmatch(sha):
+        return failure("run-invalid", detail="sha256")
+    path = job.repo / ".index" / "text" / (sha + ".txt")
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return failure("text-unavailable")
+    quotes = [quote for quote in request.get("quotes") or [] if isinstance(quote, str)][:50]
+    ranges = sorted(filter(None, (locate(text, quote) for quote in quotes)))
+    start = 0
+    if ranges:
+        start = max(0, ranges[0][0] - 2000)
+        newline = text.rfind("\n", 0, start)
+        start = newline + 1 if newline >= 0 and start - newline < 500 else start
+    window = text[start:start + RAW_WINDOW]
+    marks = [[begin - start, end - start] for begin, end in ranges
+             if begin >= start and end <= start + len(window)]
+    return {"sha256": sha, "text": window, "offset": start, "length": len(text), "marks": marks,
+            "found": bool(marks)}
+
+
+def settings_job(job, host, request):
+    """設定 → 名稱與說明: write the new title and about into kb.json and commit it (``Kind: settings``). The page then
+    updates core's record with ``repo.update`` and rebuilds the index, whose summary carries the title."""
+    run = request.get("run") or "s" + uuid.uuid4().hex[:20]
+    if not valid_run(run):
+        return failure("run-invalid", detail="run")
+    kb = kbmeta.load(job.repo / "kb.json")
+    checked = kbmeta.new(kb["id"], request.get("title"), request.get("about", ""), kb.get("created", ""))
+    if (checked["title"], checked["about"]) == (kb["title"], kb["about"]):
+        return {"changed": False, "head": request.get("expectedHead")}
+    kb.update(title=checked["title"], about=checked["about"])
+    job.clear_out_repo()
+    job.write_out("kb.json", kbmeta.dump(kb))
+    text = message("settings", run, "Rename knowledge base to " + checked["title"])
+    try:
+        reply = host.call("repo.apply", message=text, expectedHead=request.get("expectedHead"))
+    except HostError as error:
+        return failure(error.code)
+    return {"changed": True, "head": reply.get("head") if isinstance(reply, dict) else None,
+            "title": checked["title"], "about": checked["about"]}

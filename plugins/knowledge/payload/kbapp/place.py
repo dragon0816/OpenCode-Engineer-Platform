@@ -206,6 +206,7 @@ def place(job, host, request):
                 blocked.add(card_id)
 
     accepted = _check_all(candidates, skill, known_raw, blocked, rejected)
+    host.progress(30)  # the page's stage row: 檢查 is done when the commit is made; 60+ is 建立索引
 
     # Raw files: cited by an accepted card and not yet in the KB are stored under a new safe name.
     cited = {item["sha256"] for card in accepted.values() for item in card.raw}
@@ -296,6 +297,7 @@ def place(job, host, request):
     final_cards.update({card_id: text.encode("utf-8") for card_id, text in written.items()})
     raw_rows = {sha: {"path": item["path"], "bytes": item["bytes"]} for sha, item in inventory.items()}
     raw_rows.update({item["sha256"]: {"path": item["path"], "bytes": item["bytes"]} for item in stored})
+    host.progress(60)
     state = {"cards": final_cards, "raw": raw_rows, "skill": skill, "kb": kb,
              "chars": {sha: item["chars"] for sha, item in inventory.items()},
              "texts": {item["sha256"]: renditions.get(item["sha256"]) for item in stored}}

@@ -1,6 +1,6 @@
 """Commit messages and the undo state (design §3.3).
 
-One run, one commit, with trailers ``Run: <id>`` and ``Kind: import | skill | undo | pull``. 撤銷上一次 is available
+One run, one commit, with trailers ``Run: <id>`` and ``Kind: import | skill | undo | pull | settings``. 撤銷上一次 is available
 only when HEAD is a ``Kind: import`` commit, so nothing extra is stored: the state comes from Git (core reads HEAD's
 message and asks ``can_undo``; the page shows the button from it). Original file names go into the message body as
 ``- name`` lines on one line each, so no name can form a trailer.
@@ -10,7 +10,7 @@ import re
 
 from .text import safe_line
 
-KINDS = ("import", "skill", "undo", "pull")
+KINDS = ("import", "skill", "undo", "pull", "settings")  # settings: 設定 → 名稱與說明 (kb.json only)
 RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 TRAILER = re.compile(r"([A-Za-z][A-Za-z0-9-]*): (.*)")
 

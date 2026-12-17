@@ -95,8 +95,11 @@ def _latest(marked, step):
     return handles[-1] if handles else None
 
 
-def _next(base, step, seq, stage=None, picks=True, helpers=None, helper_prompt=None):
+def _next(base, step, seq, stage=None, picks=True, helpers=None, helper_prompt=None, counts=None):
     data = {"input": dict(base, step=step, seq=seq + 1), "picks": picks}
+    if counts is not None:
+        # What the finished stage did, for the page's stage row (轉檔 3/4 …); the page only shows it.
+        data["counts"] = counts
     if stage is not None:
         data["stage"] = stage
     if helpers is not None:
@@ -138,13 +141,16 @@ def run_step(job, host, request):
                                             "previous": _latest(marked, "convert"), "skipCards": kind == "cards"})
         if "error" in converted:
             return failure(converted["error"])
+        counts = {"files": len(converted["converted"]) + len(converted["rejected"]) + len(converted["existing"]),
+                  "converted": len(converted["converted"]) + len(converted["existing"]),
+                  "rejected": len(converted["rejected"])}
         if not converted["done"]:
-            return _next(base, "convert", seq)
+            return _next(base, "convert", seq, counts=dict(counts, remaining=converted["remaining"]))
         if kind == "cards":
-            return _next(base, "place", seq, stage=PLACE_STAGE)
+            return _next(base, "place", seq, stage=PLACE_STAGE, counts=counts)
         if processor == "gateway":
-            return _next(base, "generate", seq, stage=["kb.json", "skill/"], picks=False)
-        return _next(base, "prepare", seq, stage=["kb.json", "skill/"], picks=False)
+            return _next(base, "generate", seq, stage=["kb.json", "skill/"], picks=False, counts=counts)
+        return _next(base, "prepare", seq, stage=["kb.json", "skill/"], picks=False, counts=counts)
 
     skill_handle = _skill_pick(job) if kind == "skill" else None
     if step == "start" and kind == "skill":
@@ -159,9 +165,11 @@ def run_step(job, host, request):
     if step == "generate":
         generated = run_generate(job, host, dict(runner_request, previous=_latest(marked, "generate")))
         stage = ["kb.json", "skill/", ".index/"] if kind == "skill" else ["kb.json", "skill/"]
+        counts = {"files": generated["processed"] + generated["remaining"] + len(generated["rejected"]),
+                  "processed": generated["processed"], "cards": generated["cards"]}
         if not generated["done"]:
-            return _next(base, "generate", seq, stage=stage, picks=kind == "skill")
-        return _next(base, "place", seq, stage=PLACE_STAGE)
+            return _next(base, "generate", seq, stage=stage, picks=kind == "skill", counts=counts)
+        return _next(base, "place", seq, stage=PLACE_STAGE, counts=counts)
     if step == "prepare":
         prepared = prepare_helper(job, host, runner_request)
         tasks = [{"label": f"{item['name']} ({item['part']}/{item['of']})" if item["of"] > 1 else item["name"],
@@ -182,8 +190,11 @@ def _create(job, host, request, run, head):
         return dict(failure(refusal.reason["code"]), reason=refusal.reason)
     if not result.get("committed"):
         return failure(result.get("error") or "commit-failed")
+    skill = result["skill"]
     return {"summary": {"kind": "create", "commit": result["head"], "accepted": 0, "updated": 0, "ocr": 0,
-                        "rejected": [], "removed": [], "index": result.get("index")}}
+                        "rejected": [], "removed": [], "index": result.get("index"),
+                        "skill": {"name": skill["name"], "tags": skill["counts"]["tags"],
+                                  "builtin": skill["builtin"], "adjusted": not result.get("exact", True)}}}
 
 
 def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_handle):
