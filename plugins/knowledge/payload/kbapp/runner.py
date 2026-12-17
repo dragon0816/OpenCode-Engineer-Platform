@@ -22,7 +22,7 @@ from .db import connect_readonly
 from .host import HostError
 from .jobdir import walk_files
 from .reasons import Refusal, reason
-from .skill import parse_skill
+from .skill import load_skill, parse_skill
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 CARD_MARK = "<<<CARD>>>"
@@ -128,22 +128,45 @@ def _order(job, request, handles):
     return order
 
 
-def _skill_bytes(job, request):
+def _kb_title(job):
+    try:
+        return json.loads((job.repo / "kb.json").read_text(encoding="utf-8")).get("title")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _skill(job, request):
+    """(Skill, the SKILL.md text the model or helper reads): a picked Skill (更換 Skill) as it will be stored, else the
+    KB's own. Neither is ever refused."""
+    from .place import picked_skill  # place imports this module's neighbours; a late import avoids a cycle
     if request.get("skill"):
-        files, _ = walk_files(job.pick(request["skill"]))
-        files = [item for item in files if item[0].lower().endswith("skill.md")] or files
-        if len(files) != 1:
-            raise Refusal("run-invalid", detail="pick one SKILL.md")
-        return files[0][1].read_bytes()
-    return (job.repo / "skill" / "SKILL.md").read_bytes()
+        skill, data = load_skill(picked_skill(job, request["skill"]), _kb_title(job))
+    else:
+        data = (job.repo / "skill" / "SKILL.md").read_bytes()
+        skill = parse_skill(data, _kb_title(job))
+        if not skill.exact:
+            skill, data = load_skill(data, _kb_title(job))
+    return skill, data
+
+
+def _skill_note(skill):
+    """A plain reminder of what a Skill without tags, relations or sections allows, so a model does not copy the
+    example's tags from the card format."""
+    missing = []
+    if not skill.tags:
+        missing.append("This Skill declares no tags: leave `tags` out of every card.")
+    if not skill.relations:
+        missing.append("This Skill declares no relation types: leave `relations` out of every card.")
+    if not skill.sections:
+        missing.append("This Skill declares no extra sections: write only `## Summary` and `## Evidence`.")
+    return ("\n\n# Note\n\n" + "\n".join("- " + line for line in missing) + "\n") if missing else ""
 
 
 def run_generate(job, host, request):
     """Gateway path, resumable across jobs: the latest output holds every card made so far and the work left."""
     handles = request.get("conversions", [])
-    skill_bytes = _skill_bytes(job, request)
-    parse_skill(skill_bytes)  # refuse an unusable Skill before any model call
-    system = system_prompt(skill_bytes.decode("utf-8"), GATEWAY_OUTPUT)
+    skill, skill_bytes = _skill(job, request)
+    system = system_prompt(skill_bytes.decode("utf-8", "replace"), GATEWAY_OUTPUT + _skill_note(skill))
     texts = _renditions(job, handles)
     names = _names(job, handles)
     order = _order(job, request, handles)
@@ -251,12 +274,11 @@ def split_parts(text, limit):
 def prepare_helper(job, host, request):
     """Write the helper prompt and the rendition parts; return the helper runs the page should start."""
     handles = request.get("conversions", [])
-    skill_bytes = _skill_bytes(job, request)
-    parse_skill(skill_bytes)
+    skill, skill_bytes = _skill(job, request)
     limit = int(request.get("partBytes") or HELPER_PART_BYTES)
     if limit < 1024:
         raise Refusal("run-invalid", detail="partBytes")
-    prompt = system_prompt(None, HELPER_OUTPUT)
+    prompt = system_prompt(None, HELPER_OUTPUT + _skill_note(skill))
     job.write_file("prompt.md", prompt)
     job.write_file("SKILL.md", skill_bytes)
     texts = _renditions(job, handles)

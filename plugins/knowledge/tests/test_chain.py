@@ -113,10 +113,46 @@ class RunTests(ChainCase):
 
     def test_create_failure_is_an_error_answer(self):
         core = FakeCore(self.tmp / "second")
-        result = Page(core, self).run("create", picks={"s": {"SKILL.md": "not a skill"}}, stage=(),
-                                      id="other-kb", title="Other")
-        self.assertEqual(result["error"], "header-missing")
+        result = Page(core, self).run("create", picks={"s": {"SKILL.md": support.SKILL}}, stage=(),
+                                      id="Not An Id", title="Other")
+        self.assertEqual(result["error"], "run-invalid")
         self.assertIsNone(core.head())
+
+    def create(self, name, picks, title="Other"):
+        core = FakeCore(self.tmp / name)
+        result = Page(core, self).run("create", picks=picks, stage=(), id="other-kb", title=title)
+        self.assertIn("summary", result, result)
+        stored = (core.repo / "skill" / "SKILL.md").read_bytes()
+        return core, stored
+
+    def test_create_accepts_a_skill_without_a_header(self):
+        text = "Extract the named entities of each document.\n\nQuote the passages that mention them word for word.\n"
+        core, stored = self.create("plain", {"s": {"SKILL.md": "﻿\r\n" + text}}, title="Entity notes")
+        header, body, _ = parse_document(stored)
+        self.assertEqual(header, {"name": "Entity notes", "card-format": "oep.card/1"})
+        self.assertEqual(body.strip("\n"), text.strip("\n"))
+        self.assertIn("Entity notes", core.head_message())
+
+    def test_create_without_a_skill_uses_the_built_in_one(self):
+        from kbapp.skill import BUILTIN_NAME, builtin_bytes
+        _, stored = self.create("none", None)
+        self.assertEqual(stored, builtin_bytes())
+        self.assertEqual(parse_document(stored)[0]["name"], BUILTIN_NAME)
+        _, stored = self.create("empty", {"s": {"SKILL.md": " \n\n"}})
+        self.assertEqual(stored, builtin_bytes())
+
+    def test_create_keeps_a_conforming_skill_unchanged(self):
+        _, stored = self.create("exact", {"s": {"SKILL.md": support.SKILL}})
+        self.assertEqual(stored, support.SKILL.encode("utf-8"))
+
+    def test_create_accepts_a_skill_with_a_broken_header(self):
+        text = "---\nname: broken\ntags:\n  a: {}\n\tbad: line\n---\nInstructions.\n"
+        _, stored = self.create("broken", {"s": {"notes.md": text}})
+        header, body, _ = parse_document(stored)
+        self.assertEqual(header["name"], "broken")
+        self.assertNotIn("tags", header)
+        self.assertIn("Instructions.", body)
+        self.assertIn("bad: line", body)  # what could not be read stays in the instructions
 
     def test_raw_run_on_gateway(self):
         picks = {"p1": {"a.txt": support.RAW_A, "b.txt": support.RAW_B, "picture.gif": GIF}}
@@ -272,7 +308,7 @@ class PageOpsTests(ChainCase):
         self.assertEqual((result["ok"], result["name"], result["tags"], result["sections"]),
                          (True, "example-instrument-specs", 2, 2))
         _, result = self.page.job({"op": "skill-check"}, picks={"s": {"SKILL.md": "---\nname: x\n\tbad\n---\n"}})
-        self.assertEqual((result["ok"], result["code"], result["params"]), (False, "header-invalid", {"line": 3}))
+        self.assertEqual((result["ok"], result["name"], result["tags"]), (True, "x", 0))
 
     def test_index_hands_over_when_raw_is_not_staged(self):
         stage = ["kb.json", "skill/", "cards/", ".index/text/"]

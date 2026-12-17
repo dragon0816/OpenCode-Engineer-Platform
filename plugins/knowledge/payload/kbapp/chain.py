@@ -109,10 +109,9 @@ def _next(base, step, seq, stage=None, picks=True, helpers=None, helper_prompt=N
 
 
 def _skill_pick(job):
+    """The staged Skill pick, or None (the create run then uses the built-in general Skill)."""
     picks = job.staged("picks")
-    if len(picks) != 1:
-        raise Refusal("run-invalid", detail="pick one SKILL.md")
-    return picks[0]
+    return picks[0] if picks else None
 
 
 def run_step(job, host, request):

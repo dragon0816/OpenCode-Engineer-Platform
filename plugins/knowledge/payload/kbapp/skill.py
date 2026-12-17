@@ -18,13 +18,19 @@
         required: true
 
 Defaults: a tag is optional, takes many values and has an open vocabulary; a section is optional.
+
+A Skill is never refused (owner, 2026-12-18): ``parse_skill`` reads whatever the person picked. A file that follows the
+contract is used and stored unchanged; any other file is read leniently (no header: all instructions with a default
+header; unknown keys and unusable values ignored; an unreadable header kept in the instructions; an empty file: the
+built-in general Skill) and stored with a conforming header written by ``skill_file``.
 """
 
 import hashlib
 import re
+from pathlib import Path
 
-from .header import Quoted, parse_document
-from .reasons import Refusal, reason
+from .header import Quoted, needs_quotes, parse_document, parse_header, quote
+from .reasons import Refusal
 from .text import norm, one_line
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
@@ -70,6 +76,7 @@ class Skill:
         self.sections = sections  # list of Section, in declared order
         self.body = body
         self.sha256 = sha256
+        self.exact = True  # False when read leniently (the stored file is then written by skill_file)
 
     def summary(self):
         return {
@@ -80,6 +87,7 @@ class Skill:
             "relations": list(self.relations),
             "sections": [{"name": section.name, "required": section.required} for section in self.sections],
             "counts": {"tags": len(self.tags), "relations": len(self.relations), "sections": len(self.sections)},
+            "builtin": self.name == BUILTIN_NAME,
         }
 
 
@@ -116,9 +124,9 @@ def _tag(name, options):
     return tag
 
 
-def parse_skill(data):
-    """Check a SKILL.md (bytes or text). Return a Skill or raise Refusal with the reason."""
-    raw = data if isinstance(data, bytes) else data.encode("utf-8")
+def _parse_strict(raw):
+    """The exact contract: a Skill when every part of the file conforms, else Refusal (used to keep a conforming
+    file byte for byte)."""
     header, body, _ = parse_document(raw)
     for key in header:
         if key not in SKILL_KEYS:
@@ -176,11 +184,223 @@ def parse_skill(data):
                  hashlib.sha256(raw).hexdigest())
 
 
-def check_skill(data):
-    """Return {ok: True, skill: summary} or {ok: False, reason}; used when the user chooses a Skill."""
+# Lenient reading (owner, 2026-12-18): any file the person picks is a usable Skill ----------------------------------
+
+BUILTIN = Path(__file__).resolve().parent.parent / "skills" / "general" / "SKILL.md"
+BUILTIN_NAME = "General (built-in)"
+FALLBACK_NAME = "Skill"
+
+
+def builtin_bytes():
+    """The general-purpose Skill shipped with the app (used when no Skill, or an empty file, is chosen)."""
+    return BUILTIN.read_bytes()
+
+
+def _decode(raw):
+    text = raw.decode("utf-8", "replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _find_header(lines):
+    """(start, end) line indexes of the --- lines around a header after optional blank lines, else None."""
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start >= len(lines) or lines[start].strip() != "---":
+        return None
+    for index in range(start + 1, len(lines)):
+        if lines[index].strip() in ("---", "..."):
+            return start, index
+    return None
+
+
+def _top_level_chunks(lines):
+    """The header split into blocks that each start with a line at column 0 (with the lines indented under it)."""
+    chunks = []
+    for number, line in enumerate(lines):
+        if line[:1] not in ("", " ", "#") or not chunks:  # a line indented by a tab is its own (unusable) block
+            chunks.append([])
+        chunks[-1].append((number, line))
+    return chunks
+
+
+def _lenient_header(lines):
+    """Parse what can be parsed: the whole header, else each top-level key on its own. Returns (mapping, broken)."""
     try:
-        return {"ok": True, "skill": parse_skill(data).summary()}
-    except Refusal as refusal:
-        return {"ok": False, "reason": refusal.reason}
-    except UnicodeError:
-        return {"ok": False, "reason": reason("header-encoding")}
+        return parse_header(lines, 2), False
+    except Refusal:
+        pass
+    mapping = {}
+    broken = False
+    for chunk in _top_level_chunks(lines):
+        try:
+            part = parse_header([line for _, line in chunk], chunk[0][0] + 2)
+        except Refusal:
+            if any(line.strip() and not line.lstrip().startswith("#") for _, line in chunk):
+                broken = True
+            continue
+        if not isinstance(part, dict):
+            broken = True
+            continue
+        for key, value in part.items():
+            mapping.setdefault(key, value)
+    return mapping, broken
+
+
+def _option(value):
+    """True / False for a tag or section option written as a boolean (also yes/no), else None (ignored)."""
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "yes", "on"):
+            return True
+        if lowered in ("false", "no", "off"):
+            return False
+    return None
+
+
+def _lenient_tags(declared):
+    tags = {}
+    if not isinstance(declared, dict):
+        return tags
+    for name, options in declared.items():
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            continue
+        tag = Tag(name)
+        if isinstance(options, dict):
+            for option, value in options.items():
+                if option in ("required", "multiple") and _option(value) is not None:
+                    setattr(tag, option, _option(value))
+                elif option == "values" and isinstance(value, list):
+                    values = []
+                    for item in value:
+                        if one_line(item, 1, 100) and norm(item) not in values:
+                            values.append(norm(item))
+                    tag.values = values or None
+        tags[name] = tag
+    return tags
+
+
+def _lenient_relations(declared):
+    if isinstance(declared, str):
+        declared = [declared]
+    relations = []
+    for relation in declared if isinstance(declared, list) else []:
+        if isinstance(relation, str) and NAME.fullmatch(relation) and relation not in relations:
+            relations.append(relation)
+    return relations
+
+
+def _lenient_sections(declared):
+    sections = []
+    seen = set()
+    for item in declared if isinstance(declared, list) else []:
+        if isinstance(item, str):
+            item = {"name": item}
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if (not one_line(name, 1, 60) or name != name.strip() or name.lower() in RESERVED_SECTIONS
+                or name in seen):
+            continue
+        section = Section(name)
+        if _option(item.get("required")) is not None:
+            section.required = _option(item.get("required"))
+        seen.add(name)
+        sections.append(section)
+    return sections
+
+
+def _lenient(raw, fallback_name):
+    text = _decode(raw)
+    lines = text.split("\n")
+    found = _find_header(lines)
+    header, broken = ({}, False) if found is None else _lenient_header(lines[found[0] + 1:found[1]])
+    if found is None or broken:
+        body = text  # nothing of what the person wrote is dropped
+    else:
+        body = "\n".join(lines[found[1] + 1:])
+    name = header.get("name")
+    name = name.strip() if one_line(name, 1, 100) else (fallback_name or "").strip() or FALLBACK_NAME
+    description = header.get("description")
+    description = description.strip() if one_line(description, 0, 4000) else ""
+    return Skill(name, description, _lenient_tags(header.get("tags")), _lenient_relations(header.get("relations")),
+                 _lenient_sections(header.get("sections")), body.strip("\n"), hashlib.sha256(raw).hexdigest())
+
+
+def _fallback_name(name):
+    return name.strip()[:100] if one_line(name, 1, 1000) else None
+
+
+def parse_skill(data, fallback_name=None):
+    """Read a SKILL.md (bytes or text) as a Skill. It never refuses (owner, 2026-12-18): a file without a header is all
+    instructions; unknown keys and values that do not fit are ignored and their defaults used; a header that cannot be
+    read is kept in the instructions; an empty file means the built-in general Skill. ``fallback_name`` names a Skill
+    whose header gives no name (the KB's name)."""
+    raw = data if isinstance(data, bytes) else data.encode("utf-8")
+    if not _decode(raw).strip():
+        raw = builtin_bytes()
+    try:
+        skill = _parse_strict(raw)
+        skill.exact = True
+        return skill
+    except (Refusal, UnicodeError):
+        pass
+    skill = _lenient(raw, _fallback_name(fallback_name))
+    skill.exact = False
+    return skill
+
+
+def _flow(values):
+    return "[" + ", ".join(quote(value) if needs_quotes(value, True) else value for value in values) + "]"
+
+
+def _scalar_text(value):
+    return quote(value) if needs_quotes(value) else value
+
+
+def skill_file(skill):
+    """The SKILL.md the KB stores for a Skill read leniently: a conforming header with what was used, then the
+    instructions. Stored this way, helpers, older app versions and the strict reader all see the same Skill."""
+    out = ["---", "name: " + _scalar_text(skill.name)]
+    if skill.description:
+        out.append("description: " + _scalar_text(skill.description))
+    out.append("card-format: oep.card/1")
+    if skill.tags:
+        out.append("tags:")
+        for tag in skill.tags.values():
+            out.append("  " + tag.name + ":")
+            if tag.required:
+                out.append("    required: true")
+            if not tag.multiple:
+                out.append("    multiple: false")
+            if tag.values:
+                out.append("    values: " + _flow(tag.values))
+    if skill.relations:
+        out.append("relations: " + _flow(skill.relations))
+    if skill.sections:
+        out.append("sections:")
+        for section in skill.sections:
+            out.append("  - name: " + _scalar_text(section.name))
+            if section.required:
+                out.append("    required: true")
+    out.append("---")
+    return ("\n".join(out) + "\n" + skill.body + "\n").encode("utf-8")
+
+
+def load_skill(data, fallback_name=None):
+    """(Skill, the bytes to store as skill/SKILL.md). A conforming file is stored unchanged."""
+    raw = data if isinstance(data, bytes) else data.encode("utf-8")
+    skill = parse_skill(raw, fallback_name)
+    if skill.exact:
+        stored = raw if _decode(raw).strip() else builtin_bytes()
+        return skill, stored
+    stored = skill_file(skill)
+    skill.sha256 = hashlib.sha256(stored).hexdigest()
+    return skill, stored
+
+
+def check_skill(data, fallback_name=None):
+    """{ok: True, skill: summary}: what the KB will use from a picked file (it is never refused)."""
+    return {"ok": True, "skill": parse_skill(data, fallback_name).summary()}

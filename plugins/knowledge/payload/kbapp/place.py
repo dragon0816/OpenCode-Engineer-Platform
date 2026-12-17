@@ -24,9 +24,23 @@ from .host import HostError
 from .jobdir import walk_files
 from .rawname import name_prefix, raw_name, sha256_file
 from .reasons import Refusal, reason
-from .skill import parse_skill
+from .skill import builtin_bytes, load_skill, parse_skill
 
 KIND_ORIGIN = {"skill": "skill", "import": "import"}
+
+
+def picked_skill(job, handle):
+    """The bytes of the Skill the person picked (the only file, else the one named SKILL.md, else the first .md file);
+    the built-in general Skill when nothing was picked."""
+    if not handle:
+        return builtin_bytes()
+    files, _ = walk_files(job.pick(handle))
+    if not files:
+        return builtin_bytes()
+    named = [item for item in files if item[0].lower().endswith("skill.md")]
+    markdown = [item for item in files if item[0].lower().endswith(".md")]
+    chosen = (named or markdown or files)[0]
+    return chosen[1].read_bytes()
 
 
 def looks_like_card(data):
@@ -163,14 +177,9 @@ def place(job, host, request):
         raise Refusal("run-invalid", detail="path")
     kb = kbmeta.load(job.repo / "kb.json")
     if kind == "skill":
-        skill_files, _ = walk_files(job.pick(request.get("skill", "")))
-        skill_files = [item for item in skill_files if item[0].lower().endswith("skill.md")] or skill_files
-        if len(skill_files) != 1:
-            raise Refusal("run-invalid", detail="pick one SKILL.md")
-        skill_bytes = skill_files[0][1].read_bytes()
+        skill, skill_bytes = load_skill(picked_skill(job, request.get("skill")), kb.get("title"))
     else:
-        skill_bytes = (job.repo / "skill" / "SKILL.md").read_bytes()
-    skill = parse_skill(skill_bytes)
+        skill = parse_skill((job.repo / "skill" / "SKILL.md").read_bytes(), kb.get("title"))
 
     inventory = raw_inventory(job)
     current = existing_cards(job)
@@ -299,12 +308,7 @@ def init(job, host, request):
     run = request.get("run")
     if not valid_run(run):
         raise Refusal("run-invalid", detail="run")
-    skill_files, _ = walk_files(job.pick(request.get("skill", "")))
-    skill_files = [item for item in skill_files if item[0].lower().endswith("skill.md")] or skill_files
-    if len(skill_files) != 1:
-        raise Refusal("run-invalid", detail="pick one SKILL.md")
-    skill_bytes = skill_files[0][1].read_bytes()
-    skill = parse_skill(skill_bytes)
+    skill, skill_bytes = load_skill(picked_skill(job, request.get("skill")), request.get("title"))
     created = request.get("created") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     kb = kbmeta.new(request.get("id"), request.get("title"), request.get("about", ""), created)
     job.clear_out_repo()
@@ -318,4 +322,5 @@ def init(job, host, request):
         return {"committed": False, "error": error.code}
     head = reply.get("head") if isinstance(reply, dict) else None
     state = {"cards": {}, "raw": {}, "skill": skill, "kb": kb, "texts": {}}
-    return {"committed": True, "head": head, "skill": skill.summary(), "index": index.write(job, host, state, head)}
+    return {"committed": True, "head": head, "skill": skill.summary(), "exact": skill.exact,
+            "index": index.write(job, host, state, head)}

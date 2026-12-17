@@ -3,7 +3,7 @@ from core with ``{tool, args, kb, head}``.
 
 | op | what it does |
 | --- | --- |
-| ``skill-check`` | check a picked SKILL.md (the 「✓ 2 種標籤、2 個段落」 line or the reason) |
+| ``skill-check`` | what a KB would use from a picked SKILL.md (never refused; kept for older pages) |
 | ``init`` | first commit of a new KB: kb.json, .gitignore, the Skill |
 | ``convert`` | text renditions of picked raw files (resumable) |
 | ``generate`` | run the Skill on the Gateway model (resumable) |
@@ -22,7 +22,7 @@ from .db import connect_readonly
 from .host import Host
 from .jobdir import Job, walk_files
 from .pageops import browse_job, card_job, index_job, summary_job
-from .place import existing_cards, init, place, raw_inventory
+from .place import existing_cards, init, picked_skill, place, raw_inventory
 from .reasons import Refusal, reason
 from .runner import prepare_helper, run_generate
 from .skill import check_skill, parse_skill
@@ -33,22 +33,13 @@ RESULT_BYTES = 192 * 1024  # a result above this goes to out/files/result.json; 
 
 
 def _skill_check(job, host, request):
-    """``{ok: true, name, tags, sections, skill}`` (counts for the page's 「✓ 2 種標籤、2 個段落」) or
-    ``{ok: false, code, params, reason}``. The Skill is the named pick, else the only staged pick."""
+    """``{ok: true, name, tags, sections, skill}``: what a KB would use from the picked file. A Skill is never refused
+    (owner, 2026-12-18); the 1.0.1 page no longer runs this job, it stays for older pages and tests."""
     handle = request.get("skill")
     if not handle:
         staged = job.staged("picks")
-        handle = staged[0] if len(staged) == 1 else ""
-    files, _ = walk_files(job.pick(handle)) if handle else ([], [])
-    files = [item for item in files if item[0].lower().endswith("skill.md")] or files
-    if len(files) != 1:
-        checked = {"ok": False, "reason": reason("run-invalid", detail="pick one SKILL.md")}
-    else:
-        checked = check_skill(files[0][1].read_bytes())
-    if not checked["ok"]:
-        return dict(checked, **{key: value for key, value in page_reason(checked["reason"]).items()
-                                if key != "reason"})
-    skill = checked["skill"]
+        handle = staged[0] if staged else ""
+    skill = check_skill(picked_skill(job, handle), request.get("title"))["skill"]
     return {"ok": True, "name": skill["name"], "tags": skill["counts"]["tags"],
             "sections": skill["counts"]["sections"], "skill": skill}
 
@@ -62,10 +53,11 @@ def _rebuild(job, host, request):
     chars = {sha: item["chars"] for sha, item in inventory.items()}
     for item in converted["converted"]:
         chars[item["sha256"]] = item["chars"]
+    kb = kbmeta.load(job.repo / "kb.json")
     state = {"cards": {card_id: entry["data"] for card_id, entry in existing_cards(job).items()},
              "raw": {sha: {"path": item["path"], "bytes": item["bytes"]} for sha, item in inventory.items()},
-             "skill": parse_skill((job.repo / "skill" / "SKILL.md").read_bytes()),
-             "kb": kbmeta.load(job.repo / "kb.json"), "chars": chars, "texts": {}}
+             "skill": parse_skill((job.repo / "skill" / "SKILL.md").read_bytes(), kb.get("title")),
+             "kb": kb, "chars": chars, "texts": {}}
     return dict(converted, index=index.write(job, host, state, head))
 
 
