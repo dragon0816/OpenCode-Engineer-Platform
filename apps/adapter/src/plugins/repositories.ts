@@ -64,7 +64,11 @@ function plainPath(root: string, parts: readonly string[]) {
   for (const part of parts) {
     at = join(at, part);
     let info;
-    try { info = lstatSync(at); } catch { return at; }
+    // A part that does not exist ends the check (nothing below it can be a link); any other failure is not hidden.
+    try { info = lstatSync(at); } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes(String((error as NodeJS.ErrnoException).code))) return at;
+      throw error;
+    }
     requirePlugin(!info.isSymbolicLink(), 'runtime-forbidden');
   }
   return at;

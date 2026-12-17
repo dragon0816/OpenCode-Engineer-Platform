@@ -2,8 +2,9 @@
 // temporary OEP_DATA_DIR folder.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import fs, { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { join, sep } from 'node:path';
 import { test } from 'node:test';
 import { findGit } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { AppRepositories, repositoryPath } from '../../apps/adapter/src/plugins/repositories.ts';
@@ -88,6 +89,21 @@ test('create, apply with commit, read, dirty and HEAD checks, undo, discard and 
     { path: 'cards/a.md', offset: 2, size: 6, base64: 'rd ', next: 5 });
   assert.throws(() => repos.read(app, 'example-kb', { path: '.git/config' }), code('runtime-forbidden'));
   assert.throws(() => repos.read(app, 'example-kb', { path: '../example-kb.oep.json' }), code('runtime-input'));
+  // A missing part ends the link check; any other failure to inspect a part is not taken as "missing".
+  assert.throws(() => repos.read(app, 'example-kb', { path: 'cards/missing/x.md' }), code('file-not-found'));
+  assert.throws(() => repos.read(app, 'example-kb', { path: 'cards/a.md/x.md' }), code('file-not-found'));
+  const realLstat = fs.lstatSync;
+  fs.lstatSync = ((path: string, options?: unknown) => {
+    if (options === undefined && String(path).endsWith(sep + 'cards')) throw Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' });
+    return realLstat(path, options as never);
+  }) as typeof fs.lstatSync;
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => repos.read(app, 'example-kb', { path: 'cards/a.md' }), { code: 'EACCES' });
+  } finally {
+    fs.lstatSync = realLstat;
+    syncBuiltinESMExports();
+  }
 
   // A manual edit refuses the next change until it is discarded.
   writeFileSync(join(folder, 'cards', 'a.md'), 'edited by hand');
