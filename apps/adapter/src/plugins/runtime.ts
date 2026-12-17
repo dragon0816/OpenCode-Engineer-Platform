@@ -33,6 +33,8 @@ import type { PluginEvents } from './events.ts';
 import type { PluginKnowledge } from './knowledge.ts';
 import { pluginRequest } from './network.ts';
 import { runPython } from './python.ts';
+import { appRelativePath, helperInputName, OutputStore, readTree, repoIdPattern } from './app-files.ts';
+import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import { GenerateError, type GenerateResult } from '../opencode/app-models.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
@@ -62,6 +64,8 @@ type DashboardServices = {
   request?: Parameters<typeof pluginRequest>[3];
   /** models.generate (design KNOWLEDGE_PIPELINE_APP §6.2): the launcher's unscoped Applications relay. */
   generate?: (system: string, user: string, signal: AbortSignal, beforeRequest?: () => void) => Promise<GenerateResult>;
+  /** helpers.list / helpers.run (design KNOWLEDGE_PIPELINE_APP §6.2): Claude Code and Codex through the staged run. */
+  helpers?: Pick<ExternalDelegations, 'appHelpers' | 'appHelperRun'>;
 };
 type Draft = { id: string; title: string; reviewType: string };
 export const sourceLimit = 8 * 1024 * 1024;
@@ -155,6 +159,8 @@ export class PluginRuntime {
   private readonly dashboard: DashboardServices;
   private readonly reference: (session: string, source: string, sha256: string) =>
     { name: string; bytes: Buffer; confidential: boolean };
+  /** Output handles of helper runs (and, with core's job staging, of jobs). */
+  readonly outputs: OutputStore;
 
   /** Tests only: replaces documentOcr, to observe the options and vision a job's recognizer is built with. */
   ocrFactory: (options: OcrOptions, vision: NonNullable<Runtime['knowledge']>['ocrVision'] | undefined) => DocumentOcr = documentOcr;
@@ -170,6 +176,7 @@ export class PluginRuntime {
     this.intake = intake;
     this.mailbox = mailbox;
     this.dashboard = dashboard;
+    this.outputs = new OutputStore(root);
     registry.onDeactivate = (plugin) => this.deactivate(plugin);
   }
 
@@ -1086,6 +1093,49 @@ export class PluginRuntime {
     }
   }
 
+  /**
+   * helpers.run (design KNOWLEDGE_PIPELINE_APP §6.2): `inputs` name files of this Application's own repositories
+   * (`repo: { id, paths }`) and its output handles (`outputs`), never page bytes. They are staged in the helper's
+   * `oep-inputs/` as `repo/<path>` and `outputs/<handle>/<path>`, a leading dot of a name becoming `dot-` (`.index` is
+   * `dot-index`), and listed for the helper in its prompt. The helper's Markdown files come back as a new output handle; helper failures come back
+   * typed (`{ failure, reason? }`, requirement R2).
+   */
+  private async helperRun(grant: Grant, params: Record<string, unknown>, client?: AbortSignal) {
+    const helpers = this.dashboard.helpers;
+    requirePlugin(helpers, 'runtime-forbidden');
+    requirePlugin(Object.keys(params).every(key => ['helper', 'prompt', 'inputs'].includes(key)), 'runtime-input');
+    const helper = text(params.helper, 128);
+    const prompt = text(params.prompt, 64 * 1024);
+    const inputs = (params.inputs ?? {}) as Record<string, unknown>;
+    requirePlugin(inputs && typeof inputs === 'object' && !Array.isArray(inputs) &&
+      Object.keys(inputs).every(key => key === 'repo' || key === 'outputs'), 'runtime-input');
+    const files: { name: string; bytes: Buffer }[] = [];
+    if (inputs.repo !== undefined) {
+      const repo = inputs.repo as Record<string, unknown>;
+      requirePlugin(repo && typeof repo === 'object' && typeof repo.id === 'string' && repoIdPattern.test(repo.id) &&
+        repo.id.length <= 80 && Array.isArray(repo.paths) && repo.paths.length > 0, 'runtime-input');
+      const root = join(this.dataRoot(grant), 'repos', repo.id);
+      requirePlugin(existsSync(root), 'runtime-forbidden');
+      checkDirectory(root);
+      const read: { path: string; bytes: Buffer }[] = [];
+      for (const path of new Set(repo.paths.map(path => appRelativePath(path)))) readTree(root, path, read, 'repo/');
+      files.push(...read.map(({ path, bytes }) => ({ name: helperInputName(path), bytes })));
+    }
+    if (inputs.outputs !== undefined) {
+      requirePlugin(Array.isArray(inputs.outputs), 'runtime-input');
+      for (const handle of new Set(inputs.outputs)) {
+        for (const { path, bytes } of this.outputs.read(grant.id, handle)) files.push({ name: helperInputName(`outputs/${handle}/${path}`), bytes });
+      }
+    }
+    requirePlugin(files.length > 0, 'runtime-input');
+    const signal = AbortSignal.any([grant.stop.signal, ...client ? [client] : []]);
+    const result = await helpers.appHelperRun(helper, { prompt, inputs: files }, signal);
+    this.active(grant);
+    if ('failure' in result) return result;
+    const output = this.outputs.save(grant.id, result.files);
+    return { output, files: result.files.map(({ path, bytes }) => ({ path, bytes: bytes.length })) };
+  }
+
   panel(grant: Grant, component: string) {
     requirePlugin(grant.plugin.manifest.components.panels.some(({ id }) => id === component), 'page-not-found');
     return grant.plugin.views.find(({ id }) => id === component)!;
@@ -1224,6 +1274,12 @@ export class PluginRuntime {
         return { panels: components.panels.map(({ id }) => id), reviewTypes: components.reviewTypes,
           collections: components.collections, workers: components.pythonWorkers.map(({ id }) => id) };
       case 'jobs.start': return this.start(grant, params);
+      case 'helpers.list':
+        requirePlugin(this.dashboard.helpers, 'runtime-forbidden');
+        requirePlugin(Object.keys(params).every(key => key === 'recheck') &&
+          (params.recheck === undefined || typeof params.recheck === 'boolean'), 'runtime-input');
+        return { helpers: this.dashboard.helpers.appHelpers(params.recheck === true) };
+      case 'helpers.run': return this.helperRun(grant, params, client);
       case 'intake.list':
         requirePlugin(this.intake, 'runtime-forbidden');
         return this.intake.list(grant.id, grant.page);

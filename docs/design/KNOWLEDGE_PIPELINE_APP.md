@@ -423,6 +423,24 @@ Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `setting
 | `documents.ocr { page, mime, base64, chart? }` | worker → core | OCR of one PNG or JPEG image, available to the normal jobs of every Application (owner C2); below |
 | `components.agentTools` (manifest) and tool jobs | installation, core → worker | §5 |
 
+**`helpers.list` and `helpers.run` in detail (core B, S4).**
+
+- `helpers.list { recheck? }` returns `{ helpers: [{ id, label, provider, ready, reason? }] }`: the active Claude Code and
+  Codex assistants. `reason` (R1) is `disabled`, `missing`, `signed-out`, `checking` (only while a check is queued or
+  running), `probe-failed`, `probe-timeout` or `unavailable`. `recheck: true` probes every listed helper again.
+- `helpers.run { helper, prompt, inputs: { repo?: { id, paths }, outputs?: [handle] } }`. `helper` is an id from
+  `helpers.list`; `paths` are files or folders of that repository (walked without following links; `.git` refused).
+  Inputs are staged read-only in the helper's `oep-inputs/` as `repo/<path>` and `outputs/<handle>/<path>`; a name
+  segment's leading dot becomes `dot-` (`repo/.index/text/<sha>.txt` is `repo/dot-index/text/<sha>.txt`), because the
+  helper copy takes no dot names. Core appends the staged names to the prompt and tells the helper to write each result
+  as one `.md` file under `output/` of its working copy.
+- Success: `{ output: <handle>, files: [{ path, bytes }] }`, the `.md` files under `output/` (other files are dropped).
+  Helper failures are not thrown but returned typed (R2): `{ failure: 'unavailable', reason }` (a reason of
+  `helpers.list`), or `{ failure }` with `secret`, `input-limit`, `stop-unverified`, `timeout` (the existing ten-minute
+  cap), `output-missing`, `output-invalid`, `cancelled` (the page went away) or `failed`. Input and scope errors are
+  `PluginError` codes (`runtime-input`, `runtime-forbidden`). The page maps `unavailable` to its helper messages
+  (`helper-missing`, `helper-signed-out`) and the rest to `helper-failed`.
+
 `models.generate`, `documents.ocr`, `repo.read` and `repo.apply` are worker-only: they join the `reserved` set of
 `app-bridge-host.js:11-12`, so a page frame cannot call them. Nothing else is added: no `net.request`, no signing, no
 schedules, no credential calls.

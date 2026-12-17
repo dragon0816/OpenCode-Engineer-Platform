@@ -12,7 +12,7 @@ import { openKnowledgeExport } from './knowledge-export.js';
 const runtimeMethods = ['jobs.start', 'jobs.status', 'jobs.cancel', 'sources.list', 'sources.reference', 'sources.url',
   'data.read', 'data.write', 'settings.read', 'settings.write', 'reviews.status', 'publish.request', 'components.list',
   'knowledge.editions.list', 'knowledge.cards.list', 'intake.list', 'intake.resume', 'intake.submit',
-  'viewer.get', 'viewer.set', 'viewer.delete', 'viewer.list'];
+  'viewer.get', 'viewer.set', 'viewer.delete', 'viewer.list', 'helpers.list', 'helpers.run'];
 // Host methods only the first-party builder pages may use (the builder ID gate stays, owner answer 1).
 const builderOnly = new Set(['reviews.action', 'knowledge.cardpreview', 'knowledge.passage', 'sources.service',
   'bi.originalpdf', 'secrets.status', 'secrets.request', 'secrets.clear']);
