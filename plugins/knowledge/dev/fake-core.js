@@ -160,6 +160,8 @@ export function createFake() {
       return listRepo(kb);
     },
     'repo.remote': async ({ id, action, expectedHead }) => {
+      // Like core: every action names the HEAD it expects (null for a repository without commits).
+      if (expectedHead !== null && typeof expectedHead !== 'string') throw refusal('runtime-input');
       const kb = need(id);
       await pause(fake.jobDelay);
       if (fake.remoteRefusal) {
@@ -168,11 +170,11 @@ export function createFake() {
         throw refusal(code, params);
       }
       if (fake.service.state !== 'connected') throw refusal('service-signed-out', { issue: 'service-auth' });
+      checkHead(kb, expectedHead);
       if (action === 'create') {
         kb.remote = { serviceId: 'svc', repositoryId: 'svc-' + kb.id, kbId: 'kb-' + kb.id };
         return { head: head(kb).id, remote: { repositoryId: kb.remote.repositoryId, kbId: kb.remote.kbId }, pushed: true };
       }
-      checkHead(kb, expectedHead);
       if (action === 'push') return { head: head(kb).id, pushed: true };
       if (action === 'pull') {
         if (!fake.pullCards) return { head: head(kb).id, updated: false };

@@ -150,7 +150,11 @@ async function createDialog() {
     box.close();
     let serviceError = null;
     if (remote.checked) {
-      try { await app.core.call('repo.remote', { id, action: 'create' }); }
+      try {
+        // Core's repo.remote names the HEAD it expects: the create run's commit.
+        const head = (await app.refreshRepos()).find(repo => repo.id === id)?.head?.id ?? null;
+        await app.core.call('repo.remote', { id, action: 'create', expectedHead: head });
+      }
       catch (error) { serviceError = error; }
     }
     await app.refreshRepos();

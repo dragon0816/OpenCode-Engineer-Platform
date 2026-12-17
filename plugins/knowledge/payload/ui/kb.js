@@ -581,7 +581,7 @@ async function publish() {
   try {
     if (!await serviceConnected()) view.error = { code: 'service-signed-out' };
     else {
-      await app.core.call('repo.remote', { id: kb.id, action: 'create' });
+      await app.core.call('repo.remote', { id: kb.id, action: 'create', expectedHead: kb.head?.id ?? null });
       view.note = t('service.published');
     }
   } catch (error) { view.error = error; }
