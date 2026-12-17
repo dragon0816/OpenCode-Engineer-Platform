@@ -8883,3 +8883,49 @@ Measured on the Windows 11 development PC (Python 3.12.7, Git 2.53, Node 24), sy
   Python stage between jobs to save about 0.55 s. It would change the sandbox's one-job-one-stage rule for a gain users
   hardly notice; revisit only if field use shows tool calls queueing.
 - **Go** for the parallel phase (core A, core B, app A, app B).
+
+## 2026-12-17 · Knowledge pipeline app A, S9–S12: the app's engine and its own choices (branch `t3/kb-pipeline-app-engine`)
+
+- **Scope.** `plugins/knowledge` (`oep.knowledge` 1.0.0, worker `oep.knowledge.worker`): S9 card check, header
+  subset and Skill contract; S10 placement, raw naming, one-commit runs, undo by Git, Skill redo with C1; S11
+  converter, OCR through `documents.ocr`, runner on `models.generate` or `helpers.run`; S12 SQLite index,
+  `summary.json`, staleness and the four `oep_kb_*` tool answers. Python stdlib plus pypdfium2 only; no legacy code is
+  imported or called. Core calls are coded against design §6.2 with a fake core (`tests/fakecore.py`, a real
+  temporary Git repository) until core A and core B land.
+- **Job folder layout is one file.** `kbapp/jobdir.py` holds every staging name (`in/picks/<h>`, `in/outputs/<h>`,
+  `in/repo`, `in/kbs/<kb>/summary.json`, `out/files`, `out/repo`, `out/repo.remove`). The design does not fix
+  these names; when core A's staging lands, only this file changes. Rejected: reading paths from each request,
+  which would spread the contract over every operation.
+- **The index is built in the job that commits.** `place` and `init` build `.index/index.sqlite` and
+  `.index/summary.json` right after `repo.apply` returns the new commit and write them with a message-less
+  `repo.apply`. `rebuild` (page open, clone, pull) converts missing renditions from `raw/` and re-indexes. A failed
+  build writes nothing; the old index keeps answering with `index.stale`. `index-status` reads `meta.built_from` from
+  the staged index (the file core stages for tool jobs), falling back to `summary.json`.
+- **Paging.** Every tool answer stays under 64 KiB measured as the worker frame encodes it (ASCII-escaped JSON), far
+  below the 256 KiB frame. Cursors are `v1.<base64url>` bound to the index commit (find, read_card with the card id) or
+  to the raw file (read_raw byte offset), so a cursor from an older index is refused with `tool-cursor` instead of
+  returning shifted results. No count limit is added. `read_raw` loops over `repo.read` ranges and never splits a UTF-8
+  character.
+- **Own choices where the design is silent:** in a Skill redo a regenerated card may not take the id of a kept
+  imported card (rejected with a reason); raw files no accepted card cites are not stored; in path ② a `.md` file is a
+  card when its header has a `format:` line; `oep_kb_find` reports `both` when a card relates both ways; a job result
+  above 192 KiB goes to `out/files/result.json` and the frame carries counts.
+- **Open contract questions for core A/B** (listed in the app A report): the HEAD field in requests and the reply
+  shapes of `repo.apply` and `repo.read`; the `out/repo.remove` format; whether `repo.create` makes a first commit
+  (the app commits `Kind: skill` itself); who sets the commit author; the manifest key for agent tools (the current
+  parser refuses unknown keys, so the declarations ship as `payload/tools.json` for core A to wire); how the list tool
+  receives granted KBs (`kbs` in the request or `in/kbs/`); how helper inputs name files inside an output handle.
+- **Aligned with app B's page contract** (`KNOWLEDGE_PIPELINE_PAGE.md` §3, branch `t3/kb-pipeline-app-page` at
+  `5fa3bf2`). Accepted the run chain: `{op: 'run', kind: create|raw|cards|skill}` answers `{next: {input, stage?,
+  picks?, helpers?}}` or `{summary}`; `kbapp/chain.py` drives convert → generate (Gateway) or prepare + helper tasks →
+  place, and `$self` names the returning job's output (`SKILL.md` and `parts/<sha>/<n>.txt` in it). The worker does not
+  get handle names, so every chain job marks its output with `step.json {run, step, seq}` and later jobs pick the
+  latest conversion or generation among the staged outputs; unmarked outputs are helper cards. Path ② also converts
+  its raw files, so renditions exist right after the commit. Page jobs `index`, `summary`, `browse`, `card` and the
+  `skill-check` counts are in `kbapp/pageops.py`; our reason codes map to the page's codes (`image-format`,
+  `no-text`, `tag-required`, …) with the full reason attached. `index` hands over once to a job that also stages
+  `raw/` and `.index/` when the page's first stage lacks `raw/`. The manifest's page gets its `ui` block from the build
+  script when `payload/ui/index.html` exists (validated with app B's files: 50 files, parser OK).
+- **One change asked of the page:** a worker cannot fail a job with a code today (an exception only gives
+  `plugin-runtime-failed`), so failures come back as a result `{error, params, reason}`; the page's job helper should
+  treat such a result as a job error with that code (`repo-changed`, `repo-dirty`, `index-unavailable`, …).

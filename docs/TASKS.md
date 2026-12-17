@@ -4138,6 +4138,15 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   bridge; core B S5 `models.generate` → S15 `documents.ocr` for every Application → S4 `helpers.run` → S6 service
   connection and KB server `kind: "repo"` → S8 release; app A S9 card check → S10 placement, undo, Skill redo → S11
   converter (with OCR) and runner → S12 index and tools; app B S13 page; then S14 end to end, labels and review.
+- [x] App A S9–S12 (branch `t3/kb-pipeline-app-engine`): card check, header subset and Skill contract; placement,
+  raw naming, undo, Skill redo with C1; converter with OCR and the runner; SQLite index, summary and the four
+  `oep_kb_*` answers; the page's run chain and read jobs. 162 app tests pass (`npm run test:app:knowledge`);
+  `npm run build:plugin:knowledge` gives `dist/plugins/Knowledge.oepapp`. Lint, typecheck and scan (0 hits) pass;
+  full `npm test` 1,591: 1,583 pass, 5 skipped, 3 failed, of which two pass alone and one is the known `update-ref`
+  KB server test. Against the fake core only: real core calls wait for core A/B (S14).
+- [ ] S14: wire `payload/tools.json` into core A's agent-tool declaration; confirm the job-folder layout
+  (`kbapp/jobdir.py`) and the contract questions in DECISIONS (app A S9–S12); page treats `{error}` results as job
+  errors; move the `ui` block into `manifest.json` after the merge.
 - [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
   with the owner's OK.
 
