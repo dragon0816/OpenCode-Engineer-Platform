@@ -206,14 +206,18 @@ test('KB migration baselines current branch tips once without replay events', ()
 
 test('KB Git history retains and packs only old tips of deletions and non-fast-forward updates', async () => {
   const root = mkdtempSync(join(requireTestDataDir(), 'kb-history-'));
-  const config = loadConfig({ OEP_KB_ROOT: root });
-  const state = new State(config.stateFile);
+  const id = randomUUID();
+  // Pad the server root so each hidden ref's lock file passes the 260-character Windows path limit on every machine.
+  const lock = (base: string) => join(base, 'g', 'repos', org, 'kb-' + id + '.git', 'refs', 'oep-history', 'f'.repeat(40) + '.lock');
+  const config = loadConfig({ OEP_KB_ROOT: join(root, 'p'.repeat(Math.max(1, 280 - lock(join(root, 'p')).length))) });
+  assert(lock(config.root).length > 260);
+  const state = new State(join(root, 'state.sqlite'));
   try {
-    const id = randomUUID();
     const cwd = join(config.repoDir, org, 'kb-' + id + '.git');
     mkdirSync(cwd, { recursive: true });
+    // Only the setup needs long paths from the test; the server code under test must enable them itself.
     const git = (...args: string[]) => execFileSync('git', [
-      '-c', 'user.name=Synthetic Editor', '-c', 'user.email=editor@oep.invalid', ...args,
+      '-c', 'core.longpaths=true', '-c', 'user.name=Synthetic Editor', '-c', 'user.email=editor@oep.invalid', ...args,
     ], { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     git('init', '--bare');
     const tree = git('mktree');

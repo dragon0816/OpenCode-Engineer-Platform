@@ -10,7 +10,7 @@ import { branchName, sensitive } from './push-scan.ts';
 import { State, type KB, type MarketplaceToken, type Member } from './state.ts';
 import { marketplaceMemberName } from './marketplace.ts';
 import { entry } from './processes.ts';
-import { retainCommits } from './receive.ts';
+import { longPaths, retainCommits } from './receive.ts';
 
 const git = promisify(execFile);
 const memberTeam = 'Members';
@@ -345,7 +345,7 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
         const env = this.forge.gitEnvironment();
         this.state.reconcile(id, refs, before, changes => retainCommits(changes, cwd, env));
         if (Date.now() >= (this.#nextPack.get(id) ?? 0)) {
-          await git('git', ['pack-refs', '--all'], { cwd, env, windowsHide: true, timeout: 30_000 });
+          await git('git', [...longPaths, 'pack-refs', '--all'], { cwd, env, windowsHide: true, timeout: 30_000 });
           this.#nextPack.set(id, Date.now() + packIntervalMs);
         }
       } catch { console.error('Could not reconcile KB branch refs. Retrying.'); }
