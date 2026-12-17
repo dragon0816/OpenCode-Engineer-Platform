@@ -9426,3 +9426,58 @@ validation of user content, no approval gates and no time limits.
   - The help text is adapted from `docs/help/usage/knowledge-quality.md`.
   - The legacy model picker and the replacing import were dropped. The processor comes from 設定, and an import adds to
     the set.
+
+## 2026-12-18 · Knowledge 1.0.4: Gemini review fixes on 1.0.3 (branch `t3/knowledge-1-0-4`, from `t3/knowledge-1-0-3` `fd2a7c7`)
+
+This is an app-only release of `oep.knowledge` 1.0.4: the worker and the page are both 1.0.4. OEP compatibility is
+unchanged (`>=1.0.66`), with no core, adapter or desktop change. The owner's policy still applies: no validation of user
+content, no approval gates, no time or turn limits, and the stage tabs and 設定 stay as they are.
+
+- **Untrusted text in the prompts is data.** The question, each card (id, title, text), the expected answer and the
+  answer under judgement go into delimited blocks (`<question>`, `<cards>`/`<card id="…">`, `<expected_answer>`,
+  `<answer>`). An opening or closing tag of these blocks inside the text is neutralised (`<` becomes `‹`), so a card or
+  an answer cannot close its block and write instructions after it. `prompts/answer.md` and `prompts/judge.md` say the
+  blocks are data and that instructions inside them are ignored. The verdict is read from the judge's reply only.
+  *Rejected:* stripping suspicious sentences from cards (that is validating user content, and it is never complete).
+- **The verdict is read strictly.** `parse_verdict` reads the start of the first non-empty line, negatives first
+  (不一致, 不符合, 不是, 否, NO before 一致, 符合, 是, YES); a 是 inside a sentence is never a verdict. A verdict alone on
+  one of the next few lines is still read. Anything else is `unknown`: the answer check is `ok: null`, the result's
+  `outcome` is `unknown`, and the page shows 「? 無法判斷」, never 符合, and counts it in the summary
+  (「· N 題無法判斷」). `parse_answer` keeps the first `Cards:` line even when it says none.
+- **The page never sends or replaces the whole question set.** 1.0.3 answered the set in one result; above the 192 KiB
+  worker frame the list was cut, the page read an empty set, and the next save wrote that empty set over
+  `questions.json`. Now:
+  - `questions` answers pages of at most 128 KiB with `cursor`/`next`; the page reads every page and checks the count.
+  - A set that does not load completely leaves the list empty with the reason, 「題庫沒有完整載入…」 and
+    重新載入題庫; every button that changes the set stays off until a reload succeeds.
+  - `questions-save` takes `changes: [{put: question} | {delete: id}]`, applied by the worker to the stored set by id.
+  - `questions-import` adds the imported questions to the stored set in the worker (same-text questions are left out)
+    and commits; the page then reads the set again.
+  - The `ask` job's judged step reads the answer again from the answer helper's output instead of carrying it in
+    `next.input` (256 KiB bridge limit); a result keeps at most 20 000 characters of the answer.
+  - *Rejected:* a bigger frame or one page of everything (the limit is core's), and keeping the full-list save for old
+    pages (the page and worker ship together, and that path is the one that lost data).
+- **A question edit no longer rebuilds the index.** After a commit that changed only `questions.json`, the save or import
+  job copies the staged index, sets `meta.built_from` and `summary.json`'s `built_from` to the new HEAD, and writes them
+  with a message-less `repo.apply`. It does this only when the staged index was built for the commit before
+  (`expectedHead`); otherwise the page rebuilds as before. The agent tools then see a current index with the same cards.
+  Saves and imports stage `questions.json`, `.index/index.sqlite` and `.index/summary.json`.
+  *Rejected:* comparing the card and raw trees on every open (more Git reads in every job), and treating every
+  `Kind: settings` commit as index-neutral (`selection.json` and `kb.json` do change the index).
+- **A test run stays busy until it is recorded.** Finishing the run, the remembered score (`rememberBench`) and the
+  stage row now happen inside `stageWork`; the writes after an await apply only while this run is still the knowledge
+  base's last run. The last question's result is drawn as soon as it ends.
+- **Smaller page fixes:** deleting the question open in the editor closes the editor; deleting a knowledge base forgets
+  its last test run of the session; when 全部自動執行 cannot read the question set, 測試 is marked 未完成 with the reason
+  (not 略過), 推送 still runs, and the reason stays on screen after it (the same now holds for a helper that is not
+  ready).
+- **Test-stage wording:** 測試 never changes the knowledge base, so its messages give only the plain reason
+  (「Gateway 模型沒有回應。」, 「已取消。」, 「{helper} 沒有寫出回答。」…). `describe(error, {test})` or an error made
+  with `testError` uses the `test.error.*` twins; other stages keep their wording.
+- **Flaky `KeyError: 'changed'` (test only).** The fake core's `git add -A` trusted Git's stat cache: a `kb.json` of the
+  same size and timestamp as the committed one (a rename to an equally long title within the same timestamp tick)
+  looked unchanged, and the commit failed with "nothing to commit". The fake core now drops written paths from the Git
+  index cache before `add`; a regression test forces the same size and timestamp. Note for core (not changed here):
+  `repo.apply` in `apps/adapter/src/plugins/repositories.ts` uses the same `add -A`, so a same-size rewrite within the
+  timestamp tick of the committed file could in theory be missed there too (it would answer `committed: false`, not
+  fail). People do not save twice within one tick, so this is recorded, not fixed, in this app-only release.

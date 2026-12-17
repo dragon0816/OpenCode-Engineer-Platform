@@ -4415,3 +4415,33 @@ or desktop change. DECISIONS 2026-12-18 「Knowledge 1.0.2」. Candidate: `OEP-o
 - [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.3.oepapp` over 1.0.2, then run a
   question set with the Gateway and with Claude Code.
 - [ ] Not pushed, not merged to `main`.
+
+## 2026-12-18 · Knowledge 1.0.4 (branch `t3/knowledge-1-0-4`, app-only, not pushed)
+
+`oep.knowledge` 1.0.4: the Gemini review fixes on 1.0.3. OEP compatibility is unchanged (`>=1.0.66`), with no core,
+adapter or desktop change. See DECISIONS 2026-12-18 「Knowledge 1.0.4」. Candidate:
+`OEP-ops/candidates/Knowledge-1.0.4.oepapp` (SHA-256 `6450085956cb6634d5eea6daecb48d87be2896daea90fdc060488f8615e62207`,
+516 392 bytes).
+
+- [x] Prompt injection: delimited data blocks for the question, cards, expected answer and answer; block tags inside
+  them neutralised; both prompts treat the blocks as data. Test: an injected card, question and answer cannot force YES.
+- [x] `parse_verdict` reads the start of the first line, negatives first; unclear is 「無法判斷」, never 符合.
+  `parse_answer` keeps the first `Cards:` line.
+- [x] No data loss on large sets: paged `questions`, edits by id (`questions-save` `changes`), import into the stored
+  set in the worker, no editing while the set is not fully loaded (reason and 重新載入題庫); the helper answer is re-read
+  instead of carried in `next.input`. Tested with 2 000 synthetic questions.
+- [x] `runTestStage` keeps the stage busy until the score is recorded; later writes are guarded.
+- [x] A `questions.json`-only commit carries the index over to the new HEAD (no rebuild; agents see a current index),
+  also checked on real core.
+- [x] Page: deleting the edited question closes the editor; deleting a KB forgets its test run; 全部自動執行 reports an
+  unreadable set instead of skipping 測試.
+- [x] Test-stage messages give only the plain reason (no 「知識庫沒有改變」).
+- [x] Flaky `KeyError: 'changed'`: the fake core's Git stat-cache race, fixed with a regression test.
+- [x] Walk-through of stage 5 on the fake host: no 「0 題」 while the set is not loaded; a short reason next to 執行此階段.
+- [x] One full run on `c02f235`: lint (1 478 files), typecheck, `test:app:knowledge` (238), `test:e2e:knowledge-page`
+  (32/32), `test:e2e:knowledge-pipeline` (6/6, real sandboxed worker, AppContainer available).
+- [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.4.oepapp` over 1.0.3, edit a question
+  (no index rebuild), import a large set, run it with the Gateway and with Claude Code.
+- [ ] Core follow-up to consider (not in this release): `repo.apply` uses `git add -A`, which could miss a same-size
+  rewrite within one timestamp tick (DECISIONS 1.0.4, last item).
+- [ ] Not pushed, not merged to `main`.
