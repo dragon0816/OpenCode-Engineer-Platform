@@ -612,6 +612,28 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await browser.evaluate(`document.documentElement.dataset.theme = 'dark'`);
   await frame.ready(`document.documentElement.dataset.theme === 'dark' && getComputedStyle(document.documentElement).colorScheme === 'dark'`);
   await screenshot('kb-sources-en-dark');
+  // Gemini review of KB 1.2.19: in English the stage row ran past the header at a 516–650 px top block. At every width
+  // of that range the row stays inside it, the stage names stay whole and nothing overlaps.
+  const narrowRow = await frame.dom<Record<string, unknown>[]>(`(() => {
+    const bar = document.querySelector('.bi-command-bar');
+    const results = [];
+    for (const width of [516, 540, 580, 620, 650, 700]) {
+      bar.style.inlineSize = width + 'px';
+      const row = document.querySelector('.bi-build-bar');
+      const limit = bar.getBoundingClientRect();
+      const items = [...document.querySelectorAll('#bi-builder-steps > li, #bi-builder-auto, .bi-collapsed-tools')].filter(item => item.checkVisibility());
+      const boxes = items.map(item => item.getBoundingClientRect());
+      const overlap = boxes.some((box, index) => boxes.some((other, at) => at > index && box.left < other.right - 1 &&
+        other.left < box.right - 1 && box.top < other.bottom - 1 && other.top < box.bottom - 1));
+      const cut = [...document.querySelectorAll('#bi-builder-steps button > span:not(.bi-step-number)')]
+        .filter(name => name.checkVisibility() && name.scrollWidth > name.clientWidth + 1).map(name => name.textContent);
+      results.push({ width, overflow: row.scrollWidth > row.clientWidth + 1 || boxes.some(box => box.right > limit.right + 1),
+        overlap, cut });
+    }
+    bar.style.inlineSize = '';
+    return results;
+  })()`);
+  assert.deepEqual(narrowRow, [516, 540, 580, 620, 650, 700].map(width => ({ width, overflow: false, overlap: false, cut: [] })));
 
   // On a narrow screen the frame's content fits without sideways scrolling.
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
