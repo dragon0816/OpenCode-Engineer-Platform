@@ -333,8 +333,8 @@ resource. Calls marked *existing* already exist on the bridge or worker RPC and 
 | --- | --- | --- | --- | --- |
 | 1 | `host.info` | versions, locale, method list | versioning | none |
 | 2 | `llm.complete` / `llm.models` | one Gateway completion (streamed), model aliases | Gateway credentials and the confidentiality rule are core; the app has no network | `modelBroker` *(existing, today job-only)* |
-| 3 | `helpers.list` | external helpers with `ready` and `reason` (`disabled`, `missing`, `signed-out`, `checking`, `unavailable`) and what they can run (`staged-json`) | helper CLIs, their sign-in and settings are core | `helpers.run` (new name for an existing capability, first-party) |
-| 4 | `helpers.run` | one restricted helper run: task text, input files, expected output file and its size limit, timeout | the helper profiles, staging, sandbox, secret check and input limit are core; the app must not start CLIs or see the owner's sign-in | same |
+| 3 | `helpers.list` | external helpers with `ready` and `reason` (`disabled`, `missing`, `signed-out`, `checking`, `probe-failed`, `probe-timeout`, `unavailable`) and what they can run (`staged-json`); `{ recheck: true }` probes again (§3.4 R1) | helper CLIs, their sign-in and settings are core | `helpers.run` (new name for an existing capability, first-party) |
+| 4 | `helpers.run` | one restricted helper run: task text, input files, expected output file and its size limit, timeout; fails with a typed `{ failure, reason }` (§3.4 R2), never a generic error | the helper profiles, staging, sandbox, secret check and input limit are core; the app must not start CLIs or see the owner's sign-in | same |
 | 5 | `jobs.start` / `jobs.status` / `jobs.cancel` | run the app's own Python worker | the isolation wrapper is core | `worker.run` *(existing)* |
 | 6 | `net.request` | HTTPS to a declared host or named endpoint (`kb-server:<id>`, `marketplace`), with `credential: <name>`, optional certificate pin of the endpoint, optional streaming (event streams for live knowledge-server updates), optional `captureCredential` | the app has no network; credentials stay in core | `outboundHosts` / `endpoints` *(existing `network.request`, extended)* |
 | 7 | `git.remote` | `clone`, `fetch`, `push`, `ls-remote` for a repository in a granted folder, with a named credential and pin | network and credentials (the existing `GitRunner` environment: no credential helpers, header injection, pinned key) | `sourceBroker` *(existing)* |
@@ -388,6 +388,38 @@ not merged as they are; the migration reworks them:
 The test changes in `tests/contract/{bi-convert,external-helpers}.test.ts` split the same way: helper readiness and the
 staged run stay as core contract tests of `helpers.list`/`helpers.run`; the benchmark batch and repair tests move to the
 app.
+
+**Requirements for the reworked version (Gemini review of the step-3 commits on `21875fc`, 2026-12-17).** The verdict
+was "fix first": three should-fix findings and one nit. They are not fixed on the old branch; the reworked step 3 must
+meet them, each with a test that fails without it. The review passed sandboxing and isolation, the Copilot exclusion,
+no new gates or limits, the 1.0.64/1.0.65 degradation, the BI freeze, i18n, and 65 of 65 contract tests.
+
+- **R1 — Readiness states after a failed probe (core, `helpers.list`).** On `21875fc`
+  (`external-delegations.ts:247–255`, `external-executor.ts:280–283` and `380–393`):
+  - a start-up `--version` probe that times out or throws leaves the helper in `checking` for good, because
+    `biConversion` never calls `checkUnknown`;
+  - a login probe that times out or fails is reported as `signed-out`.
+
+  Required: distinct reasons `probe-timeout` and `probe-failed`, never `checking` or `signed-out` for them; and a
+  re-check path (`helpers.list { recheck: true }`, offered by the app as 「重新檢查」 next to an unavailable helper).
+  `checking` only while a probe is actually running.
+- **R2 — Typed failure when a helper becomes unavailable mid-run (core `helpers.run` + app).** On `21875fc`, AI repair
+  (`proposeCandidateRepair` → `BiAssist.repairCandidate`) and review card Markdown let `DelegationError` escape, so the
+  person sees a generic HTTP 422 `plugin-runtime-failed` or `review-failed`. Required: `helpers.run` returns a typed
+  failure (`failure: 'unavailable'` with the helper reason, as `knowledge.propose` does today); the app turns it into its
+  own helper-specific message for repair and review, and into `benchmarkFailed` for the benchmark. No helper failure
+  reaches the page as a generic error.
+- **R3 — The helper issue on the run (app).** On `21875fc` (`document-extraction.ts:3300–3316`,
+  `bi-builder.js:2636–2644`):
+  - `status.helperIssue` is not cleared when the benchmark runs again, so a validated run still shows the old error;
+  - the helper-fix guidance shows only when `stage === 'ingest'`, not when the helper failed during the benchmark.
+
+  Required: a new benchmark run (and any successful helper stage) clears the issue it supersedes; the guidance shows
+  for the stage where the helper failed (ingest, benchmark or repair).
+- **R4 (nit) — Wording and the conversion list (app).** Saving extraction settings with a saved helper that is not
+  ready must say `helper-not-ready`, not `helper-unavailable` (that one stays for a helper that no longer exists). The
+  conversion-assistant dropdown (`bi-convert.js:61–68`) must render `unavailableAgents` as disabled entries with their
+  reason, as 擷取方法 does, instead of leaving the select empty.
 
 ## 4. Main assistant integration
 
@@ -621,7 +653,8 @@ Each has a recommendation; all are open until the owner answers.
    authoring) runs through BI's Python today. *Recommended:* core keeps its own copy of the reader it needs (Not
    Knowledge); the app keeps its own. Accept that the two copies can diverge.
 9. **Q9 — The step-3 commits** (`f875e1e`, `16302f4`, `83bf261`) are on `t3/compact-kb-builder-header`, not on main.
-   *Recommended:* do not merge them into core; S3 and S5 rebuild them on the interface (§3.4). KB rounds on 1.0.65 keep
+   *Recommended:* do not merge them into core; S3 and S5 rebuild them on the interface (§3.4) and must meet the Gemini
+   review requirements R1–R4 listed there. KB rounds on 1.0.65 keep
    shipping from that branch until the move lands.
 
 **Risks.**
