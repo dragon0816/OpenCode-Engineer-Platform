@@ -74,7 +74,8 @@ function helperFailure(params) {
     case 'secret': return t('error.helper.secret', { helper });
     case 'input-limit': return t('error.helper.inputLimit', { helper });
     case 'timeout': return t('error.helper.timeout', { helper });
-    case 'output-missing': case 'output-invalid': return t('error.helper.output', { helper });
+    case 'output-missing': return t('error.helper.output', { helper });
+    case 'output-invalid': return t('error.helper.outputInvalid', { helper });
     default: return t('error.helper.failed', { helper });
   }
 }

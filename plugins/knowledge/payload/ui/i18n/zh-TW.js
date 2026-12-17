@@ -206,6 +206,7 @@ export default {
   'error.helper.inputLimit': '檔案太大，{helper} 讀不完。知識庫沒有改變。',
   'error.helper.timeout': '{helper} 處理太久而停止。知識庫沒有改變。',
   'error.helper.output': '{helper} 沒有產生卡片檔。知識庫沒有改變。',
+  'error.helper.outputInvalid': '{helper} 產生的檔名無法使用，知識庫沒有改變。',
   'error.helper.failed': '{helper} 沒有完成。知識庫沒有改變。',
   'error.indexUnavailable': '索引還沒建好。請從 ⋯ 選單「重建索引」。',
   'error.model': 'Gateway 模型沒有回應。知識庫沒有改變。',

@@ -157,6 +157,9 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   assert.equal(refused('repo-changed').action, 'reload');
   assert.equal(refused('git-missing').action, 'git');
   assert.equal(refused('helper-failed', { helper: 'codex', failure: 'unavailable', reason: 'probe-timeout' }).text, 'Codex 還不能用：檢查逾時。知識庫沒有改變。');
+  // A helper file name no folder can hold (output-invalid) is not the same as no card files (output-missing).
+  assert.equal(refused('helper-failed', { helper: 'codex', failure: 'output-missing' }).text, 'Codex 沒有產生卡片檔。知識庫沒有改變。');
+  assert.equal(refused('helper-failed', { helper: 'codex', failure: 'output-invalid' }).text, 'Codex 產生的檔名無法使用，知識庫沒有改變。');
   assert.equal(helperReason('probe-failed'), '檢查失敗');
   assert.equal(helperReason('probe-timeout'), '檢查逾時');
   assert.equal(helperReason('something-new'), '目前無法使用');
@@ -164,6 +167,7 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   setLocale('en');
   assert.equal(rejection({ code: 'image-format' }), 'Convert the image to PNG or JPEG first');
   assert.equal(undoBlocked(head('skill'), false), 'A Skill change cannot be undone. To go back, choose the old Skill again.');
+  assert.equal(refused('helper-failed', { helper: 'codex', failure: 'output-invalid' }).text, 'Codex wrote files with names OEP cannot use. Nothing changed.');
 
   // Knowledge-base ids: lowercase ASCII words from the name, or kb-<random> for a name without them; never a taken id.
   assert.equal(newId('Example Instruments 2', new Set()), 'example-instruments-2');

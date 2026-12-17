@@ -206,6 +206,7 @@ export default {
   'error.helper.inputLimit': 'The file is too large for {helper}. Nothing changed.',
   'error.helper.timeout': '{helper} took too long and was stopped. Nothing changed.',
   'error.helper.output': '{helper} made no card files. Nothing changed.',
+  'error.helper.outputInvalid': '{helper} wrote files with names OEP cannot use. Nothing changed.',
   'error.helper.failed': '{helper} did not finish. Nothing changed.',
   'error.indexUnavailable': 'The index is not built yet. Choose “Rebuild index” in the ⋯ menu.',
   'error.model': 'The Gateway model did not answer. Nothing changed.',
