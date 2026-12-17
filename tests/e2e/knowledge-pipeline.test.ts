@@ -408,10 +408,11 @@ test('the real page: create a KB with a Skill against real core, and the Git-mis
   await frame.dom(`(() => { const field = document.querySelector('#create-name'); field.value = 'Example devices';
     field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await click(frame, '#create-skill');
-  await frame.ready(`${text('#create-skill-state')}.startsWith('✓')`, 120_000);
+  // 1.0.1: the Skill is taken as it is (no check); the dialog names the file.
+  await frame.ready(`${text('#create-skill-state')} === '已選擇：SKILL.md'`, 120_000);
   await click(frame, '#create-submit');
   await frame.ready(`${text('#kb-title')} === 'Example devices'`, 300_000);
-  await frame.ready(`Boolean(document.querySelector('#cards-empty, #card-list'))`, 120_000);
+  await frame.ready(`Boolean(document.querySelector('#raw-empty, #raw-list'))`, 120_000);
   const listed = (await at.json(await at.request(route + '/runtime', { data: { method: 'repo.list', params: {} },
     headers: { 'X-OEP-Plugin': (await at.json(await at.request(`${route}/pages/${pageId}/${packKnowledgePlugin().digest}`))).token } }))).repos;
   assert.deepEqual(listed.map((repo: Json) => [repo.title, repo.head?.kind]), [['Example devices', 'skill']]);
@@ -509,7 +510,7 @@ test('Knowledge 1.0.0 beside the legacy Knowledge-Base 1.2.21 and BI Knowledge 1
   const { core } = await knowledgePage(at);
   const installed = await at.json(await at.request('/api/applications')) as Json[];
   assert.deepEqual(installed.map(plugin => [plugin.id, plugin.version, plugin.status]).sort(),
-    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.0', 'enabled']]);
+    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.1', 'enabled']]);
   // Each opens its own page; Knowledge works with its own repositories while the legacy apps are installed.
   for (const [id, page, digest] of [['oep.kb-sources', 'oep.kb-sources.build', verifyPackage(kb.bytes).digest],
     ['oep.bi-knowledge', 'oep.bi-knowledge.build', verifyPackage(bi).digest]]) {

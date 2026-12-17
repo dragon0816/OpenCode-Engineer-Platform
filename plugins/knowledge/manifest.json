@@ -1,7 +1,7 @@
 {
   "format": "oep.app/v1",
   "id": "oep.knowledge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": {
     "en": "Knowledge",
     "zh-TW": "知識庫"
@@ -27,7 +27,7 @@
     "pythonWorkers": [
       {
         "id": "oep.knowledge.worker",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "entry": "worker.py",
         "timeoutMs": 600000,
         "dependencies": [
@@ -183,7 +183,7 @@
     "pages": [
       {
         "id": "oep.knowledge.home",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "entry": "page.json",
         "titleKey": "page.title",
         "strings": {
