@@ -3987,6 +3987,68 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
   bi-extraction 7/7; main-terminal 1/1; terminal-copy 6/6; assistant-project-browser 1/1; `test:plugins` 32/32;
   plugin builds kb-sources 9/9, bi 9/9, legacy 18/18; `test:install` 2/2 and `test:upgrade` 9/9 against a local
   test-only `dist/OEP-1.0.65-windows-x64-desktop.zip` (no company config, not distributed).
-- [ ] Owner/coordinator: the integrated Knowledge-Base package is still numbered 1.2.17 but now also carries the
-  Telegram inbox, so it differs from the 1.2.17 in field test. Choose its version with the KB loop before release.
-- [ ] Not pushed. Release build, release notes and the 1.0.65 field checks are still to do.
+- [x] Owner/coordinator: the integrated Knowledge-Base package is versioned 1.2.18 (see the release section below).
+- [x] Release build and release notes done (section below). Not pushed; the 1.0.65 field checks are open there.
+
+## 2026-12-17 · Release 1.0.65 (branch `t3/release-1.0.65`)
+
+Content since 1.0.64 (`git log da61d13..b07ee69`, plus the commits below): installer reinstalls a missing or broken
+version folder and warns when run elevated; setup's Gateway page waits for Install; SDE weekly mail per-member split
+chart; GitHub Copilot CLI as an external helper (shared Windows credential store, documented); OEP's GitHub OAuth App
+client ID (GitHub connector and issue report); agent terminal subfolders, 300 s with resume, partial output on timeout,
+approval card for cmd lines past the scope and for PowerShell/other shells (Outlook helper exception), hardening (no
+programs from the current folder, `/d /v:off`, PATH absolute folders only); Application page grant renewal and the AI
+repair core commits (`29764c0`, `9a3bf93`, `aa53c98`, `3bf6ace`, `fa73c76`); BI Knowledge frozen at 1.9.8 (legacy) and
+the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
+
+- [x] Knowledge-Base 1.2.18 (`19312aa`): 1.2.17 was already distributed for field testing without the inbox, so the
+  integrated package gets a new number. Worker stays 1.7.4: every worker Python file in the built 1.2.18 package is
+  byte-identical to the distributed 1.2.17 package (only `manifest.json` and the page bundle `ui/main.js` differ).
+  DECISIONS "Knowledge-Base 1.2.18 for OEP 1.0.65".
+- [x] Release notes `docs/releases/1.0.65.md` (`f43f02e`), upgrades from 1.0.60–1.0.64; known issue: 問答 on the KB page
+  of a newly published service-hosted knowledge base may answer 「知識庫找不到相關資料」 while the main assistant finds
+  the cards (fix in a later Knowledge-Base update).
+- [x] Gates 2026-12-17 on `f43f02e` (fresh `OEP_DATA_DIR` per suite under %TEMP%, `ELECTRON_RUN_AS_NODE` unset,
+  Applications built first): `build:plugin:bi` 9/9 (frozen digest), `build:plugin:kb-sources` 9/9,
+  `build:plugin:legacy` 18/18; lint (1368 files), typecheck, scan 0 hits; KB/BI contract tests (kb-sources,
+  knowledge-inbox, kb-table-rows, bi-repair-passages, kb-marketplace) 60 pass / 1 skipped (the Electron case, run below);
+  `test:e2e:application-builders` 8/8, `test:e2e:kb-sources` 7/7, `test:e2e:kb-inbox` 2/2, `test:e2e:bi-plugin` 15/15;
+  full `npm test` 1587 (1584 pass, 0 fail, 3 skipped; none of the known flakes occurred).
+- [x] Builds: the old test-only ZIP/setup in `dist/` removed first. `build:desktop -- 1.0.65` (public), then the company
+  build with `--company-config` (one command builds the public and the company setup from one ZIP): company config
+  present/valid; release payload scan passed (敏感資料掃描通過); 128 executables and libraries on the allowlist. Public
+  setup and ZIP hashes identical in both runs.
+- [x] Release tests on the ZIP (`OEP_TEST_RELEASE=dist/OEP-1.0.65-windows-x64-desktop.zip`): `test:install` 2/2,
+  `test:upgrade` 9/9, `test:release:determinism` 1/1, kb-marketplace contract 17/17 with `OEP_TEST_ELECTRON` set to
+  `OEP.exe` extracted from the 1.0.65 ZIP, `test:plugins` 32/32 with `OEP_PREVIOUS_REF=aa80e76` (as for 1.0.64).
+  Notes:
+  - `test:install`/`test:upgrade` without `OEP_TEST_RELEASE` look for `OEP-*-windows-x64.zip` /
+    `OEP-0.0.0-windows-x64.zip` and fail with "Run npm run build:release first"; set it to the desktop ZIP.
+  - A second run failed all install/upgrade cases with 「偵測到正在執行的 OEP 或 OpenCode」 while another session's
+    `opencode.exe` ran; rerun after it ended (not killed).
+  - With `OEP_PREVIOUS_REF=cdbc540` (the 1.0.64 build commit) `test:plugins` is 31/32: "installed BI Knowledge and
+    Knowledge-Base survive the upgrade to Applications" needs a source from before Applications (it installs
+    `.oepplugin` files with a synchronous packer; at `cdbc540` the packer is async and also reads `pdfjs-dist` from the
+    old source's own folder). Use `aa80e76`. Test fragility, not a product failure.
+- Artifacts (SHA-256, size in bytes):
+  - `OEP-1.0.65-windows-x64-desktop-setup.exe` 35407f1a0fd6ee7ae35a156e289e14ada5a9c4079b5f8989ede4d432a9948dbe, 476762740
+  - `OEP-1.0.65-windows-x64-desktop-company-setup.exe` 1c859bea85fc84a4f03c627a004d98634f236a5d50d36dda205d1e61d25a0b7f,
+    476762934 (internal distribution only; copied to `Documents/OEP-ops/candidates/` outside the repo)
+  - `OEP-1.0.65-windows-x64-desktop.zip` 2afb1658e4dc4d80117a51c014cd08c7eaa211fe3267a1eccf1d871750ed374e, 931359812
+  - `Knowledge-Base.oepapp` 1.2.18 71d73b8d54c4c302d95b84e79655a0b3265019329e32d9f8a8f227c048dc8fe0, 3628767
+  - `BI-Knowledge.oepapp` 1.9.8 ba3d28a739c129377bfdd9cd5a70a872f7f87a5d4f41900c8857610b4944fd8e, 3568219
+  (the copies inside the ZIP have the same digests)
+- [ ] Not pushed, not merged to `main`.
+- [ ] Field checks on the company test PC with 1.0.65 (GUI only, synthetic data):
+  - [ ] upgrade 1.0.64 → 1.0.65: hashes match, sessions, ⚙ address and account kept; Gateway page waits for Install;
+  - [ ] installer: delete the version folder by hand, run the same setup again, OEP reinstalled with shortcuts;
+  - [ ] elevated setup (Run as administrator) shows the warning, Cancel is the default;
+  - [ ] Copilot: install and sign in with a real GitHub account that has Copilot; one helper turn;
+  - [ ] agent terminal: `npm create vite` and `npm install` in a `web` subfolder (cold cache) past 75 s; deleting
+    `node_modules` and a PowerShell line show the card; Allow once / Deny;
+  - [ ] SDE weekly mail: a real draft shows the per-member chart with readable names;
+  - [ ] Telegram intake into a Knowledge-Base knowledge base (with BI uninstalled);
+  - [ ] Application page open over 30 minutes keeps working (permission renew);
+  - [ ] import Knowledge-Base 1.2.18 (from 1.2.17) and check the inbox schedule on its page;
+  - [ ] GitHub connector device-code sign-in and a test issue report (delete it afterwards);
+  - [ ] known issue: 問答 on a newly published service-hosted knowledge base (expected to fail until the KB fix).
