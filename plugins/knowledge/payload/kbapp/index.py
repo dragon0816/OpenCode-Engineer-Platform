@@ -8,6 +8,10 @@ the commit the index reflects.
 
 import hashlib
 import json
+
+from . import selection
+
+from . import selection
 from datetime import datetime, timezone
 
 from .card import split_sections
@@ -158,9 +162,12 @@ def write(job, host, state, head):
     for sha, path in (state.get("texts") or {}).items():
         if path is not None:
             texts[sha] = len(path.read_text(encoding="utf-8").rstrip("\n"))
+    # 選用 (selection.json): cards the person left out are not indexed, so the agent tools never return them.
+    excluded = selection.load(job.repo).cards_excluded
+    cards = {card_id: data for card_id, data in state["cards"].items() if card_id not in excluded}
     job.clear_out_repo()
     try:
-        summary = build(job.out_repo / ".index" / "index.sqlite", state["cards"], state["raw"], texts,
+        summary = build(job.out_repo / ".index" / "index.sqlite", cards, state["raw"], texts,
                         state["skill"], state["kb"], head)
         job.write_out(".index/summary.json", json.dumps(summary, ensure_ascii=False, indent=1) + "\n")
     except Exception as error:  # a failed build writes nothing; the old index keeps answering for its commit

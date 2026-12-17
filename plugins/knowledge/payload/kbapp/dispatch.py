@@ -21,7 +21,8 @@ from .convertjob import run_convert
 from .db import connect_readonly
 from .host import Host
 from .jobdir import Job, walk_files
-from .pageops import browse_job, card_job, index_job, raw_text_job, settings_job, summary_job
+from .pageops import (browse_job, card_job, card_list_job, index_job, raw_list_job, raw_text_job, select_job,
+                      settings_job, summary_job, verify_job)
 from .place import existing_cards, init, picked_skill, place, raw_inventory
 from .reasons import Refusal, reason
 from .runner import prepare_helper, run_generate
@@ -102,10 +103,15 @@ OPERATIONS = {
     "card": card_job,
     "raw-text": raw_text_job,
     "settings": settings_job,
+    "raw-list": raw_list_job,
+    "card-list": card_list_job,
+    "verify": verify_job,
+    "select": select_job,
 }
 
 
-PAGE_OPS = ("run", "index", "summary", "browse", "card", "raw-text", "settings")
+PAGE_OPS = ("run", "index", "summary", "browse", "card", "raw-text", "settings", "raw-list", "card-list", "verify",
+            "select")
 
 
 TRIMMED = ("rejected", "removed", "skipped")  # summary lists the page shows a part of, with <key>Total

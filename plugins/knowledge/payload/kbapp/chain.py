@@ -10,6 +10,12 @@ this module does:
 | ``raw`` (path ①) | convert … → generate … (Gateway) or prepare + helper tasks → place |
 | ``cards`` (path ②) | convert … (raw files among the picks) → place |
 | ``skill`` (更換 Skill) | generate … or prepare + helper tasks (on the renditions of ``skillRaw``) → place |
+| ``store`` (① 執行此階段) | convert … → place_raw (the raw files and their renditions, no cards) |
+| ``generate`` (② 執行此階段) | generate … or prepare + helper tasks on the KB's raw files that have no cards yet and
+  are not left out (選用) → place |
+| ``store`` (① 執行此階段) | convert … → place_raw (the raw files and their renditions, no cards) |
+| ``generate`` (② 執行此階段) | generate … or prepare + helper tasks on the KB's raw files that have no cards yet and
+  are not left out (選用) → place |
 
 The worker does not learn handle names from the page; it sees the staged folders. Every chain job marks its output
 with ``step.json`` ``{run, step, seq}``, so a later job finds the latest conversion or generation output among all the
@@ -23,13 +29,14 @@ import uuid
 from .commit import valid_run
 from .convertjob import STATE as CONVERT_STATE, run_convert
 from .kbmeta import load as load_kb
-from .place import init, place
+from .place import init, place, store_raw
 from .reasons import Refusal, reason
 from .runner import STATE as GENERATE_STATE, prepare_helper, run_generate
 
 MARK = "step.json"
-PLACE_STAGE = ["kb.json", "skill/", "cards/", "raw/", ".index/"]
-KINDS = ("create", "raw", "cards", "skill")
+PLACE_STAGE = ["kb.json", "skill/", "cards/", "raw/", ".index/", "selection.json"]
+GENERATE_STAGE = ["kb.json", "skill/", "selection.json", ".index/"]
+KINDS = ("create", "raw", "cards", "skill", "store", "generate")
 PROCESSORS = ("gateway", "claude-code", "codex")
 
 # Our reason codes -> the codes the page words itself (§3 run summary); other codes keep their worker reason.
@@ -64,6 +71,24 @@ def page_reason(item):
     elif page_code == "header-invalid":
         params = {"line": int(params["line"])} if str(params["line"]).isdigit() else params
     return {"code": page_code, "params": params, "reason": item}
+
+
+def _place_raw(job, host, request, run, head, marked):
+    """① 執行此階段: store the converted raw files (and their renditions) without making cards."""
+    result = store_raw(job, host, {"run": run, "head": head, "picks": job.staged("picks"),
+                                   "conversions": marked.get("convert", [])})
+    if result.get("error"):
+        return failure(result["error"])
+    rejected = []
+    latest_convert = _latest(marked, "convert")
+    if latest_convert:
+        state = json.loads((job.output(latest_convert) / CONVERT_STATE).read_text(encoding="utf-8"))
+        rejected = [dict(name=entry["name"], **page_reason(entry["reason"]))
+                    for entry in state.get("entries", {}).values() if entry.get("status") == "rejected"]
+    return {"summary": {"kind": "store", "commit": result["head"] if result["committed"] else None,
+                        "accepted": 0, "updated": 0, "stored": result["stored"], "existing": result["existing"],
+                        "rejected": rejected, "removed": [], "ocr": 0, "index": result.get("index"),
+                        "skipped": sorted(set(job.skipped_links()))}}
 
 
 def failure(code, params=None, detail=None):
@@ -129,10 +154,12 @@ def run_step(job, host, request):
     seq = int(request.get("seq") or 0)
     head = request.get("expectedHead")
     base = {"op": "run", "kind": kind, "processor": processor, "expectedHead": head, "run": run}
+    if kind in ("skill", "generate") and request.get("raw"):
+        base["raw"] = request["raw"]  # carried to every later step (② marks them processed at place)
     if kind == "create":
         return _create(job, host, request, run, head)
     marked, helper_outputs = _marked(job, run)
-    if step == "start" and kind in ("raw", "cards"):
+    if step == "start" and kind in ("raw", "cards", "store"):
         step = "convert"
     _mark(job, run, step, seq)
 
@@ -146,13 +173,21 @@ def run_step(job, host, request):
                   "rejected": len(converted["rejected"])}
         if not converted["done"]:
             return _next(base, "convert", seq, counts=dict(counts, remaining=converted["remaining"]))
-        if kind == "cards":
+        if kind in ("cards", "store"):
             return _next(base, "place", seq, stage=PLACE_STAGE, counts=counts)
         if processor == "gateway":
             return _next(base, "generate", seq, stage=["kb.json", "skill/"], picks=False, counts=counts)
         return _next(base, "prepare", seq, stage=["kb.json", "skill/"], picks=False, counts=counts)
 
     skill_handle = _skill_pick(job) if kind == "skill" else None
+    if step == "start" and kind == "generate":
+        raw = pending_raw(job)
+        if not raw:
+            return {"summary": {"kind": "generate", "commit": None, "accepted": 0, "updated": 0, "ocr": 0,
+                                "rejected": [], "removed": [], "pending": 0}}
+        base["raw"] = raw
+        return _next(base, "generate" if processor == "gateway" else "prepare", seq, stage=GENERATE_STAGE, picks=False,
+                     counts={"files": len(raw)})
     if step == "start" and kind == "skill":
         raw = load_kb(job.repo / "kb.json")["skillRaw"]
         base["raw"] = raw
@@ -160,11 +195,12 @@ def run_step(job, host, request):
         return _next(base, "generate" if processor == "gateway" else "prepare", seq, stage=stage)
 
     runner_request = {"run": run, "conversions": marked.get("convert", []), "skill": skill_handle}
-    if kind == "skill":
+    if kind in ("skill", "generate"):
         runner_request["raw"] = request.get("raw") or []
     if step == "generate":
         generated = run_generate(job, host, dict(runner_request, previous=_latest(marked, "generate")))
-        stage = ["kb.json", "skill/", ".index/"] if kind == "skill" else ["kb.json", "skill/"]
+        stage = (["kb.json", "skill/", ".index/"] if kind == "skill" else GENERATE_STAGE if kind == "generate"
+                 else ["kb.json", "skill/"])
         counts = {"files": generated["processed"] + generated["remaining"] + len(generated["rejected"]),
                   "processed": generated["processed"], "cards": generated["cards"]}
         if not generated["done"]:
@@ -197,7 +233,25 @@ def _create(job, host, request, run, head):
                                   "builtin": skill["builtin"], "adjusted": not result.get("exact", True)}}}
 
 
+def pending_raw(job):
+    """The KB's raw files ② 產生卡片 works on: in the index, not yet processed (kb.json skillRaw) and not left out."""
+    from .db import connect_readonly
+    from .selection import load as load_selection
+    done = set(load_kb(job.repo / "kb.json")["skillRaw"]) | load_selection(job.repo).raw_excluded
+    path = job.repo / ".index" / "index.sqlite"
+    if not path.is_file():
+        raise Refusal("index-unavailable", detail="build the index first")
+    connection = connect_readonly(path)
+    try:
+        rows = connection.execute("SELECT sha256 FROM raw WHERE text_chars IS NOT NULL ORDER BY path").fetchall()
+    finally:
+        connection.close()
+    return [row[0] for row in rows if row[0] not in done]
+
+
 def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_handle):
+    if kind == "store":
+        return _place_raw(job, host, request, run, head, marked)
     cards = list(helper_outputs)
     generated = _latest(marked, "generate")
     if generated:
@@ -206,6 +260,8 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
     place_request = {"run": run, "head": head, "cards": cards, "conversions": conversions}
     if kind == "skill":
         place_request.update(kind="skill", skill=skill_handle)
+    elif kind == "generate":
+        place_request.update(kind="import", path="skill", picks=[], processed=request.get("raw") or [])
     else:
         place_request.update(kind="import", path="skill" if kind == "raw" else "import", picks=job.staged("picks"))
     result = place(job, host, place_request)

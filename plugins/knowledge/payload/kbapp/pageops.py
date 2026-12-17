@@ -8,16 +8,18 @@ import json
 import re
 import uuid
 
-from . import kbmeta
-from .card import valid_id
-from .chain import _latest, _mark, _marked, failure
+from . import kbmeta, selection
+from .card import check_card, valid_id
+from .chain import _latest, _mark, _marked, failure, page_reason
 from .commit import message, valid_run
 from .header import parse_document
 from .host import HostError
-from .reasons import Refusal
+from .place import existing_cards
+from .reasons import Refusal, reason
+from .skill import parse_skill
 from .tools import Index, find
 
-INDEX_STAGE = ["kb.json", "skill/", "cards/", "raw/", ".index/"]
+INDEX_STAGE = ["kb.json", "skill/", "cards/", "raw/", ".index/", "selection.json"]
 
 
 def _refused(refusal):
@@ -100,6 +102,34 @@ def browse_job(job, host, request):
         index.close()
 
 
+def _unindexed_card(job, index, card_id):
+    """A card left out of the index (選用) read from its staged file ``cards/<id>.md``, for the read-only panel."""
+    path = job.repo / "cards" / (card_id + ".md")
+    try:
+        header, body, _ = parse_document(path.read_bytes())
+    except (OSError, Refusal):
+        return failure("card-not-found", {"id": card_id})
+    from .card import split_sections
+    _, sections = split_sections(body)
+    paths = {row[0]: row[1] for row in index.db.execute("SELECT sha256, path FROM raw")}
+    raw = []
+    for number, item in enumerate(header.get("raw") if isinstance(header.get("raw"), list) else [], 1):
+        if isinstance(item, dict) and isinstance(item.get("sha256"), str):
+            entry = {"n": number, "sha256": item["sha256"], "path": paths.get(item["sha256"], item.get("path") or "")}
+            entry["name"] = str(entry["path"]).rsplit("/", 1)[-1]
+            if isinstance(item.get("locator"), str) and item["locator"]:
+                entry["locator"] = item["locator"]
+            raw.append(entry)
+    tags = header.get("tags") if isinstance(header.get("tags"), dict) else {}
+    relations = [{"type": item.get("type"), "card": item.get("card"), "direction": "out", "resolved": False}
+                 for item in header.get("relations") or [] if isinstance(item, dict)]
+    return {"id": card_id, "title": header.get("title") or card_id, "origin": header.get("origin") or "import",
+            "tags": {name: values for name, values in tags.items() if isinstance(values, list)},
+            "relations": relations,
+            "sections": [{"name": name, "body": text.strip("\n")} for name, text, _ in sections],
+            "raw": raw, "header": header, "used": False}
+
+
 def card_job(job, host, request):
     card_id = request.get("id")
     if not valid_id(card_id):
@@ -112,7 +142,7 @@ def card_job(job, host, request):
         db = index.db
         row = db.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
         if row is None:
-            return failure("card-not-found", {"id": card_id})
+            return _unindexed_card(job, index, card_id)
         try:
             header, _, _ = parse_document(row["body"])
         except Refusal:
@@ -208,3 +238,108 @@ def settings_job(job, host, request):
         return failure(error.code)
     return {"changed": True, "head": reply.get("head") if isinstance(reply, dict) else None,
             "title": checked["title"], "about": checked["about"]}
+
+
+LIST_PAGE = 300  # rows of raw-list and card-list per job answer
+
+
+def _page(rows, request):
+    try:
+        start = max(0, int(request.get("cursor") or 0))
+    except (TypeError, ValueError):
+        start = 0
+    following = start + LIST_PAGE
+    return rows[start:following], (str(following) if following < len(rows) else None)
+
+
+def raw_list_job(job, host, request):
+    """① 原始資料: the KB's raw files with their conversion state, whether cards were made from them and 選用.
+    Staged: kb.json, selection.json, .index/index.sqlite."""
+    kb = kbmeta.load(job.repo / "kb.json")
+    processed = set(kb["skillRaw"])
+    excluded = selection.load(job.repo).raw_excluded
+    try:
+        index = Index(job)
+    except Refusal as refusal:
+        return _refused(refusal)
+    try:
+        rows = []
+        for row in index.db.execute("SELECT r.path, r.sha256, r.bytes, r.text_chars, "
+                                    "(SELECT COUNT(DISTINCT card_id) FROM card_raw cr WHERE cr.raw_path = r.path) AS cards "
+                                    "FROM raw r ORDER BY r.path"):
+            rows.append({"sha256": row["sha256"], "path": row["path"], "name": row["path"].rsplit("/", 1)[-1],
+                         "bytes": row["bytes"], "converted": row["text_chars"] is not None, "chars": row["text_chars"],
+                         "processed": row["sha256"] in processed, "cards": row["cards"],
+                         "used": row["sha256"] not in excluded})
+    finally:
+        index.close()
+    shown, following = _page(rows, request)
+    return {"raw": shown, "total": len(rows), "next": following}
+
+
+def card_list_job(job, host, request):
+    """② 卡片: every card file of the KB (also those left out of the index) with 選用. Staged: cards/, selection.json."""
+    excluded = selection.load(job.repo).cards_excluded
+    rows = []
+    for card_id, entry in sorted(existing_cards(job).items()):
+        try:
+            header, _, _ = parse_document(entry["data"])
+        except Refusal:
+            header = {}
+        tags = header.get("tags") if isinstance(header.get("tags"), dict) else {}
+        rows.append({"id": card_id, "title": entry["title"] or card_id, "origin": entry["origin"],
+                     "tags": {name: values for name, values in tags.items() if isinstance(values, list)},
+                     "used": card_id not in excluded})
+    shown, following = _page(rows, request)
+    return {"cards": shown, "total": len(rows), "next": following}
+
+
+def verify_job(job, host, request):
+    """③ 檢查 → 執行此階段: check every card again against the KB's Skill (nothing is changed). Staged: kb.json,
+    skill/, cards/, .index/index.sqlite (the raw files the KB holds)."""
+    kb = kbmeta.load(job.repo / "kb.json")
+    skill = parse_skill((job.repo / "skill" / "SKILL.md").read_bytes(), kb.get("title"))
+    known = set()
+    try:
+        index = Index(job)
+        try:
+            known = {row[0] for row in index.db.execute("SELECT sha256 FROM raw")}
+        finally:
+            index.close()
+    except Refusal as refusal:
+        return _refused(refusal)
+    rejected = []
+    cards = existing_cards(job)
+    for card_id, entry in sorted(cards.items()):
+        card, reasons = check_card(entry["data"], card_id + ".md", skill, known)
+        if card is None:
+            first = reasons[0] if reasons else reason("run-invalid", detail="card")
+            rejected.append(dict(name=card_id + ".md", **page_reason(first), reasons=reasons))
+    return {"checked": len(cards), "accepted": len(cards) - len(rejected), "rejected": rejected[:200],
+            "rejectedTotal": len(rejected)}
+
+
+def select_job(job, host, request):
+    """Save the 選用 checkboxes: ``{raw: {sha256: used}, cards: {id: used}, expectedHead}`` into selection.json with a
+    ``Kind: settings`` commit. Staged: selection.json."""
+    run = request.get("run") or "s" + uuid.uuid4().hex[:20]
+    if not valid_run(run):
+        return failure("run-invalid", detail="run")
+    current = selection.load(job.repo)
+    for sha, used in (request.get("raw") or {}).items():
+        if isinstance(sha, str) and selection.SHA256.fullmatch(sha):
+            (current.raw_excluded.discard if used else current.raw_excluded.add)(sha)
+    for card_id, used in (request.get("cards") or {}).items():
+        if valid_id(card_id):
+            (current.cards_excluded.discard if used else current.cards_excluded.add)(card_id)
+    before = selection.load(job.repo)
+    if (before.raw_excluded, before.cards_excluded) == (current.raw_excluded, current.cards_excluded):
+        return {"changed": False, "head": request.get("expectedHead")}
+    job.clear_out_repo()
+    job.write_out(selection.PATH, selection.dump(current))
+    text = message("settings", run, "Update the selection of raw files and cards")
+    try:
+        reply = host.call("repo.apply", message=text, expectedHead=request.get("expectedHead"))
+    except HostError as error:
+        return failure(error.code)
+    return {"changed": True, "head": reply.get("head") if isinstance(reply, dict) else None}

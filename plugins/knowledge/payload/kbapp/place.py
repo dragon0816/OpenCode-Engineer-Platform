@@ -243,6 +243,7 @@ def place(job, host, request):
     kb_changed = False
     if path == "skill" and kind == "import":
         processed = {sha for sha in run_raw if sha in inventory or sha in cited}
+        processed |= {sha for sha in request.get("processed") or [] if sha in inventory}
         before = set(kb["skillRaw"])
         kb["skillRaw"] = sorted(before | processed)
         kb_changed = set(kb["skillRaw"]) != before
@@ -301,6 +302,58 @@ def place(job, host, request):
     state = {"cards": final_cards, "raw": raw_rows, "skill": skill, "kb": kb,
              "chars": {sha: item["chars"] for sha, item in inventory.items()},
              "texts": {item["sha256"]: renditions.get(item["sha256"]) for item in stored}}
+    result["index"] = index.write(job, host, state, result["head"])
+    return result
+
+
+def store_raw(job, host, request):
+    """① 執行此階段 (kind ``store``): add the picked raw files that converted to the KB with their text renditions, so
+    ② can make cards from them later. Files already in the KB are left as they are. One ``Kind: import`` commit (so
+    撤銷上一次 can take it back), then the index."""
+    run = request.get("run")
+    if not valid_run(run):
+        raise Refusal("run-invalid", detail="run")
+    kb = kbmeta.load(job.repo / "kb.json")
+    skill = parse_skill((job.repo / "skill" / "SKILL.md").read_bytes(), kb.get("title"))
+    inventory = raw_inventory(job)
+    _, run_raw, skipped = _collect(job, [], request.get("picks", []), split_picks=False)
+    renditions = _renditions(job, request.get("conversions", []))
+    taken = {}
+    for sha, item in inventory.items():
+        prefix = name_prefix(item["path"])
+        if prefix:
+            taken[prefix] = sha
+    stored = []
+    for sha in sorted(set(run_raw) - set(inventory), key=lambda value: run_raw[value]["source"]):
+        if sha not in renditions:
+            continue  # conversion refused it; the run summary lists the reason
+        item = run_raw[sha]
+        stored.append({"sha256": sha, "name": item["name"], "path": raw_name(sha, item["name"], taken),
+                       "bytes": item["bytes"], "source": item["path"]})
+    existing = sorted(item["name"] for sha, item in run_raw.items() if sha in inventory)
+    result = {"stored": [{key: item[key] for key in ("sha256", "name", "path")} for item in stored],
+              "existing": existing, "skipped": sorted(set(skipped)), "committed": False, "head": request.get("head")}
+    if not stored:
+        return result
+    job.clear_out_repo()
+    for item in stored:
+        job.write_out(item["path"], item["source"].read_bytes())
+        job.write_out(".index/text/" + item["sha256"] + ".txt", renditions[item["sha256"]].read_bytes())
+    count = len(stored)
+    text = message("import", run, f"Add {count} raw file{'s' if count != 1 else ''}",
+                   [("Raw files", [f"{item['name']} -> {item['path']}" for item in stored])])
+    try:
+        reply = host.call("repo.apply", message=text, expectedHead=request.get("head"))
+    except HostError as error:
+        result["error"] = error.code
+        return result
+    result["committed"] = True
+    result["head"] = reply.get("head") if isinstance(reply, dict) else None
+    raw_rows = {sha: {"path": item["path"], "bytes": item["bytes"]} for sha, item in inventory.items()}
+    raw_rows.update({item["sha256"]: {"path": item["path"], "bytes": item["bytes"]} for item in stored})
+    state = {"cards": {card_id: entry["data"] for card_id, entry in existing_cards(job).items()}, "raw": raw_rows,
+             "skill": skill, "kb": kb, "chars": {sha: item["chars"] for sha, item in inventory.items()},
+             "texts": {item["sha256"]: renditions[item["sha256"]] for item in stored}}
     result["index"] = index.write(job, host, state, result["head"])
     return result
 

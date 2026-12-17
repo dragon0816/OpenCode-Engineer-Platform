@@ -313,7 +313,7 @@ class PageOpsTests(ChainCase):
     def test_index_hands_over_when_raw_is_not_staged(self):
         stage = ["kb.json", "skill/", "cards/", ".index/text/"]
         _, result = self.page.job({"op": "index", "expectedHead": self.core.head()}, stage=stage)
-        self.assertEqual(result["next"]["stage"], ["kb.json", "skill/", "cards/", "raw/", ".index/"])
+        self.assertEqual(result["next"]["stage"], ["kb.json", "skill/", "cards/", "raw/", ".index/", "selection.json"])
         following = result["next"]
         _, result = self.page.job(following["input"], stage=following["stage"])
         self.assertEqual(result["summary"]["builtFrom"], self.core.head())
