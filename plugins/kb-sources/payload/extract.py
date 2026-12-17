@@ -106,6 +106,7 @@ _HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 _FENCE_CLOSE = re.compile(r"^(`{3,}|~{3,})[ \t]*$")
 _LIST = re.compile(r"^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)")
+_THEMATIC = re.compile(r"^([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 
 
 def _normalize(text):
@@ -125,6 +126,13 @@ def _indent(line):
         else:
             return column, line[index:]
     return column, ""
+
+
+def _thematic(line):
+    """A thematic break, or a setext heading's underline: at most three columns in, three or more of the same "-", "*"
+    or "_" with only spaces or tabs between, no "|" (a table's separator row has one)."""
+    indent, rest = _indent(line)
+    return indent <= 3 and bool(_THEMATIC.match(rest))
 
 
 def _heading(line, listed=False):
@@ -269,7 +277,8 @@ def _tables(lines, state):
         # continuation, unless a heading or fence, which cannot be one (code review of KB 1.2.16: also with one to
         # three spaces).
         items = state["items"]
-        marker = _LIST.match(line)
+        # A thematic break such as "* * *" is not a list item (CommonMark).
+        marker = not _thematic(line) and _LIST.match(line)
         if marker:
             content = max(len(line[:marker.end()].expandtabs(4)), indent + 2)
             while items and items[-1] > indent:
@@ -278,7 +287,9 @@ def _tables(lines, state):
         elif state["blank"]:
             while items and indent < items[-1]:
                 items.pop()
-        elif _heading(line) or _fence(line):
+        elif _heading(line) or _fence(line) or _thematic(line):
+            # A thematic break or setext underline cannot be a lazy continuation either (backlog after the KB 1.2.17
+            # re-check).
             while items and indent < items[-1]:
                 items.pop()
         state["list"] = bool(items)

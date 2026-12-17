@@ -335,6 +335,22 @@ test('a heading or fence indented less than the list item ends the item without 
     ['| listed | 1 |']);
 });
 
+// Backlog after the Gemini re-check of KB 1.2.17: a thematic break or a setext underline ends the item as a heading does.
+test('a thematic break or setext underline indented less than the list item ends the item without a blank line', () => {
+  const indented = '    | A | B |\n    | --- | --- |\n    | code | 1 |';
+  for (const closing of ['- Item\n---', '- Item\n * * *', '1. Item\n  ___', '- Item\nlazy text\n---', '- Item\n-\t-\t-', '* * *']) {
+    const result = plan(kbPayload, segments(closing, indented, real));
+    assert.deepEqual(rowLines(result), ['| real-1 | yes |'], closing);
+    assert.ok(texts(result).includes(indented), closing);
+  }
+  // At the item's content column it is the item's own, as is a line starting with a tab (four columns); a separator row
+  // with a | is never a break.
+  for (const inside of ['- Item\n  ---', '- Item\n\t-\t-\t-', '- Item\n  --- | ---']) {
+    assert.deepEqual(rowLines(plan(kbPayload, segments(inside, '    | A | B |\n    | --- | --- |\n    | listed | 1 |'))),
+      ['| listed | 1 |'], inside);
+  }
+});
+
 test('BI Knowledge keeps its frozen 1.9.8 worker: same files, and a table still goes whole', () => {
   const files = (folder: string): string[] => readdirSync(folder, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? (['ui', '__pycache__'].includes(entry.name) ? [] : files(join(folder, entry.name))) : [join(folder, entry.name)]);
