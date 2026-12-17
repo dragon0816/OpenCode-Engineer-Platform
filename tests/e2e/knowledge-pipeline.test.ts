@@ -135,9 +135,21 @@ function scannedPdf() {
 
 const MARK = '<<<CARD>>>';
 function gatewayStandIn() {
-  const calls = { generate: 0, split: 0, vision: 0 };
+  const calls = { generate: 0, split: 0, vision: 0, answer: 0, judge: 0 };
   const appModels = { generate: async (system: string, user: string) => {
     calls.generate++;
+    // Stage 5 測試 (prompts/answer.md, prompts/judge.md): answer from the first card given, judge by the 18-month fact.
+    if (system.startsWith('# Answer a question from a knowledge base')) {
+      calls.answer++;
+      const first = /## Card `([^`]+)`/.exec(user)?.[1];
+      if (!first) return { content: 'Found: no\nCards: none\n\nThe knowledge base does not say.', finish: 'stop' };
+      return { content: `Found: yes\nCards: ${first}\n\nThe X100 is calibrated every 18 months.`, finish: 'stop' };
+    }
+    if (system.startsWith('# Check an answer against the expected answer')) {
+      calls.judge++;
+      const expected = /# Expected answer\n\n(.*)\n/.exec(user)?.[1] ?? '';
+      return { content: expected.includes('18 months') ? 'YES. Both give 18 months.' : 'NO. The answer gives 18 months.', finish: 'stop' };
+    }
     if (user.includes('Paragraph 01.') && user.includes('Paragraph 40.')) {
       calls.split++;
       throw new GenerateError('context-too-long');
@@ -384,6 +396,7 @@ const STAGE = {
   index: ['kb.json', 'skill/', 'cards/', 'raw/', '.index/', 'selection.json'], browse: ['.index/'],
   rawList: ['kb.json', 'selection.json', '.index/index.sqlite'], cardList: ['cards/', 'selection.json'],
   verify: ['kb.json', 'skill/', 'cards/', '.index/index.sqlite'], select: ['selection.json'],
+  questions: ['questions.json'], ask: ['.index/index.sqlite'],
 };
 
 test('stage jobs on real core: a header-less Skill, store, raw-list, select, generate, card-list, verify, settings and raw-text',
@@ -465,6 +478,76 @@ test('stage jobs on real core: a header-less Skill, store, raw-list, select, gen
       assert.equal(text.found, true);
       assert.equal(text.marks.length, 1);
       assert.equal(text.text.slice(text.marks[0][0], text.marks[0][1]), 'Calibration interval: 18 months.');
+    } finally { await at.adapter.close(); }
+  });
+
+test('stage 5 測試 on real core: import a question set leniently, save it in the knowledge base, run every question with the Gateway',
+  { skip: !ready, timeout: 900_000 }, async () => {
+    const root = dataDirectory();
+    const at = await launch(root);
+    try {
+      const { core } = await knowledgePage(at);
+      const kb = 'bench-kb';
+      const job = async (input: Json, stage: string[]) => (await core.job({ input, repo: { id: kb, stage } })).result;
+      const now = async () => (await head(core, kb)).id as string;
+      const skill = await pick(at, core, join(root, 'in', 'skill'), { 'SKILL.md': SKILL });
+      await core.call('repo.create', { id: kb, title: 'Bench notes', about: '' });
+      const created = await run(core, { kb, input: { op: 'run', kind: 'create', id: kb, title: 'Bench notes', about: '' }, picks: [skill],
+        processor: 'gateway' });
+      const raw = await pick(at, core, join(root, 'in', 'raw'), { 'x100.txt': RAW_A, 'x200.txt': RAW_B });
+      await run(core, { kb, input: { op: 'run', kind: 'store', expectedHead: created.commit }, picks: [raw], processor: 'gateway', stage: STAGE.store });
+      const generated = await run(core, { kb, input: { op: 'run', kind: 'generate', expectedHead: await now() }, processor: 'gateway',
+        stage: STAGE.generate });
+      assert.equal(generated.accepted, 2, JSON.stringify(generated));
+      await run(core, { kb, input: { op: 'index', expectedHead: await now() }, processor: 'gateway', stage: STAGE.index });
+      const cardA = `gen-${SHA_A.slice(0, 8)}-0`;
+
+      // No questions.json yet: staging the missing file is fine and the set is empty.
+      assert.deepEqual(await job({ op: 'questions' }, STAGE.questions), { questions: [], total: 0, skipped: 0 });
+
+      // Import (the legacy JSON format): unreadable entries are skipped and counted, the file is never refused.
+      const file = await pick(at, core, join(root, 'in', 'questions'), { 'questions.json': JSON.stringify([
+        { id: 'q-cal', query: 'What is the X100 calibration interval?', answer: '18 months', class: 'answerable', evidence: [cardA] },
+        { query: 'What is the X100 calibration interval in years?', answer: '1.5 years and 12 months', class: 'answerable' },
+        { query: '' }, 42,
+        { id: 'q-none', query: 'What is the X900 battery life?', answer: null, class: 'no-evidence', evidence: [] },
+      ]) });
+      const imported = (await core.job({ input: { op: 'questions-import' }, picks: [file] })).result;
+      assert.equal(imported.skipped, 2);
+      assert.equal(imported.questions.length, 3);
+
+      // Saved in the knowledge base: a settings commit of questions.json, read back as it was saved.
+      const saved = await job({ op: 'questions-save', questions: imported.questions, expectedHead: await now() }, STAGE.questions);
+      assert.equal(saved.changed, true);
+      assert.equal((await head(core, kb)).kind, 'settings');
+      const kbFolder = join(root, 'plugin-data', app, 'repos', kb);
+      assert.deepEqual(JSON.parse(readFileSync(join(kbFolder, 'questions.json'), 'utf8')).map((item: Json) => item.query),
+        imported.questions.map((item: Json) => item.query));
+      const { questions } = await job({ op: 'questions' }, STAGE.questions);
+      assert.equal(questions.length, 3);
+      await run(core, { kb, input: { op: 'index', expectedHead: await now() }, processor: 'gateway', stage: STAGE.index });
+
+      // Every question through the agent tools' retrieval and the Gateway: answer, cited cards and the checks.
+      const results = [];
+      for (const question of questions) {
+        results.push(await run(core, { kb, input: { op: 'ask', question }, processor: 'gateway', stage: STAGE.ask }));
+      }
+      const [calibration, years, none] = results;
+      assert.equal(calibration.match, true, JSON.stringify(calibration));
+      assert.deepEqual(calibration.checks.cards, { ok: true, missing: [] });
+      assert.equal(calibration.checks.answer.ok, true);
+      assert.ok(calibration.cited.some((item: Json) => item.id === cardA && item.known), JSON.stringify(calibration.cited));
+      assert.match(calibration.answer, /18 months/);
+      // The judge says no: a mismatch, with the judge's reason.
+      assert.equal(years.match, false, JSON.stringify(years));
+      assert.equal(years.checks.answer.ok, false);
+      assert.match(years.checks.answer.reason, /18 months/);
+      // Nothing about the X900: the right answer is "not in the knowledge base".
+      assert.equal(none.found, false, JSON.stringify(none));
+      assert.equal(none.match, true);
+      assert.deepEqual([at.gateway.calls.answer, at.gateway.calls.judge], [3, 2]);
+      // A run changes nothing in the knowledge base.
+      assert.equal((await head(core, kb)).kind, 'settings');
     } finally { await at.adapter.close(); }
   });
 
@@ -610,7 +693,7 @@ test('Knowledge 1.0.0 beside the legacy Knowledge-Base 1.2.21 and BI Knowledge 1
   const { core } = await knowledgePage(at);
   const installed = await at.json(await at.request('/api/applications')) as Json[];
   assert.deepEqual(installed.map(plugin => [plugin.id, plugin.version, plugin.status]).sort(),
-    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.2', 'enabled']]);
+    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.3', 'enabled']]);
   // Each opens its own page; Knowledge works with its own repositories while the legacy apps are installed.
   for (const [id, page, digest] of [['oep.kb-sources', 'oep.kb-sources.build', verifyPackage(kb.bytes).digest],
     ['oep.bi-knowledge', 'oep.bi-knowledge.build', verifyPackage(bi).digest]]) {
