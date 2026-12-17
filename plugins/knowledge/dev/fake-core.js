@@ -312,28 +312,67 @@ export function createFake() {
         const marks = fake.rawMarks ?? (input.quotes ?? []).map(quote => [text.indexOf(quote), text.indexOf(quote) + quote.length]).filter(([start]) => start >= 0);
         return { sha256: input.sha256, text, offset: 0, length: text.length, marks, found: marks.length > 0 };
       }
-      // Stage 5 測試 (kbapp/bench.py): the question set in questions.json and one benchmark question per run.
-      case 'questions': return { questions: clone(kb.questions ?? []), total: (kb.questions ?? []).length, skipped: 0 };
+      // Stage 5 測試 (kbapp/bench.py): the question set in questions.json and one benchmark question per run. Like the
+      // worker (1.0.4) the set is read in pages, changed by id and imported in the worker; a commit that changes only
+      // the questions carries a current index over to the new HEAD. fake.questionPage sets the page size;
+      // fake.questionsFail makes reading the set fail (a page in the middle, to show a partial set is never kept).
+      case 'questions': {
+        const all = kb.questions ?? [];
+        const start = Number(input.cursor ?? 0) || 0;
+        if (fake.questionsFail && (start > 0 || all.length <= (fake.questionPage ?? 50))) return workerFailure(fake.questionsFail);
+        const size = fake.questionPage ?? 50;
+        const next = start + size < all.length ? String(start + size) : null;
+        return { questions: clone(all.slice(start, start + size)), total: all.length, skipped: 0, next };
+      }
       case 'questions-save': {
         if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
-        const questions = (input.questions ?? []).filter(item => String(item?.query ?? '').trim());
-        if (JSON.stringify(questions) === JSON.stringify(kb.questions ?? [])) return { changed: false, head: head(kb).id, questions };
-        kb.questions = clone(questions);
-        commit(kb, 'settings', new Map(head(kb).cards), new Map(head(kb).raw));
-        return { changed: true, head: head(kb).id, questions };
+        if (!Array.isArray(input.changes)) return workerFailure('run-invalid');
+        let questions = clone(kb.questions ?? []);
+        const saved = [];
+        for (const change of input.changes) {
+          if (change?.delete) questions = questions.filter(item => item.id !== change.delete);
+          else if (change?.put && String(change.put.query ?? '').trim()) {
+            const question = { id: change.put.id, query: String(change.put.query).trim(), answer: change.put.answer ?? null,
+              class: change.put.class ?? 'answerable', evidence: [...change.put.evidence ?? []] };
+            questions = questions.some(item => item.id === question.id) ? questions.map(item => item.id === question.id ? question : item) : [...questions, question];
+            saved.push(question);
+          }
+        }
+        if (JSON.stringify(questions) === JSON.stringify(kb.questions ?? [])) return { changed: false, head: head(kb).id, total: questions.length, saved };
+        kb.questions = questions;
+        commitQuestions(kb);
+        return { changed: true, head: head(kb).id, total: questions.length, saved };
       }
       case 'questions-import': {
+        if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
         // Like the worker: lenient. A name with "broken" has two lines that cannot be read.
         const names = pickNames(picks);
-        const questions = names.flatMap(name => [
+        const found = names.flatMap(name => [
           { id: 'imp-' + slug(name) + '-1', query: 'What is the X100 calibration interval?', answer: '18 months', class: 'answerable', evidence: ['x100-calibration-interval'] },
           { id: 'imp-' + slug(name) + '-2', query: 'Which product has a front panel overview?', answer: null, class: 'answerable', evidence: [] },
           { id: 'imp-' + slug(name) + '-3', query: 'What is the X900 battery life?', answer: null, class: 'no-evidence', evidence: [] }]);
-        return { questions, skipped: names.filter(name => /broken/i.test(name)).length * 2, files: names.length };
+        const key = item => String(item.query ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const questions = clone(kb.questions ?? []);
+        const seen = new Set(questions.map(key));
+        for (const item of found) if (!seen.has(key(item))) { seen.add(key(item)); questions.push(item); }
+        const added = questions.length - (kb.questions ?? []).length;
+        const result = { files: names.length, found: found.length, added, skipped: names.filter(name => /broken/i.test(name)).length * 2,
+          total: questions.length, changed: added > 0, head: head(kb).id };
+        if (!added) return result;
+        kb.questions = questions;
+        commitQuestions(kb);
+        return { ...result, head: head(kb).id };
       }
       case 'ask': return askStep(kb, input);
       default: throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
     }
+  }
+
+  // A settings commit of questions.json; the index built for the commit before it now names the new commit.
+  function commitQuestions(kb) {
+    const current = kb.indexHead === head(kb).id;
+    commit(kb, 'settings', new Map(head(kb).cards), new Map(head(kb).raw));
+    if (current) kb.indexHead = head(kb).id;
   }
 
   // One benchmark question: retrieval by title words, then an answer (and a judgement when an answer is expected). A
@@ -361,11 +400,17 @@ export function createFake() {
         const missing = question.evidence.filter(id => !cited.some(card => card.id === id));
         checks.cards = { ok: !missing.length, missing };
       }
-      if (question.answer) checks.answer = answered ? { ok: /18/.test(question.answer), reason: 'Synthetic judgement.' } : { ok: false, reason: '' };
+      // A question with "unclear" gets a judge reply that cannot be read (無法判斷).
+      if (question.answer) {
+        checks.answer = !answered ? { ok: false, reason: '' } : /unclear/i.test(text) ? { ok: null, reason: 'Synthetic unreadable judgement.' }
+          : { ok: /18/.test(question.answer), reason: 'Synthetic judgement.' };
+      }
       const applied = [checks.cards, checks.answer].filter(Boolean);
       match = applied.length ? applied.every(check => check.ok === true) : answered;
     }
-    return { summary: { id: question.id, found: answered, cited, retrieved: found.length, checks, match,
+    const applied = [checks.refusal, checks.cards, checks.answer].filter(Boolean);
+    const outcome = match ? 'match' : applied.every(check => check.ok !== false) && applied.some(check => check.ok === null) ? 'unknown' : 'mismatch';
+    return { summary: { id: question.id, found: answered, cited, retrieved: found.length, checks, match, outcome,
       answer: answered ? `Synthetic answer from ${cited.map(card => card.title).join(' and ')}: every 18 months.` : 'The cards do not say.' } };
   }
 

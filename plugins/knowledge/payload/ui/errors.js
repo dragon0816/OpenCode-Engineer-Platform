@@ -3,6 +3,8 @@
 import { bytes } from './dom.js';
 import { locale, t } from './i18n.js';
 
+const translate = t;
+
 /** A helper's readiness reason (helpers.list) as a short phrase. */
 export function helperReason(reason) {
   switch (reason) {
@@ -52,12 +54,28 @@ const shortCode = value => {
   return /^[a-z][a-z0-9-]{0,40}$/.test(text) ? text : 'failed';
 };
 
+// 5 測試 never changes the knowledge base, so its messages do not say 「知識庫沒有改變」 (1.0.4): these keys have a
+// test twin with only the plain reason. An error is a test-stage error when describe gets { test: true } or the error
+// carries scope 'test' (testError).
+const testTwins = {
+  'error.model': 'test.error.model', 'error.cancelled': 'test.error.cancelled', 'error.timedOut': 'test.error.timedOut',
+  'error.other': 'test.error.other', 'error.helper.unavailable': 'test.error.helper.unavailable',
+  'error.helper.secret': 'test.error.helper.secret', 'error.helper.inputLimit': 'test.error.helper.inputLimit',
+  'error.helper.timeout': 'test.error.helper.timeout', 'error.helper.output': 'test.error.helper.output',
+  'error.helper.outputInvalid': 'test.error.helper.outputInvalid', 'error.helper.failed': 'test.error.helper.failed',
+};
+
+/** A copy of `error` that describe() words as a 5 測試 error. */
+export const testError = error => ({ code: error?.code, params: error?.params ?? {}, scope: 'test' });
+
 /**
  * { text, action? } for a CoreError. action is 'discard' (repo-dirty), 'reload' (repo-changed), 'connect' (signed out of
  * the knowledge service), 'pull' (the service is ahead), 'git' (Git missing) or 'helper' (re-check helpers).
+ * `test`: the error comes from 5 測試 (see testTwins).
  */
-export function describe(error) {
+export function describe(error, { test = error?.scope === 'test' } = {}) {
   const params = error?.params ?? {};
+  const t = (key, values) => translate(test && Object.hasOwn(testTwins, key) ? testTwins[key] : key, values);
   switch (error?.code) {
     case 'git-missing': return { text: t('git.missing'), action: 'git' };
     case 'repo-dirty': return { text: t('error.repoDirty'), action: 'discard' };
@@ -76,7 +94,7 @@ export function describe(error) {
     case 'repo-failed': return { text: t('error.repoFailed') };
     case 'helper-missing': return { text: t('error.helper.missing', { helper: processorName(params.helper) }), action: 'helper' };
     case 'helper-signed-out': return { text: t('error.helper.signedOut', { helper: processorName(params.helper) }), action: 'helper' };
-    case 'helper-failed': return { text: helperFailure(params), action: params.failure === 'unavailable' ? 'helper' : undefined };
+    case 'helper-failed': return { text: helperFailure(params, t), action: params.failure === 'unavailable' ? 'helper' : undefined };
     case 'index-unavailable': return { text: t('error.indexUnavailable') };
     case 'cancelled': return { text: t('error.cancelled') };
     case 'timed-out': return { text: t('error.timedOut') };
@@ -91,7 +109,7 @@ export function describe(error) {
   }
 }
 
-function helperFailure(params) {
+function helperFailure(params, t) {
   const helper = processorName(params.helper);
   switch (params.failure) {
     case 'unavailable': return t('error.helper.unavailable', { helper, reason: helperReason(params.reason) });

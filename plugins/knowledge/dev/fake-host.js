@@ -28,9 +28,15 @@ const handlers = {
   'ui.key': () => null,
   'ui.focusExit': () => { $('locale').focus(); return null; },
   'viewer.get': ({ key }) => ({ value: viewer.has(key) ? viewer.get(key) : null }),
-  'viewer.set': ({ key, value }) => {
+  'viewer.set': async ({ key, value }) => {
     // As OEP: text values of at most 4 KiB.
     if (typeof value !== 'string' || new TextEncoder().encode(value).length > 4096) throw Object.assign(new Error('runtime-input'), { detail: { code: 'runtime-input' } });
+    // fake.viewerDelay holds a save for that many milliseconds; fake.viewerPending counts the saves being held.
+    if (fake.viewerDelay) {
+      fake.viewerPending = (fake.viewerPending ?? 0) + 1;
+      await new Promise(resolve => setTimeout(resolve, fake.viewerDelay));
+      fake.viewerPending--;
+    }
     viewer.set(String(key), value);
     return { ok: true };
   },

@@ -753,8 +753,11 @@ test('stage 5 測試: write, edit, delete, import and export a question set', as
   assert.match(await read('#questions-note'), /有 2 筆內容讀不出來，已略過。/);
   await idle();
   assert.deepEqual(await unlabelled(), []);
-  // Saving commits questions.json, so the index is rebuilt for the new HEAD; wait for it before the picture.
+  // Saving commits questions.json; the worker carries the index over to the new HEAD, so nothing is rebuilt (1.0.4).
   await ready(`Boolean(document.querySelector('#test-history-none')) && document.querySelector('#run-test')?.disabled === false`, 30_000);
+  assert.equal(await fake(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'index').length`), 0,
+    'a question edit rebuilds no index');
+  assert.equal(await fake(`fake.repos.get('example-instruments').indexHead === fake.repos.get('example-instruments').commits.at(-1).id`), true);
   await delay(500);
   await idle();
   await screenshot('17-stage-test-questions');
@@ -863,6 +866,119 @@ test('全部自動執行 runs 測試 when there are questions and skips it when 
   assert.match(await read('#tab-test-button'), /0\/1 符合/);
   assert.ok(await fake(`fake.calls.some(call => call.method === 'repo.remote' && call.params.action === 'push')`), 'pushed after a low score');
   assert.equal(await read('#kb-note'), '全部階段都完成了。');
+});
+
+test('stage 5 測試 (1.0.4): a large set loads in pages; a set that does not load is never edited, and loads again', async () => {
+  const many = Array.from({ length: 120 }, (_, index) => ({ id: `q-${index + 1}`, query: `Synthetic question ${index + 1} about the X100?`,
+    answer: null, class: 'answerable', evidence: [] }));
+  await open();
+  await seedQuestions(many);
+  await fake(`fake.questionPage = 50`);
+  await openKb('Example instruments');
+  await tab('test');
+  await ready(`document.querySelectorAll('#question-list li').length === 120`, 30_000);
+  assert.deepEqual(await fake<(string | null)[]>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'questions').map(call => call.params.input.cursor)`),
+    [null, '50', '100']);
+  assert.equal(await read('#questions-title'), '題庫（120 題）');
+
+  // The second page fails: the page keeps nothing of the set, says why, and every button that changes the set is off.
+  await open();
+  await seedQuestions(many);
+  await fake(`fake.questionPage = 50`);
+  await fake(`fake.questionsFail = 'timed-out'`);
+  await openKb('Example instruments');
+  await tab('test');
+  await ready(`Boolean(document.querySelector('#questions-error'))`, 30_000);
+  assert.match(await read('#questions-error'), /^處理太久而停止。題庫沒有完整載入/);
+  assert.doesNotMatch(await read('#questions-error'), /知識庫沒有改變/);
+  for (const button of ['#question-new', '#questions-import']) assert.equal(await frame.dom(`document.querySelector(${q(button)}).disabled`), true, button);
+  assert.equal(await frame.dom('document.querySelector("#run-test").disabled'), true);
+  assert.match(await read('#run-test-reason'), /^題庫沒有完整載入/);
+  assert.equal(await frame.dom(`document.querySelectorAll('#question-list li').length`), 0);
+  const commits = await fake<number>(`fake.repos.get('example-instruments').commits.length`);
+  await screenshot('20-stage-test-load-error');
+  // 重新載入題庫 once the set can be read again.
+  await fake(`fake.questionsFail = null`);
+  await click('#questions-reload');
+  await ready(`document.querySelectorAll('#question-list li').length === 120 && !document.querySelector('#questions-error')`, 30_000);
+  assert.equal(await fake(`fake.repos.get('example-instruments').questions.length`), 120, 'nothing was saved over the set');
+  assert.equal(await fake<number>(`fake.repos.get('example-instruments').commits.length`), commits);
+
+  // Deleting the question open in the editor closes the editor; the other 119 stay as they were.
+  await click('#question-list li:nth-child(5) [data-edit]');
+  await ready(`document.querySelector('#question-query')?.value === 'Synthetic question 5 about the X100?'`);
+  await click('#question-list li:nth-child(5) [data-delete]');
+  await ready(`${text('#questions-note')} === '題目已刪除。' && document.querySelectorAll('#question-list li').length === 119`, 30_000);
+  assert.equal(await frame.dom(`Boolean(document.querySelector('#question-editor'))`), false, 'the editor of the deleted question closed');
+  const saves = await fake<{ changes: unknown[] }[]>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'questions-save').map(call => call.params.input)`);
+  assert.deepEqual(saves.map(input => input.changes), [[{ delete: 'q-5' }]], 'only the change is sent, never the whole set');
+  assert.deepEqual((await fake<{ id: string }[]>(`fake.repos.get('example-instruments').questions`)).map(item => item.id),
+    many.filter(item => item.id !== 'q-5').map(item => item.id));
+  await idle();
+});
+
+test('stage 5 測試 (1.0.4): an unreadable verdict is 無法判斷; the run stays busy until its score is kept; test messages say only the reason', async () => {
+  await open();
+  await seedQuestions([
+    { id: 'q-1', query: 'What is the X100 calibration interval?', answer: '18 months', class: 'answerable', evidence: [] },
+    { id: 'q-2', query: 'What is the X100 calibration interval, unclear?', answer: '18 months', class: 'answerable', evidence: [] },
+    { id: 'q-3', query: 'Please fail this question', answer: null, class: 'answerable', evidence: [] },
+  ]);
+  await openKb('Example instruments');
+  await tab('test');
+  await ready(`document.querySelectorAll('#question-list li').length === 3`);
+  await fake(`fake.viewerDelay = 1500`);
+  await click('#run-test');
+  // Every question has finished, but the score is still being kept: the stage is still busy, so no second run starts.
+  await browser.ready(`(window.fake.viewerPending ?? 0) === 1`, 30_000);
+  assert.equal(await frame.dom(`document.querySelectorAll('#test-result-list > li[data-outcome="queued"], #test-result-list > li[data-outcome="running"]').length`), 0);
+  assert.equal(await frame.dom('document.querySelector("#run-test").disabled'), true, 'busy until the score is kept');
+  await ready(`document.querySelector('#tab-test-button').dataset.state === 'done' && document.querySelector('#progress')?.hidden !== false`, 30_000);
+  assert.equal(await fake<number>(`fake.viewerPending ?? 0`), 0);
+  await fake(`fake.viewerDelay = 0`);
+  assert.deepEqual(await outcomes(), ['match', 'unknown', 'failed']);
+  assert.equal(await read('#test-summary'), '3 題中 1 題符合 · 1 題無法判斷 · 1 題無法完成');
+  assert.match(await read('#test-result-list > li[data-outcome="unknown"]'), /^\? 無法判斷/);
+  assert.match(await read('#test-result-list > li[data-outcome="unknown"]'), /答案判斷：無法判斷是否一致/);
+  assert.equal(await read('#test-result-list > li[data-outcome="failed"] .error-text'), 'Gateway 模型沒有回應。');
+  assert.match(await read('#test-history-list li'), /3 題中 1 題符合/);
+  assert.equal(await frame.dom(`document.querySelectorAll('#test-history-list li').length`), 1);
+  await frame.dom(`document.querySelectorAll('#test-result-list details').forEach(item => { item.open = true; })`);
+  await screenshot('21-stage-test-unknown');
+});
+
+test('全部自動執行 (1.0.4): a question set that cannot be read is reported, not skipped; deleting a KB forgets its last test run', async () => {
+  await open();
+  await seedQuestions([{ id: 'q-1', query: 'What is the X100 calibration interval?', answer: '18 months', class: 'answerable', evidence: [] }], 'example-procedures');
+  await fake(`fake.questionsFail = 'timed-out'`);
+  await openKb('Example procedures');
+  await click('#run-all');
+  await ready(`document.querySelector('#tab-push-button').dataset.state === 'done' && document.querySelector('#progress')?.hidden !== false`, 60_000);
+  assert.equal(await stageState('test'), 'failed', 'not 略過');
+  assert.equal(await read('#kb-error'), '處理太久而停止。');
+  assert.notEqual(await read('#kb-note'), '全部階段都完成了。');
+  assert.ok(!await fake(`fake.calls.some(call => call.method === 'jobs.start' && call.params.input.op === 'ask')`));
+  await fake(`fake.questionsFail = null`);
+
+  // A test run of this session, then 刪除: a new knowledge base with the same id starts without it.
+  await tab('test');
+  await click('#questions-reload');
+  await ready(`document.querySelectorAll('#question-list li').length === 1`, 30_000);
+  await click('#run-test');
+  await ready(`document.querySelector('#tab-test-button').dataset.state === 'done' && document.querySelector('#progress')?.hidden !== false`, 60_000);
+  assert.equal(await frame.dom(`document.querySelector('#test-results').hidden`), false);
+  await tab('settings');
+  await click('#settings-delete');
+  await click('#delete-confirm-yes');
+  await ready(`Boolean(document.querySelector('#new-kb'))`, 30_000);
+  await click('#new-kb');
+  await type('#create-name', 'Example procedures');
+  await click('#create-submit');
+  await ready(`${text('#kb-title')} === 'Example procedures'`, 30_000);
+  assert.equal(await fake(`fake.repos.has('example-procedures')`), true, 'the same id again');
+  await tab('test');
+  await ready(`Boolean(document.querySelector('#questions-empty'))`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#test-results').hidden`), true, 'no test run of the deleted knowledge base');
 });
 
 test('a new visit of the same knowledge base is not drawn over by a run of the earlier visit (1.0.3 item C)', async () => {

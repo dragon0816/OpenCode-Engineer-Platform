@@ -199,11 +199,11 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   assert.match(newId('Example', new Set(['example'])), /^example-[0-9a-f]{6}$/);
 });
 
-test('1.0.3 stage 5 測試: the question set exports in the legacy format and as CSV, imports merge, results read plainly', async () => {
+test('1.0.3 stage 5 測試: the question set exports in the legacy format and as CSV, results read plainly', async () => {
   const page = (name: string) => import(new URL('../../plugins/knowledge/payload/ui/' + name, import.meta.url).href);
   const { setLocale } = await page('i18n.js');
-  const { exportJson, exportCsv, mergeQuestions, scoreOf, checkLines, typeName } = await page('bench.js');
-  const { describe } = await page('errors.js');
+  const { exportJson, exportCsv, scoreOf, outcomeOf, checkLines, typeName } = await page('bench.js');
+  const { describe, testError } = await page('errors.js');
   setLocale('zh-TW');
   const questions = [
     { id: 'q-1', query: 'X100 的校正週期？', answer: '18 個月', class: 'answerable', evidence: ['x100-calibration-interval'] },
@@ -213,12 +213,29 @@ test('1.0.3 stage 5 測試: the question set exports in the legacy format and as
   assert.deepEqual(JSON.parse(exportJson(questions)), questions);
   assert.equal(exportCsv(questions), '\ufeffquestion,answer,cards,type\r\nX100 的校正週期？,18 個月,x100-calibration-interval,answerable\r\n' +
     '"Does the ""X200"" have, a panel?",,,no-evidence\r\n');
-  // An import adds new questions after the existing ones; the same text is not added twice and ids stay unique.
-  const merged = mergeQuestions(questions, [{ ...questions[0], id: 'other' }, { id: 'q-1', query: 'New?', answer: null, class: 'answerable', evidence: [] }]);
-  assert.deepEqual(merged.map((item: { query: string }) => item.query), ['X100 的校正週期？', 'Does the "X200" have, a panel?', 'New?']);
-  assert.equal(new Set(merged.map((item: { id: string }) => item.id)).size, 3);
+  // (1.0.4: an import is merged into the stored set by the worker, kbapp/bench.py merge.)
   assert.deepEqual(scoreOf([{ state: 'done', result: { match: true } }, { state: 'done', result: { match: false } }, { state: 'failed' }, { state: 'cancelled' }]),
-    { total: 4, matched: 1, failed: 1, done: 3 });
+    { total: 4, matched: 1, unknown: 0, failed: 1, done: 3 });
+  // 1.0.4: an unreadable verdict is 無法判斷, never 符合 and not counted as a match.
+  assert.equal(outcomeOf({ match: false, outcome: 'unknown' }), 'unknown');
+  assert.equal(outcomeOf({ match: true }), 'match');
+  assert.equal(outcomeOf({ match: false }), 'mismatch');
+  assert.equal(scoreOf([{ state: 'done', result: { match: false, outcome: 'unknown' } }]).unknown, 1);
+  // 1.0.4: 5 測試 never changes the knowledge base, so its messages give only the plain reason.
+  assert.equal(describe(testError({ code: 'model-unavailable' })).text, 'Gateway 模型沒有回應。');
+  assert.equal(describe({ code: 'model-unavailable' }, { test: true }).text, 'Gateway 模型沒有回應。');
+  assert.equal(describe({ code: 'model-unavailable' }).text, 'Gateway 模型沒有回應。知識庫沒有改變。');
+  assert.equal(describe(testError({ code: 'cancelled' })).text, '已取消。');
+  assert.equal(describe(testError({ code: 'helper-failed', params: { helper: 'codex', failure: 'output-missing' } })).text, 'Codex 沒有寫出回答。');
+  assert.equal(describe(testError({ code: 'something-new' })).text, '沒有完成。請再試一次；如果一直發生，請告訴管理員代碼「something-new」。');
+  for (const code of ['model-unavailable', 'context-too-long', 'cancelled', 'timed-out', 'run-invalid', 'helper-failed']) {
+    for (const failure of ['unavailable', 'secret', 'input-limit', 'timeout', 'output-missing', 'output-invalid', 'other']) {
+      assert.doesNotMatch(describe(testError({ code, params: { helper: 'codex', failure, reason: 'missing' } })).text, /知識庫沒有改變/);
+    }
+  }
+  setLocale('en');
+  assert.equal(describe(testError({ code: 'model-unavailable' })).text, 'The Gateway model did not answer.');
+  setLocale('zh-TW');
   assert.equal(typeName('no-evidence'), '知識庫沒有答案');
   assert.equal(typeName('made-up'), '可回答');
   assert.deepEqual(checkLines({ checks: { cards: { ok: false, missing: ['a', 'b'] }, answer: { ok: true, reason: '都是 18 個月' } } }),

@@ -32,28 +32,21 @@ export function exportCsv(questions) {
   return '﻿' + rows.map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
-/** Adds imported questions after the existing ones; a question already in the set (same text) is not added again. */
-export function mergeQuestions(existing, added) {
-  const key = item => String(item.query ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const seen = new Set(existing.map(key));
-  const ids = new Set(existing.map(item => item.id));
-  const merged = [...existing];
-  for (const item of added) {
-    if (seen.has(key(item))) continue;
-    seen.add(key(item));
-    merged.push(ids.has(item.id) ? { ...item, id: newId() } : item);
-    ids.add(item.id);
-  }
-  return merged;
-}
-
 export const newId = () => 'q-' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 
-/** { total, matched, failed, done } of a run's results. */
+/**
+ * What one finished question shows: 'match', 'mismatch' or 'unknown' (無法判斷: the judge's reply could not be read;
+ * never counted as a match). A result from before 1.0.4 has no outcome and is read from match.
+ */
+export const outcomeOf = result => ['match', 'mismatch', 'unknown'].includes(result?.outcome) ? result.outcome
+  : result?.match ? 'match' : 'mismatch';
+
+/** { total, matched, unknown, failed, done } of a run's results. */
 export function scoreOf(results) {
   return {
     total: results.length,
     matched: results.filter(item => item.state === 'done' && item.result?.match).length,
+    unknown: results.filter(item => item.state === 'done' && !item.result?.match && outcomeOf(item.result) === 'unknown').length,
     failed: results.filter(item => item.state === 'failed').length,
     done: results.filter(item => item.state === 'done' || item.state === 'failed').length,
   };
@@ -87,7 +80,12 @@ function questionsBlock(ctx) {
   const items = list?.questions ?? [];
   const editing = view.questionEdit;
   let body;
-  if (view.questionsError) body = h('p', { class: 'error', role: 'alert', id: 'questions-error' }, describe(view.questionsError).text);
+  // A set that did not load completely is never edited (1.0.4): the buttons that change it stay off until it loads.
+  if (view.questionsError) {
+    body = h('div', { class: 'error', role: 'alert', id: 'questions-error' },
+      h('p', {}, describe(view.questionsError, { test: true }).text), h('p', {}, t('test.loadFailed')),
+      h('button', { type: 'button', id: 'questions-reload', disabled: ctx.busy(), onclick: ctx.reload }, t('test.reload')));
+  }
   else if (!list) body = h('p', { class: 'muted', role: 'status' }, t('page.loading'));
   else if (!items.length) body = h('p', { class: 'empty', id: 'questions-empty' }, t('test.empty'));
   else body = h('ol', { class: 'questions', id: 'question-list' }, items.map(item => h('li', { class: 'question-row', dataset: { question: item.id } },
@@ -109,7 +107,7 @@ function questionsBlock(ctx) {
       h('button', { type: 'button', id: 'questions-export-csv', disabled: !items.length, onclick: () => ctx.exportQuestions('csv') }, t('test.exportCsv'))),
     h('p', { class: 'muted', id: 'questions-import-hint' }, t('test.importHint')),
     view.questionsNote ? h('p', { class: 'ok', role: 'status', id: 'questions-note' }, view.questionsNote) : null,
-    editing ? editor(ctx) : null,
+    editing && list ? editor(ctx) : null,
     body);
 }
 
@@ -159,7 +157,7 @@ function editor(ctx) {
     matches,
     state,
     h('div', { class: 'actions' },
-      h('button', { type: 'submit', class: 'button-primary', id: 'question-save', disabled: ctx.busy() }, t('test.save')),
+      h('button', { type: 'submit', class: 'button-primary', id: 'question-save', disabled: ctx.busy() || !view.questions }, t('test.save')),
       h('button', { type: 'button', id: 'question-cancel', onclick: () => { view.questionEdit = null; ctx.rerender(); $('question-new')?.focus(); } }, t('action.cancel'))));
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -186,6 +184,7 @@ function resultsBlock(ctx) {
   return h('section', { class: 'step', id: 'test-results', 'aria-labelledby': 'test-results-title' },
     h('h2', { id: 'test-results-title' }, t('test.resultsTitle', { time: when(run.at, locale()) })),
     h('p', { id: 'test-summary', class: 'test-summary', role: 'status' }, line,
+      score.unknown ? ' · ' + t('test.unknownCount', { count: score.unknown }) : '',
       score.failed ? ' · ' + t('test.failedCount', { count: score.failed }) : ''),
     h('p', { class: 'muted' }, t('test.info')),
     h('ol', { class: 'results', id: 'test-result-list' }, run.results.map(entry => resultRow(ctx, entry))));
@@ -196,17 +195,17 @@ const stateText = entry => {
     case 'running': return t('test.state.running');
     case 'failed': return t('test.state.failed');
     case 'cancelled': return t('test.state.cancelled');
-    case 'done': return entry.result?.match ? t('test.state.match') : t('test.state.mismatch');
+    case 'done': return t({ match: 'test.state.match', mismatch: 'test.state.mismatch', unknown: 'test.state.unknown' }[outcomeOf(entry.result)]);
     default: return t('test.state.queued');
   }
 };
 
 function resultRow(ctx, entry) {
-  const outcome = entry.state === 'done' ? (entry.result?.match ? 'match' : 'mismatch') : entry.state;
+  const outcome = entry.state === 'done' ? outcomeOf(entry.result) : entry.state;
   const head = [h('span', { class: 'result-state', dataset: { outcome } }, stateText(entry)), ' ', h('span', { class: 'question-text' }, entry.question.query)];
   if (entry.state === 'failed') {
     return h('li', { class: 'result-row', dataset: { question: entry.question.id, outcome } }, head,
-      h('p', { class: 'error-text' }, describe(entry.error).text));
+      h('p', { class: 'error-text' }, describe(entry.error, { test: true }).text));
   }
   if (entry.state !== 'done') return h('li', { class: 'result-row', dataset: { question: entry.question.id, outcome } }, head);
   const result = entry.result;
