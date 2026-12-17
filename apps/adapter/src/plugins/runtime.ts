@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import semver, { gte } from 'semver';
@@ -31,9 +31,11 @@ import type { IntakeInput } from './intake-store.ts';
 import type { IntakeDispatcher } from './intake.ts';
 import type { PluginEvents } from './events.ts';
 import type { PluginKnowledge } from './knowledge.ts';
+import { JobOutputs, handlePattern, stageJob, type FilePick, type JobStaging } from './job-staging.ts';
 import { pluginRequest } from './network.ts';
+import { AppRepositories, repositoryId, repositoryPath, type Identity } from './repositories.ts';
 import { runPython } from './python.ts';
-import { appRelativePath, helperInputName, OutputStore, readTree, repoIdPattern } from './app-files.ts';
+import { helperInputName, readTree, writeTree } from './app-files.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import { GenerateError, type GenerateResult } from '../opencode/app-models.ts';
 import type { PluginRegistry } from './registry.ts';
@@ -41,6 +43,8 @@ import { PluginError, requirePlugin } from './zip.ts';
 
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
   sources: Map<string, Source>; stop: AbortController; picks?: Map<string, PickedRoot[]>;
+  // files.pick (§6.2): what the host's dialog returned, known to the page only by handle.
+  filePicks?: Map<string, FilePick>;
   // A page with its own code (§2.2): its UI folder, and the folders and files the host's pick dialog returned, which
   // the frame knows only by handle.
   ui?: { root: string; paths: Map<string, string> } };
@@ -51,9 +55,12 @@ type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; mode
 type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer; mime?: string };
 type Proposal = { draft: string; proposal: string } & ({ source: string } | { editionId: string; cardIds: string[] });
 type State = 'starting' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out';
-type Update = { id: string; state: State; percent: number; error?: string; result?: unknown; review?: string };
+type Update = { id: string; state: State; percent: number; error?: string; result?: unknown; review?: string; output?: string };
 type Job = { plugin: string; owner: string; generation: string; sources: Map<string, Source>; controller: AbortController;
   dashboardRead?: true;
+  // A job started with staging (§6.2): the repository it may read and change, its in/ and out/ folders, the output
+  // handles it staged, and the output handle of its own out/files/ once it succeeded.
+  repo?: string; workspace?: { input: string; output: string }; stagedOutputs?: string[]; output?: string;
   update: Update; done: Promise<void>; streams: Set<ServerResponse>; proposal?: Proposal; models: number; writes: number; drafts: number;
   progress?: (percent: number) => void; beforeRequest?: () => void; signal: AbortSignal; redact?: (value: string) => string };
 type DashboardServices = {
@@ -66,7 +73,14 @@ type DashboardServices = {
   generate?: (system: string, user: string, signal: AbortSignal, beforeRequest?: () => void) => Promise<GenerateResult>;
   /** helpers.list / helpers.run (design KNOWLEDGE_PIPELINE_APP §6.2): Claude Code and Codex through the staged run. */
   helpers?: Pick<ExternalDelegations, 'appHelpers' | 'appHelperRun'>;
+  /** The generic Application calls of §6.2: repositories, job outputs, the host's file dialog and Explorer. */
+  repositories?: AppRepositories;
+  outputs?: JobOutputs;
+  picker?: ReferencePicker;
+  openFolder?: (path: string) => Promise<void>;
 };
+type RepoPreview = { plugin: string; owner: string; repo: string; path: string; expires: number };
+const previewLifetime = 10 * 60_000;
 type Draft = { id: string; title: string; reviewType: string };
 export const sourceLimit = 8 * 1024 * 1024;
 const dataLimit = 128 * 1024;
@@ -92,6 +106,7 @@ const viewerKey = /^[a-z\d][a-z\d._:-]{0,127}$/i;
 const viewerLimit = { keys: 64, bytes: 4096, file: 512 * 1024 };
 const viewerReserved = new Set(['__proto__', 'constructor', 'prototype']);
 const pickPrefix = 'oep-pick:';
+const applicationsPrefix = '/api/applications/';
 
 function text(input: unknown, max: number) {
   requirePlugin(typeof input === 'string' && input.trim() && input.length <= max, 'runtime-input');
@@ -143,6 +158,9 @@ function convertTemplate(plugin: VerifiedPlugin) {
 export class PluginRuntime {
   private readonly grants = new Map<string, Grant>();
   private readonly jobs = new Map<string, Job>();
+  private readonly previews = new Map<string, RepoPreview>();
+  /** How long a worker may take to start (`runtime.ts` start timer); tests shorten it. */
+  startTimeoutMs = 30_000;
   private schemaProjection?: { grant: Grant; inputHash: string; result: unknown };
   // Folder and multi-file conversions: one runs at a time, the latest few stay readable for their result lists.
   private readonly batches = new Map<string, { batch: SourceBatch; owner: string; plugin: string;
@@ -160,7 +178,6 @@ export class PluginRuntime {
   private readonly reference: (session: string, source: string, sha256: string) =>
     { name: string; bytes: Buffer; confidential: boolean };
   /** Output handles of helper runs (and, with core's job staging, of jobs). */
-  readonly outputs: OutputStore;
 
   /** Tests only: replaces documentOcr, to observe the options and vision a job's recognizer is built with. */
   ocrFactory: (options: OcrOptions, vision: NonNullable<Runtime['knowledge']>['ocrVision'] | undefined) => DocumentOcr = documentOcr;
@@ -176,7 +193,6 @@ export class PluginRuntime {
     this.intake = intake;
     this.mailbox = mailbox;
     this.dashboard = dashboard;
-    this.outputs = new OutputStore(root);
     registry.onDeactivate = (plugin) => this.deactivate(plugin);
   }
 
@@ -352,7 +368,7 @@ export class PluginRuntime {
     const ocr = params.ocr === undefined ? defaultOcr : parseOcr(params.ocr);
     requirePlugin(ocr, 'runtime-input');
     return this.launch(grant, worker, input, sources, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, ocr).update;
+      undefined, this.staging(grant, params), ocr).update;
   }
 
   /**
@@ -368,10 +384,56 @@ export class PluginRuntime {
       recognize: ((params, signal) => (recognize ??= this.ocrFactory(options, vision))(params, signal)) as DocumentOcr };
   }
 
+  /**
+   * The `picks`, `outputs` and `repo` of `jobs.start` (§6.2). A job that names any of them gets `in/` (with
+   * `staging.json`) and `out/`; the others run as before.
+   */
+  private staging(grant: Grant, params: Record<string, unknown>): JobStaging | undefined {
+    if (params.picks === undefined && params.outputs === undefined && params.repo === undefined) return;
+    const list = (value: unknown) => {
+      const items = value ?? [];
+      requirePlugin(Array.isArray(items) && items.every(item => typeof item === 'string' && handlePattern.test(item)) &&
+        new Set(items).size === items.length, 'runtime-input');
+      return items as string[];
+    };
+    const picks = list(params.picks).map(handle => {
+      const pick = grant.filePicks?.get(handle);
+      requirePlugin(pick, 'runtime-forbidden');
+      return { handle, pick };
+    });
+    const outputs = list(params.outputs);
+    requirePlugin(!outputs.length || this.dashboard.outputs, 'runtime-forbidden');
+    for (const handle of outputs) this.dashboard.outputs!.path(grant.id, handle);
+    let repo: JobStaging['repo'];
+    if (params.repo !== undefined) {
+      const repositories = this.repositories(grant);
+      requirePlugin(params.repo && typeof params.repo === 'object' && !Array.isArray(params.repo), 'runtime-input');
+      const { id: value, stage = [], ...rest } = params.repo as Record<string, unknown>;
+      requirePlugin(!Object.keys(rest).length && Array.isArray(stage) && stage.length <= 256 &&
+        stage.every(path => typeof path === 'string'), 'runtime-input');
+      const id = repositoryId(value);
+      for (const path of stage as string[]) repositoryPath(path, true);
+      repositories.directory(grant.id, id);
+      repo = { id, stage: stage as string[] };
+    }
+    return { picks, outputs, repo };
+  }
+
+  private repositories(grant: Grant) {
+    // The Application's own repositories live in its data folder: they need the existing workspace data scope.
+    requirePlugin(this.dashboard.repositories && grant.plugin.manifest.permissions.dataScope === 'plugin-workspace', 'runtime-forbidden');
+    return this.dashboard.repositories;
+  }
+
+  private identity(grant: Grant): Identity {
+    const name = grant.plugin.manifest.name.en.replace(/[<>\n]/g, '').trim() || grant.id;
+    return { name, email: grant.id + '@oep.invalid' };
+  }
+
   private launch(grant: Grant, worker: VerifiedPlugin['manifest']['components']['pythonWorkers'][number], input: unknown,
     sources: Map<string, Source>, parent?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true,
     intake?: { progress: (percent: number) => void; beforeRequest?: () => void }, convertFiles?: ReadonlyMap<string, Uint8Array>,
-    assets?: ReturnType<typeof convertAssetReceiver>, ocr: OcrOptions = defaultOcr) {
+    assets?: ReturnType<typeof convertAssetReceiver>, staging?: JobStaging, ocr: OcrOptions = defaultOcr) {
     const active = [...this.jobs.values()].filter(({ update }) => !terminal(update.state));
     requirePlugin(active.length < 3 && !active.some(job => job.plugin === grant.id && job.dashboardRead === dashboardRead), 'runtime-busy');
     if (this.jobs.size >= 32) {
@@ -384,8 +446,10 @@ export class PluginRuntime {
     const job: Job = { plugin: grant.id, owner: grant.owner, generation: grant.generation, sources, controller, update, dashboardRead, signal,
       ...intake,
       done: Promise.resolve(), streams: new Set(), models: 0, writes: 0, drafts: 0 };
+    if (staging?.repo) job.repo = staging.repo.id;
     this.jobs.set(update.id, job);
-    let timer = setTimeout(() => controller.abort('timed-out'), 30_000);
+    // A staged job's 30 s start timer begins after its files are copied: large staging is not a slow start (§6.2).
+    let timer: NodeJS.Timeout | undefined = staging ? undefined : setTimeout(() => controller.abort('timed-out'), this.startTimeoutMs);
     const documentJob = parent && !intake && grant.owner !== 'plugin-event';
     // Legacy document jobs keep the recognizer their builder passes; every other job except reads for a dashboard (and
     // the tool jobs that join that class) gets the generic one.
@@ -416,12 +480,27 @@ export class PluginRuntime {
         }
         requirePlugin(!documentJob || method === 'sources.read', 'runtime-forbidden');
         return this.call(grant, method, params, job);
-      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize || assets || generic ? ocrFrameLimit : undefined, environment, convertFiles);
+      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize || assets || generic ? ocrFrameLimit : undefined, environment, convertFiles,
+      staging && {
+        stage: async (input, output) => {
+          job.workspace = { input, output };
+          job.stagedOutputs = staging.outputs;
+          await stageJob(grant.id, staging, input, signal, this.dashboard.outputs ?? new JobOutputs(this.root), this.dashboard.repositories);
+          this.active(grant);
+          signal.throwIfAborted();
+          timer = setTimeout(() => controller.abort('timed-out'), this.startTimeoutMs);
+        },
+        collect: async (workspace) => {
+          const files = join(workspace, 'output', 'files');
+          if (this.dashboard.outputs && existsSync(files)) job.output = await this.dashboard.outputs.register(grant.id, files, signal);
+        },
+      });
     }).then(async (result) => {
       this.active(grant);
       signal.throwIfAborted();
       const review = job.proposal && await this.propose(grant, job, job.proposal);
-      this.emit(job, { state: 'succeeded', percent: 100, result: job.redact ? redactJson(result, job.redact) : result, review });
+      this.emit(job, { state: 'succeeded', percent: 100, result: job.redact ? redactJson(result, job.redact) : result, review,
+        ...(job.output && { output: job.output }) });
     }).catch((error: unknown) => {
       const reason = signal.reason;
       this.emit(job, reason === 'cancelled' || reason === 'timed-out' ? { state: reason } :
@@ -429,6 +508,7 @@ export class PluginRuntime {
     }).finally(() => {
       clearTimeout(timer);
       job.sources.clear();
+      job.workspace = undefined;
       job.proposal = undefined;
       job.redact = undefined;
       if (!this.registry.current(grant.id, grant.generation)) this.jobs.delete(update.id);
@@ -1112,28 +1192,44 @@ export class PluginRuntime {
     const files: { name: string; bytes: Buffer }[] = [];
     if (inputs.repo !== undefined) {
       const repo = inputs.repo as Record<string, unknown>;
-      requirePlugin(repo && typeof repo === 'object' && typeof repo.id === 'string' && repoIdPattern.test(repo.id) &&
-        repo.id.length <= 80 && Array.isArray(repo.paths) && repo.paths.length > 0, 'runtime-input');
-      const root = join(this.dataRoot(grant), 'repos', repo.id);
-      requirePlugin(existsSync(root), 'runtime-forbidden');
-      checkDirectory(root);
+      requirePlugin(repo && typeof repo === 'object' && Object.keys(repo).every(key => key === 'id' || key === 'paths') &&
+        Array.isArray(repo.paths) && repo.paths.length > 0 && repo.paths.length <= 256, 'runtime-input');
+      const repositories = this.repositories(grant);
+      const root = repositories.directory(grant.id, repositoryId(repo.id));
       const read: { path: string; bytes: Buffer }[] = [];
-      for (const path of new Set(repo.paths.map(path => appRelativePath(path)))) readTree(root, path, read, 'repo/');
+      for (const path of new Set(repo.paths.map(path => repositoryPath(path, true).join('/')))) readTree(root, path, read, 'repo/');
       files.push(...read.map(({ path, bytes }) => ({ name: helperInputName(path), bytes })));
     }
     if (inputs.outputs !== undefined) {
-      requirePlugin(Array.isArray(inputs.outputs), 'runtime-input');
+      requirePlugin(Array.isArray(inputs.outputs) && this.dashboard.outputs, 'runtime-input');
       for (const handle of new Set(inputs.outputs)) {
-        for (const { path, bytes } of this.outputs.read(grant.id, handle)) files.push({ name: helperInputName(`outputs/${handle}/${path}`), bytes });
+        const folder = this.dashboard.outputs.path(grant.id, handle);
+        const read: { path: string; bytes: Buffer }[] = [];
+        for (const entry of readdirSync(folder).sort()) readTree(folder, entry, read);
+        files.push(...read.map(({ path, bytes }) => ({ name: helperInputName(`outputs/${handle}/${path}`), bytes })));
       }
     }
     requirePlugin(files.length > 0, 'runtime-input');
+    requirePlugin(this.dashboard.outputs, 'runtime-forbidden');
     const signal = AbortSignal.any([grant.stop.signal, ...client ? [client] : []]);
     const result = await helpers.appHelperRun(helper, { prompt, inputs: files }, signal);
     this.active(grant);
     if ('failure' in result) return result;
-    const output = this.outputs.save(grant.id, result.files);
-    return { output, files: result.files.map(({ path, bytes }) => ({ path, bytes: bytes.length })) };
+    // The helper's files become an output handle like a job's `out/files/`, so later jobs stage them with `outputs`.
+    const folder = join(this.root, 'plugins', 'runtime', 'helper-output-' + randomUUID());
+    try {
+      writeTree(folder, result.files);
+      const output = await this.dashboard.outputs.register(grant.id, folder, signal);
+      return { output, files: result.files.map(({ path, bytes }) => ({ path, bytes: bytes.length })) };
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  }
+
+  /** The file behind a repo-preview link of this owner and Application (§6.2), checked again when it is served. */
+  previewFile(plugin: string, owner: string, token: string) {
+    const preview = this.previews.get(token);
+    requirePlugin(preview && preview.plugin === plugin && preview.owner === owner && preview.expires > Date.now() &&
+      this.registry.list().some(({ id, status }) => id === plugin && status === 'enabled') && this.dashboard.repositories, 'runtime-forbidden');
+    return this.dashboard.repositories.file(plugin, preview.repo, preview.path);
   }
 
   panel(grant: Grant, component: string) {
@@ -1241,6 +1337,17 @@ export class PluginRuntime {
             throw error instanceof GenerateError ? new PluginError(error.code) : new PluginError('model-unavailable');
           }
         }
+        case 'repo.read': {
+          requirePlugin(job.repo, 'runtime-forbidden');
+          return this.repositories(grant).read(grant.id, job.repo, params);
+        }
+        case 'repo.apply': {
+          requirePlugin(job.repo && job.workspace && !job.dashboardRead, 'runtime-forbidden');
+          const result = await this.repositories(grant).apply(grant.id, job.repo, job.workspace.output, params, this.identity(grant), job.signal);
+          // The run's waiting outputs are part of the commit now (§3.3).
+          if ('committed' in result && result.committed && job.stagedOutputs?.length) this.dashboard.outputs?.release(grant.id, job.stagedOutputs);
+          return result;
+        }
         case 'reviews.propose':
           allow('review.submit');
           requirePlugin(!job.proposal, 'runtime-forbidden');
@@ -1280,6 +1387,45 @@ export class PluginRuntime {
           (params.recheck === undefined || typeof params.recheck === 'boolean'), 'runtime-input');
         return { helpers: this.dashboard.helpers.appHelpers(params.recheck === true) };
       case 'helpers.run': return this.helperRun(grant, params, client);
+      case 'files.pick': {
+        // The host's file dialog without the builder gate (§6.2): files multi-select, one folder per pick.
+        requirePlugin(permissions.sourceBroker === 'approved-sources' && this.dashboard.picker, 'runtime-forbidden');
+        requirePlugin(params.kind === 'file' || params.kind === 'folder', 'runtime-input');
+        const kind = params.kind;
+        const paths = await this.dashboard.picker(kind, params.locale === 'en' ? 'en' : 'zh-TW', grant.stop.signal);
+        this.active(grant);
+        if (!paths.length) return { cancelled: true };
+        const handle = randomUUID();
+        grant.filePicks ??= new Map();
+        grant.filePicks.set(handle, { kind, paths: kind === 'folder' ? paths.slice(0, 1) : paths });
+        const names = (kind === 'folder' ? paths.slice(0, 1) : paths).map(path => path.split(/[\\/]/).filter(Boolean).pop() ?? path);
+        return { handle, kind, count: names.length, names: names.slice(0, 200) };
+      }
+      case 'repo.list': return this.repositories(grant).list(grant.id);
+      case 'repo.create': return this.repositories(grant).create(grant.id, params);
+      case 'repo.update': return this.repositories(grant).update(grant.id, params);
+      case 'repo.delete': return this.repositories(grant).delete(grant.id, params);
+      case 'repo.revert': return this.repositories(grant).revert(grant.id, params, this.identity(grant));
+      case 'repo.discard': return this.repositories(grant).discard(grant.id, params);
+      case 'repo.preview': {
+        // nav.open { target: 'repo-file' }: a short-lived link to the read-only preview endpoint (§6.2).
+        const repositories = this.repositories(grant);
+        const id = repositoryId(params.id);
+        const path = repositoryPath(params.path).join('/');
+        repositories.file(grant.id, id, path);
+        const now = Date.now();
+        for (const [key, preview] of this.previews) if (preview.expires <= now) this.previews.delete(key);
+        const token = randomUUID();
+        this.previews.set(token, { plugin: grant.id, owner: grant.owner, repo: id, path, expires: now + previewLifetime });
+        return { url: applicationsPrefix + grant.id + '/repo-preview/' + token, name: path.split('/').at(-1) };
+      }
+      case 'repo.reveal': {
+        // nav.open { target: 'repo-folder' }: the repository folder in Explorer, for looking and copying (§1, §3.3).
+        const repositories = this.repositories(grant);
+        requirePlugin(this.dashboard.openFolder, 'runtime-forbidden');
+        await this.dashboard.openFolder(repositories.directory(grant.id, repositoryId(params.id)));
+        return { opened: true };
+      }
       case 'intake.list':
         requirePlugin(this.intake, 'runtime-forbidden');
         return this.intake.list(grant.id, grant.page);

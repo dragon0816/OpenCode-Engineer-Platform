@@ -174,7 +174,7 @@ test('the bridge forwards runtime methods, keeps host-only and reserved methods,
     // Host methods outside this page grant, and runtime methods the frame may never reach, are refused by the host.
     await assert.rejects(client.call('secrets.request', { kind: 'git' }), (error: { code: string }) => error.code === 'bridge-forbidden');
     for (const method of ['bi.gitcredential', 'network.request', 'models.complete', 'reviews.propose', 'sources.read',
-      'models.generate', 'documents.ocr', 'bi.ocr']) {
+      'models.generate', 'documents.ocr', 'bi.ocr', 'repo.read', 'repo.apply']) {
       await assert.rejects(client.call(method, {}), (error: { code: string }) => error.code === 'bridge-forbidden', method);
     }
     assert.ok(!forwarded.some(([method]) => method === 'bi.gitcredential'));

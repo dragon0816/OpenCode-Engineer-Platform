@@ -12,14 +12,16 @@ import { openKnowledgeExport } from './knowledge-export.js';
 const runtimeMethods = ['jobs.start', 'jobs.status', 'jobs.cancel', 'sources.list', 'sources.reference', 'sources.url',
   'data.read', 'data.write', 'settings.read', 'settings.write', 'reviews.status', 'publish.request', 'components.list',
   'knowledge.editions.list', 'knowledge.cards.list', 'intake.list', 'intake.resume', 'intake.submit',
-  'viewer.get', 'viewer.set', 'viewer.delete', 'viewer.list', 'helpers.list', 'helpers.run'];
+  'viewer.get', 'viewer.set', 'viewer.delete', 'viewer.list',
+  // Generic Application calls of the Knowledge pipeline design §6.2.
+  'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete', 'repo.revert', 'repo.discard', 'helpers.list', 'helpers.run'];
 // Host methods only the first-party builder pages may use (the builder ID gate stays, owner answer 1).
 const builderOnly = new Set(['reviews.action', 'knowledge.cardpreview', 'knowledge.passage', 'sources.service',
   'bi.originalpdf', 'secrets.status', 'secrets.request', 'secrets.clear']);
 const reviewActions = new Set(['progress', 'publish', 'use-locally']);
 // OEP's own pdf.js data (apps/adapter/src/http/pdf-assets.ts): a page that bundles pdf.js cannot fetch it from the frame.
 const pdfAsset = /^(?:cmaps\/[\w-]+\.bcmap|standard_fonts\/Foxit\w+\.pfb|wasm\/(?:jbig2|openjpeg|qcms_bg)\.wasm)$/;
-const navTargets = new Set(['knowledge', 'review', 'project', 'export', 'reader', 'marketplace', 'applications']);
+const navTargets = new Set(['knowledge', 'review', 'project', 'export', 'reader', 'marketplace', 'applications', 'repo-file', 'repo-folder']);
 // Workbench localStorage keys the builder pages used before they moved into their Applications (§4.2). They are copied
 // into viewer.* once, on the first open of a page with its own code; the old keys stay for a rollback.
 const legacyViewerKeys = {
@@ -206,6 +208,14 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
       else if (target === 'project') await services.openProject?.(plainText(params.project, 80));
       else if (target === 'marketplace') document.dispatchEvent(new CustomEvent('oep:open-marketplace', { detail: { returnTo: 'knowledge' } }));
       else if (target === 'applications') document.getElementById('open-capabilities')?.click();
+      else if (target === 'repo-file') {
+        // One file of the Application's own repository in OEP's read-only preview (a same-origin OEP window); the
+        // adapter refuses .git/ and links and sends a strict CSP for HTML and SVG.
+        const { url } = await api.call('repo.preview', { id: requiredText(params.id, 64, 'A repository id'),
+          path: requiredText(params.path, 1024, 'A path') });
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return { handle: null, opened: true };
+      } else if (target === 'repo-folder') return api.call('repo.reveal', { id: requiredText(params.id, 64, 'A repository id') });
       else if (target === 'reader') {
         // The reader makes OEP fetch the page: only the builder pages use it, and only after the person confirms.
         if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not open the reader.');

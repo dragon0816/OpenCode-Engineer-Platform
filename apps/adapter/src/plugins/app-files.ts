@@ -1,7 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { checkDirectory } from '../runs/workspace.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
 /**
@@ -11,8 +9,6 @@ import { PluginError, requirePlugin } from './zip.ts';
 
 const segment = /^[A-Za-z0-9_][A-Za-z0-9._-]*$|^\.[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 const reservedName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-export const repoIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const outputHandlePattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/;
 
 /** A relative path inside a repository or an output: plain segments, never `.git`, `.`/`..`, Windows device names. */
 export function appRelativePath(value: unknown, maximum = 512) {
@@ -64,40 +60,12 @@ export function readTree(root: string, path: string, into: { path: string; bytes
   return into;
 }
 
-/**
- * Output handles: a folder of files core keeps for an Application between its jobs and helper runs, outside the app's
- * data folder. Handles are scoped to the Application that made them.
- */
-export class OutputStore {
-  private readonly root: string;
-  constructor(root: string) { this.root = root; }
-
-  private folder(plugin: string) {
-    const runtime = join(this.root, 'plugins', 'runtime');
-    mkdirSync(join(runtime, plugin, 'outputs'), { recursive: true });
-    checkDirectory(join(runtime, plugin, 'outputs'));
-    return join(runtime, plugin, 'outputs');
-  }
-
-  save(plugin: string, files: readonly { path: string; bytes: Buffer }[]) {
-    const handle = randomUUID();
-    const folder = join(this.folder(plugin), handle);
-    mkdirSync(folder);
-    for (const { path, bytes } of files) {
-      const name = appRelativePath(path);
-      const parts = name.split('/');
-      mkdirSync(join(folder, ...parts.slice(0, -1)), { recursive: true });
-      writeFileSync(join(folder, ...parts), bytes, { flag: 'wx' });
-    }
-    return handle;
-  }
-
-  read(plugin: string, handle: unknown) {
-    requirePlugin(typeof handle === 'string' && outputHandlePattern.test(handle), 'runtime-input');
-    const outputs = this.folder(plugin);
-    requirePlugin(existsSync(join(outputs, handle)), 'runtime-forbidden');
-    const files: { path: string; bytes: Buffer }[] = [];
-    for (const entry of readdirSync(join(outputs, handle)).sort()) readTree(join(outputs, handle), entry, files);
-    return files;
+/** Writes a helper's files (relative `/` paths, checked again here) into a new plain folder. */
+export function writeTree(folder: string, files: readonly { path: string; bytes: Buffer }[]) {
+  mkdirSync(folder, { recursive: true });
+  for (const { path, bytes } of files) {
+    const parts = appRelativePath(path).split('/');
+    mkdirSync(join(folder, ...parts.slice(0, -1)), { recursive: true });
+    writeFileSync(join(folder, ...parts), bytes, { flag: 'wx' });
   }
 }

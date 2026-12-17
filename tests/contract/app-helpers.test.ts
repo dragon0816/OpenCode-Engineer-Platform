@@ -1,10 +1,12 @@
 // helpers.list and helpers.run for Application pages (design KNOWLEDGE_PIPELINE_APP §6.2, requirements R1 and R2).
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { JobOutputs } from '../../apps/adapter/src/plugins/job-staging.ts';
+import { AppRepositories } from '../../apps/adapter/src/plugins/repositories.ts';
 import { PluginRuntime } from '../../apps/adapter/src/plugins/runtime.ts';
 import { PluginError } from '../../apps/adapter/src/plugins/zip.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
@@ -19,7 +21,7 @@ const provider = 'codex_cli';
 const plugin = 'example.helperapp';
 type Scenario = (context: { work: string; inputs: string; prompt: string; signal: AbortSignal }) => Promise<number | null> | number | null;
 
-function setup(options: { login?: () => Promise<{ exit: number | null; stdout: string }>; version?: (signal: AbortSignal) => Promise<void>;
+async function setup(options: { login?: () => Promise<{ exit: number | null; stdout: string }>; version?: (signal: AbortSignal) => Promise<void>;
   timeoutMs?: number } = {}) {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-app-helper-')));
   const store = new WebStore(join(folder, 'web.sqlite'));
@@ -53,12 +55,15 @@ function setup(options: { login?: () => Promise<{ exit: number | null; stdout: s
   const delegations = new ExternalDelegations(store, dispatcher, sources, () => {}, { executor: new ExternalExecutor(folder, launcher),
     ...(options.timeoutMs && { appHelperTimeoutMs: options.timeoutMs }) });
   const registry = { current: () => true, onDeactivate: undefined } as unknown as ConstructorParameters<typeof PluginRuntime>[0];
+  const repositories = new AppRepositories(folder);
+  const outputs = new JobOutputs(folder);
   const runtime = new PluginRuntime(registry, folder, undefined, () => { throw new Error('unused'); }, undefined, undefined, undefined,
-    { helpers: delegations });
+    { helpers: delegations, repositories, outputs });
   const grant = (id = plugin) => ({ id, generation: 'g', owner: 'o', page: id + '.page', sources: new Map(), stop: new AbortController(),
-    plugin: { manifest: { permissions: { operations: [] }, components: {} } } });
+    plugin: { manifest: { permissions: { operations: [], dataScope: 'plugin-workspace' }, components: {} } } });
   const call = runtime.call.bind(runtime) as (grant: unknown, method: string, params: Record<string, unknown>, job?: unknown,
     client?: AbortSignal) => Promise<Record<string, unknown>>;
+  await repositories.create(plugin, { id: 'example-kb', title: 'Synthetic KB' });
   const repo = join(folder, 'plugin-data', plugin, 'repos', 'example-kb');
   mkdirSync(join(repo, 'skill'), { recursive: true });
   mkdirSync(join(repo, '.index', 'text'), { recursive: true });
@@ -76,14 +81,14 @@ function setup(options: { login?: () => Promise<{ exit: number | null; stdout: s
     store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
     return id;
   };
-  return { folder, store, delegations, runtime, grant, call, repo, close, helper, seen, setScenario: (next: Scenario) => { scenario = next; } };
+  return { folder, store, delegations, runtime, outputs, grant, call, repo, close, helper, seen, setScenario: (next: Scenario) => { scenario = next; } };
 }
 
 const refused = (code: string) => (error: unknown) => error instanceof PluginError && error.code === code;
 const inputs = { repo: { id: 'example-kb', paths: ['skill/SKILL.md', '.index/text'] } };
 
 test('helpers.run stages repository paths and output handles and returns the helper\'s Markdown files as a handle', async () => {
-  const context = setup();
+  const context = await setup();
   try {
     const id = context.helper();
     await context.delegations.refresh(provider);
@@ -112,7 +117,9 @@ test('helpers.run stages repository paths and output handles and returns the hel
     context.setScenario(({ work }) => { mkdirSync(join(work, 'output')); writeFileSync(join(work, 'output', 'c.md'), 'C'); return 0; });
     const second = await context.call(page, 'helpers.run', { helper: id, prompt: 'Again', inputs: { outputs: [first.output] } });
     assert.deepEqual(context.seen[1].inputs, [`outputs/${first.output}/cards/x100-overview.md`, `outputs/${first.output}/second.md`]);
-    assert.deepEqual(context.runtime.outputs.read(plugin, second.output).map(({ path, bytes }) => [path, bytes.toString()]), [['c.md', 'C']]);
+    const saved = context.outputs.path(plugin, second.output);
+    assert.deepEqual(readdirSync(saved), ['c.md']);
+    assert.equal(readFileSync(join(saved, 'c.md'), 'utf8'), 'C');
     await assert.rejects(context.call(context.grant('example.other'), 'helpers.run', { helper: id, prompt: 'x', inputs: { outputs: [first.output] } }),
       refused('runtime-forbidden'));
     // A worker job cannot call it: it is a page call.
@@ -122,7 +129,7 @@ test('helpers.run stages repository paths and output handles and returns the hel
 });
 
 test('helpers.run takes only repository paths and handles, never .git, links or escapes', async () => {
-  const context = setup();
+  const context = await setup();
   try {
     const id = context.helper();
     await context.delegations.refresh(provider);
@@ -131,8 +138,11 @@ test('helpers.run takes only repository paths and handles, never .git, links or 
     await assert.rejects(run({ inputs: {} }), refused('runtime-input'));
     await assert.rejects(run({ inputs: { bytes: 'page bytes' } }), refused('runtime-input'));
     await assert.rejects(run({ inputs, extra: true }), refused('runtime-input'));
-    for (const path of ['.git/config', 'skill/../../other', '../outside', '/abs', 'skill/.GIT', 'nul.txt', 'C:/x']) {
+    for (const path of ['skill/../../other', '../outside', '/abs', 'nul.txt', 'C:/x']) {
       await assert.rejects(run({ inputs: { repo: { id: 'example-kb', paths: [path] } } }), refused('runtime-input'), path);
+    }
+    for (const path of ['.git/config', 'skill/.GIT', '.gitmodules']) {
+      await assert.rejects(run({ inputs: { repo: { id: 'example-kb', paths: [path] } } }), refused('runtime-forbidden'), path);
     }
     await assert.rejects(run({ inputs: { repo: { id: '../example-kb', paths: ['skill'] } } }), refused('runtime-input'));
     await assert.rejects(run({ inputs: { repo: { id: 'missing-kb', paths: ['skill'] } } }), refused('runtime-forbidden'));
@@ -153,7 +163,7 @@ test('helpers.run takes only repository paths and handles, never .git, links or 
 });
 
 test('helpers.run failures are typed (R2): secret, input limit, no output, helper gone mid-run, timeout, cancel', async () => {
-  const context = setup({ timeoutMs: 10_000 });
+  const context = await setup({ timeoutMs: 10_000 });
   try {
     const id = context.helper();
     await context.delegations.refresh(provider);
@@ -206,7 +216,7 @@ test('helpers.list reports checking only while a check runs, and probe timeouts 
   let block: PromiseWithResolvers<void> | undefined;
   let mode: 'ok' | 'throw' | 'hang' = 'ok';
   let login: 'ok' | 'hang' | 'garbled' | 'out' = 'ok';
-  const context = setup({
+  const context = await setup({
     version: async (signal) => {
       if (block) await block.promise;
       if (mode === 'throw') throw new Error('synthetic start failure');
@@ -261,7 +271,7 @@ test('helpers.list reports checking only while a check runs, and probe timeouts 
 });
 
 test('helpers.list offers Claude Code and Codex assistants only', async () => {
-  const context = setup();
+  const context = await setup();
   try {
     const id = context.helper();
     context.store.createAgent(context.store.agentCreation(randomUUID(), { name: 'Synthetic Gemini', modelSource: 'gemini_cli' }, () => {}));

@@ -1,4 +1,7 @@
+import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { basename } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { send } from '../../../../scripts/phase0/probe-http.ts';
 import { header } from '../http/auth.ts';
 import { sendDocumentPreview } from '../http/document-preview.ts';
@@ -37,6 +40,20 @@ export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'event-rate': [429, 'plugin-event-rate'],
   'event-not-found': [404, 'plugin-event-not-found'],
   'event-state': [409, 'plugin-event-state'],
+  // The generic Application calls of the Knowledge pipeline design §6.2; the page sees `plugin-<code>`.
+  'git-missing': [424, 'plugin-git-missing'],
+  'repo-dirty': [409, 'plugin-repo-dirty'],
+  'repo-changed': [409, 'plugin-repo-changed'],
+  'repo-diverged': [409, 'plugin-repo-diverged'],
+  'repo-exists': [409, 'plugin-repo-exists'],
+  'repo-undo-unavailable': [409, 'plugin-repo-undo-unavailable'],
+  'repo-failed': [422, 'plugin-repo-failed'],
+  'file-not-found': [404, 'plugin-file-not-found'],
+  'service-refused': [502, 'plugin-service-refused'],
+  'index-unavailable': [409, 'plugin-index-unavailable'],
+  'helper-missing': [409, 'plugin-helper-missing'],
+  'helper-signed-out': [409, 'plugin-helper-signed-out'],
+  'helper-failed': [502, 'plugin-helper-failed'],
 };
 
 // /api/applications is the canonical prefix. /api/plugins, the name from before the rename, answers through the same
@@ -83,6 +100,34 @@ export function serveApplicationUi(runtime: PluginRuntime, path: string, request
   for (const [name, value] of Object.entries(applicationUiHeaders(workbenchOrigin))) response.setHeader(name, value);
   response.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.bytes.length }).end(asset.bytes);
   return true;
+}
+
+/** Content types of the read-only repository preview (§6.2 `nav.open` repo-file); anything else downloads. */
+const previewTypes: Readonly<Record<string, string>> = {
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.markdown': 'text/plain; charset=utf-8',
+  '.csv': 'text/plain; charset=utf-8', '.json': 'text/plain; charset=utf-8', '.yaml': 'text/plain; charset=utf-8',
+  '.yml': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+};
+/** HTML and SVG from a repository may carry anything: no script, style, frame, form or request runs (§6.2). */
+export const repoPreviewPolicy = "default-src 'none'; sandbox";
+
+/**
+ * GET /api/applications/<id>/repo-preview/<token>: one file of an Application's own repository, read-only, through a
+ * link `repo.preview` minted for this workbench session. `.git/` and links never reach here (AppRepositories.file).
+ */
+async function serveRepoPreview(runtime: PluginRuntime, id: string, token: string, owner: string, response: ServerResponse) {
+  const path = runtime.previewFile(id, owner, token);
+  const extension = /\.[a-z\d]+$/i.exec(path)?.[0].toLowerCase() ?? '';
+  const type = Object.hasOwn(previewTypes, extension) ? previewTypes[extension] : 'application/octet-stream';
+  const strict = type.startsWith('text/html') || type === 'image/svg+xml';
+  const name = encodeURIComponent(basename(path));
+  response.writeHead(200, { 'Content-Type': type, 'Content-Length': statSync(path).size, 'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+    ...(strict && { 'Content-Security-Policy': repoPreviewPolicy }),
+    'Content-Disposition': (type === 'application/octet-stream' ? 'attachment' : 'inline') + "; filename*=UTF-8''" + name });
+  await pipeline(createReadStream(path), response);
 }
 
 /** The request body as bytes. `minimum` is 22 (an empty ZIP) unless the caller also explains files of other kinds. */
@@ -141,6 +186,10 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         throw new HttpError(400, 'plugin-event-input');
       }
       send(response, 200, input ? mailbox.change(id, input) : mailbox.list(id, before));
+      return;
+    }
+    if (get && action === 'repo-preview' && page && digest === undefined) {
+      await serveRepoPreview(runtime, id, page, owner, response);
       return;
     }
     if (get && action === 'pages' && page && digest) {
