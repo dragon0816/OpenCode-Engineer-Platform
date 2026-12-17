@@ -34,6 +34,11 @@ export function previewAllows(manifest: Manifest, method: string, params: Record
     case 'reviews.status': return has('review.submit');
     case 'publish.request': return has('publish.request');
     case 'knowledge.editions.list': case 'knowledge.cards.list': return has('knowledge.read');
+    // The generic calls of the Knowledge pipeline (contract 1.4.0): file picks need approved sources, repositories the
+    // Application's own workspace.
+    case 'files.pick': return sourceBroker === 'approved-sources';
+    case 'repo.list': case 'repo.create': case 'repo.update': case 'repo.delete': case 'repo.revert': case 'repo.discard':
+      return manifest.permissions.dataScope === 'plugin-workspace';
     default: return false;
   }
 }
@@ -65,7 +70,8 @@ function fixtures(folder: string) {
 
 export const previewPageMethods = ['jobs.start', 'jobs.status', 'jobs.cancel', 'components.list', 'settings.read', 'settings.write',
   'intake.list', 'intake.resume', 'intake.submit', 'sources.list', 'sources.reference', 'sources.url', 'data.read',
-  'data.write', 'reviews.status', 'publish.request', 'knowledge.editions.list', 'knowledge.cards.list'];
+  'data.write', 'reviews.status', 'publish.request', 'knowledge.editions.list', 'knowledge.cards.list',
+  'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete', 'repo.revert', 'repo.discard'];
 
 export interface Preview { url: string; close(): Promise<void> }
 
