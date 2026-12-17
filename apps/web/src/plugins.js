@@ -10,8 +10,9 @@ import { bindCapabilitySearch, capabilityBadge, capabilityCard } from './capabil
 import { exportCapability } from './capability-files.js';
 
 const find = (id) => document.getElementById(id);
-// Applications kept for existing installs but no longer offered to new ones (DECISIONS 2026-12-16).
-const legacyApplications = new Set(['oep.bi-knowledge']);
+// Applications kept for existing installs but no longer offered to new ones: BI Knowledge 1.9.8 (DECISIONS 2026-12-16)
+// and Knowledge-Base 1.2.x, both replaced by the Knowledge app (oep.knowledge, DECISIONS 2026-12-17).
+const legacyApplications = new Set(['oep.bi-knowledge', 'oep.kb-sources']);
 const localized = (text) => () => text[getLocale()];
 const actionLabels = {
   install: message('applications.install'),
@@ -638,7 +639,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
         description: message('applications.list-info', { version: plugin.version, publisher: plugin.publisher }) });
       if (!plugin.compatible) row.append(element('p', message('applications.compatibility', { range: plugin.oepCompatibility, version: plugin.oepVersion })));
       if (legacyApplications.has(plugin.id)) {
-        // BI Knowledge is frozen at 1.9.8 and no longer offered to new installs (DECISIONS 2026-12-16).
+        // Frozen and no longer offered to new installs; existing knowledge bases keep working.
         const badge = capabilityBadge(message('applications.legacy'), 'neutral');
         badge.dataset.legacyApplication = plugin.id;
         row.querySelector('.capability-card-header')?.append(badge);

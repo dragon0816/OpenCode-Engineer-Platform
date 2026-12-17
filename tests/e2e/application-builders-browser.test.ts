@@ -195,7 +195,8 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   // The page is the Application's own: the workbench shows no legacy builder and no update notice.
   assert.equal(await browser.evaluate('document.querySelector("#plugin-page-view #bi-builder-form")'), null);
   assert.equal(await browser.evaluate('document.querySelector(".application-update-notice")'), null);
-  assert.equal(await browser.evaluate(`document.querySelector('${kbEntry} [data-legacy-application]')`), null);
+  // Knowledge-Base 1.2.x is legacy beside the Knowledge app (DECISIONS 2026-12-17).
+  assert.equal(await browser.evaluate<string>(`document.querySelector('${kbEntry} [data-legacy-application]')?.textContent`), '舊版');
   assert.equal(await frame.dom('document.documentElement.lang'), 'zh-TW');
   await frame.ready(`document.querySelector('${sourceKind}')?.checkVisibility()`);
   assert.deepEqual(await frame.dom(`[...document.querySelector('#bi-builder-top-choices').querySelectorAll(':scope > label')]

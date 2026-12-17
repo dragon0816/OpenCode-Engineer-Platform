@@ -2270,7 +2270,7 @@ export default {
   'applications.override': 'Continue despite the compatibility warning.',
   'applications.compatibility': 'This Application expects OEP {range}. The current version is {version}.',
   'applications.legacy': 'Legacy',
-  'applications.legacy-note': 'Kept for knowledge bases built with BI Knowledge. Build new knowledge bases with Knowledge Base (multi-source).',
+  'applications.legacy-note': 'Kept for the knowledge bases built with it. Build new knowledge bases with the Knowledge app.',
   'applications.selection-incompatible': 'The selected Application version is outside its declared OEP compatibility range.',
   'applications.new-permission': '{label} (new)',
   'applications.permission.data.read': 'Read Application workspace data',
