@@ -10,7 +10,7 @@ function Clear-InstalledPythonCache($InstallRoot, $Target, $Files) {
     $items = @($roots | ForEach-Object { Tree-OEP $_ $Target -IncludeDirectories })
     $removed = 0
     foreach ($item in $items) {
-        if ($item.PSIsContainer) {
+        if ($item -is [IO.DirectoryInfo]) {
             if ($item.Name -ne '__pycache__' -or @(Get-ChildItem -LiteralPath $item.FullName -Force).Count) { continue }
             Check-OEP '無法移除空的 Python 快取目錄。' $item.FullName
             [IO.Directory]::Delete($item.FullName)

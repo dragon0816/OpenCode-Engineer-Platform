@@ -75,19 +75,151 @@ function Guard-OEP($Path) {
 }
 function Tree-OEP($Root, $Base = $Root, [switch]$IncludeDirectories) {
     Check-OEP '無法列出目錄。請檢查目錄是否存在及其權限。' $Root $Base
+    if (Initialize-FileTreeOEP) {
+        try { $items = [OEP.FileTree]::Walk($Root, [bool]$IncludeDirectories) }
+        catch {
+            $problem = $_.Exception.GetBaseException()
+            if ($problem -is [OEP.FileTreeException]) {
+                if ($problem.Link) { Fail-OEP '發現檔案或目錄連結。' $problem.Path $Base }
+                Fail-OEP '無法列出目錄。請檢查目錄是否存在及其權限。' $problem.Path $Base
+            }
+            throw
+        }
+        return $items
+    }
+    Tree-ProviderOEP $Root $Base -IncludeDirectories:$IncludeDirectories
+}
+# The original walk through the FileSystem provider, used when the helper cannot be compiled (for example under an
+# application control policy). Windows PowerShell 5.1 reads each file's LinkType by opening it for reading, which lets
+# security software scan every file: slow, but the same result.
+function Tree-ProviderOEP($Root, $Base = $Root, [switch]$IncludeDirectories) {
+    Check-OEP '無法列出目錄。請檢查目錄是否存在及其權限。' $Root $Base
     foreach ($item in Get-ChildItem -LiteralPath $Root -Force) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType -eq 'HardLink') {
             Fail-OEP '發現檔案或目錄連結。' $item.FullName $Base
         }
         if ($item.PSIsContainer) {
-            Tree-OEP $item.FullName $Base -IncludeDirectories:$IncludeDirectories
+            Tree-ProviderOEP $item.FullName $Base -IncludeDirectories:$IncludeDirectories
             if ($IncludeDirectories) { $item }
         } else { $item }
     }
 }
+# Compiles a C# helper once per session. NSIS puts a native plugin named System.dll next to setup's scripts, so the
+# compiler runs from the framework directory. Returns $false when compilation is blocked.
+function Add-TypeOEP([string]$Source, [string[]]$Assemblies = @()) {
+    $framework = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+    $workingDirectory = [IO.Directory]::GetCurrentDirectory()
+    $references = @{}
+    if ($PSVersionTable.PSEdition -eq 'Desktop' -and $Assemblies) {
+        $references.ReferencedAssemblies = $Assemblies | ForEach-Object { [IO.Path]::Combine($framework, $_) }
+    }
+    $failure = $script:failure
+    Push-Location -LiteralPath $framework
+    try {
+        [IO.Directory]::SetCurrentDirectory($framework)
+        Add-Type @references -TypeDefinition $Source
+    } finally {
+        [IO.Directory]::SetCurrentDirectory($workingDirectory)
+        Pop-Location
+        $script:failure = $failure
+    }
+}
+function Initialize-FileTreeOEP {
+    # Set when compilation failed; tests also set it to compare with the provider walk.
+    if ($script:fileTreeUnavailable) { return $false }
+    if ('OEP.FileTree' -as [type]) { return $true }
+    try {
+        Add-TypeOEP @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace OEP {
+    public sealed class FileTreeException : Exception {
+        public readonly string Path;
+        public readonly bool Link;
+        public FileTreeException(string path, bool link, Exception inner) : base(link ? "link" : "list", inner) { Path = path; Link = link; }
+    }
+
+    // One walk of a release or data tree with the results of Tree-ProviderOEP: directories before files in each
+    // folder, in the file system's order, depth first, a directory after its children. Any reparse point or file with
+    // more than one hard link fails. The link count comes from a handle opened for attributes only, so security
+    // software has no file content to scan.
+    public static class FileTree {
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        struct FileInformation {
+            public uint Attributes;
+            public long Created, Accessed, Written;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+
+        static string Native(string path) {
+            if (path.Length < 260 || path.StartsWith(@"\\?\")) return path;
+            return path.StartsWith(@"\\") ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+        }
+
+        // Like PowerShell's LinkType, a file that cannot be opened counts as having a single link.
+        static bool HardLinked(string path) {
+            using (var handle = CreateFileW(Native(path), 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                FileInformation information;
+                return !handle.IsInvalid && GetFileInformationByHandle(handle, out information) && information.Links > 1;
+            }
+        }
+
+        public static List<FileSystemInfo> Walk(string root, bool includeDirectories) {
+            var items = new List<FileSystemInfo>();
+            Visit(new DirectoryInfo(root), includeDirectories, items);
+            return items;
+        }
+
+        static void Visit(DirectoryInfo directory, bool includeDirectories, List<FileSystemInfo> items) {
+            var directories = new List<DirectoryInfo>();
+            var files = new List<FileInfo>();
+            try {
+                foreach (var entry in directory.EnumerateFileSystemInfos()) {
+                    var folder = entry as DirectoryInfo;
+                    if (folder != null) directories.Add(folder); else files.Add((FileInfo)entry);
+                }
+            } catch (Exception error) {
+                if (error is FileTreeException) throw;
+                throw new FileTreeException(directory.FullName, false, error);
+            }
+            foreach (var folder in directories) {
+                if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) throw new FileTreeException(folder.FullName, true, null);
+                Visit(folder, includeDirectories, items);
+                if (includeDirectories) items.Add(folder);
+            }
+            foreach (var file in files) {
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || HardLinked(file.FullName)) {
+                    throw new FileTreeException(file.FullName, true, null);
+                }
+                items.Add(file);
+            }
+        }
+    }
+}
+'@
+        return $true
+    } catch {
+        $script:fileTreeUnavailable = $true
+        return $false
+    }
+}
+# Each part of a manifest or ZIP path must be a plain Windows name. The rules are compiled once (with -match's
+# IgnoreCase) because Verify-OEP applies them inline to every manifest entry.
+$script:entryPartOEP = [regex]::new('^[^\\/:*?"<>|\x00-\x1f]+$', 'IgnoreCase')
+$script:entryReservedOEP = [regex]::new('[ .]$|^(CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)', 'IgnoreCase')
 function Assert-EntryOEP($Root, [string]$Relative) {
     foreach ($part in $Relative.Split('/')) {
-        if ($part -notmatch '^[^\\/:*?"<>|\x00-\x1f]+$' -or $part -match '[ .]$|^(CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(\.|$)') {
+        if (!$script:entryPartOEP.IsMatch($part) -or $script:entryReservedOEP.IsMatch($part)) {
             Fail-OEP '清單或壓縮檔含有不安全的路徑。' $Root
         }
     }
@@ -307,8 +439,15 @@ function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache, [stri
     $progress = Start-MaintenanceProgress $SetupPhase $total
     $expected = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
     $manifestPath = Entry-OEP $Root $Manifest
+    $partRule = $script:entryPartOEP
+    $reservedRule = $script:entryReservedOEP
     foreach ($entry in $Files) {
-        $path = Entry-OEP $Root $entry.path
+        # Entry-OEP, inlined: Windows PowerShell 5.1 spends most of a release check on two function calls per entry.
+        $relative = [string]$entry.path
+        foreach ($part in $relative.Split('/')) {
+            if (!$partRule.IsMatch($part) -or $reservedRule.IsMatch($part)) { Fail-OEP '清單或壓縮檔含有不安全的路徑。' $Root }
+        }
+        $path = [IO.Path]::Combine($Root, $relative.Replace('/', '\'))
         if ($path -eq $manifestPath -or $expected.ContainsKey($path) -or
             $entry.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $entry.size -notmatch '^\d+$') {
             Fail-OEP '檔案清單格式錯誤或含有重複項目。' $path $Root
@@ -625,18 +764,7 @@ function Invoke-ReleaseTarOEP($Tar, $Archive, $Destination) {
 }
 function Initialize-ZipExtractorOEP {
     if ('OEP.ZipExtractor' -as [type]) { return }
-    $framework = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
-    $workingDirectory = [IO.Directory]::GetCurrentDirectory()
-    $references = @{}
-    if ($PSVersionTable.PSEdition -eq 'Desktop') {
-        $references.ReferencedAssemblies = @('System.dll', 'System.Core.dll', 'System.IO.Compression.dll') |
-            ForEach-Object { [IO.Path]::Combine($framework, $_) }
-    }
-    Push-Location -LiteralPath $framework
-    try {
-        # NSIS puts a native plugin named System.dll next to setup's scripts.
-        [IO.Directory]::SetCurrentDirectory($framework)
-        Add-Type @references -TypeDefinition @'
+    Add-TypeOEP -Assemblies @('System.dll', 'System.Core.dll', 'System.IO.Compression.dll') -Source @'
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -708,10 +836,6 @@ namespace OEP {
     }
 }
 '@
-    } finally {
-        [IO.Directory]::SetCurrentDirectory($workingDirectory)
-        Pop-Location
-    }
 }
 function Expand-VerifiedRelease($Archive, $Destination) {
     Check-OEP '開啟 ZIP 失敗。' $Archive
