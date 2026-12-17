@@ -10,8 +10,8 @@ import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts'
 import { sensitiveKnowledgeKey, sensitiveKnowledgeText } from '../../../../packages/knowledge/src/portable.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../bi/document-extraction.ts';
-import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
-import type { DocumentOcr } from '../bi/document-ocr.ts';
+import { defaultOcr, documentOcr, ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
+import type { DocumentOcr, OcrOptions } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { convertAssetMethod, convertAssetReceiver, documentResult, type CustomConvert, type documentWorker } from '../bi/document-worker.ts';
 import { SourceBatch, sourceFolder, type BatchConverter, type PickedRoot } from '../bi/source-batch.ts';
@@ -155,6 +155,9 @@ export class PluginRuntime {
   private readonly dashboard: DashboardServices;
   private readonly reference: (session: string, source: string, sha256: string) =>
     { name: string; bytes: Buffer; confidential: boolean };
+
+  /** Tests only: replaces documentOcr, to observe the options and vision a job's recognizer is built with. */
+  ocrFactory: (options: OcrOptions, vision: NonNullable<Runtime['knowledge']>['ocrVision'] | undefined) => DocumentOcr = documentOcr;
 
   constructor(registry: PluginRegistry, root: string, knowledge: Runtime['knowledge'], reference: PluginRuntime['reference'],
     bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents, dashboard: DashboardServices = {}, multiSource?: BiBuilder) {
@@ -338,13 +341,30 @@ export class PluginRuntime {
     }));
     const input = params.input ?? {};
     requirePlugin(Buffer.byteLength(JSON.stringify(input)) <= 32_000, 'runtime-input');
-    return this.launch(grant, worker, input, sources).update;
+    // documents.ocr options (design KNOWLEDGE_PIPELINE_APP §6.2): the existing parseOcr, default language and mode auto.
+    const ocr = params.ocr === undefined ? defaultOcr : parseOcr(params.ocr);
+    requirePlugin(ocr, 'runtime-input');
+    return this.launch(grant, worker, input, sources, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, ocr).update;
+  }
+
+  /**
+   * `documents.ocr` for a normal job of any Application (owner C2): the existing reading, built on the job's first OCR
+   * call. Windows OCR first; the Gateway image model only when the Application holds modelBroker. The existing per-job
+   * bounds of documentOcr apply unchanged. `bi.ocr` stays the frozen apps' alias only.
+   */
+  private genericOcr(grant: Grant, options: OcrOptions) {
+    let recognize: DocumentOcr | undefined;
+    const vision = grant.plugin.manifest.permissions.modelBroker === 'approved-gateway' ? this.knowledge?.ocrVision : undefined;
+    const frozen = grant.id === biPlugin || grant.id === kbSourcesPlugin;
+    return { methods: new Set<unknown>(frozen ? ocrMethods : ['documents.ocr']),
+      recognize: ((params, signal) => (recognize ??= this.ocrFactory(options, vision))(params, signal)) as DocumentOcr };
   }
 
   private launch(grant: Grant, worker: VerifiedPlugin['manifest']['components']['pythonWorkers'][number], input: unknown,
     sources: Map<string, Source>, parent?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true,
     intake?: { progress: (percent: number) => void; beforeRequest?: () => void }, convertFiles?: ReadonlyMap<string, Uint8Array>,
-    assets?: ReturnType<typeof convertAssetReceiver>) {
+    assets?: ReturnType<typeof convertAssetReceiver>, ocr: OcrOptions = defaultOcr) {
     const active = [...this.jobs.values()].filter(({ update }) => !terminal(update.state));
     requirePlugin(active.length < 3 && !active.some(job => job.plugin === grant.id && job.dashboardRead === dashboardRead), 'runtime-busy');
     if (this.jobs.size >= 32) {
@@ -360,6 +380,9 @@ export class PluginRuntime {
     this.jobs.set(update.id, job);
     let timer = setTimeout(() => controller.abort('timed-out'), 30_000);
     const documentJob = parent && !intake && grant.owner !== 'plugin-event';
+    // Legacy document jobs keep the recognizer their builder passes; every other job except reads for a dashboard (and
+    // the tool jobs that join that class) gets the generic one.
+    const generic = !recognize && !documentJob && !dashboardRead ? this.genericOcr(grant, ocr) : undefined;
     job.done = Promise.resolve().then(() => {
       this.active(grant);
       signal.throwIfAborted();
@@ -374,6 +397,11 @@ export class PluginRuntime {
           signal.throwIfAborted();
           return recognize(params, signal);
         }
+        if (generic?.methods.has(method)) {
+          this.active(grant);
+          signal.throwIfAborted();
+          return generic.recognize(params, signal);
+        }
         if (assets && method === convertAssetMethod) {
           this.active(grant);
           signal.throwIfAborted();
@@ -381,7 +409,7 @@ export class PluginRuntime {
         }
         requirePlugin(!documentJob || method === 'sources.read', 'runtime-forbidden');
         return this.call(grant, method, params, job);
-      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize || assets ? ocrFrameLimit : undefined, environment, convertFiles);
+      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize || assets || generic ? ocrFrameLimit : undefined, environment, convertFiles);
     }).then(async (result) => {
       this.active(grant);
       signal.throwIfAborted();
