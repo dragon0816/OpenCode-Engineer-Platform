@@ -144,11 +144,11 @@ export async function recoverPythonJobs(root: string) {
 
 export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, input: unknown, signal: AbortSignal,
   ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit, workerEnvironment?: Readonly<Record<string, string>>,
-  convertFiles?: ReadonlyMap<string, Uint8Array>) {
+  convertFiles?: ReadonlyMap<string, Uint8Array>, files?: Pick<PythonJobOptions, 'stage' | 'collect'>) {
   const payload = new Map<string, Uint8Array>(plugin.manifest.files.map(({ path }) => ['payload/' + path, plugin.payload.get('payload/' + path)!]));
   for (const [name, bytes] of convertFiles ?? []) payload.set('payload/owner-convert/' + name, bytes);
   return runPythonJob(root, payload, worker, input, signal, ready, rpc, resultLimit, ocrFrameLimit, undefined, undefined,
-    { workerEnvironment, outbound: Boolean(plugin.manifest.permissions.outboundHosts) });
+    { workerEnvironment, outbound: Boolean(plugin.manifest.permissions.outboundHosts), ...files });
 }
 
 /**
@@ -164,6 +164,12 @@ export type PythonJobOptions = {
   terminal?: { writable: boolean; git?: { executable: string; args: readonly string[] } };
   workerEnvironment?: Readonly<Record<string, string>>;
   outbound?: boolean;
+  /**
+   * Copies files from disk into the job's read-only input folder (`workspace/input`, the worker's `in/`) after the
+   * Python stage is ready and before the worker starts; `workspace/output` (`out/`) is the worker's writable folder.
+   * Gets both folder paths; the output path stays valid while the worker runs.
+   */
+  stage?: (input: string, output: string) => Promise<void>;
 };
 
 export const terminalCaptureLimit = 10_000;
@@ -227,6 +233,13 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
       await stagePackage(stage, payload, signal);
         if (options.libraries?.length) await stageLibraries(stage, options.libraries, signal, options.libraryEntries);
     }
+    if (options.stage && !workspace && !terminal) {
+      const inputRoot = join(stage, 'workspace', 'input');
+      const outputRoot = join(stage, 'workspace', 'output');
+      await mkdir(inputRoot, { recursive: true });
+      await mkdir(outputRoot);
+      await options.stage(inputRoot, outputRoot);
+    }
     if (workspace) {
       const inputRoot = join(stage, 'workspace', terminal ? 'project' : 'input');
       await mkdir(inputRoot, { recursive: true });
@@ -251,7 +264,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
         cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', git ? 'pipe' : 'ignore'],
         env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_STAGE: stage, OEP_PLUGIN_STOP: stop, OEP_PLUGIN_CLEAN: clean,
           OEP_PLUGIN_TIMEOUT: String(worker.timeoutMs + 5_000), OEP_PLUGIN_OWNER: String(process.pid),
-          ...(workspace && { OEP_PLUGIN_WORKSPACE: '1' }), ...(projectProfile && { OEP_PLUGIN_PROJECT: projectProfile }),
+          ...((workspace || options.stage) && { OEP_PLUGIN_WORKSPACE: '1' }), ...(projectProfile && { OEP_PLUGIN_PROJECT: projectProfile }),
           ...(terminal && { OEP_PLUGIN_TERMINAL: terminal.writable ? 'write' : 'read' }),
           ...(git && { OEP_PLUGIN_GIT: git.executable }),
           ...(limits && { OEP_PLUGIN_SANDBOX: `${limits.memoryBytes},${limits.cpuMs},${limits.cpuRate}` }) },
@@ -339,7 +352,7 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
       signal.throwIfAborted();
       requirePlugin(started && code !== 2, 'isolation-unavailable');
       requirePlugin(code === 0 && returned && !buffered, 'worker-failed');
-      if (workspace && options.collect) await options.collect(join(stage, 'workspace'));
+      if ((workspace || options.stage) && options.collect) await options.collect(join(stage, 'workspace'));
       return result;
     } finally {
       signal.removeEventListener('abort', end);

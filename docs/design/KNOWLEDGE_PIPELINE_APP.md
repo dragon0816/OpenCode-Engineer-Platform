@@ -463,6 +463,51 @@ change makes it a generic call:
 - the name stays `documents.ocr` (already the general name, `document-ocr.ts:6`); `bi.ocr` stays an alias for the
   frozen apps. Nothing in the call names Knowledge.
 
+#### 6.2.1 Call details as implemented (core A, S1–S2, 2026-12-17)
+
+Exact shapes for the app agents. Where this differs from the table above, this section is the contract.
+
+- **Errors.** The page sees `error.detail.code` = `plugin-<code>`: `plugin-git-missing` (424), `plugin-repo-dirty`,
+  `plugin-repo-changed`, `plugin-repo-diverged`, `plugin-repo-exists`, `plugin-repo-undo-unavailable` (409),
+  `plugin-repo-failed` (422, the change was rolled back), `plugin-file-not-found` (404), `plugin-service-refused`,
+  `plugin-index-unavailable`, `plugin-helper-missing`, `plugin-helper-signed-out`, `plugin-helper-failed`. A worker
+  call that fails raises `BrokerError` with the bare code (`repo-changed`, `runtime-forbidden`, …).
+- **Permissions (existing ones, no new gate).** `repo.*` need `dataScope: "plugin-workspace"` (the repositories live in
+  the app's data folder); `files.pick` needs `sourceBroker: "approved-sources"`.
+- **`files.pick { kind: 'file' | 'folder', locale? }`** → `{ handle, kind, count, names }` or `{ cancelled: true }`.
+  The handle is a UUID, valid for this page grant.
+- **`jobs.start { worker, input, picks?: [handle], outputs?: [handle], repo?: { id, stage?: [path] } }`.** A job that
+  names any of `picks`, `outputs` or `repo` (an empty list is enough) gets two folders; other jobs run as before:
+  - `in/` = `<runtime>/workspace/input/` (read-only), where `<runtime>` is `Path(__file__).resolve().parent.parent` of
+    the worker entry: `in/picks/<handle>/` (picked files by their names; a picked folder's contents directly, walked
+    without links or junctions), `in/outputs/<handle>/`, `in/repo/<path>` (the named paths; a path ending in `/` is a
+    folder), and `in/staging.json` = `{ picks: { <handle>: { kind, files, skipped: [names] } }, outputs: [handle],
+    repo?: { id, head, skipped } }` (`head` is `null` before the first commit).
+  - `out/` = `<runtime>/workspace/output/` (writable). After the job **succeeds**, `out/files/` becomes an output handle,
+    reported as `output` in the job's status update. A staged output is released when a job that staged it commits
+    (`repo.apply` with `committed: true`); outputs of runs that never finish are removed at OEP start after 7 days
+    (housekeeping). Core B's `helpers.run` registers its output through the same `JobOutputs` store.
+  - Staging a path with a `.git` part is refused (`runtime-forbidden`); `repo` binds the job to that repository for
+    `repo.read` and `repo.apply`.
+- **`repo.list`** → `{ git: 'found' | 'missing', repositories: [{ id, title, about, created, updated, head, remote? }] }`.
+  `repo.create { id, title, about? }` (id `^[a-z0-9]+(-[a-z0-9]+)*$`, at most 64, not a Windows device name; title one
+  line ≤ 200; about one line ≤ 500) and `repo.update { id, title?, about? }` return one such entry; `repo.delete { id }`
+  → `{ deleted: id }` and also removes the repository's grant rows. A new repository is empty on branch `main`.
+- **`repo.read { path, offset?, length? }`** (worker) → `{ path, offset, size, base64, next? }`; `length` at most
+  131,072 bytes (default), so a page always fits the 256 KiB frame; `next` is the offset of the following range.
+- **`repo.apply { expectedHead, message? }`** (worker; `expectedHead` is `null` before the first commit) →
+  `{ head }` without a message, `{ head, committed: true | false }` with one (`false`: nothing changed, no commit).
+  `out/repo.remove` lists one repository path per line (a folder path removes the folder). On success `out/repo/` and
+  `out/repo.remove` are consumed (deleted), so the job can write the index next and apply again without a message.
+  `.index/` is never committed. Commit author: the app's English name and `<app id>@oep.invalid` (core does not name
+  the app; for this app that is `Knowledge <oep.knowledge@oep.invalid>`).
+- **`repo.revert { id, expectedHead }`** → `{ head }`, only when HEAD's `Kind` trailer is `import`; the commit is
+  `Revert "<subject>"` with trailers `Run: <new id>` and `Kind: undo`. **`repo.discard { id }`** → `{ head }`.
+- **`nav.open { target: 'repo-file', id, path }`** opens the file in a same-origin OEP window through the runtime method
+  `repo.preview { id, path }` → `{ url, name }` (a link for this workbench session, valid 10 minutes); HTML and SVG get
+  `Content-Security-Policy: default-src 'none'; sandbox`, unknown types download. **`nav.open { target: 'repo-folder',
+  id }`** calls `repo.reveal { id }` and opens Explorer.
+
 ### 6.3 Long runs and concurrency (no new limits)
 
 - **Batching.** A worker job may run at most 600 s (`package.ts:323`) and make at most 512 calls to core
