@@ -414,7 +414,7 @@ test('stage jobs on real core: a header-less Skill, store, raw-list, select, gen
       assert.deepEqual(stored.rejected.map((item: Json) => [item.name, item.code]), [['picture.gif', 'image-format']]);
       assert.equal((await head(core, kb)).kind, 'import');
       let rows = (await job({ op: 'raw-list' }, STAGE.rawList)).raw as Json[];
-      assert.deepEqual(rows.map(row => [row.name.replace(/^[0-9a-f]+-/, ''), row.converted, row.processed, row.used]).sort(),
+      assert.deepEqual(rows.map(row => [row.name, row.converted, row.processed, row.used]).sort(),
         [['x100.txt', true, false, true], ['x200.txt', true, false, true]]);
 
       // 選用: x200 is left out, committed as a settings commit; the page then rebuilds the index.

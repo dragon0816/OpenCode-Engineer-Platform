@@ -15,6 +15,7 @@ from .commit import message, valid_run
 from .header import parse_document
 from .host import HostError
 from .place import existing_cards
+from .rawname import name_prefix
 from .reasons import Refusal, reason
 from .skill import parse_skill
 from .tools import Index, find
@@ -270,6 +271,15 @@ def _page(rows, request):
     return rows[start:following], (str(following) if following < len(rows) else None)
 
 
+def shown_name(path):
+    """The stored raw file name as a person reads it: without the hash prefix (raw/<prefix>-stem.ext → stem.ext)."""
+    base = path.rsplit("/", 1)[-1]
+    prefix = name_prefix(path)
+    if prefix and base.startswith(prefix + "-") and len(base) > len(prefix) + 1:
+        return base[len(prefix) + 1:]
+    return base
+
+
 def raw_list_job(job, host, request):
     """① 原始資料: the KB's raw files with their conversion state, whether cards were made from them and 選用.
     Staged: kb.json, selection.json, .index/index.sqlite."""
@@ -285,7 +295,7 @@ def raw_list_job(job, host, request):
         for row in index.db.execute("SELECT r.path, r.sha256, r.bytes, r.text_chars, "
                                     "(SELECT COUNT(DISTINCT card_id) FROM card_raw cr WHERE cr.raw_path = r.path) AS cards "
                                     "FROM raw r ORDER BY r.path"):
-            rows.append({"sha256": row["sha256"], "path": row["path"], "name": row["path"].rsplit("/", 1)[-1],
+            rows.append({"sha256": row["sha256"], "path": row["path"], "name": shown_name(row["path"]),
                          "bytes": row["bytes"], "converted": row["text_chars"] is not None, "chars": row["text_chars"],
                          "processed": row["sha256"] in processed, "cards": row["cards"],
                          "used": row["sha256"] not in excluded})

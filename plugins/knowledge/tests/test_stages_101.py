@@ -25,7 +25,7 @@ class StageTests(ChainCase):
 
     def raw_list(self):
         _, result = self.page.job({"op": "raw-list"}, stage=["kb.json", "selection.json", ".index/index.sqlite"])
-        return {item["name"].split("-", 1)[-1]: item for item in result["raw"]}
+        return {item["name"]: item for item in result["raw"]}
 
     def test_store_keeps_raw_files_without_cards(self):
         summary = self.store({"a.txt": support.RAW_A, "b.txt": support.RAW_B, "c.gif": b"GIF89a;"})
@@ -34,7 +34,9 @@ class StageTests(ChainCase):
         self.assertEqual(kind_of(self.core.head_message()), "import")  # 撤銷上一次 can take it back
         self.assertEqual(list((self.core.repo / "cards").glob("*.md")) if (self.core.repo / "cards").exists() else [], [])
         rows = self.raw_list()
+        # Names as the person gave them: no hash prefix (the path keeps it).
         self.assertEqual(set(rows), {"a.txt", "b.txt"})
+        self.assertTrue(all(row["path"].endswith("-" + name) for name, row in rows.items()))
         self.assertTrue(all(row["converted"] and not row["processed"] and row["used"] for row in rows.values()))
         # Storing the same files again changes nothing.
         head = self.core.head()

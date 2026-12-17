@@ -270,7 +270,7 @@ export function createFake() {
       }
       case 'raw-list': {
         const rows = [...head(kb).raw.values()].sort((a, b) => a.path.localeCompare(b.path)).map(item => ({
-          sha256: item.sha256, path: item.path, name: item.path.replace(/^raw\//, ''), bytes: 2048 + item.name.length * 100,
+          sha256: item.sha256, path: item.path, name: item.path.replace(/^raw\/[0-9a-f]{12,64}-/, '').replace(/^raw\//, ''), bytes: 2048 + item.name.length * 100,
           converted: !/blank/i.test(item.name), chars: 1200, processed: kb.skillRaw.includes(item.sha256),
           cards: [...head(kb).cards.values()].filter(entry => entry.raw?.some(source => source.sha256 === item.sha256)).length,
           used: !kb.selection.raw.has(item.sha256) }));

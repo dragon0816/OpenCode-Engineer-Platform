@@ -213,6 +213,9 @@ test('stage 1 keeps raw files with their conversion state and preview; stage 2 m
   ]);
   await ready(`${text('#raw-list-title')} === '知識庫裡的原始資料（5）'`);
   assert.match(await read('#raw-list'), /還沒做成卡片/);
+  // Names as the person gave them, without the stored file's hash prefix.
+  assert.match(await read('#raw-list'), /scan-b\.pdf/);
+  assert.doesNotMatch(await read('#raw-list'), /[0-9a-f]{12}-/);
   // 預覽轉檔文字 shows the text rendition inside the page.
   await frame.dom(`[...document.querySelectorAll('#raw-list [data-preview]')][0].click()`);
   await ready(`${text('#raw-preview pre')}.startsWith('Synthetic text rendition of')`);
