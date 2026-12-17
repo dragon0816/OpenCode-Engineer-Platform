@@ -140,28 +140,35 @@ function showSide(kb, item, quotes) {
  * The text rendition of one raw file (worker job `raw-text`), with the given quotes marked. Used by the card panel's
  * side view and by 1 原始資料 → 預覽. Falls back to opening the file when there is no rendition. `cache` (a Map, by
  * sha256) keeps a fetched rendition, so drawing the screen again starts no new job: OEP starts at most 20 jobs a minute
- * for a page.
+ * for a page. While a job for the same raw file is still running, the cache holds its promise, so drawing the screen
+ * again waits for that job instead of starting another (1.0.3).
  */
 export function rawTextView(kb, item, quotes, cache = null) {
   const box = h('div', { class: 'raw-text', role: 'region', 'aria-live': 'polite' }, h('p', { class: 'muted', role: 'status' }, t('page.loading')));
   const kept = cache?.get(item.sha256);
-  if (kept) {
+  if (kept && !(kept instanceof Promise)) {
     showRawText(box, kb, item, quotes, kept);
     return box;
   }
-  void (async () => {
-    let answer;
+  const pending = kept ?? (async () => {
     try {
       const { result } = await app.core.job({ input: { op: 'raw-text', sha256: item.sha256, quotes },
         repo: { id: kb, stage: [`.index/text/${item.sha256}.txt`] } });
-      answer = { result };
+      return { result };
     } catch (error) {
-      answer = { error };
+      return { error };
     }
-    // A missing rendition stays missing until the raw file changes; other failures are tried again next time.
-    if (cache && (answer.result || answer.error?.code === 'text-unavailable')) cache.set(item.sha256, answer);
-    showRawText(box, kb, item, quotes, answer);
   })();
+  if (cache && !kept) {
+    cache.set(item.sha256, pending);
+    // A missing rendition stays missing until the raw file changes; other failures are tried again next time.
+    void pending.then(answer => {
+      if (cache.get(item.sha256) !== pending) return;
+      if (answer.result || answer.error?.code === 'text-unavailable') cache.set(item.sha256, answer);
+      else cache.delete(item.sha256);
+    });
+  }
+  void pending.then(answer => showRawText(box, kb, item, quotes, answer));
   return box;
 }
 
