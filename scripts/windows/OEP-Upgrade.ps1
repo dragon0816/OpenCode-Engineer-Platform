@@ -314,7 +314,7 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
             [IO.File]::WriteAllText($request, '')
             Check-OEP '等候 OEP 停止失敗。' $request
             if (!$launcherProcess.WaitForExit((Get-LauncherStopWaitOEP)) -and
-                !(Stop-LingeringLauncherOEP $InstallRoot $DataRoot $launchers[0] $launcherProcess)) {
+                !(Stop-LingeringLauncherOEP $InstallRoot $DataRoot $launchers[0] $launcherProcess $request)) {
                 Fail-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' $request
             }
         } finally { Clear-OEPArtifact $request; $launcherProcess.Dispose() }
@@ -361,8 +361,16 @@ function Test-LauncherStoppedOEP($DataRoot, [DateTime]$Started) {
 # stay alive with its project file workers. When the launcher recorded a clean stop and listens on nothing, end
 # exactly that launcher and the processes it started, after checking that the process ID still names it. Returns
 # $false (the caller keeps its failure) for anything less certain.
-function Stop-LingeringLauncherOEP($InstallRoot, $DataRoot, $Recorded, $Process) {
+# The built-in gateway always runs as `<python> ... oep_gateway_run.py ...` (workers/python/oep_gateway/control.py,
+# BOOTSTRAP). Only that script name as its own argument counts, never the installation path.
+function Test-GatewayProcessOEP($Process) {
+    "$($Process.CommandLine)" -match '(?i)(?:^|[\\/"\s])oep_gateway_run\.py(?:"|\s|$)'
+}
+function Stop-LingeringLauncherOEP($InstallRoot, $DataRoot, $Recorded, $Process, $Request) {
     $failure = $script:failure
+    # Anything unexpected below fails with the usual stop message about this request.
+    Check-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' $Request
+    $stuck = $script:failure
     $id = [int]$Recorded.ProcessId
     $refuse = {
         param($Reason)
@@ -371,13 +379,18 @@ function Stop-LingeringLauncherOEP($InstallRoot, $DataRoot, $Recorded, $Process)
         $false
     }
     $current = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue
-    if (!$current) { $script:failure = $failure; return $Process.WaitForExit(0) }
+    if (!$current) {
+        if ($Process.WaitForExit(0)) { $script:failure = $failure; return $true }
+        return (& $refuse 'process unreadable')
+    }
     # Identity: the same executable inside this installation, started at the same moment as the launcher found earlier.
-    if (!$current.ExecutablePath -or !(Within-OEP $current.ExecutablePath $InstallRoot) -or
-        $current.ExecutablePath -ne $Recorded.ExecutablePath -or $current.CreationDate -ne $Recorded.CreationDate) {
+    if (!$current.ExecutablePath -or !(Within-OEP $current.ExecutablePath $InstallRoot) -or !$current.CreationDate -or
+        !$Recorded.CreationDate -or $current.ExecutablePath -ne $Recorded.ExecutablePath -or
+        $current.CreationDate -ne $Recorded.CreationDate) {
         return (& $refuse 'identity')
     }
     if (!(Test-LauncherStoppedOEP $DataRoot $current.CreationDate.ToUniversalTime())) { return (& $refuse 'no clean stop recorded') }
+    $script:failure = $stuck
     try { $listening = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.OwningProcess -eq $id }) }
     catch { return (& $refuse 'listeners unknown') }
     if ($listening.Count) { return (& $refuse 'still listening') }
@@ -392,18 +405,20 @@ function Stop-LingeringLauncherOEP($InstallRoot, $DataRoot, $Recorded, $Process)
         $children[$parent].Add($entry)
     }
     $tree = [Collections.Generic.List[object]]::new()
+    $visited = [Collections.Generic.HashSet[int]]::new()
+    [void]$visited.Add($id)
     $queue = [Collections.Generic.Queue[object]]::new()
     $queue.Enqueue(@($current, 0))
     while ($queue.Count) {
         $parent, $depth = $queue.Dequeue()
         foreach ($child in @($children[[int]$parent.ProcessId])) {
-            if (!$child -or $child.ProcessId -eq $parent.ProcessId -or $child.ProcessId -eq $PID -or
-                $child.CreationDate -lt $parent.CreationDate -or "$($child.CommandLine) $($child.ExecutablePath)" -match '(?i)oep[_-]gateway') { continue }
+            if (!$child -or !$child.CreationDate -or $child.ProcessId -eq $PID -or $child.CreationDate -lt $parent.CreationDate -or
+                (Test-GatewayProcessOEP $child) -or !$visited.Add([int]$child.ProcessId)) { continue }
             $tree.Add([pscustomobject]@{ Process = $child; Depth = $depth + 1 })
             $queue.Enqueue(@($child, $depth + 1))
         }
     }
-    Check-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' 'current.json'
+    $script:failure = $stuck
     $ended = [Collections.Generic.List[string]]::new()
     foreach ($item in @($tree | Sort-Object Depth -Descending) + [pscustomobject]@{ Process = $current; Depth = 0 }) {
         $member = $item.Process
