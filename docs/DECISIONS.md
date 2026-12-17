@@ -8648,3 +8648,27 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
 - **Tests.** Items 1, 3, 4, 6 and 7 have tests that fail without the fix. Item 2 has none: it needs a domain-scoped
   automatic run with held cards in another domain, which no page fixture builds. Item 5 has none: one review tab is
   visible at a time, so the wider search had no reachable wrong match; it is a guard.
+
+## 2026-12-17 · Knowledge fully independent of the OEP core (owner decision, design, branch `t3/kb-independence-design`)
+
+- **Decision (owner, 2026-12-17).** 「Knowledge的東西應要完全獨立於OEP包含裡面使用到的skill」: everything
+  Knowledge-specific (backend logic, UI, help, Skills, prompts) lives in the Knowledge-Base Application, so updating
+  Knowledge only needs importing a new `.oepapp`. Asked how, the owner chose to move everything in one go before OEP
+  1.0.66. Rejected: a rule plus incremental moves, and separating only the newest feature.
+- **Boundary (owner clarification, same day).** 「knowledge application 的東西只有跟OEP溝通介面和安裝有關其他都要獨立」.
+  The Application shares only (1) the communication interface (the versioned API between the Application and OEP) and
+  (2) installation (`.oepapp` packaging; install, update, rollback and uninstall; manifest and compatibility checks).
+  Logic, UI, help, Skills, prompts, i18n, data handling, tests and build scripts live in the Application. This replaces
+  the earlier idea of growing a broad set of generic core services: every need is one narrow interface call with a
+  stated reason.
+- **Design.** [KNOWLEDGE_APP_INDEPENDENCE](design/KNOWLEDGE_APP_INDEPENDENCE.md) (based on `21875fc`): a Node/TypeScript
+  service in the Application, isolated like the Python workers; service API 1.0 with 15 host calls and 8 calls into
+  the app; page bridge 1.1 adds `service.call`; agent tools contributed by the Application under the existing names;
+  existing data adopted by copy so a rollback to 1.0.65 still finds it; Knowledge-Base 1.3.0 for OEP 1.0.66; about 94
+  agent-hours.
+- **Consequence now.** No new Knowledge-specific code goes into core. The step-3 commits (`f875e1e`, `16302f4`,
+  `83bf261`) are not merged into core as they are; the migration rebuilds them on `helpers.list` / `helpers.run`.
+- **Open.** Nine owner questions in §9 of the design (frozen BI 1.9.8, Workflow cards, the upgrade offer, the review
+  page, knowledge-server credentials, the knowledge server program, tool names, core document reading, the step-3
+  commits), each with a recommendation. No new permission, approval or classification gates and no new time or turn
+  limits; §2.6 lists the points close to that rule.

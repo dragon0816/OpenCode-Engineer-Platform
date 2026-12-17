@@ -4102,4 +4102,17 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   `0.0.0 || >=1.0.60 <2.0.0`). Not pushed, not uploaded.
 - [ ] Field test of 1.2.20 on OEP 1.0.64/1.0.65 (items 1, 2 and 7 of the 1.2.17 field test complete only with the
   core commits in 1.0.66).
-- [ ] Step 3 resumes after this round (Copilot stays out of the helper list).
+- [-] Step 3 (ready-only helpers, `f875e1e`..`21875fc`): superseded by the Knowledge pipeline design below; not merged.
+
+## 2026-12-17 · Knowledge fully independent of the OEP core (owner decision, target OEP 1.0.66, Knowledge-Base 1.3.0)
+
+- [x] Design: `docs/design/KNOWLEDGE_APP_INDEPENDENCE.md` (branch `t3/kb-independence-design`, based on `21875fc`).
+- [ ] Owner answers to the nine questions in §9 of the design (BI 1.9.8 option, Workflow cards, upgrade offer, review
+  page, knowledge-server credentials, knowledge server program, tool names, core document reading, step-3 commits).
+- [ ] Migration steps S0–S13 (§8 of the design, about 94 agent-hours, critical path about 60): S0 spike (Node service in
+  the worker sandbox), S1 `packages/app-api`, S2 installation (services, agent tools, help, Skills), S3 host calls,
+  S4 untangle non-Knowledge code, S5 move the backend, S6 move the UI and strings, S7 help/Skills/prompts, S8 main
+  assistant tools, S9 data adoption and upgrade fixtures 1.0.61–1.0.65, S10 BI per the owner's answer, S11 remove from
+  core with a boundary check, S12 test port, S13 release gates and review.
+- [ ] Until the move lands: no new Knowledge-specific code in core; Knowledge-Base rounds on OEP 1.0.65 continue from
+  `t3/compact-kb-builder-header`.
