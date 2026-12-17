@@ -463,12 +463,31 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
       }
     }
     refreshers.push(refresh);
-    if (kind === 'bi') openBiReview = async (id, opener, signal, scope) => {
+    if (kind === 'bi') openBiReview = async (id, opener, signal, scope, focus) => {
       await refresh();
       if (signal.aborted) return;
       if (!reviewRows.has(id)) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
-      return openReview(id, opener, message('review.submitted-draft'), scope);
+      const tab = openReview(id, opener, message('review.submitted-draft'), scope);
+      if (tab && focus === 'approve') focusApprove(tab);
+      return tab;
     };
+
+    // 「開啟審核並核准」 opens the review at its 核准 button, once the card decisions have loaded and it can be used
+    // (TP401555 field test of Knowledge-Base 1.2.17: the button stayed out of sight at the bottom).
+    function focusApprove(tab) {
+      const deadline = Date.now() + 15_000;
+      const step = () => {
+        if (tab.signal.aborted || Date.now() > deadline) return;
+        const approve = [...document.querySelectorAll('[data-review-approve]')].find(button => !button.disabled && button.checkVisibility());
+        if (approve) {
+          approve.scrollIntoView({ block: 'center' });
+          approve.focus();
+          return;
+        }
+        setTimeout(step, 200);
+      };
+      step();
+    }
 
     button(schemaOptions, message('review.install-schema-and-create-a-draft-template'), async () => {
       const names = fields ? fields.value.split(',').map((value) => value.trim()).filter(Boolean) : [];
