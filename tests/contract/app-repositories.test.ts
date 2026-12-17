@@ -93,7 +93,8 @@ test('create, apply with commit, read, dirty and HEAD checks, undo, discard and 
   assert.throws(() => repos.read(app, 'example-kb', { path: 'cards/missing/x.md' }), code('file-not-found'));
   assert.throws(() => repos.read(app, 'example-kb', { path: 'cards/a.md/x.md' }), code('file-not-found'));
   const realLstat = fs.lstatSync;
-  fs.lstatSync = ((path: string, options?: unknown) => {
+  const writable = fs as unknown as { lstatSync: typeof fs.lstatSync };
+  writable.lstatSync = ((path: string, options?: unknown) => {
     if (options === undefined && String(path).endsWith(sep + 'cards')) throw Object.assign(new Error('synthetic EACCES'), { code: 'EACCES' });
     return realLstat(path, options as never);
   }) as typeof fs.lstatSync;
@@ -101,7 +102,7 @@ test('create, apply with commit, read, dirty and HEAD checks, undo, discard and 
   try {
     assert.throws(() => repos.read(app, 'example-kb', { path: 'cards/a.md' }), { code: 'EACCES' });
   } finally {
-    fs.lstatSync = realLstat;
+    writable.lstatSync = realLstat;
     syncBuiltinESMExports();
   }
 
