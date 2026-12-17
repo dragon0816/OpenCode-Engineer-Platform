@@ -308,8 +308,9 @@ def _tables(lines, state):
             # Headings with only blank lines between them stack into a path ("Title > Section").
             path = [] if state["text"] else [item for item in state["headings"] if item[0] < heading[0]]
             state["headings"] = path + [heading]
-            # The document's first top-level heading names its subject (a product, say) for the rows' card names.
-            if heading[0] == 1 and state.get("title") is None:
+            # The nearest top-level heading above names the subject (a product, say) for the rows' card names; a later
+            # one starts a new subject in the same file (Gemini review of KB 1.2.19).
+            if heading[0] == 1:
                 state["title"] = heading[1]
             state["text"] = False
             number += 1

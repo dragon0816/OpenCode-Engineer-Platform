@@ -259,6 +259,17 @@ test('a heading after a table, or a stacked heading above one, is never dropped'
     'Card name: Second › 1\n| A | B |\n| 1 | 2 |']);
 });
 
+test('a later top-level heading in the same file names the rows below it', () => {
+  // Two products in one Markdown file: each table's rows are named with the product heading above them, not the first.
+  const markdown = ['# Synthetic SW-500 signal widget', '', 'Overview of the first widget.', '', '## Specifications', '',
+    '| Parameter | Value |', '| --- | --- |', '| Output power | 5 W |', '',
+    '# Synthetic SW-600 signal widget', '', 'Overview of the second widget.', '', '## Specifications', '',
+    '| Parameter | Value |', '| --- | --- |', '| Output power | 7 W |'].join('\n');
+  const names = rows(plan(kbPayload, convertMarkdown(markdown))).map(({ text }) => text.split('\n')[1]);
+  assert.deepEqual(names, ['Card name: Synthetic SW-500 signal widget > Specifications › Output power',
+    'Card name: Synthetic SW-600 signal widget > Specifications › Output power']);
+});
+
 test('plan() reads CRLF line ends and a leading byte order mark', () => {
   const crlf = '| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n```\r\n| X | Y |\r\n| --- | --- |\r\n| x | y |\r\n```\r\n' +
     '| C | D |\r\n| --- | --- |\r\n| 3 | 4 |';
