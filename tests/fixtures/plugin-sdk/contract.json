@@ -20,7 +20,7 @@
     "files.pick", "repo.list", "repo.create", "repo.update", "repo.delete", "repo.revert", "repo.discard",
     "repo.preview", "repo.reveal", "repo.read", "repo.apply",
     "helpers.list", "helpers.run", "models.generate",
-    "repo.service", "repo.serviceList", "repo.clone", "repo.remote"
+    "repo.service", "repo.serviceList", "repo.clone", "repo.remote", "documents.ocr"
   ],
   "hostRules": {
     "files": [

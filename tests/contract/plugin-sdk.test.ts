@@ -103,7 +103,13 @@ test('the schema enums and limits equal the host parser', () => {
 
 test('the SDK RPC method list equals the generic methods the runtime dispatches', () => {
   const call = hostRuleSources()['apps/adapter/src/plugins/runtime.ts#call'];
-  const methods = [...new Set([...call.matchAll(/case '([a-z]+(?:\.[a-z][a-zA-Z]*)+)'/g)].map(([, method]) => method))]
+  // documents.ocr is answered before call() (the job's OCR methods, genericOcr); it is a generic worker method too.
+  const runtime = readFileSync(join(repo, 'apps/adapter/src/plugins/runtime.ts'), 'utf8');
+  const ocr = runtime.slice(runtime.indexOf('  private genericOcr('), runtime.indexOf('  private staging('));
+  assert.ok(ocr.length > 100, 'genericOcr moved; update this test');
+  const ocrMethods = [...ocr.matchAll(/\['([a-z]+\.[a-z]+)'\]/g)].map(([, method]) => method);
+  assert.deepEqual(ocrMethods, ['documents.ocr']);
+  const methods = [...new Set([...call.matchAll(/case '([a-z]+(?:\.[a-z][a-zA-Z]*)+)'/g)].map(([, method]) => method)), ...ocrMethods]
     .filter((method) => !method.startsWith('bi.') && !method.startsWith('intake.')).sort();
   assert.deepEqual(methods, [...contract.rpcMethods].sort());
 });
