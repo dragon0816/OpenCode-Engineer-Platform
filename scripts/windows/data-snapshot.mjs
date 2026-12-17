@@ -24,7 +24,7 @@ import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwner
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion, hostGrantsVersion,
   kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectsRootVersion, projectSettingsVersion,
-  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
+  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, agentAppReadsVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
@@ -334,6 +334,7 @@ const webV48Empty = new Set(['subagent_runs']);
 const webV49Empty = new Set(['agent_kind_choices']);
 // Web v50 seeds one row per existing project binding with this computer's name (verifySeedRows below).
 const webV50Seeded = 'assistant_project_computers';
+const webV52Empty = new Set(['agent_app_reads']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -421,7 +422,7 @@ async function verifyNewCentralStore(name, next, before) {
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV41Empty, ...webV43Empty, ...webV44Empty, ...webV45Empty, ...webV46Empty, ...webV48Empty, ...webV49Empty, webV50Seeded]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV41Empty, ...webV43Empty, ...webV44Empty, ...webV45Empty, ...webV46Empty, ...webV48Empty, ...webV49Empty, webV50Seeded, ...webV52Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
@@ -542,6 +543,7 @@ async function reconcileUpgrade() {
     const addAgentKinds = file === 'web.sqlite' && prior.userVersion < agentKindsVersion && next.userVersion >= agentKindsVersion;
     const addProjectComputers = file === 'web.sqlite' && prior.userVersion < projectComputersVersion &&
       next.userVersion >= projectComputersVersion && !Object.hasOwn(prior.counts, webV50Seeded);
+    const addAgentAppReads = file === 'web.sqlite' && prior.userVersion < agentAppReadsVersion && next.userVersion >= agentAppReadsVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -616,6 +618,7 @@ async function reconcileUpgrade() {
         if (addAgentPluginBindings) verifyEmptyAdditions(name, next.counts, webV46Empty);
         if (addSubagentRuns) verifyEmptyAdditions(name, next.counts, webV48Empty);
         if (addAgentKinds) verifyEmptyAdditions(name, next.counts, webV49Empty);
+        if (addAgentAppReads) verifyEmptyAdditions(name, next.counts, webV52Empty);
         if (addProjectComputers) verifySeedRows(name, newDb, next.counts, webV50Seeded, legacyProjectComputers(oldDb));
         if (file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
             !columnsOf(oldDb, 'assistant_project_grants').includes('path')) {
@@ -664,6 +667,7 @@ async function reconcileUpgrade() {
               !(addAgentPluginBindings && webV46Empty.has(table)) &&
               !(addSubagentRuns && webV48Empty.has(table)) &&
               !(addAgentKinds && webV49Empty.has(table)) &&
+              !(addAgentAppReads && webV52Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
               !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) &&

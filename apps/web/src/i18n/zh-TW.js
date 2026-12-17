@@ -3063,6 +3063,8 @@ export default {
   'agents.model-help': "智能體的預設模型用於新會話。模型套用前會使用全域預設。",
   'agents.read-vaults': "可讀取的知識庫",
   'agents.no-vaults': "目前沒有已發布的知識庫。",
+  'agents.read-app-repos': "可讀取的應用程式資料庫",
+  'agents.no-app-repos': "目前沒有應用程式資料庫。",
   'agents.proposal-only': "只能以提案送審：{vaults}",
   'agents.no-tools': "目前沒有已設定的外部工具。",
   'agents.tool-paused': "已暫停",

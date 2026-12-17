@@ -26,6 +26,18 @@ def run(input):
         except BrokerError as error:
             return {"error": str(error)}
 
+    if input.get("format") == "oep.app.tool/v1":
+        # An agent tool job (design §5): report what was staged and that writes are refused.
+        args = input.get("args", {})
+        if args.get("sleep"):
+            time.sleep(args["sleep"])
+        result["input"] = {key: value for key, value in input.items() if key != "args"}
+        result["args"] = args
+        result["apply"] = attempt("repo.apply", expectedHead=input.get("head"))
+        result["write"] = attempt("data.write", path="note.txt", text="synthetic")
+        if input.get("repository"):
+            result["read"] = attempt("repo.read", path="notes.txt")
+        return result
     if op == "commit":
         for name, text in input.get("files", {}).items():
             path = out / "repo" / name

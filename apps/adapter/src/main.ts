@@ -774,6 +774,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     modelNotes: (aliases) => store.modelNotes(aliases) }, intake, mailbox,
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
       markSecret, redact: runtime.redact, repositories: appRepositories, outputs: jobOutputs,
+      appGrants: (agent, plugin) => store.appReads().granted(agent, plugin),
       picker: referencePicker ?? pickLocalReference, openFolder: pluginOptions?.openAppFolder ?? localProjectHost.openFolder },
     sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
       picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule, modelNotes: (aliases) => store.modelNotes(aliases) });
@@ -788,6 +789,31 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     intake.activated(id);
     mailbox.kick();
     if (id === kbSourcesPlugin) knowledgeSources?.openLab.start();
+    offerApplicationTools();
+  };
+  // Application agent tools (Knowledge pipeline design §5, §6.3): read-only tool jobs for the repositories an assistant
+  // was granted. Gateway turns reach them through the broker; the list follows enabled Applications.
+  const appRuntime = pluginRuntime;
+  const offerApplicationTools = () => {
+    if (!('setApplicationTools' in runtime) || !runtime.setApplicationTools) return;
+    runtime.setApplicationTools(appRuntime.agentTools().map(({ tool }) => ({ name: tool.name, description: tool.description,
+      inputSchema: tool.inputSchema, validate: () => true })));
+  };
+  offerApplicationTools();
+  const deactivateApplication = plugins.onDeactivate;
+  plugins.onDeactivate = (id) => {
+    deactivateApplication?.(id);
+    offerApplicationTools();
+  };
+  plugins.onUninstall = (id) => {
+    store.appReads().revoke(id);
+    jobOutputs.clear(id);
+  };
+  appRepositories.onDeleted = (plugin, id) => store.appReads().revoke(plugin, id);
+  chat.applicationTools = {
+    has: name => appRuntime.agentTools().some(tool => tool.name === name),
+    names: agent => appRuntime.agentToolsFor(agent).map(({ name }) => name),
+    run: (name, args, agent, signal) => appRuntime.runTool(name, args, agent, signal),
   };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
@@ -802,6 +828,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }));
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
     gitRemoteNames, localEdition, importedEdition: (vault, revision) => editionKind(vault, revision) === 'imported',
+    appRepositories: () => pluginRuntime?.grantableRepositories() ?? [],
     withStoppedAgentWork: (id, finish) => chat.withStoppedAgentWork(id, async () => {
       await telegram.stopAgentWork(id);
       await finish();
@@ -4050,6 +4077,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     listener,
     checkGatewayNow() { wakeGatewayWatch(); watchGateway(); },
     desktopAttention: () => attention.desktop(),
+    /** The Application agent tools chat turns use (Knowledge pipeline §5); the same object, for in-process callers. */
+    applicationTools: chat.applicationTools,
     /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
     projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),
     async close(keepPairing = false) {

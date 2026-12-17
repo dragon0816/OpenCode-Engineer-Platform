@@ -472,8 +472,9 @@ export function publicRun(run: RunRecord) {
 }
 
 export function publicSession({ id, agent, alias, createdAt, title, project, knowledgeDisabled, modelSelection,
-  knowledgeAllowed = !knowledgeDisabled }: WebSession & { knowledgeAllowed?: boolean }) {
-  return { id, agent, alias, createdAt, project, tools: knowledgeAllowed ? [`${knowledgeMcpName}_${knowledgeToolName}`] : [],
+  knowledgeAllowed = !knowledgeDisabled, applicationTools = [] }: WebSession & { knowledgeAllowed?: boolean; applicationTools?: readonly string[] }) {
+  return { id, agent, alias, createdAt, project,
+    tools: [...knowledgeAllowed ? [`${knowledgeMcpName}_${knowledgeToolName}`] : [], ...applicationTools],
     ...(title ? { title } : {}), ...(modelSelection && { modelSelection }) };
 }
 
@@ -487,7 +488,16 @@ type QueueReason = 'pool' | 'project' | 'model';
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 const projectMemories = new WeakMap<WebStore, ProjectMemory>();
 
+/**
+ * Agent tools Applications declare (Knowledge pipeline design §5): the names an agent may use now (its grants of enabled
+ * Applications) and the read-only tool job that answers a call.
+ */
+export type ApplicationTools = { has(name: string): boolean; names(agent: string): string[];
+  run(name: string, args: Record<string, unknown>, agent: string, signal: AbortSignal): Promise<unknown> };
+
 export class ChatService {
+  /** Set by the adapter once the Application runtime exists. */
+  applicationTools?: ApplicationTools;
   readonly attachments: AttachmentService;
   readonly references?: LocalReferences;
   readonly projectMemory?: ProjectMemory;
@@ -840,6 +850,7 @@ export class ChatService {
       teams?: { read: boolean }; salesInterview?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
+      applicationTools: this.applicationToolNames(agentID, session.knowledgeDisabled, task),
       productDocs: Boolean(this.runtime.toolTickets && !this.help?.bundle && !task && session.project === 'default'),
       help: Boolean(this.runtime.toolTickets && this.help?.bundle),
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
@@ -851,6 +862,11 @@ export class ChatService {
     return this.runtime.remoteMcp?.tools.length
       ? this.runtime.remoteMcp.names(this.ledger.executionMcpGrants(agentID, workspaceID)
         .filter(({ id }) => !selected || selected.includes(id)), project) : [];
+  }
+
+  /** Application agent tools of this agent's grants; not in a conversation with knowledge turned off or in an agent task. */
+  private applicationToolNames(agentID: string, disabled?: number, task?: AgentTaskPolicy) {
+    return this.runtime.toolTickets && !disabled && !task ? this.applicationTools?.names(agentID) ?? [] : [];
   }
 
   private knowledgeVaults(agentID: string, workspaceID: string, disabled?: number) {
@@ -1347,7 +1363,10 @@ export class ChatService {
     const memoryBinding = owner && this.ledger.assistantProjects?.get(owner.agentID);
     const projectMemoryUpdates = memoryBinding && runs.flatMap(run => run.projectMemoryUpdate &&
       run.projectMemory?.identity === memoryBinding.identity ? [{ ...run.projectMemoryUpdate, run: run.id }] : []);
-    return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail,
+    const applicationTools = owner && this.ledger.conversationModel(session, owner.agentID).provider === 'gateway' ?
+      this.applicationToolNames(owner.agentID, session.knowledgeDisabled) : [];
+    return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed,
+      applicationTools }), messages, stateError: stateErrorDetail?.text, stateErrorDetail,
       ...(previewMessages.length && { previewMessages }),
       runs: runs.map(run => ({ ...publicRun(run), ...(this.queued.has(run.id) && { queued: this.queued.get(run.id) }),
         // The check of an unconfirmed turn has had no answer from OpenCode for a while. A status, not an error: the turn
@@ -4181,6 +4200,16 @@ export class ChatService {
           } finally {
             try { seat.tryResume(); }
             catch { /* The turn has ended; it needs no seat. */ }
+          }
+        }
+        if (this.applicationTools?.has(name)) {
+          // Granted repositories only; the grant is checked again before a tool job starts (§5). The wait for a job slot
+          // and the job itself run within the broker's tool budget (toolSignal).
+          if (!allowedModelTool(scope.permissions, name) || !liveScope()) return { isError: true, error: 'tool-unavailable' };
+          try { return await this.applicationTools.run(name, args, scope.agentID, toolSignal); }
+          catch (error) {
+            toolSignal.throwIfAborted();
+            return { isError: true, error: error instanceof Error && 'code' in error ? String(error.code) : 'tool-failed' };
           }
         }
         const custom = this.runtime.remoteMcp;

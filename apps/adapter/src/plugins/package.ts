@@ -273,7 +273,7 @@ export function parseManifest(raw: Buffer) {
   requirePlugin(events.every(({ handler }) => handler.kind !== 'worker' || permissions.workers.includes(handler.worker)));
 
   const definitions = object(manifest.components, ['skills', 'workflows', 'pythonWorkers', 'dataSchemas',
-    'pages', 'panels', 'reviewTypes', 'collections'], ['intake']);
+    'pages', 'panels', 'reviewTypes', 'collections'], ['intake', 'agentTools']);
   const entry = (extension: string) => (value: unknown) => {
     const component = object(value, ['id', 'version', 'entry']);
     return { id: componentID(component.id), version: version(component.version), entry: file(component.entry, extension) };
@@ -394,6 +394,7 @@ export function parseManifest(raw: Buffer) {
     }, 16),
   };
   unique(Object.values(components).flat().map((item) => item.id));
+  const agentTools = definitions.agentTools === undefined ? [] : parseAgentTools(definitions.agentTools, format, permissions);
   requirePlugin(permissions.workers.every((worker) => components.pythonWorkers.some(({ id }) => id === worker)) &&
     (permissions.operations.includes('worker.run') === (permissions.workers.length > 0)) &&
     components.pythonWorkers.every(({ id }) => permissions.workers.includes(id)) &&
@@ -402,7 +403,56 @@ export function parseManifest(raw: Buffer) {
     components.intake.every(rule => rule.sources.every(selector => selector.type !== 'web' ||
       components.pages.some(page => page.id === selector.page))) &&
     [...components.reviewTypes, ...components.collections].every(({ schema }) => components.dataSchemas.some(({ id }) => id === schema)));
-  return { format, id, version: version(manifest.version), name, category, publisher, oepCompatibility, permissions, components, files, events };
+  return { format, id, version: version(manifest.version), name, category, publisher, oepCompatibility, permissions,
+    components: { ...components, agentTools }, files, events };
+}
+
+const toolSchemaLimit = 8 * 1024;
+export const agentToolName = /^oep_[a-z\d]+(?:_[a-z\d]+){1,6}$/;
+
+/**
+ * Agent tools an Application offers to agents it is granted to (Knowledge pipeline design §5, §6.2): a name, an English
+ * description for the model, an input JSON Schema, the worker that answers in a read-only tool job, and which of the
+ * app's repositories it reads: the one an argument names (`{ argument }`), or every one granted to the agent
+ * (`{ granted: true }`), with the repository paths core stages for the job.
+ */
+function parseAgentTools(value: unknown, format: ManifestFormat, permissions: { workers: string[]; dataScope: string }) {
+  requirePlugin(format === 'oep.app/v1' && permissions.dataScope === 'plugin-workspace');
+  const tools = array(value, item => {
+    const tool = object(item, ['name', 'description', 'inputSchema', 'worker', 'repository', 'stage']);
+    const name = string(tool.name, 64);
+    // `oep_<words>`, outside OEP's own prefixes; the broker also never lets one replace an OEP tool (permissions.ts).
+    requirePlugin(agentToolName.test(name) && !/^oep_(?:custom|knowledge|help|file|web|browser|build|capability)(?:_|$)/.test(name));
+    const description = string(tool.description, 1024);
+    const schema = tool.inputSchema;
+    requirePlugin(schema && typeof schema === 'object' && !Array.isArray(schema) && JSON.stringify(schema).length <= toolSchemaLimit &&
+      (schema as Record<string, unknown>).type === 'object');
+    const worker = string(tool.worker);
+    requirePlugin(permissions.workers.includes(worker));
+    const scope = object(tool.repository, [], ['argument', 'granted']);
+    let repository: { argument: string } | { granted: true };
+    if (scope.argument !== undefined) {
+      object(scope, ['argument']);
+      const argument = string(scope.argument, 64);
+      const properties = (schema as { properties?: Record<string, unknown>; required?: unknown }).properties;
+      const required = (schema as { required?: unknown }).required;
+      requirePlugin(/^[a-z][a-z\d_]*$/i.test(argument) && properties && typeof properties === 'object' &&
+        Object.hasOwn(properties, argument) && Array.isArray(required) && required.includes(argument));
+      repository = { argument };
+    } else {
+      object(scope, ['granted']);
+      requirePlugin(scope.granted === true);
+      repository = { granted: true };
+    }
+    const stage = array(tool.stage, path => {
+      const text = string(path, 200);
+      requirePlugin(text.split('/').every(part => part && part !== '.' && part !== '..' && !/^\.git$/i.test(part)));
+      return text;
+    }, 16);
+    return { name, description, inputSchema: schema as Record<string, unknown>, worker, repository, stage };
+  }, 16);
+  unique(tools.map(({ name }) => name));
+  return tools;
 }
 
 export type PluginManifest = ReturnType<typeof parseManifest>;

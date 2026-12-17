@@ -13,10 +13,13 @@ import { requirePlugin } from './zip.ts';
 export const handlePattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/;
 export type FilePick = { kind: 'file' | 'folder'; paths: string[] };
 export type JobStaging = { picks: { handle: string; pick: FilePick }[]; outputs: string[];
-  repo?: { id: string; stage: string[] } };
+  repo?: { id: string; stage: string[] };
+  /** Tool jobs over every granted repository (§5): each one's named paths under `in/repos/<id>/`. */
+  repos?: { id: string; stage: string[] }[] };
 /** What staging found, written to `in/staging.json` for the worker. */
 export type StagingReport = { picks: Record<string, { kind: FilePick['kind']; files: number; skipped: string[] }>;
-  outputs: string[]; repo?: { id: string; head: string | null; skipped: string[] } };
+  outputs: string[]; repo?: { id: string; head: string | null; skipped: string[] };
+  repos?: { id: string; head: string | null; skipped: string[] }[] };
 
 async function copyPlain(from: string, to: string, signal: AbortSignal) {
   const { files, skipped } = walkPlain(from, signal);
@@ -132,6 +135,13 @@ export async function stageJob(plugin: string, staging: JobStaging, input: strin
     const target = join(input, 'repo');
     await mkdir(target, { recursive: true });
     report.repo = { id, head, skipped: repositories.stage(plugin, id, stage, target, signal) };
+  }
+  for (const { id, stage } of staging.repos ?? []) {
+    requirePlugin(repositories, 'runtime-forbidden');
+    const head = await repositories.head(repositories.directory(plugin, id));
+    const target = join(input, 'repos', id);
+    await mkdir(target, { recursive: true });
+    (report.repos ??= []).push({ id, head, skipped: repositories.stage(plugin, id, stage, target, signal) });
   }
   await writeFile(join(input, 'staging.json'), JSON.stringify(report), { flag: 'wx' });
   return report;

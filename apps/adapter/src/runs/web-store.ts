@@ -17,7 +17,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, copilotCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, agentAppReadsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { AgentPluginRegistry, migrateAgentPluginBindings, migrateAgentPluginInstallKeys, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
@@ -31,6 +31,7 @@ import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './del
 import { migrateSubagentRuns, SubagentLedger, verifySubagentRuns } from './subagent-ledger.ts';
 import { agentKindSql, migrateAgentKinds, verifyAgentKinds, type AgentKind } from './agent-kinds.ts';
 import { migrateProjectComputers, verifyProjectComputers } from './project-computers.ts';
+import { AppReads, migrateAgentAppReads, parseAppRead, verifyAgentAppReads } from './app-reads.ts';
 import { migrateAgentModelSources, migrateAntigravityCli, migrateCopilotCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import type { ModelSelection } from './helper-models.ts';
@@ -68,6 +69,8 @@ export type AgentSettings = {
   modelSource?: ModelSource;
   helperModel?: ModelSelection;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
+  /** Application repository grants as `<application id>/<repository id>` (migration 052). */
+  appReads?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
   /**
    * The Workflows the form listed when the owner chose `workflows`. A Gateway assistant has every installed Workflow by
@@ -304,6 +307,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < agentKindsVersion) migrateAgentKinds(db);
         if (!telegram && version < projectComputersVersion) migrateProjectComputers(db);
         if (version < copilotCliVersion) migrateCopilotCli(db);
+        if (!telegram && version < agentAppReadsVersion) migrateAgentAppReads(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -351,6 +355,7 @@ export class WebStore extends Ledger {
           verifySubagentRuns(db);
           verifyAgentKinds(db);
           verifyProjectComputers(db);
+          verifyAgentAppReads(db);
         }
       },
     });
@@ -730,6 +735,12 @@ export class WebStore extends Ledger {
       { id: number; assistant: string; name: string | null; kind: 'read' | 'search'; target: string; time: number }[];
   }
 
+  /** Application repository grants (migration 052); absent from the Telegram ledger. */
+  appReads() {
+    if (this.telegram) throw new Error('Application grants are not kept in this ledger');
+    return new AppReads(this.db);
+  }
+
   agentBindings(id: string) {
     return {
       messageTrigger: this.messageTrigger(id),
@@ -743,6 +754,7 @@ export class WebStore extends Ledger {
       workflows: this.workflowStore().grants(id),
       knowledgeReads: this.db.prepare('SELECT vault_id AS id FROM agent_knowledge_reads WHERE agent_id=? ORDER BY id')
         .all(id).map(({ id }) => String(id)),
+      appReads: this.telegram ? [] : this.appReads().keys(id),
       mcpGrants: this.db.prepare("SELECT capability_id AS id FROM agent_capabilities WHERE agent_id=? AND kind='mcp' AND enabled=1 ORDER BY id")
         .all(id).map(({ id }) => String(id)),
       writeTargets: this.db.prepare('SELECT target_id AS id, target_kind AS kind FROM agent_write_targets WHERE agent_id=? ORDER BY id')
@@ -793,6 +805,9 @@ export class WebStore extends Ledger {
       this.db.prepare('DELETE FROM agent_knowledge_reads WHERE agent_id=?').run(id);
       const add = this.db.prepare('INSERT INTO agent_knowledge_reads VALUES (?,?)');
       for (const vault of settings.knowledgeReads) add.run(id, vault);
+    }
+    if (settings.appReads && !this.telegram) {
+      this.appReads().replace(id, settings.appReads.map(parseAppRead).filter(read => read !== undefined));
     }
     if (settings.mcpGrants) {
       if (id === 'main' && !this.hasExplicitMainMcpGrants()) this.auditSettings('agent-mcp-main');

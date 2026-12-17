@@ -201,12 +201,16 @@ export class AppRepositories {
     return { ...rest, head };
   }
 
-  async list(plugin: string) {
-    const folder = this.folder(plugin);
-    const records = readdirSync(folder).filter(name => name.endsWith('.oep.json')).sort().flatMap(name => {
+  /** The repository records of one Application, sorted by id; unreadable records are left out. */
+  records(plugin: string) {
+    return readdirSync(this.folder(plugin)).filter(name => name.endsWith('.oep.json')).sort().flatMap(name => {
       const id = name.slice(0, -'.oep.json'.length);
       try { return repositoryIdPattern.test(id) ? [this.record(plugin, id)!] : []; } catch { return []; }
     });
+  }
+
+  async list(plugin: string) {
+    const records = this.records(plugin);
     return { git: this.gitFound ? 'found' as const : 'missing' as const,
       repositories: await Promise.all(records.map(record => this.view(plugin, record))) };
   }

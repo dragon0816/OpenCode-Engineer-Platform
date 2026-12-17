@@ -3063,6 +3063,8 @@ export default {
   'agents.model-help': "New chats use this assistant’s default model. A pending model uses the global default until it is applied.",
   'agents.read-vaults': "Readable knowledge bases",
   'agents.no-vaults': "There are no published knowledge bases.",
+  'agents.read-app-repos': "Readable Application repositories",
+  'agents.no-app-repos': "There are no Application repositories yet.",
   'agents.proposal-only': "Review proposals only: {vaults}",
   'agents.no-tools': "There are no configured external tools.",
   'agents.tool-paused': "Paused",

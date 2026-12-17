@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, copilotCliVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, copilotCliVersion, agentAppReadsVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { thisComputerName } from '../../apps/adapter/src/runs/project-computers.ts';
 import { legacyAgentRows, migrateAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { migrateChannelAccounts } from '../../apps/adapter/src/channels/accounts.ts';
@@ -63,7 +63,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   new KnowledgeStore(knowledge).close();
   const historical = [
     { file: web, prior: 26, latest: webLedgerVersion,
-      tables: [...[27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 44, 45, 46, 48, 49].flatMap(version => allowedEmptyTables(`webV${version}Empty`)),
+      tables: [...[27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 44, 45, 46, 48, 49, 52].flatMap(version => allowedEmptyTables(`webV${version}Empty`)),
         'assistant_project_computers'] },
     { file: knowledge, prior: 6, latest: knowledgeSchemaVersion,
       tables: [7, 8, 9, 11].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
@@ -98,7 +98,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
 test('Web schemas 41, 42 and 43 converge to the current schema and reconcile with their rollback backups', (t) => {
   assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion,
     agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, agentKindsVersion, projectComputersVersion, copilotCliVersion,
-    webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 51]);
+    agentAppReadsVersion, webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 52]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
@@ -217,6 +217,32 @@ test('Web schema 50 adds Copilot to the helper tables at 51, keeps their rows an
   assert.equal(db.prepare("SELECT source FROM agent_model_sources WHERE agent_id='main'").get()?.source, 'antigravity_cli');
   db.exec("INSERT INTO external_helper_settings VALUES ('copilot_cli',0,0,0,1)");
   db.exec("UPDATE agent_model_sources SET source='copilot_cli' WHERE agent_id='main'");
+});
+
+test('Web schema 51 gains the empty Application grant table at 52 and reconciles with its rollback backup', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v52-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  new WebStore(file).close();
+  {
+    using db = new DatabaseSync(file);
+    db.exec('DROP TABLE agent_app_reads');
+    db.exec(`PRAGMA user_version=${copilotCliVersion}`);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [51, webLedgerVersion]);
+  assert.deepEqual([before.counts.agent_app_reads, after.counts.agent_app_reads], [undefined, 0]);
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+  {
+    using db = new DatabaseSync(file);
+    db.exec("INSERT INTO agent_app_reads VALUES ('main', 'synthetic.app', 'synthetic-repo')");
+  }
+  // A 52 upgrade that wrote grants is not the empty addition the allowlist accepts.
+  run(snapshot, ['reconcile-upgrade', data, copy], /agent_app_reads/);
 });
 
 test('Web schema 44 gains the empty plugin (外掛) tables at 45 and reconciles with its rollback backup', (t) => {
@@ -1192,7 +1218,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV31Empty'), ...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty'), ...allowedEmptyTables('webV35Empty'),
       ...allowedEmptyTables('webV37Empty'), ...allowedEmptyTables('webV38Empty'), ...allowedEmptyTables('webV39Empty'), ...allowedEmptyTables('webV40Empty'),
       ...allowedEmptyTables('webV41Empty'), ...allowedEmptyTables('webV43Empty'), ...allowedEmptyTables('webV44Empty'), ...allowedEmptyTables('webV45Empty'), ...allowedEmptyTables('webV46Empty'),
-      ...allowedEmptyTables('webV48Empty'), ...allowedEmptyTables('webV49Empty'), 'assistant_project_computers',
+      ...allowedEmptyTables('webV48Empty'), ...allowedEmptyTables('webV49Empty'), 'assistant_project_computers', ...allowedEmptyTables('webV52Empty'),
       'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');

@@ -12,13 +12,13 @@ export function vaultChoiceName({ title, gitRemote, localEdition }) {
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch', 'projectFolder'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'knowledgeReads', 'appReads', 'mcpGrants', 'skills', 'workflows', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
 const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
-  replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], plugins: [], messageTrigger: true, delegationEnabled: true,
+  replyLocale: 'zh-TW', knowledgeReads: [], appReads: [], mcpGrants: [], skills: [], workflows: [], plugins: [], messageTrigger: true, delegationEnabled: true,
   orchestrationEnabled: true, webRead: false, webSearch: false, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
@@ -482,6 +482,11 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   function knowledge(parent) {
     selections(parent, 'knowledgeReads', snapshot.vaults.map(vault => ({ id: vault.id, name: vaultChoiceName(vault) })),
       message('agents.read-vaults'), message('agents.no-vaults'));
+    // Repositories of Applications with agent tools (Knowledge pipeline §6.3); the group appears once one exists.
+    if (snapshot.appRepos?.length) {
+      selections(parent, 'appReads', snapshot.appRepos.map(({ key, app, title }) => ({ id: key, name: `${title} · ${app}` })),
+        message('agents.read-app-repos'), message('agents.no-app-repos'));
+    }
     if (entry?.writeTargets.length) {
       parent.append(node('p', message('agents.proposal-only', { vaults: entry.writeTargets.map(({ id }) =>
         snapshot.vaults.find((vault) => vault.id === id)?.title ?? id).join(', ') })));
@@ -858,6 +863,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     draft = { ...newAgentValues(), ...Object.fromEntries(detailFields.filter((key) => key in entry).map((key) => [key, entry[key]])) };
     draft.mcpGrants = draft.mcpGrants.filter((id) => snapshot.tools.some((tool) => tool.id === id)).sort();
     draft.knowledgeReads = draft.knowledgeReads.filter((id) => snapshot.vaults.some((vault) => vault.id === id)).sort();
+    draft.appReads = draft.appReads.filter((key) => snapshot.appRepos?.some((repo) => repo.key === key)).sort();
     original = { ...draft };
     render();
 
