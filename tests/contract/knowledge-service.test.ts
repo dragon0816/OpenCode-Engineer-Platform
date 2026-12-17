@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { GitError } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { GitError, GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { ServiceConnection, serviceKey, stateFile } from '../../apps/adapter/src/knowledge-service/connection.ts';
 import { ServiceRepositories } from '../../apps/adapter/src/knowledge-service/repos.ts';
 import { OpenLab } from '../../apps/adapter/src/knowledge-sources/openlab.ts';
@@ -114,4 +114,29 @@ test('repo.remote reports an older server as service-outdated and refusals with 
     refused('runtime-input'), 'push needs a recorded remote');
   await assert.rejects(service.remote(plugin, { id: 'missing-kb', action: 'push', expectedHead: head }, AbortSignal.timeout(30_000)),
     refused('runtime-forbidden'));
+});
+
+test('repo.clone passes the service remote after -- so it can never be read as a Git option', async () => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-service-clone-'));
+  const repositories = new AppRepositories(root);
+  const access = { connection: { serviceId }, credential: { username: 'synthetic', token: 'b'.repeat(40) },
+    client: { getRepoKind: async () => ({ id: 'synthetic-kb', remote: '--upload-pack=synthetic' }) } };
+  const fake = {
+    withAccess: (_id: unknown, _signal: AbortSignal, work: (value: unknown) => Promise<unknown>) => work(access),
+    checkService: async () => ({}),
+  } as unknown as ServiceConnection;
+  const service = new ServiceRepositories(fake, repositories, join(root, 'knowledge-service'), sourceFailure);
+  const calls: string[][] = [];
+  const run = GitRunner.prototype.run;
+  GitRunner.prototype.run = function (args: readonly string[]) {
+    calls.push([...args]);
+    return Promise.reject(new GitError('not-found'));
+  } as typeof run;
+  try {
+    await assert.rejects(service.clone('example.knowledge', { repositoryId: randomUUID() }, AbortSignal.timeout(30_000)),
+      refused('repo-invalid'));
+  } finally { GitRunner.prototype.run = run; }
+  const clone = calls.find(args => args[0] === 'clone')!;
+  assert.ok(clone, JSON.stringify(calls));
+  assert.equal(clone[clone.indexOf('--upload-pack=synthetic') - 1], '--');
 });

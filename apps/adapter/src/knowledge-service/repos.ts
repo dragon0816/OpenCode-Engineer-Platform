@@ -150,7 +150,7 @@ export class ServiceRepositories {
     try {
       const { repo, serviceId } = await this.withService(signal, async ({ client, connection, credential }) => {
         const repo = await client.getRepoKind(id, signal);
-        await this.#git.run(['clone', '-q', '--no-tags', '--branch', branch, '--single-branch', repo.remote, temporary],
+        await this.#git.run(['clone', '-q', '--no-tags', '--branch', branch, '--single-branch', '--', repo.remote, temporary],
           { credential, signal }).catch(error => {
           // A KB nobody pushed to yet has no `main`: there is nothing valid to clone.
           if (error instanceof GitError && error.reason === 'not-found') throw new PluginError('repo-invalid');
