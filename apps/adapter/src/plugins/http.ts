@@ -14,6 +14,13 @@ import type { PluginEvents } from './events.ts';
 import { sourceLimit, type PluginRuntime } from './runtime.ts';
 import { archiveLimit, PluginError } from './zip.ts';
 
+/** The page's error for a known PluginError code, with its params as `detail.params`; undefined for other codes. */
+export function pluginHttpError(error: PluginError) {
+  if (!Object.hasOwn(pluginErrors, error.code)) return;
+  const [status, code] = pluginErrors[error.code];
+  return new HttpError(status, code, error.params);
+}
+
 export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'invalid-package': [400, 'plugin-invalid-package'],
   'bridge-unsupported': [409, 'plugin-bridge-unsupported'],
@@ -263,7 +270,8 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
     }
     throw new HttpError(404, 'plugin-not-installed');
   } catch (error) {
-    if (error instanceof PluginError && Object.hasOwn(pluginErrors, error.code)) throw new HttpError(...pluginErrors[error.code]);
+    const mapped = error instanceof PluginError ? pluginHttpError(error) : undefined;
+    if (mapped) throw mapped;
     if (runtimeRoute && !(error instanceof HttpError)) throw new HttpError(422, 'plugin-runtime-failed');
     throw error;
   }

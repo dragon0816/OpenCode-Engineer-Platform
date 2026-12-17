@@ -44,7 +44,7 @@ test('repository paths refuse escapes, device names and Git metadata at any dept
 
 test('Git missing is reported by repo.list and refuses changes', async () => {
   const repos = new AppRepositories(dataDirectory(), { executable: null });
-  assert.deepEqual(await repos.list(app), { git: 'missing', repositories: [] });
+  assert.deepEqual(await repos.list(app), { git: 'missing', repos: [] });
   await assert.rejects(repos.create(app, { id: 'kb', title: 'Synthetic' }), code('git-missing'));
 });
 
@@ -101,11 +101,15 @@ test('create, apply with commit, read, dirty and HEAD checks, undo, discard and 
   const second = await repos.apply(app, 'example-kb', output(root, { 'cards/b.md': 'card B' }, ['cards/a.md']),
     { expectedHead: first.head, message: 'Import 2\n\nRun: r2\nKind: import\n' }, identity);
   assert.ok(!existsSync(join(folder, 'cards', 'a.md')));
+  // repo.list reports HEAD with its kind and whether undo is available (§3.3).
+  const head = (await repos.list(app)).repos[0].head!;
+  assert.deepEqual({ ...head, time: typeof head.time }, { id: second.head, time: 'string', kind: 'import', undoable: true });
   const undone = await repos.revert(app, { id: 'example-kb', expectedHead: second.head }, identity);
   assert.ok(existsSync(join(folder, 'cards', 'a.md')) && !existsSync(join(folder, 'cards', 'b.md')));
   assert.equal(gitText(folder, 'log', '-1', '--format=%(trailers:key=Kind,valueonly)'), 'undo');
   // Undo is only for an import HEAD: never twice in a row.
   await assert.rejects(repos.revert(app, { id: 'example-kb', expectedHead: undone.head }, identity), code('repo-undo-unavailable'));
+  assert.deepEqual((await repos.list(app)).repos[0].head?.undoable, false);
   const skill = await repos.apply(app, 'example-kb', output(root, { 'skill/SKILL.md': 's' }),
     { expectedHead: undone.head, message: 'Change Skill\n\nKind: skill\n' }, identity);
   await assert.rejects(repos.revert(app, { id: 'example-kb', expectedHead: skill.head }, identity), code('repo-undo-unavailable'));
@@ -116,13 +120,19 @@ test('create, apply with commit, read, dirty and HEAD checks, undo, discard and 
 
   const listed = await repos.list(app);
   assert.equal(listed.git, 'found');
-  assert.deepEqual(listed.repositories.map(({ id, title, about, head }) => ({ id, title, about, head })),
-    [{ id: 'example-kb', title: 'Example', about: 'Synthetic specs', head: skill.head }]);
+  assert.deepEqual(listed.repos.map(({ id, title, about, remote, head }) => ({ id, title, about, remote, head: head?.id, kind: head?.kind })),
+    [{ id: 'example-kb', title: 'Example', about: 'Synthetic specs', remote: null, head: skill.head, kind: 'skill' }]);
+  // An import commit this OEP did not make with repo.apply (a clone or pull brings one) is never undoable.
+  gitText(folder, '-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@oep.invalid', 'commit', '-q', '--allow-empty',
+    '-m', 'Import elsewhere', '-m', 'Kind: import');
+  const foreign = (await repos.list(app)).repos[0].head!;
+  assert.deepEqual([foreign.kind, foreign.undoable], ['import', false]);
+  await assert.rejects(repos.revert(app, { id: 'example-kb', expectedHead: foreign.id }, identity), code('repo-undo-unavailable'));
   assert.equal((await repos.update(app, { id: 'example-kb', title: 'Renamed' })).title, 'Renamed');
   await repos.delete(app, { id: 'example-kb' });
   assert.ok(!existsSync(folder));
   assert.deepEqual(deleted, [app + '/example-kb']);
-  assert.deepEqual((await repos.list(app)).repositories, []);
+  assert.deepEqual((await repos.list(app)).repos, []);
 });
 
 test('a failed commit restores the working tree to HEAD', { skip: !git }, async () => {
@@ -176,4 +186,13 @@ test('changes of one repository run one at a time', { skip: !git }, async () => 
   assert.equal(results[0].status, 'fulfilled');
   assert.equal(results[1].status, 'rejected');
   assert.ok(code('repo-changed')((results[1] as PromiseRejectedResult).reason));
+});
+
+test('a repository whose first run failed can be deleted: no commit, leftover files', { skip: !git }, async () => {
+  const root = dataDirectory();
+  const repos = new AppRepositories(root);
+  await repos.create(app, { id: 'half', title: 'Half' });
+  writeFileSync(join(root, 'plugin-data', app, 'repos', 'half', 'left.md'), 'leftover');
+  assert.deepEqual(await repos.delete(app, { id: 'half' }), { deleted: 'half' });
+  assert.deepEqual((await repos.list(app)).repos, []);
 });

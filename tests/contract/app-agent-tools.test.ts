@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { PluginError } from '../../apps/adapter/src/plugins/zip.ts';
 import { sampleID, samplePlugin } from '../fixtures/plugins/package.ts';
+import { pluginHttpError } from '../../apps/adapter/src/plugins/http.ts';
 import { startBrokerMcp } from '../../apps/adapter/src/opencode/broker-mcp.ts';
 import { applicationToolName, knowledgeTool, readFileTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { discoverRemoteMcp } from '../../apps/adapter/src/opencode/remote-mcp-broker.ts';
@@ -80,4 +81,13 @@ test('the broker lists Application tools read-only, skips names OEP already serv
     broker.setApplicationTools([]);
     assert.deepEqual((await listed()).map(({ name }) => name), ['knowledge_ask']);
   } finally { await broker.close(); }
+});
+
+test('a known Application error reaches the page with its code and params; an unknown one keeps no params', () => {
+  const mapped = pluginHttpError(new PluginError('helper-failed', { helper: 'codex', failure: 'timeout', reason: 'synthetic' }));
+  assert.equal(mapped?.status, 502);
+  assert.deepEqual({ code: mapped?.detail.code, params: mapped?.detail.params },
+    { code: 'plugin-helper-failed', params: { helper: 'codex', failure: 'timeout', reason: 'synthetic' } });
+  assert.equal(pluginHttpError(new PluginError('repo-dirty'))?.detail.params, undefined);
+  assert.equal(pluginHttpError(new PluginError('not-a-known-code', { x: 1 })), undefined);
 });

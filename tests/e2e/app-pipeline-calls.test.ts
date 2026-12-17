@@ -202,7 +202,7 @@ test('the worker start timer begins after staging', { skip: process.platform !==
 test('Git missing is reported to the page', { skip: process.platform !== 'win32', timeout: 120_000 }, async () => {
   const { app, json, call } = await harness({ git: null });
   try {
-    assert.deepEqual(await json(await call('repo.list')), { git: 'missing', repositories: [] });
+    assert.deepEqual(await json(await call('repo.list')), { git: 'missing', repos: [] });
     const refused = await json(await call('repo.create', { id: 'example', title: 'Example' }), 424);
     assert.equal(refused.errorDetail.code, 'plugin-git-missing');
   } finally { await app.close(); }

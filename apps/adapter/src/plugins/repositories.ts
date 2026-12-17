@@ -20,8 +20,13 @@ const removeListLimit = 1024 * 1024;
 const branch = 'main';
 
 export type RepositoryRecord = { format: typeof recordFormat; id: string; title: string; about: string; created: string;
-  updated: string; remote?: Record<string, unknown> };
-export type RepositoryView = Omit<RepositoryRecord, 'format'> & { head: string | null };
+  updated: string; remote?: Record<string, unknown>;
+  /** The `Kind: import` commit this OEP made with repo.apply; only it can be undone (clones and pulls never set it). */
+  undoable?: string };
+/** HEAD as the page sees it: `undoable` is true only for an import commit this OEP made and that is still HEAD (§3.3). */
+export type RepositoryHead = { id: string; time: string; kind: string | null; undoable: boolean };
+export type RepositoryView = Omit<RepositoryRecord, 'format' | 'undoable' | 'remote'> &
+  { remote: Record<string, unknown> | null; head: RepositoryHead | null };
 export type Identity = { name: string; email: string };
 
 function line(value: unknown, max: number, empty = false) {
@@ -192,13 +197,27 @@ export class AppRepositories {
     requirePlugin((await this.changes(directory)).length === 0, 'repo-dirty');
   }
 
+  /** The commit's id, committer time and `Kind` trailer. */
+  private async commitInfo(directory: string, commit: string) {
+    const [id, time, kind] = (await this.text(directory, ['log', '-1',
+      '--format=%H%x00%cI%x00%(trailers:key=Kind,valueonly,separator=%x2C)', commit])).split('\0');
+    return { id, time, kind: kind || null };
+  }
+
   async view(plugin: string, record: RepositoryRecord): Promise<RepositoryView> {
-    const { format: _, ...rest } = record;
-    let head: string | null = null;
+    const { format: _, undoable, remote, ...rest } = record;
+    let head: RepositoryHead | null = null;
     if (this.gitFound) {
-      try { head = await this.head(this.directory(plugin, record.id)); } catch { head = null; }
+      try {
+        const directory = this.directory(plugin, record.id);
+        const id = await this.head(directory);
+        if (id) {
+          const info = await this.commitInfo(directory, id);
+          head = { ...info, undoable: info.kind === 'import' && undoable === id };
+        }
+      } catch { head = null; }
     }
-    return { ...rest, head };
+    return { ...rest, remote: remote ?? null, head };
   }
 
   /** The repository records of one Application, sorted by id; unreadable records are left out. */
@@ -212,7 +231,7 @@ export class AppRepositories {
   async list(plugin: string) {
     const records = this.records(plugin);
     return { git: this.gitFound ? 'found' as const : 'missing' as const,
-      repositories: await Promise.all(records.map(record => this.view(plugin, record))) };
+      repos: await Promise.all(records.map(record => this.view(plugin, record))) };
   }
 
   async create(plugin: string, params: Record<string, unknown>) {
@@ -378,6 +397,13 @@ export class AppRepositories {
           'commit', '-q', '--no-verify', '-F', '-'], { input: message, signal });
         const head = await this.head(directory);
         requirePlugin(head && head !== before, 'repo-failed');
+        // Remember an import commit made here, so undo stays available for it alone (§3.3).
+        const record = this.record(plugin, id);
+        if (record) {
+          const { undoable: _, ...rest } = record;
+          const kind = (await this.commitInfo(directory, head)).kind;
+          this.writeRecord(plugin, { ...rest, ...(kind === 'import' && { undoable: head }) });
+        }
         return consume({ head, committed: true });
       } catch (error) {
         if (message) await this.restore(directory, before);
@@ -406,7 +432,7 @@ export class AppRepositories {
       requirePlugin(head, 'repo-undo-unavailable');
       const kind = await this.text(directory, ['log', '-1', '--format=%(trailers:key=Kind,valueonly,separator=%x2C)', head])
         .catch(gitFailure);
-      requirePlugin(kind === 'import', 'repo-undo-unavailable');
+      requirePlugin(kind === 'import' && this.record(plugin, id)?.undoable === head, 'repo-undo-unavailable');
       const subject = await this.text(directory, ['log', '-1', '--format=%s', head]).catch(gitFailure);
       try {
         await this.run(directory, ['revert', '--no-commit', head]);

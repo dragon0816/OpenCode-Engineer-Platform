@@ -471,7 +471,9 @@ Exact shapes for the app agents. Where this differs from the table above, this s
   `plugin-repo-changed`, `plugin-repo-diverged`, `plugin-repo-exists`, `plugin-repo-undo-unavailable` (409),
   `plugin-repo-failed` (422, the change was rolled back), `plugin-file-not-found` (404), `plugin-service-refused`,
   `plugin-index-unavailable`, `plugin-helper-missing`, `plugin-helper-signed-out`, `plugin-helper-failed`. A worker
-  call that fails raises `BrokerError` with the bare code (`repo-changed`, `runtime-forbidden`, …).
+  call that fails raises `BrokerError` with the bare code (`repo-changed`, `runtime-forbidden`, …). A core error may
+  carry details in `error.detail.params` (`PluginError(code, params)`); core B's `helpers.run` failures use
+  `{ helper, failure, reason }` this way (page contract question 7).
 - **Permissions (existing ones, no new gate).** `repo.*` need `dataScope: "plugin-workspace"` (the repositories live in
   the app's data folder); `files.pick` needs `sourceBroker: "approved-sources"`.
 - **`files.pick { kind: 'file' | 'folder', locale? }`** → `{ handle, kind, count, names }` or `{ cancelled: true }`.
@@ -489,10 +491,16 @@ Exact shapes for the app agents. Where this differs from the table above, this s
     (housekeeping). Core B's `helpers.run` registers its output through the same `JobOutputs` store.
   - Staging a path with a `.git` part is refused (`runtime-forbidden`); `repo` binds the job to that repository for
     `repo.read` and `repo.apply`.
-- **`repo.list`** → `{ git: 'found' | 'missing', repositories: [{ id, title, about, created, updated, head, remote? }] }`.
+- **`repo.list`** → `{ git: 'found' | 'missing', repos: [{ id, title, about, created, updated, remote, head }] }`
+  (the shape the page assumes, page contract question 3). `remote` is the record's remote or `null` (core B fills it).
+  `head` is `null` before the first commit, else `{ id, time, kind, undoable }`: the commit id, its committer time
+  (ISO 8601), its `Kind` trailer (or `null`) and whether undo is available. Core computes `undoable`: true only when
+  HEAD is a `Kind: import` commit that this OEP made with `repo.apply` (core records its id in the repository record),
+  so an import commit that arrived with a clone or a pull is never undoable.
   `repo.create { id, title, about? }` (id `^[a-z0-9]+(-[a-z0-9]+)*$`, at most 64, not a Windows device name; title one
   line ≤ 200; about one line ≤ 500) and `repo.update { id, title?, about? }` return one such entry; `repo.delete { id }`
-  → `{ deleted: id }` and also removes the repository's grant rows. A new repository is empty on branch `main`.
+  → `{ deleted: id }` and also removes the repository's grant rows; it needs no commit, HEAD or clean tree, so the
+  page can delete a repository whose first `create` run failed. A new repository is empty on branch `main`.
 - **`repo.read { path, offset?, length? }`** (worker) → `{ path, offset, size, base64, next? }`; `length` at most
   131,072 bytes (default), so a page always fits the 256 KiB frame; `next` is the offset of the following range.
 - **`repo.apply { expectedHead, message? }`** (worker; `expectedHead` is `null` before the first commit) →
@@ -501,7 +509,7 @@ Exact shapes for the app agents. Where this differs from the table above, this s
   `out/repo.remove` are consumed (deleted), so the job can write the index next and apply again without a message.
   `.index/` is never committed. Commit author: the app's English name and `<app id>@oep.invalid` (core does not name
   the app; for this app that is `Knowledge <oep.knowledge@oep.invalid>`).
-- **`repo.revert { id, expectedHead }`** → `{ head }`, only when HEAD's `Kind` trailer is `import`; the commit is
+- **`repo.revert { id, expectedHead }`** → `{ head }`, only when `head.undoable` holds (as above); the commit is
   `Revert "<subject>"` with trailers `Run: <new id>` and `Kind: undo`. **`repo.discard { id }`** → `{ head }`.
 - **`nav.open { target: 'repo-file', id, path }`** opens the file in a same-origin OEP window through the runtime method
   `repo.preview { id, path }` → `{ url, name }` (a link for this workbench session, valid 10 minutes); HTML and SVG get

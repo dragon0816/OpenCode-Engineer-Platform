@@ -7,12 +7,15 @@ export const expandedLimit = 32 * 1024 * 1024;
 export const entryLimit = 258;
 
 export class PluginError extends Error {
-  constructor(readonlyCode: string) {
+  constructor(readonlyCode: string, params?: Record<string, string | number>) {
     super(readonlyCode);
     this.code = readonlyCode;
+    this.params = params;
   }
 
   readonly code: string;
+  /** Details the page reads from `error.detail.params` (for example `{ helper, failure, reason }`). */
+  readonly params?: Record<string, string | number>;
 }
 
 export function requirePlugin(condition: unknown, code = 'invalid-package'): asserts condition {
