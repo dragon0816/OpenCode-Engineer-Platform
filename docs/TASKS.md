@@ -10,40 +10,6 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
-### 安裝程式：版本資料夾遺失時重新安裝、以系統管理員身分執行時先警告（2026-12-16，分支 `t3/installer-missing-version`，預定 1.0.65）
-
-- [x] current.json 所指的版本資料夾遺失或驗證失敗時，不再回報「已安裝」，改為首次安裝：同版本、舊版本與 `/REPAIR` 都適用，並重建開始功能表捷徑與（勾選時的）桌面捷徑。`Install-OEP.ps1` 直接執行時行為相同；`Upgrade-OEP.ps1` 直接執行時改為說明需重新安裝。資料目錄不動。[決策紀錄](DECISIONS.md)
-- [x] 安裝精靈偵測到以系統管理員身分執行時，先顯示擁有者指定的警告，預設「取消」；靜默安裝只寫紀錄；可攜版 `Install-OEP.ps1` 在主控台詢問，直接按 Enter 取消。
-- [x] 說明頁 `docs/help/troubleshooting/reinstall-oep.md`（en、zh-TW）。
-- [ ] 1.0.65 發行後，在測試電腦重現回報情境：安裝後手動刪除版本資料夾，再執行同一個安裝檔，確認重新安裝並建立捷徑。
-- [ ] 以系統管理員身分執行的實際原因只靠程式推斷（同一帳號：安裝啟動的內建 Gateway 會維持系統管理員權限；不同帳號：裝進管理員的設定檔）。請回報同事確認當時是否輸入了另一個管理員帳號的密碼。
-
-### SDE 週報信件：每位成員的分段橫條圖（2026-12-16，擁有者核准 1.0.65，分支 `t3/weekly-member-chart`）
-
-- [x] Outlook 週報草稿改成 AEP 的版面：先列每位成員的 ticket 數；左邊是依儀器分的圓餅圖（標題含「N instrument-tickets from M tickets」、每種儀器的數量與比例），右邊新增「Split per team member」橫條圖（每位成員一條、依儀器分段標數量、條尾標總數、x 軸 instrument-tickets、顏色與圓餅圖相同）。計算方式與 AEP 相同：多儀器的 ticket 每種各算一次，沒有儀器或指派人的計為 Unassigned。純 TypeScript 繪圖，沒有新增套件。合成資料測試 `tests/contract/company-weekly-chart.test.ts`。 [決策紀錄](DECISIONS.md#2026-12-16--sde-weekly-mail-per-member-split-chart-beside-the-instrument-pie-owner-approved-for-1065-branch-t3weekly-member-chart)
-- [x] 審查修正（2026-12-16，同分支）：成員與儀器名稱先去頭尾空白並合併連續空白；儀器名稱不分大小寫視為同一種，顯示本週第一次出現的寫法；任何大小寫的 unassigned 都歸入灰色的 Unassigned。圖表對異常數值與數量設上限，避免當機或畫面過大。很小的區段至少佔 1 像素，不會蓋掉相鄰區段。x 軸刻度數字放不下時隔一個顯示。以 # 開頭的長英文名稱不再被誤列為代號；split 為 null 時不畫橫條圖。修正後再補測試：HTML 特殊字元、沒有資料的一週、沒有成員。每項修正都有在舊程式會失敗的測試。
-- [x] 第二輪審查修正（2026-12-16）：Unicode 寫法不同（組合字元、全形字 ＳＸ－１００）的同一儀器合併計算；顯示寫法以本週第一張計入的 ticket 為準；成員多到超出單張圖上限時（實際週報不會發生），草稿仍會產生，保留圓餅圖與文字、只省略橫條圖；x 軸線延伸到最長的橫條下方。
-- [ ] 擁有者在 1.0.65 公司測試電腦以真實資料產生一次草稿，確認成員名稱在圖中可讀（若名稱是中文，圖中會顯示 #1、#2，完整名稱在圖下方）。
-
-### 助理終端機：子資料夾、300 秒與 cmd 同意卡片（2026-12-16，分支 `t3/terminal-npm`，預定 1.0.65）
-
-- [x] `oep_terminal` 的 `cwd: "folder"` 可指定專案內的 `subfolder`；`..`、磁碟機、UNC、裝置名稱、串流、離開專案的連結與 junction 一律拒絕。 [設計](design/PROPOSAL_TERMINAL_SHELL.md)
-- [x] 每個資料夾指令最多 300 秒；工具呼叫在 broker 80 秒期限前回覆 `running` 與目前輸出，同一個呼叫再送一次就接回同一個執行（broker 期限不變）。
-- [x] 逾時與失敗回傳目前為止的輸出（已遮蔽）與簡短建議。
-- [x] `cmd /c` 範圍：範圍內直接執行，超出範圍跳出「允許一次／拒絕」卡片（桌面與 Telegram 按鈕），提權與下載執行照舊拒絕，交辦與子智能體不會有卡片。 [決策紀錄](DECISIONS.md)
-- [x] 擁有者決定（2026-12-17）：「PowerShell 一律跳卡片，Outlook 技能例外」。直接執行 PowerShell 及其他 shell／腳本程式一律跳卡片；只有 Outlook Skill 內建的 `oep-outlook-draft.ps1`（實際路徑與內容需與 OEP 提供的一致，參數照 Skill 寫法）不需卡片。 [決策紀錄](DECISIONS.md)
-- [x] 審查修正：`cd` 失敗後 `&`／`||` 的資料夾、cmd 內建指令的 `,` `;` `=` 分隔、參數以實際路徑檢查、附在選項後的路徑、裝置名稱加多重副檔名、執行中輸出整段重新遮蔽、卡片綁定專案資料夾、Telegram 問題保留指令結尾與資料夾、啟動前重新檢查子資料夾、回合結束等指令真正結束。
-- [x] 第二次審查修正：終端機指令不再執行目前資料夾中的程式（`NoDefaultCurrentDirectoryInExePath`）；Outlook 例外改為執行 OEP 安裝的那份腳本；`@檔案`、`key:路徑`、`file://` 與附在選項後的路徑都檢查；更多會執行其他指令的 Windows 程式一律跳卡片；Unicode 破折號視同 `-`；引號內的 `^`、`!` 與 `/p:x` 這類參數不再多跳卡片。 [決策紀錄](DECISIONS.md)
-- [x] 第三次審查修正：`git+file://` 等複合 scheme 視同 `file://` 跳卡片；終端機指令的 PATH 只保留絕對路徑；cmd.exe 一律加 `/d`（不執行登錄檔 AutoRun）。 [決策紀錄](DECISIONS.md)
-- [ ] 另案：`scripts/phase0/fetch-pins.ps1` 在 Windows PowerShell 5.1 會失敗（第 46 行 `ConvertFrom-Json -AsHashtable` 只有 PowerShell 7 支援），目前需用 `pwsh` 執行；改成 5.1 也能跑，或在腳本與文件中註明需要 pwsh。
-- [ ] 1.0.65 實機驗證：公司測試電腦請助理用 `npm create vite` 建立專案並在 `web` 子資料夾 `npm install`（冷快取），確認不再被 75 秒中斷；刻意請它刪除 `node_modules`，確認跳出卡片。
-
-### 安裝精靈在 Gateway 頁自行開始安裝（2026-12-15，分支 `t3/fix-gateway-page-autoadvance`）
-
-- [x] 公司測試電腦 1.0.63 → 1.0.64 升級時，Gateway 頁出現約 2 秒後就自己進入「安裝中」。原因：此頁準備背景檢查時畫面卡住約 2 秒，期間排隊的輸入在恢復後被當成按下「安裝」。現在忽略畫面能回應之前排隊的輸入，紀錄寫明離開此頁的方式（安裝／上一步／被忽略的輸入）。原生精靈回歸測試在舊版會失敗、新版通過。 [決策紀錄](DECISIONS.md)
-- [ ] 下一次公司版安裝在測試電腦上確認：不碰滑鼠鍵盤時停在 Gateway 頁；若紀錄出現「ignored an Install activation」，回報給技術負責人以追查輸入來源。
-- [ ] 後續（不擋發行）：把背景檢查程式的檔案解壓移出 Gateway 頁的畫面執行緒，消除約 2 秒的卡頓。
-
 ### KB 階段頁瀏覽器測試偶發逾時（2026-12-11，分支 `t3/kb-sources-teams-regression`）
 
 - [x] `test:e2e:kb-sources` 階段頁測試偶爾在「檢視原始資料」清單等不到 `synthetic-large-note.txt`。原因是測試的競態，不是 Teams 合併改壞產品：測試從 adapter 目錄確認轉換完成就打開面板，但網頁每 400 毫秒才輪詢一次，面板只列出網頁當下已知的檔案。把 `bi.status` 人為延遲 2 秒時，Teams 合併前的 `4f3313b` 4 次全失敗、錯誤相同；main `7c7adf4` 不延遲時 13 次完整執行只失敗 1 次。修正：先等網頁的第 2 階段檔案清單出現該次轉換，再開面板；逾時與斷言都未放寬。延遲 2 秒下修正後 3/3 通過。
@@ -3755,38 +3721,6 @@ distributed, so the release notes `docs/releases/1.0.64.md` (`cdbc540`) cover up
 - [x] Research task: how releases ship the frozen BI 1.9.8 package — vendored bytes (see 2026-12-16 below).
 - [ ] Whether BI knowledge bases can continue in Knowledge-Base, then decide removal.
 - [ ] Round 5: waiting for the owner's field feedback.
-
-## 2026-12-16 · GitHub OAuth App client ID (owner)
-
-- [x] Owner registered OEP's GitHub OAuth App with Device Flow. The client ID is in `config/connectors.json` and `config/issue-report.json`, and GitHub's device-code endpoint accepted it.
-- [x] Tests: connectors and issue-report contract 21/21, `tests/e2e/connectors.ts` passes, `test:e2e:issue-report` 17/17, lint and typecheck pass.
-- [ ] Ships in OEP 1.0.65. On the company test PC, connect GitHub from Capabilities → Connectors with the device code, then send a test issue report and delete it from GitHub afterwards.
-- [-] Google (Gmail, Calendar): deferred by the owner on 2026-12-16. The cards keep showing Not set up until a company Google Cloud OAuth client is provided.
-
-## 2026-12-16 · GitHub Copilot as an external helper (owner request, branch `t3/copilot-provider`, target 1.0.65)
-
-- [x] Copilot (`copilot_cli`, label 「Copilot」) is the sixth helper. It includes: pinned `@github/copilot@1.0.119` npm install; sign-in with GitHub through the browser, a device code or a fine-grained token; status, recheck, sign-out (a new OEP Copilot profile) and enable/disable (default off); helper turns, the assistant model source and the project orchestrator choice; and Web migration 051. Design: `docs/design/PROPOSAL_COPILOT_HELPER.md`. Decision: `docs/DECISIONS.md` 2026-12-16.
-- [x] Clear "no Copilot entitlement" message (`external-cli-copilot-access`) in en and zh-TW. GitHub fine-grained tokens are masked like classic tokens.
-- [x] Help: `docs/help/usage/settings-providers.md` has a Copilot section in both languages.
-- [x] Kept unavailable, with the reasons given in the design note §5: web fetch and search; edits on project and allowed-folder turns (these turns are read-only); opening allowed single files; plugins and subagents; BI conversion; session resume.
-- [x] Review fixes (Gemini review of `fd75167`..`86e9b3b`; decision: `docs/DECISIONS.md` "Copilot helper review fixes"):
-  - the typecheck error in `tests/e2e/helper-install.test.ts` is fixed. The earlier note here said typecheck passed; it did not;
-  - Copilot project and allowed-folder turns are refused (`external-copilot-project-config`) when the folder has `.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`. `--add-dir` would load them as trusted configuration;
-  - the copy filters now drop `.agents`, `.github/extensions` and `.github/mcp.json` for Copilot, and `.mcp.json` for every helper;
-  - the read denies match Claude Code's blocked list plus `.copilot` and `.github/mcp.json`; `.copilot` is a blocked external-source name; the confidential-project hint names Copilot.
-- [x] Re-check follow-ups: OEP's Copilot home sets `ignoredSkillsLocations` to every drive root, so Copilot no longer reads Skills from the parent folders of the working copy (the user's own folders). The Copilot sign-in help in en and zh-TW says the sign-in is shared with terminal Copilot and that OEP's Sign out does not delete it.
-- [x] Tests (after the review fixes, fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset):
-  - lint, typecheck and `npm run scan` (0 hits) pass;
-  - `npm test`: 1510 tests, 1506 pass, 0 fail, 4 skipped;
-  - `test:e2e:external-helpers`: 45/45 and 11/11. The owner-cap timing test (`external-helpers.test.ts` ~line 863) passed. It uses only Codex, and the Copilot changes do not touch it;
-  - `tests/contract/copilot-helper.test.ts` and `tests/e2e/copilot-helper.test.ts`: 14/14.
-- [ ] `composer-assistant-settings` and `assistant-project-browser` could not run in this worktree: `.phase0/assets/unpacked/opencode.exe` is missing. Their Copilot list changes are untested; run them on a machine with the Phase 0 assets.
-- [ ] Live check with a real GitHub account that has Copilot (design note §6), on the company test PC with 1.0.65:
-  - sign in with the browser and with a device code;
-  - check that the account name is shown;
-  - run a plain turn and a project turn;
-  - sign out, then recheck;
-  - with an account that has no Copilot, check the entitlement message.
 
 ## 2026-12-16 · Round 5: existing server knowledge base first, 1.2.8 field findings (branch `t3/compact-kb-builder-header`)
 
