@@ -8,12 +8,9 @@ the commit the index reflects.
 
 import hashlib
 import json
-
-from . import selection
-
-from . import selection
 from datetime import datetime, timezone
 
+from . import selection
 from .card import split_sections
 from .db import connect_new
 from .header import parse_document

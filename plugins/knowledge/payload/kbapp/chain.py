@@ -13,9 +13,6 @@ this module does:
 | ``store`` (① 執行此階段) | convert … → place_raw (the raw files and their renditions, no cards) |
 | ``generate`` (② 執行此階段) | generate … or prepare + helper tasks on the KB's raw files that have no cards yet and
   are not left out (選用) → place |
-| ``store`` (① 執行此階段) | convert … → place_raw (the raw files and their renditions, no cards) |
-| ``generate`` (② 執行此階段) | generate … or prepare + helper tasks on the KB's raw files that have no cards yet and
-  are not left out (選用) → place |
 
 The worker does not learn handle names from the page; it sees the staged folders. Every chain job marks its output
 with ``step.json`` ``{run, step, seq}``, so a later job finds the latest conversion or generation output among all the
@@ -31,7 +28,7 @@ from .convertjob import STATE as CONVERT_STATE, run_convert
 from .kbmeta import load as load_kb
 from .place import init, place, store_raw
 from .reasons import Refusal, reason
-from .runner import STATE as GENERATE_STATE, prepare_helper, run_generate
+from .runner import STATE as GENERATE_STATE, prepare_helper, raw_list, run_generate
 
 MARK = "step.json"
 PLACE_STAGE = ["kb.json", "skill/", "cards/", "raw/", ".index/", "selection.json"]
@@ -154,8 +151,12 @@ def run_step(job, host, request):
     seq = int(request.get("seq") or 0)
     head = request.get("expectedHead")
     base = {"op": "run", "kind": kind, "processor": processor, "expectedHead": head, "run": run}
-    if kind in ("skill", "generate") and request.get("raw"):
-        base["raw"] = request["raw"]  # carried to every later step (② marks them processed at place)
+    if request.get("raw") is not None:
+        # The raw SHA-256s name folders of this job's output (cards/<sha>/…, parts/<sha>/…): only exact hashes.
+        if raw_list(request["raw"]) is None:
+            return failure("run-invalid", detail="raw")
+        if kind in ("skill", "generate") and request["raw"]:
+            base["raw"] = request["raw"]  # carried to every later step (② marks them processed at place)
     if kind == "create":
         return _create(job, host, request, run, head)
     marked, helper_outputs = _marked(job, run)

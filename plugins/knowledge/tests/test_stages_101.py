@@ -58,6 +58,18 @@ class StageTests(ChainCase):
         summary = self.generate()["summary"]
         self.assertEqual((summary["commit"], summary["pending"], self.core.head()), (None, 0, head))
 
+    def test_raw_list_in_a_run_request_must_be_sha256s(self):
+        # Gemini review 1.0.1: request["raw"] becomes output folder names (cards/<sha>/, parts/<sha>/).
+        self.store({"a.txt": support.RAW_A})
+        for bad in (["../escape"], [support.SHA_A.upper()], "not-a-list", [support.SHA_A, 7]):
+            _, result = self.page.job({"op": "run", "kind": "generate", "processor": "gateway", "step": "generate",
+                                       "expectedHead": self.core.head(), "raw": bad},
+                                      stage=["kb.json", "skill/", "selection.json", ".index/"])
+            self.assertEqual(result.get("error"), "run-invalid", bad)
+        from kbapp.runner import raw_list
+        self.assertEqual(raw_list([support.SHA_A]), [support.SHA_A])
+        self.assertIsNone(raw_list(["a" * 63]))
+
     def test_excluded_cards_stay_in_cards_but_leave_the_index(self):
         self.page.run("raw", picks={"p1": {"a.txt": support.RAW_A, "b.txt": support.RAW_B}})
         cards = sorted(path.stem for path in (self.core.repo / "cards").glob("*.md"))

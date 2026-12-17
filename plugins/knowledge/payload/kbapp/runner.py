@@ -114,9 +114,22 @@ def _names(job, handles):
     return names
 
 
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def raw_list(value):
+    """``value`` as a list of raw-file SHA-256s, or None when it is not one (the hashes become output folder names)."""
+    if not isinstance(value, list) or not all(isinstance(item, str) and SHA256.fullmatch(item) for item in value):
+        return None
+    return list(value)
+
+
 def _order(job, request, handles):
     if request.get("raw"):
-        return list(request["raw"])
+        listed = raw_list(request["raw"])
+        if listed is None:
+            raise Refusal("run-invalid", detail="raw")
+        return listed
     order = []
     for handle in handles:
         try:
