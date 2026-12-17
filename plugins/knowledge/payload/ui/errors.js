@@ -1,0 +1,102 @@
+// What a failure means for the person, in plain words (design §6.2 error codes, §3.5 knowledge-service refusals,
+// §2.4 helper failures). Every text comes from the page's own catalogues.
+import { bytes } from './dom.js';
+import { t } from './i18n.js';
+
+/** A helper's readiness reason (helpers.list) as a short phrase. */
+export function helperReason(reason) {
+  switch (reason) {
+    case 'disabled': return t('helper.reason.disabled');
+    case 'missing': return t('helper.reason.missing');
+    case 'signed-out': return t('helper.reason.signedOut');
+    case 'checking': return t('helper.reason.checking');
+    case 'probe-failed': return t('helper.reason.probeFailed');
+    case 'probe-timeout': return t('helper.reason.probeTimeout');
+    default: return t('helper.reason.unavailable');
+  }
+}
+
+export const processorName = id => ({
+  gateway: t('processor.gateway'), 'claude-code': t('processor.claudeCode'), codex: t('processor.codex'),
+})[id] ?? id;
+
+function serviceRefused(params) {
+  switch (params.reason) {
+    case 'size': return params.limit ? t('error.service.size', { limit: bytes(Number(params.limit)) }) : t('error.service.sizeUnknown');
+    case 'non-fast-forward': return t('error.service.behind');
+    case 'secret': return t('error.service.secret');
+    case 'outdated': return t('error.service.outdated');
+    case 'not-found': return t('error.service.notFound');
+    case 'forbidden': return t('error.service.forbidden');
+    default: return params.message ? t('error.service.other', { message: String(params.message) }) : t('error.service.otherPlain');
+  }
+}
+
+/**
+ * { text, action? } for a CoreError. action is 'discard' (repo-dirty), 'reload' (repo-changed), 'connect' (signed out of
+ * the knowledge service), 'pull' (the service is ahead), 'git' (Git missing) or 'helper' (re-check helpers).
+ */
+export function describe(error) {
+  const params = error?.params ?? {};
+  switch (error?.code) {
+    case 'git-missing': return { text: t('git.missing'), action: 'git' };
+    case 'repo-dirty': return { text: t('error.repoDirty'), action: 'discard' };
+    case 'repo-changed': return { text: t('error.repoChanged'), action: 'reload' };
+    case 'repo-diverged': return { text: t('error.repoDiverged') };
+    case 'service-refused': {
+      const text = serviceRefused(params);
+      return params.reason === 'non-fast-forward' ? { text, action: 'pull' } : { text };
+    }
+    case 'service-signed-out': return { text: t('error.service.signedOut'), action: 'connect' };
+    case 'service-unreachable': return { text: t('error.service.unreachable') };
+    case 'helper-missing': return { text: t('error.helper.missing', { helper: processorName(params.helper) }), action: 'helper' };
+    case 'helper-signed-out': return { text: t('error.helper.signedOut', { helper: processorName(params.helper) }), action: 'helper' };
+    case 'helper-failed': return { text: helperFailure(params), action: params.failure === 'unavailable' ? 'helper' : undefined };
+    case 'index-unavailable': return { text: t('error.indexUnavailable') };
+    case 'cancelled': return { text: t('error.cancelled') };
+    case 'timed-out': return { text: t('error.timedOut') };
+    case 'runtime-busy': case 'bridge-busy': return { text: t('error.busy') };
+    case 'bridge-closed': return { text: t('error.closed') };
+    case 'context-too-long': case 'model-unavailable': return { text: t('error.model') };
+    default: return { text: t('error.other', { message: error?.message || error?.code || '' }) };
+  }
+}
+
+function helperFailure(params) {
+  const helper = processorName(params.helper);
+  switch (params.failure) {
+    case 'unavailable': return t('error.helper.unavailable', { helper, reason: helperReason(params.reason) });
+    case 'secret': return t('error.helper.secret', { helper });
+    case 'input-limit': return t('error.helper.inputLimit', { helper });
+    case 'timeout': return t('error.helper.timeout', { helper });
+    case 'output-missing': case 'output-invalid': return t('error.helper.output', { helper });
+    default: return t('error.helper.failed', { helper });
+  }
+}
+
+/** A rejected file or card (worker reason code + params, design §2.2–§2.4) in the page's language; else its text. */
+export function rejection(item) {
+  const params = item?.params ?? {};
+  switch (item?.code) {
+    case 'image-format': return t('reason.imageFormat');
+    case 'no-text': return params.warning ? t('reason.noTextWarning', { warning: ocrWarning(params.warning) }) : t('reason.noText');
+    case 'format-unsupported': return t('reason.formatUnsupported');
+    case 'raw-missing': return t('reason.rawMissing', { sha: String(params.sha256 ?? '').slice(0, 4) });
+    case 'tag-required': return t('reason.tagRequired', { tag: String(params.tag ?? '') });
+    case 'tag-value': return t('reason.tagValue', { tag: String(params.tag ?? ''), value: String(params.value ?? '') });
+    case 'section-missing': return t('reason.sectionMissing', { section: String(params.section ?? '') });
+    case 'header-invalid': return params.line ? t('reason.headerLine', { line: String(params.line) }) : t('reason.header');
+    case 'paragraph-too-long': return t('reason.paragraphTooLong');
+    case 'skill-mismatch': return t('reason.skillMismatch');
+    default: return String(item?.reason || item?.code || '');
+  }
+}
+
+/** The OCR call's warning (design §2.4, owner C2) as a short phrase. */
+export function ocrWarning(warning) {
+  switch (warning) {
+    case 'local-unavailable': return t('ocr.localUnavailable');
+    case 'vision-budget': return t('ocr.visionBudget');
+    default: return String(warning);
+  }
+}
