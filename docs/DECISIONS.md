@@ -9210,3 +9210,23 @@ worker pool is closed rather than cut off.
 - New `launcher-exit` (2): with a leaked child process the guard exits after the grace with the original exit code
   and logs `ProcessWrap`; a process that ends by itself is never cut short and logs nothing.
 - `workspace-workers-close` waits for the Python workers to be gone before asserting it.
+
+## 2026-12-17 · KB server: long paths for hidden history refs (branch `t3/kb-server-update-ref-fix`)
+
+- **Cause of the `update-ref --stdin` failure (exit 128).** Git's message was `fatal: cannot lock ref
+  'refs/oep-history/<oid>': Unable to create '<repo>/./refs/oep-history/<oid>.lock': Filename too long`. The lock path
+  is the repository path plus 57 characters (`refs/oep-history/` + 40-character OID + `.lock`), the longest path the
+  KB server writes. Git for Windows refuses paths over 260 characters unless `core.longpaths` is on, and this PC has it
+  off (Git 2.53.0.windows.2 default; no global or system setting). The contract test builds its repository under
+  `OEP_DATA_DIR/kb-history-XXXXXX/g/repos/oep-kbs/kb-<uuid>.git`, so it passes or fails purely on the length of
+  `OEP_DATA_DIR`: with a 118-character data folder it passed, with 119 characters the lock path reached 260 and it
+  failed every time. That explains "passes alone, fails in another run": different runs used data folders of different
+  lengths. Not the cause: git config changes, leftover locks, the date, a race, or antivirus.
+- **Fix in the product.** `retainCommits` (`merge-base`, `update-ref`) and the periodic `pack-refs` (which deletes the
+  loose hidden refs) now run with `-c core.longpaths=true`. A server root deep enough to hit the limit would otherwise
+  stop retaining deleted or rewritten branch tips, and the post-receive hook would fail. Other platforms ignore the
+  setting.
+- **Test.** The contract test now pads the server root so the lock path is about 280 characters on every machine; it
+  fails without the fix and passes with it. The test's own setup Git calls also enable long paths, so only the server
+  code is under test. Rejected: retries (the failure is deterministic), setting `core.longpaths` in the global config
+  (must not depend on the machine), and only shortening the test path (would hide the product limit).

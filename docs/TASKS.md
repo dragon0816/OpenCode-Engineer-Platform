@@ -4051,6 +4051,11 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   - [ ] import Knowledge-Base 1.2.18 (from 1.2.17) and check the inbox schedule on its page;
   - [ ] GitHub connector device-code sign-in and a test issue report (delete it afterwards);
   - [ ] known issue: 問答 on a newly published service-hosted knowledge base (expected to fail until the KB fix).
+- [x] Find the cause of the intermittent update-ref failure (branch `t3/kb-server-update-ref-fix`, 2026-12-17, not
+  pushed): the hidden ref lock path passed the 260-character Windows limit when `OEP_DATA_DIR` was long enough
+  (`Filename too long`). The KB server now runs its history-ref Git commands with `core.longpaths=true`, and the
+  contract test always uses a path over the limit. See DECISIONS 2026-12-17 「KB server: long paths for hidden history refs」.
+
 ## 2026-12-17 · Knowledge-Base 1.2.19: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
 
 - [x] 1 問答 found nothing for a new knowledge base: table-row cards named with the document and headings (KB) and
