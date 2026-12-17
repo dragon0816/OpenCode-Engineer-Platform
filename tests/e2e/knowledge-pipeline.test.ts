@@ -141,13 +141,13 @@ function gatewayStandIn() {
     // Stage 5 測試 (prompts/answer.md, prompts/judge.md): answer from the first card given, judge by the 18-month fact.
     if (system.startsWith('# Answer a question from a knowledge base')) {
       calls.answer++;
-      const first = /## Card `([^`]+)`/.exec(user)?.[1];
+      const first = /<card id="([^"]+)">/.exec(user)?.[1];
       if (!first) return { content: 'Found: no\nCards: none\n\nThe knowledge base does not say.', finish: 'stop' };
       return { content: `Found: yes\nCards: ${first}\n\nThe X100 is calibrated every 18 months.`, finish: 'stop' };
     }
     if (system.startsWith('# Check an answer against the expected answer')) {
       calls.judge++;
-      const expected = /# Expected answer\n\n(.*)\n/.exec(user)?.[1] ?? '';
+      const expected = /<expected_answer>\n(.*)\n<\/expected_answer>/.exec(user)?.[1] ?? '';
       return { content: expected.includes('18 months') ? 'YES. Both give 18 months.' : 'NO. The answer gives 18 months.', finish: 'stop' };
     }
     if (user.includes('Paragraph 01.') && user.includes('Paragraph 40.')) {
@@ -397,6 +397,7 @@ const STAGE = {
   rawList: ['kb.json', 'selection.json', '.index/index.sqlite'], cardList: ['cards/', 'selection.json'],
   verify: ['kb.json', 'skill/', 'cards/', '.index/index.sqlite'], select: ['selection.json'],
   questions: ['questions.json'], ask: ['.index/index.sqlite'],
+  questionsSave: ['questions.json', '.index/index.sqlite', '.index/summary.json'],
 };
 
 test('stage jobs on real core: a header-less Skill, store, raw-list, select, generate, card-list, verify, settings and raw-text',
@@ -503,7 +504,7 @@ test('stage 5 測試 on real core: import a question set leniently, save it in t
       const cardA = `gen-${SHA_A.slice(0, 8)}-0`;
 
       // No questions.json yet: staging the missing file is fine and the set is empty.
-      assert.deepEqual(await job({ op: 'questions' }, STAGE.questions), { questions: [], total: 0, skipped: 0 });
+      assert.deepEqual(await job({ op: 'questions' }, STAGE.questions), { questions: [], total: 0, skipped: 0, next: null });
 
       // Import (the legacy JSON format): unreadable entries are skipped and counted, the file is never refused.
       const file = await pick(at, core, join(root, 'in', 'questions'), { 'questions.json': JSON.stringify([
@@ -512,20 +513,25 @@ test('stage 5 測試 on real core: import a question set leniently, save it in t
         { query: '' }, 42,
         { id: 'q-none', query: 'What is the X900 battery life?', answer: null, class: 'no-evidence', evidence: [] },
       ]) });
-      const imported = (await core.job({ input: { op: 'questions-import' }, picks: [file] })).result;
-      assert.equal(imported.skipped, 2);
-      assert.equal(imported.questions.length, 3);
-
-      // Saved in the knowledge base: a settings commit of questions.json, read back as it was saved.
-      const saved = await job({ op: 'questions-save', questions: imported.questions, expectedHead: await now() }, STAGE.questions);
-      assert.equal(saved.changed, true);
+      // 1.0.4: the worker adds the questions to the stored set and commits (Kind: settings); the page never sends the set.
+      const indexed = await now();
+      const imported = (await core.job({ input: { op: 'questions-import', expectedHead: indexed }, picks: [file],
+        repo: { id: kb, stage: STAGE.questionsSave } })).result;
+      assert.deepEqual([imported.skipped, imported.found, imported.added, imported.total, imported.changed], [2, 3, 3, 3, true]);
       assert.equal((await head(core, kb)).kind, 'settings');
       const kbFolder = join(root, 'plugin-data', app, 'repos', kb);
       assert.deepEqual(JSON.parse(readFileSync(join(kbFolder, 'questions.json'), 'utf8')).map((item: Json) => item.query),
-        imported.questions.map((item: Json) => item.query));
-      const { questions } = await job({ op: 'questions' }, STAGE.questions);
-      assert.equal(questions.length, 3);
-      await run(core, { kb, input: { op: 'index', expectedHead: await now() }, processor: 'gateway', stage: STAGE.index });
+        ['What is the X100 calibration interval?', 'What is the X100 calibration interval in years?', 'What is the X900 battery life?']);
+      // An edit by id (questions-save changes): the same question again changes nothing; a delete of a missing id neither.
+      const saved = await job({ op: 'questions-save', changes: [{ put: { id: 'q-none', query: 'What is the X900 battery life?',
+        answer: null, class: 'no-evidence', evidence: [] } }, { delete: 'q-gone' }], expectedHead: await now() }, STAGE.questionsSave);
+      assert.deepEqual([saved.changed, saved.total], [false, 3]);
+      const { questions, next } = await job({ op: 'questions' }, STAGE.questions);
+      assert.deepEqual([questions.length, next], [3, null]);
+      // The questions.json commit carried the index over on real core: it names HEAD, so nothing is rebuilt.
+      assert.notEqual(await now(), indexed);
+      assert.equal((await job({ op: 'summary' }, ['.index/summary.json'])).builtFrom, await now());
+      assert.equal((await job({ op: 'index-status', head: await now() }, ['.index/index.sqlite'])).stale, false);
 
       // Every question through the agent tools' retrieval and the Gateway: answer, cited cards and the checks.
       const results = [];
