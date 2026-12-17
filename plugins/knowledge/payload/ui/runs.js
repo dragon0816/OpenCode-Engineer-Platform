@@ -1,11 +1,12 @@
 // A run (design §1 terms): one press of 開始, 匯入, 更換 Skill or 取得更新, ending in at most one commit. The page does
 // not know the steps; the worker does (design §2.4, §6.3). The page starts the first job and follows each result:
 //
-//   job result { next: { input, stage?, picks?, outputs?, helpers? } }  → run the helper tasks, then the next job
+//   job result { next: { input, stage?, picks?, outputs?, helpers?, helperPrompt? } }  → run the helper tasks, then the next job
 //   job result { summary: { … } }                                          → the run is over
 //
-// helpers: [{ label, prompt, inputs: [{ repo: 'skill/SKILL.md' } | { output: '<handle>' | '$self', path? }] }]
-// (mapped to core's { repo: { id, paths }, outputs: [{ handle, paths }] } by helperInputs)
+// helpers: [{ label, prompt?, inputs: [{ repo: 'skill/SKILL.md' } | { output: '<handle>' | '$self', path? }] }]
+// (mapped to core's { repo: { id, paths }, outputs: [{ handle, paths }] } by helperInputs); a task without its own
+// prompt uses next.helperPrompt, the one prompt every task of a step shares.
 // '$self' names the output of the job that returned the task (its handle exists only after that job ended). Every
 // helper task runs with the processor the person chose (helpers.run, design §6.2); its output handle joins the outputs
 // the next job gets. next.outputs, when given, lists the earlier outputs the next job still needs; otherwise every
@@ -59,7 +60,8 @@ export async function run(core, { kb, input, picks = [], processor, stage }, { o
       if (processor === 'gateway') throw new CoreError('run-invalid', 'The worker asked for a helper on a Gateway run.');
       onStep({ phase: 'helper', index: index + 1, total: tasks.length, label: String(task.label ?? '') });
       const inputs = helperInputs(kb, task.inputs ?? [], output);
-      const done = await core.call('helpers.run', { helper: processor, prompt: String(task.prompt ?? ''), inputs });
+      const prompt = String(task.prompt ?? next.helperPrompt ?? '');
+      const done = await core.call('helpers.run', { helper: processor, prompt, inputs });
       if (done?.output) outputs.push(done.output);
     }
     spec = { input: next.input ?? {}, picks: next.picks ? picks : [], outputs, repo: { id: kb, stage: next.stage ?? [] } };

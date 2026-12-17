@@ -34,15 +34,18 @@ class Page:
         self.core = core
         self.test = test
         self.jobs = []
+        self.results = []
         self.helper_calls = []
 
     def job(self, input, picks=None, stage=(), outputs=None):
         job = self.core.job(stage=tuple(stage), picks=picks, outputs=outputs)
         result = dispatch.handle(input, job, self.core.host())
         self.jobs.append((input, list(stage), job))
+        self.results.append(result)
         return job, result
 
-    def helper(self, task, number):
+    def helper(self, task, number, prompt):
+        self.test.assertTrue(prompt, "every helper task gets a prompt")
         inputs = {}
         for item in task["inputs"]:
             inputs[item["path"]] = (self.core.tmp / "handles" / item["output"] / item["path"]).read_text(encoding="utf-8")
@@ -72,7 +75,7 @@ class Page:
                 self.test.assertNotEqual(processor, "gateway")
                 task = dict(task, inputs=[dict(item, output=name) if item.get("output") == "$self" else item
                                           for item in task["inputs"]])
-                folder = self.helper(task, index)
+                folder = self.helper(task, index, task.get("prompt") or following.get("helperPrompt"))
                 outputs[folder.name] = folder
             spec = {"input": following["input"], "picks": bool(following.get("picks")),
                     "stage": following.get("stage") or ()}
@@ -134,6 +137,33 @@ class RunTests(ChainCase):
         self.assertIn("a.txt", [call["label"] for call in self.page.helper_calls])
         steps = [input.get("step", "start") for input, _, _ in self.page.jobs]
         self.assertEqual(steps, ["start", "prepare", "place"])
+
+    def test_large_helper_run_keeps_next_within_the_frame(self):
+        # Regression: every task repeated the full prompt, so ~60 files exceeded the frame and next was dropped.
+        raws = {f"manual-{n:03}.txt": b"Synthetic manual %d for a fictional bench instrument.\n" % n for n in range(200)}
+        summary = self.page.run("raw", picks={"p1": raws}, processor="codex")["summary"]
+        self.assertEqual(summary["accepted"], 200)
+        prepared = next(result for result in self.page.results if result.get("next", {}).get("helpers"))
+        self.assertLessEqual(len(json.dumps(prepared, ensure_ascii=True)), dispatch.RESULT_BYTES)
+        self.assertEqual(len(prepared["next"]["helpers"]), 200)
+        self.assertTrue(prepared["next"]["helperPrompt"])
+        self.assertTrue(all("prompt" not in task for task in prepared["next"]["helpers"]))
+
+    def test_large_summary_keeps_the_envelope_and_totals(self):
+        # Regression: a summary above the frame lost its top-level lists and the page saw neither summary nor next.
+        bad = {f"bad-{n:03}.md": support.card_text(card_id=f"bad-{n:03}", tags="  product: [X100]\n")
+               for n in range(700)}
+        bad["manual.txt"] = support.RAW_A
+        result = self.page.run("cards", picks={"p1": bad})
+        self.assertIn("summary", result)
+        summary = result["summary"]
+        self.assertLessEqual(len(json.dumps(result, ensure_ascii=True)), dispatch.RESULT_BYTES)
+        self.assertEqual(summary["rejectedTotal"], 700)
+        self.assertLess(len(summary["rejected"]), 700)
+        self.assertGreater(len(summary["rejected"]), 0)
+        self.assertEqual(summary["rejected"][0]["code"], "tag-required")
+        self.assertEqual((summary["removedTotal"], summary["removed"]), (0, []))
+        self.assertEqual(result["details"], "result.json")
 
     def test_cards_run_rejections_use_page_codes(self):
         bad = support.card_text(card_id="bad-card", tags="  product: [X100]\n")

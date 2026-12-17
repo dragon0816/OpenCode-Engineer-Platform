@@ -64,15 +64,17 @@ One worker, `oep.knowledge.worker`. Page jobs run one at a time. Every input has
 | `card` (`id`) | `.index/` | `{ id, title, origin, tags, relations: [{ type, card, title?, direction: 'out' \| 'in', resolved }], sections: [{ name, body }], raw: [{ n, sha256, path, locator?, name? }] }` |
 
 **A run is a chain the worker drives** (`runs.js`). A job returns either `{ summary }` (the run is over) or
-`{ next: { input, stage?, picks?, outputs?, helpers? } }`. The page then runs each `helpers` task with the chosen
-helper (`helpers.run { helper, prompt, inputs }`; an input `{ output: '$self', path }` names the output of the job that
+`{ next: { input, stage?, picks?, outputs?, helpers?, helperPrompt? } }`. The page then runs each `helpers` task with
+the chosen helper (`helpers.run { helper, prompt, inputs }`, the prompt being the task's own `prompt`, else the shared
+`helperPrompt`; an input `{ output: '$self', path }` names the output of the job that
 returned the task, whose handle exists only after that job ended), and starts the next job with `input`, the
 repository paths in `stage`, the picks again when `picks` is true, and the outputs: `next.outputs` when given (the
 handles the next job still needs), else every output of the run so far, plus the new ones. So the page does not know
 the steps (convert, process, place) and app A can change them. A Gateway run never gets `helpers`.
 
 **Run summary:** `{ commit, accepted, updated, ocr, rejected: [{ name, code, params, reason }], removed: [{ id, title,
-code, params, reason }] }`. The page words these codes itself: `image-format` (「請先把圖片轉成 PNG 或 JPEG」), `no-text`
+code, params, reason }] }`. A summary larger than the worker frame keeps its envelope; its `rejected`, `removed` and
+`skipped` lists are cut and `rejectedTotal`, `removedTotal`, `skippedTotal` give the full counts. The page words these codes itself: `image-format` (「請先把圖片轉成 PNG 或 JPEG」), `no-text`
 (with `params.warning` `local-unavailable` or `vision-budget`), `format-unsupported`, `raw-missing` (`sha256`),
 `tag-required` (`tag`), `tag-value` (`tag`, `value`), `section-missing` (`section`), `header-invalid` (`line`),
 `paragraph-too-long`, `skill-mismatch`; any other code shows the worker's `reason`.

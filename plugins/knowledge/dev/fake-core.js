@@ -279,8 +279,9 @@ export function createFake() {
     const readable = names.filter(name => !/\.(tiff?|bmp|gif|webp|heic)$/i.test(name) && !/blank/i.test(name));
     const placeInput = { ...input, op: 'place' };
     if (input.processor === 'gateway') return { next: { input: { ...input, op: 'process' }, picks: true } };
-    return { next: { input: placeInput, picks: true, stage: ['cards/', 'skill/'],
-      helpers: readable.map(name => ({ label: name, prompt: 'Synthetic runner prompt', inputs: [{ repo: 'skill/SKILL.md' }, { output: '$self', path: `text/${slug(name)}.txt` }] })) } };
+    // The worker sends the prompt once for all tasks (next.helperPrompt), as kbapp/chain.py does.
+    return { next: { input: placeInput, picks: true, stage: ['cards/', 'skill/'], helperPrompt: 'Synthetic runner prompt',
+      helpers: readable.map(name => ({ label: name, inputs: [{ repo: 'skill/SKILL.md' }, { output: '$self', path: `text/${slug(name)}.txt` }] })) } };
   }
 
   function place(kb, input, picks) {

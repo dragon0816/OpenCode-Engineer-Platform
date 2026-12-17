@@ -185,10 +185,11 @@ test('path ① with Claude Code: scans, PNG/JPEG-only and unreadable files are r
   // One helper run per readable file, with staged inputs only and the job's own output handle filled in.
   // Core's shape: { repo: { id, paths }, outputs: [{ handle, paths }] } (design §6.2, core B).
   type Inputs = { repo?: { id: string; paths: string[] }; outputs?: ({ handle: string; paths: string[] } | string)[] };
-  const runs = await fake<{ helper: string; inputs: Inputs }[]>(`fake.calls.filter(call => call.method === 'helpers.run').map(call => call.params)`);
+  const runs = await fake<{ helper: string; prompt: string; inputs: Inputs }[]>(`fake.calls.filter(call => call.method === 'helpers.run').map(call => call.params)`);
   assert.equal(runs.length, 3);
   for (const run of runs) {
     assert.equal(run.helper, 'claude-code');
+    assert.equal(run.prompt, 'Synthetic runner prompt', 'a task without its own prompt uses next.helperPrompt');
     assert.deepEqual(run.inputs.repo?.paths, ['skill/SKILL.md']);
     assert.ok(run.inputs.outputs?.some(item => typeof item === 'object' && item.handle.startsWith('out-job-') && item.paths.length === 1),
       JSON.stringify(run.inputs));

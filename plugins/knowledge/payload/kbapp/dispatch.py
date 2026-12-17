@@ -114,12 +114,43 @@ OPERATIONS = {
 PAGE_OPS = ("run", "index", "summary", "browse", "card")
 
 
+TRIMMED = ("rejected", "removed", "skipped")  # summary lists the page shows a part of, with <key>Total
+
+
+def _trim_summary(summary, budget):
+    """The summary with its long lists cut to ``budget`` bytes in all; ``<key>Total`` keeps each full count."""
+    trimmed = dict(summary)
+    lists = [key for key in TRIMMED if isinstance(summary.get(key), list)]
+    for key in lists:
+        trimmed[key + "Total"] = summary.get(key + "Total", len(summary[key]))
+        trimmed[key] = []
+    budget -= len(json.dumps(trimmed, ensure_ascii=True))
+    for key in lists:  # rejected first: the page lists those first
+        for item in summary[key]:
+            size = len(json.dumps(item, ensure_ascii=True)) + 2
+            if size > budget:
+                break
+            trimmed[key].append(item)
+            budget -= size
+    return trimmed
+
+
 def _fit(job, result):
-    """Keep a result within the worker frame: a large one is written to out/files/result.json in full."""
+    """Keep a result within the worker frame: a large one is written to out/files/result.json in full.
+
+    A page result keeps its ``summary`` or ``next`` (the page follows them; without them a run that already committed
+    would look failed): only the summary's long lists are cut, with their totals. Other results keep their plain
+    values and the length of each list or map."""
     encoded = json.dumps(result, ensure_ascii=True)
     if len(encoded) <= RESULT_BYTES:
         return result
     job.write_file("result.json", json.dumps(result, ensure_ascii=False))
+    if "summary" in result or "next" in result:
+        short = dict(result, details="result.json")
+        if isinstance(result.get("summary"), dict):
+            rest = len(json.dumps(dict(short, summary={}), ensure_ascii=True))
+            short["summary"] = _trim_summary(result["summary"], RESULT_BYTES - rest - 1024)
+        return short
     short = {key: value for key, value in result.items() if not isinstance(value, (list, dict))}
     for key, value in result.items():
         if isinstance(value, (list, dict)):

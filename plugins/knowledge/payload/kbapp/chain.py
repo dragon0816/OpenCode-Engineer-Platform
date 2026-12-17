@@ -95,12 +95,16 @@ def _latest(marked, step):
     return handles[-1] if handles else None
 
 
-def _next(base, step, seq, stage=None, picks=True, helpers=None):
+def _next(base, step, seq, stage=None, picks=True, helpers=None, helper_prompt=None):
     data = {"input": dict(base, step=step, seq=seq + 1), "picks": picks}
     if stage is not None:
         data["stage"] = stage
     if helpers is not None:
         data["helpers"] = helpers
+    if helper_prompt is not None:
+        # One prompt for every task (a task's own ``prompt`` would win): repeating it per task made the result of a
+        # run with many files larger than the worker frame.
+        data["helperPrompt"] = helper_prompt
     return {"next": data}
 
 
@@ -162,11 +166,10 @@ def run_step(job, host, request):
     if step == "prepare":
         prepared = prepare_helper(job, host, runner_request)
         tasks = [{"label": f"{item['name']} ({item['part']}/{item['of']})" if item["of"] > 1 else item["name"],
-                  "prompt": prepared["prompt"],
                   "inputs": [{"output": "$self", "path": prepared["skill"]}, {"output": "$self", "path": item["input"]}]}
                  for item in prepared["runs"]]
         job.write_file("prepare.json", json.dumps({"missing": prepared["missing"]}, ensure_ascii=False))
-        return _next(base, "place", seq, stage=PLACE_STAGE, helpers=tasks)
+        return _next(base, "place", seq, stage=PLACE_STAGE, helpers=tasks, helper_prompt=prepared["prompt"])
     if step == "place":
         return _place(job, host, request, kind, run, head, marked, helper_outputs, skill_handle)
     return failure("run-invalid", detail="step")
