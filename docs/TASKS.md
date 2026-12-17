@@ -3922,5 +3922,18 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
 - [x] Backlog A (thematic break ends a list item) and B (notice redrawn on a switch, 自動執行 tooltip).
 - [x] Renumbered from 1.2.18 to 1.2.19: 1.2.18 is the KB package bundled in OEP 1.0.65 (1.2.17 + Telegram inbox).
   Worker 1.7.5 (never shipped). Installs on OEP 1.0.64 and 1.0.65; the core commits go into 1.0.66.
-- [ ] Gates, package and record (below once run).
+- [x] Merge clean-up: the inbox merge (`200eedc`) had taken release-only texts and records (Copilot, agent terminal and
+  others) from the 1.0.65 integration resolutions; `34f72be` keeps only what either merged side had. The Telegram inbox
+  help paragraph moved to the Telegram intake topic (`c21e870`): knowledge-build went past the 32 KiB topic limit.
+- [x] Gates on `c21e870` (fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): lint, typecheck, scan and the
+  legacy, KB and BI builds pass; `test:e2e:application-builders` 8/8, `test:e2e:kb-sources` 7/7,
+  `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin` 15/15, `test:e2e:kb-inbox` 2/2, bi-repair-passages 11/11,
+  kb-table-rows 17/17, web-i18n 1/1, `npm test` 1521 tests: 1518 pass, 0 fail, 3 skipped. (The run before the clean-up
+  failed on the i18n check and the help size; one kb-sources English case timed out once and passed in the rerun.)
+- [x] Package: `Documents/OEP-ops/kb-app-rounds/1.2.19/Knowledge-Base.oepapp` (3,631,033 bytes, SHA-256
+  `afb5c834f54467dad1cee41be083d9cc983db6e42962b876d54333c076568db8`; KB 1.2.19, worker 1.7.5,
+  `0.0.0 || >=1.0.60 <2.0.0`). Not pushed, not merged.
+- [ ] Field test of 1.2.19 on OEP 1.0.64/1.0.65 (items 1, 2 and 7 complete only with the core commits in 1.0.66).
+- [ ] Step 3: core full version of 擷取方法 (helper readiness, benchmark and 「請 AI 幫我修」 on the chosen helper,
+  Copilot decision) for OEP 1.0.66.
 
