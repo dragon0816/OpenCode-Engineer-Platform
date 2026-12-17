@@ -137,7 +137,7 @@ async function createDialog() {
       await app.core.call('repo.create', { id, title, about: about.value.trim() });
       created = true;
       app.busy.set(id, 'run');
-      await run(app.core, { kb: id, input: { op: 'run', kind: 'create', title, about: about.value.trim() }, picks: [skill.handle], processor: 'gateway' });
+      await run(app.core, { kb: id, input: { op: 'run', kind: 'create', id, title, about: about.value.trim() }, picks: [skill.handle], processor: 'gateway' });
     } catch (error) {
       app.busy.delete(id);
       if (created) await app.core.call('repo.delete', { id }).catch(() => {});

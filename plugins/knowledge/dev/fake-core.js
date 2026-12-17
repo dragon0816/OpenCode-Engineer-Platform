@@ -263,6 +263,8 @@ export function createFake() {
 
   function runStep(kb, input, picks) {
     if (input.kind === 'create') {
+      // Like the worker (place.init): kb.json takes the id, title and about from the run input.
+      if (input.id !== kb.id || typeof input.title !== 'string') return workerFailure('run-invalid');
       kb.skill = clone(exampleSkill);
       kb.skill.name = slug(pickNames(picks)[0] ?? 'skill');
       commit(kb, 'create', new Map(), new Map());
