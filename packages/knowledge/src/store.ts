@@ -1712,7 +1712,11 @@ const schema = this.reviewSchema(vault, base);
       const sources = new Map(snapshot.sources.map((source) => [source.id, source]));
       const byId = new Map(snapshot.passages.map((passage) => [passage.id, passage]));
       const cards = new Map(snapshot.cards.map((card) => [card.id, card]));
-      const scopedCards = new Set(snapshot.repository ? snapshot.cards.filter(cardIdentityMatcher(question)).map(({ id }) => id) : []);
+      // A card named in the question brings its passages, in a repository and in any BI knowledge base: a table row's
+      // passage is only the row, and its card's name carries the model (TP401555 field test of KB 1.2.17: 問答 about
+      // "SX-900" found none of its rows).
+      const byCard = Boolean(snapshot.repository) || snapshot.vault.kind === 'bi';
+      const scopedCards = new Set(byCard ? snapshot.cards.filter(cardIdentityMatcher(question)).map(({ id }) => id) : []);
       const fields = new Map<string, string>();
       for (const row of snapshot.repository?.evidence ?? []) {
         if (typeof row.field !== 'string' || !Array.isArray(row.passageIds)) continue;
@@ -1773,7 +1777,7 @@ const schema = this.reviewSchema(vault, base);
         const domains = card ? cardDomains(card, snapshot.schema.document.domain)
           .filter(({ id }) => id !== unclassified.id).map(({ label }) => label) : [];
         passages.push({ ...primary, text: this.blob(primary.sha256).toString('utf8'), provenance,
-          ...(card && (snapshot.repository || domains.length) &&
+          ...(card && (byCard || domains.length) &&
             { card: { title: card.title, key: card.key, ...(field && { field }), ...(domains.length && { domains }) } }) });
         remaining -= size;
         if (passages.length === evidenceCountLimit) break;
