@@ -508,6 +508,51 @@ Exact shapes for the app agents. Where this differs from the table above, this s
   `Content-Security-Policy: default-src 'none'; sandbox`, unknown types download. **`nav.open { target: 'repo-folder',
   id }`** calls `repo.reveal { id }` and opens Explorer.
 
+#### 6.2.2 Agent tools as implemented (core A, S3 and S7, 2026-12-17)
+
+Exact shapes for the app agents. Where this differs from §5, this section is the contract. Core names no tool: it
+serves whatever an enabled Application declares.
+
+- **Manifest `components.agentTools`** (only `format: "oep.app/v1"` with `dataScope: "plugin-workspace"`; at most 16):
+  `{ name, description, inputSchema, worker, repository, stage }`.
+  - `name`: `oep_` plus 2 to 7 lowercase words joined by `_` (`^oep_[a-z\d]+(?:_[a-z\d]+){1,6}$`, ≤ 64), unique, and
+    not starting with `oep_custom`, `oep_knowledge`, `oep_help`, `oep_file`, `oep_web`, `oep_browser`, `oep_build` or
+    `oep_capability`. The broker also never lets one replace a tool OEP or a custom MCP server already serves; a name
+    two enabled apps declare is offered from the first app by id.
+  - `description` ≤ 1,024 characters; say the tool only retrieves.
+  - `inputSchema`: JSON Schema of `type: "object"`, ≤ 8 KiB as JSON. Core validates every call with it (Ajv) and
+    refuses `tool-input` before any job; arguments over 16,000 bytes are refused the same way.
+  - `worker`: one of the app's `permissions.workers`.
+  - `repository`: `{ argument: "<property>" }` (the property is listed and required in the schema; the call names one
+    repository) or `{ granted: true }` (the call covers every repository granted to the assistant).
+  - `stage`: up to 16 repository paths to stage read-only (a path ending in `/` is a folder; no `.git`, `.` or `..`).
+- **Grants.** Table `agent_app_reads (agent_id, plugin_id, repo_id)`, web schema 52 (`migrations/052_agent_app_reads.sql`);
+  legacy `agent_knowledge_reads` and `verifyAgentLedger` are untouched. Agents page: `GET /api/agents` and
+  `GET /api/agents/<id>` return `appRepos: [{ key, plugin, app, id, title }]` (`key` = `<app id>/<repository id>`) for
+  enabled apps that declare agent tools, from the repository record files; an agent's settings carry
+  `appReads: [key]`, saved with `POST /api/agents/<id> { action: 'edit', revision, appReads }`. A key that is not
+  listed is refused (400) unless the agent already holds it. `repo.delete` drops that repository's rows; uninstall drops
+  the app's rows (and its job outputs). Disabling the app keeps the rows but offers no tools.
+- **Which assistant sees which tools.** An assistant gets an app's tools when the app is enabled and the assistant holds
+  at least one grant for one of its existing repositories. Gateway turns: the broker lists the tools (read-only
+  annotation) and the session permissions allow them; not for task turns or when the conversation turned knowledge
+  off. Helper turns (S7): Claude Code and Codex get them through the per-run help bridge (`oep_help` server, so Claude
+  sees `mcp__oep_help__<name>`), even when the turn asks no help question; Gemini CLI, Antigravity, Copilot and Cursor
+  get none. The workbench tools panel lists them.
+- **Tool job input** (contract change from §5: `repository` instead of `kb`, and a `format` field):
+  `{ format: 'oep.app.tool/v1', tool, args, repository, head }` for `{ argument }` tools, with `in/repo/<stage paths>`;
+  `{ format: 'oep.app.tool/v1', tool, args, repositories: [{ id, title, about, head }] }` for `{ granted: true }` tools,
+  with `in/repos/<id>/<stage paths>` for each granted repository. `in/staging.json` gains `repos: [{ id, head,
+  skipped }]` for the latter. The worker's return value is the tool result.
+- **Read-only tool jobs.** A tool job may call only `repo.read` (its `{ argument }` repository) and `progress.emit`;
+  every other call is `runtime-forbidden`. It gets no picks, outputs, OCR or `out/files/` handle.
+- **Refusals before any job** (the tool result is `{ isError: true, error: <code> }`): `tool-unavailable` (the tool is
+  not offered to this assistant now), `tool-input`, `not-granted` (the named repository is not granted or does not
+  exist). Worker failures return the job's error code.
+- **Queueing.** A tool job that finds no free slot (one per app plus the dashboard-read class, fewer than three overall)
+  waits for one instead of failing with `runtime-busy`; the wait counts against the caller's tool budget (Gateway: the
+  broker budget; helpers: the same 79 s, with Codex's MCP tool timeout raised to match).
+
 ### 6.3 Long runs and concurrency (no new limits)
 
 - **Batching.** A worker job may run at most 600 s (`package.ts:323`) and make at most 512 calls to core
