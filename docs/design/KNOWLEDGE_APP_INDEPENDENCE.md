@@ -1,5 +1,7 @@
 # Knowledge-Base Application independent of the OEP core
 
+> **Status: superseded** (2026-12-17) by [KNOWLEDGE_PIPELINE_APP](KNOWLEDGE_PIPELINE_APP.md) after the owner re-scoped Knowledge to a minimal pipeline; kept as background and as the checklist for removing the legacy code.
+
 Design · 2026-12-17 · branch `t3/kb-independence-design`, based on `21875fc` (head of `t3/compact-kb-builder-header`,
 not merged to main; main is at `6d5cad5`, OEP 1.0.65) · no product code changes · target **OEP 1.0.66**, Knowledge-Base
 **1.3.0** · revision 2 after the Gemini design review (§10)
