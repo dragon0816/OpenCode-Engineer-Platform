@@ -38,7 +38,11 @@ export function previewAllows(manifest: Manifest, method: string, params: Record
     // Application's own workspace.
     case 'files.pick': return sourceBroker === 'approved-sources';
     case 'repo.list': case 'repo.create': case 'repo.update': case 'repo.delete': case 'repo.revert': case 'repo.discard':
+    case 'repo.serviceList': case 'repo.clone': case 'repo.remote':
       return manifest.permissions.dataScope === 'plugin-workspace';
+    // Claude Code and Codex for pages (contract 1.4.0): no manifest rule; repository inputs need the workspace scope,
+    // which OEP checks on the call itself.
+    case 'helpers.list': case 'helpers.run': return true;
     default: return false;
   }
 }
@@ -71,7 +75,8 @@ function fixtures(folder: string) {
 export const previewPageMethods = ['jobs.start', 'jobs.status', 'jobs.cancel', 'components.list', 'settings.read', 'settings.write',
   'intake.list', 'intake.resume', 'intake.submit', 'sources.list', 'sources.reference', 'sources.url', 'data.read',
   'data.write', 'reviews.status', 'publish.request', 'knowledge.editions.list', 'knowledge.cards.list',
-  'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete', 'repo.revert', 'repo.discard'];
+  'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete', 'repo.revert', 'repo.discard', 'helpers.list', 'helpers.run',
+  'repo.serviceList', 'repo.clone', 'repo.remote'];
 
 export interface Preview { url: string; close(): Promise<void> }
 

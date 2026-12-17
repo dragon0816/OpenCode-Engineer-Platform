@@ -103,7 +103,7 @@ test('the schema enums and limits equal the host parser', () => {
 
 test('the SDK RPC method list equals the generic methods the runtime dispatches', () => {
   const call = hostRuleSources()['apps/adapter/src/plugins/runtime.ts#call'];
-  const methods = [...new Set([...call.matchAll(/case '([a-z]+(?:\.[a-z]+)+)'/g)].map(([, method]) => method))]
+  const methods = [...new Set([...call.matchAll(/case '([a-z]+(?:\.[a-z][a-zA-Z]*)+)'/g)].map(([, method]) => method))]
     .filter((method) => !method.startsWith('bi.') && !method.startsWith('intake.')).sort();
   assert.deepEqual(methods, [...contract.rpcMethods].sort());
 });

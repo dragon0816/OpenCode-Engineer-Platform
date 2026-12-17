@@ -4,7 +4,7 @@
   "sdkVersion": "0.4.0",
   "contractVersion": "1.4.0",
   "hostCompatibility": ">=1.0.60 <2.0.0",
-  "sdkSource": "Host-side contract 1.4.0 adds the Knowledge pipeline generic calls (files.pick, repo.*) and components.agentTools for OEP 1.0.66 and later; an Application that uses them declares its own higher oepCompatibility. 1.3.0 was for self-contained Application pages (page ui entry, viewer.* methods, @oep/app-bridge 1.0.0); the OEP-plugin repository adopts it after 1.0.60 (1.2.0 was the Applications rename; 1.1.0 was commit 4aef94c2da6fbb77c3db10d458f9cf89000a69c1)",
+  "sdkSource": "Host-side contract 1.4.0 adds the Knowledge pipeline generic calls (files.pick, repo.* with the knowledge-service calls repo.service, repo.serviceList, repo.clone and repo.remote, helpers.list and helpers.run for pages, models.generate and documents.ocr for every worker job) and components.agentTools for OEP 1.0.66 and later; an Application that uses them declares its own higher oepCompatibility. 1.3.0 was for self-contained Application pages (page ui entry, viewer.* methods, @oep/app-bridge 1.0.0); the OEP-plugin repository adopts it after 1.0.60 (1.2.0 was the Applications rename; 1.1.0 was commit 4aef94c2da6fbb77c3db10d458f9cf89000a69c1)",
   "templates": {
     "hello": { "id": "example.hello", "version": "1.0.0", "sha256": "ca252736d4a898938358d9a2d2dc20cfdc05e81a3ca4a49085b5ead7536dbb8b" },
     "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "74db65bd9a16f42581decc67700c86ac97e355384ae117327e96c8d213f2c73c" }
@@ -18,7 +18,9 @@
     "drafts.create", "reviews.propose", "reviews.status", "publish.request", "event.post",
     "knowledge.editions.list", "knowledge.cards.list", "network.request", "settings.read", "settings.write",
     "files.pick", "repo.list", "repo.create", "repo.update", "repo.delete", "repo.revert", "repo.discard",
-    "repo.preview", "repo.reveal", "repo.read", "repo.apply"
+    "repo.preview", "repo.reveal", "repo.read", "repo.apply",
+    "helpers.list", "helpers.run", "models.generate",
+    "repo.service", "repo.serviceList", "repo.clone", "repo.remote"
   ],
   "hostRules": {
     "files": [
@@ -29,6 +31,6 @@
       "apps/adapter/src/plugins/knowledge.ts",
       "apps/adapter/src/plugins/network.ts"
     ],
-    "sha256": "49ca2a4d30426a82538cae8f739a2c549e3803dc6b224989ca608bad14198cef"
+    "sha256": "a7ac2f3e3b068b246f5fc34e7fa861ada63e8aec3a3aca98bd60cd1afc2bdf61"
   }
 }
