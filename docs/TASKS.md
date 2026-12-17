@@ -4106,10 +4106,12 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
 
 ## 2026-12-17 · Knowledge fully independent of the OEP core (owner decision, target OEP 1.0.66, Knowledge-Base 1.3.0)
 
-- [x] Design: `docs/design/KNOWLEDGE_APP_INDEPENDENCE.md` (branch `t3/kb-independence-design`, based on `21875fc`).
-- [ ] Owner answers to the nine questions in §9 of the design (BI 1.9.8 option, Workflow cards, upgrade offer, review
-  page, knowledge-server credentials, knowledge server program, tool names, core document reading, step-3 commits).
-- [ ] Migration steps S0–S13 (§8 of the design, about 94 agent-hours, critical path about 60): S0 spike (Node service in
+- [x] Design: `docs/design/KNOWLEDGE_APP_INDEPENDENCE.md` (branch `t3/kb-independence-design`, based on `21875fc`);
+  revision 2 resolves the Gemini design review (5 blockers, 7 should-fix, nits).
+- [ ] Owner answers to the twelve questions in §9 of the design (BI 1.9.8 option, Workflow cards, upgrade offer, review
+  page, knowledge-server credentials, knowledge server program, tool names, core document reading, step-3 commits,
+  App SDK knowledge methods, service sandbox profile, Knowledge toolbox switch).
+- [ ] Migration steps S0–S13 (§8 of the design, revision 2: about 162.5 agent-hours, critical path about 95): S0 spike (Node service in
   the worker sandbox), S1 `packages/app-api`, S2 installation (services, agent tools, help, Skills), S3 host calls,
   S4 untangle non-Knowledge code, S5 move the backend, S6 move the UI and strings, S7 help/Skills/prompts, S8 main
   assistant tools, S9 data adoption and upgrade fixtures 1.0.61–1.0.65, S10 BI per the owner's answer, S11 remove from

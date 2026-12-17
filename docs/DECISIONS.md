@@ -8672,3 +8672,25 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
   page, knowledge-server credentials, the knowledge server program, tool names, core document reading, the step-3
   commits), each with a recommendation. No new permission, approval or classification gates and no new time or turn
   limits; §2.6 lists the points close to that rule.
+
+## 2026-12-17 · Knowledge independence design, revision 2 after the Gemini review (branch `t3/kb-independence-design`)
+
+- **Review.** Gemini reviewed the design at `90d9762`: revise first, 5 blockers, 7 should-fix, nits. Each claim was
+  checked against `21875fc`; all held, with one count corrected (29 test files construct the knowledge store or the
+  extraction service directly, not about 73) and one caller added (`agent-plugins/git.ts`).
+- **Main changes** (design §10 lists every item):
+  - the App SDK's knowledge methods for other Applications stay a core contract answered by the Knowledge-Base
+    service (`provider.call`; owner question Q10);
+  - the service runs in a new service mode of the worker sandbox (persistent AppContainer profile, child processes
+    allowed inside the Job, writable temp in the app's folder) with folder grants through the existing
+    project-folder ACL machinery, applied and revoked asynchronously (Q11 for LPAC versus a regular AppContainer);
+  - data adoption is extracted by core (WAL checkpoint, Knowledge tables and rows only, into a staging folder); the app
+    never gets handles to core databases;
+  - the assistant contract carries per-turn guidance from the app, the turn's model and metering, and today's result
+    shapes; no new citation UI;
+  - credentials: Marketplace tickets, author-access Git credentials and the Git signing key stay inside core
+    (`net.request`, `git.remote`, `sign.ssh`); knowledge-server traffic does not inherit the worker egress limits;
+  - the compatibility matrix covers the real rollback paths of OEP 1.0.65 (`integrity-failed`, rollback leaves the app
+    disabled, one previous version).
+- **Estimate.** 94 → 162.5 agent-hours, sized per step; critical path about 95 hours. Owner questions: 12.
+- Still no new permission, approval or classification gates and no new time or turn limits (design §2.6).
