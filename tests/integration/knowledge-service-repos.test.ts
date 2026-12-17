@@ -140,7 +140,7 @@ test('repo.service, create, clone, push, fast-forward pull, refusals and metadat
   const cloned = await call(second, 'repo.clone', { repositoryId: remote.repositoryId });
   assert.equal(cloned.id, 'alpha-kb');
   assert.equal(cloned.title, 'Alpha');
-  assert.equal(cloned.head, root);
+  assert.equal((cloned.head as { id: string }).id, root);
   assert.equal((await call(second, 'repo.serviceList') as { repositories: Result[] }).repositories[0].local, 'alpha-kb');
 
   // Push from the clone, then a fast-forward pull that also copies title and about into core's record.
