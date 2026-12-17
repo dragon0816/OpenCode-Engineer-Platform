@@ -545,6 +545,26 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   .bi-command-bar[data-sources="multi"] #bi-builder-steps { flex-wrap: nowrap; }
   .bi-command-bar[data-sources="multi"] #bi-builder-steps > li { flex: 1 1 0; }
   .bi-command-bar[data-sources="multi"] #bi-builder-steps button > :not(.bi-step-number) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The names stay whole: a chip is as wide as its name at least, and only its state may end in an ellipsis (field
+     test of KB 1.2.17: 「輸入與…」 at 1440 px with the side panel open). The number takes less room. */
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps > li { flex: 1 1 auto; min-width: max-content; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button { gap: 0 var(--space-1); }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > span:not(.bi-step-number) { overflow: visible; text-overflow: clip; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps .bi-step-number { inline-size: 1.15rem; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > small { max-inline-size: 100%; }
+  /* Gemini review of KB 1.2.19: in English the five names and 自動執行 need more than a 580–650 px block, and the chips
+     ran under 自動執行. A name may break between its words inside its chip (never inside a word, nor between CJK
+     characters), and when even that does not fit, 自動執行 moves under the stages instead of covering them. */
+  .bi-command-bar[data-sources="multi"] .bi-build-bar { flex-wrap: wrap; }
+  .bi-command-bar[data-sources="multi"] .bi-build-bar > nav { min-inline-size: min-content; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps > li { min-width: min-content; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > span:not(.bi-step-number) {
+    white-space: normal; word-break: keep-all; overflow-wrap: normal;
+  }
+  /* The name column is at least its longest word; the state below it takes the width it gets and ends in an ellipsis,
+     so it never sets the chip's width. */
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button { grid-template-columns: auto minmax(min-content, 1fr); }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > small { contain: inline-size; }
 }
 .bi-page-tools > button, .bi-tab-row [role="tab"] { min-block-size: 2rem; padding-block: 0; }
 .bi-choice-row select { inline-size: 100%; }

@@ -78,6 +78,9 @@ test('an owner script error keeps its type and line, and a wrong result names th
   assert.throws(() => documentResult({ error: 'script-failed', detail: 'ZeroDivisionError: division by zero (convert.py line 3)' }),
     (error: unknown) => error instanceof DocumentWorkerError && error.issue === 'script-failed' &&
       error.detail === 'ZeroDivisionError: division by zero (convert.py line 3)');
+  // A damaged PDF is said to be one (field test of KB 1.2.17), rather than a generic failure.
+  assert.throws(() => documentResult({ error: 'pdf-invalid' }), (error: unknown) => error instanceof DocumentWorkerError &&
+    error.issue === 'pdf-invalid');
   // An older worker's bare failure stays generic.
   assert.throws(() => documentResult({ error: 'invalid' }), (error: unknown) => error instanceof DocumentWorkerError && error.issue === 'invalid' &&
     error.detail === undefined);

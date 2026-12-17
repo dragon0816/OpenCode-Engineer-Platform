@@ -31,8 +31,9 @@ try {
   // refresh as it does after the workbench review panel closes.
   const reviews = new Map();
   bridge.on('nav.closed', ({ handle }) => { reviews.get(handle)?.abort(); reviews.delete(handle); });
-  async function openReview(id, _opener, _signal, scope) {
-    const { handle } = await call('nav.open', { target: 'review', id, ...(scope && { scope }) });
+  // focus: 'approve' asks OEP to open the review at its 核准 button (OEP 1.0.65 and later; earlier versions ignore it).
+  async function openReview(id, _opener, _signal, scope, focus) {
+    const { handle } = await call('nav.open', { target: 'review', id, ...(scope && { scope }), ...(focus && { focus }) });
     if (!handle) return null;
     const closed = new AbortController();
     reviews.set(handle, closed);

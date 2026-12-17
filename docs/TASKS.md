@@ -3961,8 +3961,7 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
   `216d114c857029e424d3e48cb00a52a92e49488248cd1398b13b3f8392430728`; KB 1.2.17, worker 1.7.4). Not pushed, not merged.
 - [x] Gemini re-check of 1.2.17: pass. 1.2.17 uploaded to the kb-app-test prerelease by the orchestrator; field test
   on the company test PC running. No version bump until it reports.
-- [ ] Next round backlog (start only after the field test reports, together with its findings; Gemini, both Low and
-  pre-existing):
+- [x] Next round backlog, done in 1.2.19 (see below). Was (Gemini, both Low and pre-existing):
   1. extract.py: a `---` thematic break (or setext underline) without a blank line does not close an open list item;
      check for a thematic break (0–3 columns, three or more of `-`, `*` or `_` with optional spaces or tabs, no `|`)
      next to the heading and fence check.
@@ -4052,3 +4051,55 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   - [ ] import Knowledge-Base 1.2.18 (from 1.2.17) and check the inbox schedule on its page;
   - [ ] GitHub connector device-code sign-in and a test issue report (delete it afterwards);
   - [ ] known issue: 問答 on a newly published service-hosted knowledge base (expected to fail until the KB fix).
+## 2026-12-17 · Knowledge-Base 1.2.19: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
+
+- [x] 1 問答 found nothing for a new knowledge base: table-row cards named with the document and headings (KB) and
+  cards matched by name in every BI knowledge base (core `bd5b8cd`).
+- [x] 2 damaged PDF reported as such (KB worker; core `d6b9ad0` keeps the issue), run log separated and with reasons,
+  自動執行 names each failed file's short reason.
+- [x] 3 stage times per stage, cleared on a new run, 自動執行 shows its whole time.
+- [x] 4 自動執行 counts the held-back cards and points to 擷取入庫.
+- [x] 5 stale notices: source-type switch, created notice after a run starts, 「已送審」 after every card is decided.
+- [x] 6 help and page hint: 自動執行 goes on to 送審 and stops at 審核 (en and zh-TW).
+- [x] 7 「開啟審核並核准」 opens at 核准 (core `2ad6e78`), one highlighted button.
+- [x] 8 nameless helper shows its provider.
+- [x] 9 stage names stay whole in the narrow header.
+- [x] 10 本機資料夾 needs an empty folder: hint and clearer error (by design).
+- [x] 11 report only: the main assistant's saved model source (same cause as 8), not a defect.
+- [x] Backlog A (thematic break ends a list item) and B (notice redrawn on a switch, 自動執行 tooltip).
+- [x] Renumbered from 1.2.18 to 1.2.19: 1.2.18 is the KB package bundled in OEP 1.0.65 (1.2.17 + Telegram inbox).
+  Worker 1.7.5 (never shipped). Installs on OEP 1.0.64 and 1.0.65; the core commits go into 1.0.66.
+- [x] Merge clean-up: the inbox merge (`200eedc`) had taken release-only texts and records (Copilot, agent terminal and
+  others) from the 1.0.65 integration resolutions; `34f72be` keeps only what either merged side had. The Telegram inbox
+  help paragraph moved to the Telegram intake topic (`c21e870`): knowledge-build went past the 32 KiB topic limit.
+- [x] Gates on `c21e870` (fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): lint, typecheck, scan and the
+  legacy, KB and BI builds pass; `test:e2e:application-builders` 8/8, `test:e2e:kb-sources` 7/7,
+  `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin` 15/15, `test:e2e:kb-inbox` 2/2, bi-repair-passages 11/11,
+  kb-table-rows 17/17, web-i18n 1/1, `npm test` 1521 tests: 1518 pass, 0 fail, 3 skipped. (The run before the clean-up
+  failed on the i18n check and the help size; one kb-sources English case timed out once and passed in the rerun.)
+- [x] Package: `Documents/OEP-ops/kb-app-rounds/1.2.19/Knowledge-Base.oepapp` (3,631,033 bytes, SHA-256
+  `afb5c834f54467dad1cee41be083d9cc983db6e42962b876d54333c076568db8`; KB 1.2.19, worker 1.7.5,
+  `0.0.0 || >=1.0.60 <2.0.0`). Not pushed, not merged.
+- [-] Field test of 1.2.19: replaced by 1.2.20 (Gemini review of 1.2.19, below); 1.2.19 was packed, never uploaded.
+- [ ] Step 3: core full version of 擷取方法 (helper readiness, benchmark and 「請 AI 幫我修」 on the chosen helper,
+  Copilot decision) for OEP 1.0.66.
+
+## 2026-12-17 · Knowledge-Base 1.2.20: Gemini review of 1.2.19 (branch `t3/compact-kb-builder-header`)
+
+- [x] Should fix: 自動執行 on one file or a URL goes on to 送審 and stops at 審核 (`c7aaea7`).
+- [x] Nits: held-card count per domain, run time only on its run, 「已送審」 replaced once every card is decided
+  (`c7aaea7`); approve focus in the opened review tab (core `22d7c14`, ships with 1.0.66); later H1 names its rows
+  (`b21ab37`, worker 1.7.6); English stage row at 516–700 px (`4776537`).
+- [x] Step 3 work-in-progress kept apart on local branch `t3/kb-helper-stages-wip` (`425bb6c`), not in this round.
+- [x] Gates on `d28458b` (fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): lint, typecheck, scan and the
+  legacy, KB and BI builds pass; `test:e2e:application-builders` 8/8, `test:e2e:kb-sources` 7/7,
+  `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin` 15/15, `test:e2e:kb-inbox` 2/2, bi-repair-passages 11/11,
+  kb-table-rows 18/18, web-i18n 1/1, `npm test` 1522 tests: 1517 pass, 2 fail, 3 skipped. The two failures were both in
+  `tests/contract/local-api.test.ts` (a streamed reply timed out); that file alone passed 4/4 (Windows flake, not
+  touched by this round).
+- [x] Package: `Documents/OEP-ops/kb-app-rounds/1.2.20/Knowledge-Base.oepapp` (3,633,239 bytes, SHA-256
+  `fd267202214d5c45175fef4b55c720098468c14eff38a32129b979776f285bd1`; KB 1.2.20, worker 1.7.6,
+  `0.0.0 || >=1.0.60 <2.0.0`). Not pushed, not uploaded.
+- [ ] Field test of 1.2.20 on OEP 1.0.64/1.0.65 (items 1, 2 and 7 of the 1.2.17 field test complete only with the
+  core commits in 1.0.66).
+- [ ] Step 3 resumes after this round (Copilot stays out of the helper list).

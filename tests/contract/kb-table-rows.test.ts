@@ -62,7 +62,7 @@ test('a spec-sheet Markdown file: the overview stays prose and each spec row bec
   const table = segments.findIndex(({ text }) => text.startsWith('| Parameter'));
   assert.deepEqual(rows(result).map(({ text }) => text.split('\n')), ['Maximum output power | 20 dBm', 'Frequency range | 1 GHz to 6 GHz',
     'Weight | 1.2 kg'].map((row, index) => [`Table row ${index + 1} of 3 (under Specifications; ${segments[table].locator})`,
-    '| Parameter | Value |', `| ${row} |`]));
+    `Card name: Synthetic SW-500 signal widget > Specifications › ${row.split(' | ')[0]}`, '| Parameter | Value |', `| ${row} |`]));
   // The overview is sent on its own, never in the excerpt of the rows.
   const overview = parts(result).find(({ text }) => text.startsWith('The SW-500 is'))!;
   const rowChunk = result.chunks.find(chunk => chunk.some(({ text }) => text.startsWith('Table row 1')))!;
@@ -72,8 +72,12 @@ test('a spec-sheet Markdown file: the overview stays prose and each spec row bec
   const definitions = new Map(fields.map(field => [field, { kind: 'str', class: 'fact' }]));
   const line = '| Maximum output power | 20 dBm |';
   const part = rowChunk.find(({ text }) => text.startsWith('Table row 1'))!;
-  const found = verifyCandidate({ name: 'Maximum output power', fields: {
+  // Field test of KB 1.2.17: the name carries the product (the document title), so 問答 about the product finds
+  // the row and the same parameter of two products stays two cards. It is in the excerpt, so the name checks.
+  const name = 'Synthetic SW-500 signal widget > Specifications › Maximum output power';
+  const found = verifyCandidate({ name, fields: {
     maximum_output_power: { value: '20 dBm', quote: line, segment: part.id } } }, rowChunk, segments, fields, definitions);
+  assert.equal(found.name, name);
   assert.deepEqual([...found.fields.values()].map(({ value, quote, locator, start }) => [value, quote, locator, start]),
     [['20 dBm', line, segments[table].locator, segments[table].text.indexOf(line)]]);
 });
@@ -86,9 +90,12 @@ test('a Markdown spec table becomes one excerpt part per row with its header, he
   ];
   const result = plan(kbPayload, segments);
   assert.deepEqual(rows(result), [
-    { id: '3.1', text: 'Table row 1 of 3 (under Radio specifications; paragraph:3)\n| Model | Output power | Band |\n| SW-100 | 5 W | n78 |' },
-    { id: '3.2', text: 'Table row 2 of 3 (under Radio specifications; paragraph:3)\n| Model | Output power | Band |\n| SW-200 | 7 W | n79 |' },
-    { id: '3.3', text: 'Table row 3 of 3 (under Radio specifications; paragraph:3)\n| Model | Output power | Band |\n| SW-300 | 9 W | n41 |' },
+    { id: '3.1', text: 'Table row 1 of 3 (under Radio specifications; paragraph:3)\n' +
+      'Card name: Synthetic widget catalogue > Radio specifications › SW-100\n| Model | Output power | Band |\n| SW-100 | 5 W | n78 |' },
+    { id: '3.2', text: 'Table row 2 of 3 (under Radio specifications; paragraph:3)\n' +
+      'Card name: Synthetic widget catalogue > Radio specifications › SW-200\n| Model | Output power | Band |\n| SW-200 | 7 W | n79 |' },
+    { id: '3.3', text: 'Table row 3 of 3 (under Radio specifications; paragraph:3)\n' +
+      'Card name: Synthetic widget catalogue > Radio specifications › SW-300\n| Model | Output power | Band |\n| SW-300 | 9 W | n41 |' },
   ]);
   // Rows share an excerpt with no prose; the heading alone is not sent again.
   const tableChunk = result.chunks.find(chunk => chunk.some(({ id }) => id === '3.1'))!;
@@ -166,7 +173,7 @@ test('rows use the existing limits: six per excerpt, and whole tables as before 
 
 // Review of 1.2.13 (2026-12-16): fences, cells, table ends and separators follow Markdown, across segments.
 const segments = (...texts: string[]) => texts.map((text, index) => ({ locator: `paragraph:${index + 1}`, text }));
-const rowLines = (result: Plan) => rows(result).map(({ text }) => text.split('\n')[2]);
+const rowLines = (result: Plan) => rows(result).map(({ text }) => text.split('\n').at(-1));
 const real = '| Real | Table |\n| --- | --- |\n| real-1 | yes |';
 
 test('a code fence stays open across blank lines and closes only with the same fence', () => {
@@ -205,8 +212,8 @@ test('a table ends at a heading, a fence, the next table or a line that is not a
   ].join('\n')));
   assert.deepEqual(rows(result).map(({ text }) => text.split('\n')), [
     ['Table row 1 of 1 (paragraph:1)', '| A | B |', '| one | 1 |'],
-    ['Table row 1 of 1 (under Sec A | B; paragraph:1)', '| C | D |', '| two | 2 |'],
-    ['Table row 1 of 1 (under Sec A | B; paragraph:1)', '| E | F |', '| three | 3 |'],
+    ['Table row 1 of 1 (under Sec A | B; paragraph:1)', 'Card name: Sec A | B › two', '| C | D |', '| two | 2 |'],
+    ['Table row 1 of 1 (under Sec A | B; paragraph:1)', 'Card name: Sec A | B › three', '| E | F |', '| three | 3 |'],
   ]);
   assert.ok(parts(result).some(({ text }) => text === 'A closing sentence.\n```\n| G | H |\n```'), JSON.stringify(parts(result)));
   // Rows without outer pipes are rows too, quoted as written.
@@ -221,7 +228,10 @@ test('a setext heading under a line with a | is not a table', () => {
 
 test('the prompt asks for the row line as written, never the position or header line', () => {
   const { prompt } = plan(kbPayload, segments('text'));
-  assert.match(prompt, /Quote the row's line exactly as written\. Never quote the first line or the header line\./);
+  assert.match(prompt, /Quote the row's line exactly as written\. Never quote the first\s+line, the "Card name" line or the header line\./);
+  // A property row is named with the "Card name" line; a row whose first cell is its subject keeps that cell.
+  assert.match(prompt, /When the row's first cell names its own subject[\s\S]*name the row's candidate with that cell/);
+  assert.match(prompt, /name the candidate exactly with the text after "Card name: "/);
   assert.doesNotMatch(prompt, /first \| to its last/);
 });
 
@@ -238,13 +248,26 @@ test('a heading after a table, or a stacked heading above one, is never dropped'
     .includes('## Lost Section Heading\n\nBody.'));
   // Stacked headings above a table become its heading path.
   const stacked = plan(kbPayload, segments('# Document Title\n## Specifications\n| A | B |\n| --- | --- |\n| 1 | 2 |'));
-  assert.deepEqual(texts(stacked), ['Table row 1 of 1 (under Document Title > Specifications; paragraph:1)\n| A | B |\n| 1 | 2 |']);
+  assert.deepEqual(texts(stacked), ['Table row 1 of 1 (under Document Title > Specifications; paragraph:1)\n' +
+    'Card name: Document Title > Specifications › 1\n| A | B |\n| 1 | 2 |']);
   // Across segments, as a converted .md file is split at blank lines.
   assert.equal(rows(plan(kbPayload, segments('# Document Title', '## Specifications', specTable)))[0].text.split('\n')[0],
     'Table row 1 of 3 (under Document Title > Specifications; paragraph:3)');
   // A heading the path does not keep (a sibling replaced it) is sent as prose.
   const siblings = plan(kbPayload, segments('## First\n\n## Second\n| A | B |\n| --- | --- |\n| 1 | 2 |'));
-  assert.deepEqual(texts(siblings), ['## First\n\n## Second', 'Table row 1 of 1 (under Second; paragraph:1)\n| A | B |\n| 1 | 2 |']);
+  assert.deepEqual(texts(siblings), ['## First\n\n## Second', 'Table row 1 of 1 (under Second; paragraph:1)\n' +
+    'Card name: Second › 1\n| A | B |\n| 1 | 2 |']);
+});
+
+test('a later top-level heading in the same file names the rows below it', () => {
+  // Two products in one Markdown file: each table's rows are named with the product heading above them, not the first.
+  const markdown = ['# Synthetic SW-500 signal widget', '', 'Overview of the first widget.', '', '## Specifications', '',
+    '| Parameter | Value |', '| --- | --- |', '| Output power | 5 W |', '',
+    '# Synthetic SW-600 signal widget', '', 'Overview of the second widget.', '', '## Specifications', '',
+    '| Parameter | Value |', '| --- | --- |', '| Output power | 7 W |'].join('\n');
+  const names = rows(plan(kbPayload, convertMarkdown(markdown))).map(({ text }) => text.split('\n')[1]);
+  assert.deepEqual(names, ['Card name: Synthetic SW-500 signal widget > Specifications › Output power',
+    'Card name: Synthetic SW-600 signal widget > Specifications › Output power']);
 });
 
 test('plan() reads CRLF line ends and a leading byte order mark', () => {
@@ -321,6 +344,22 @@ test('a heading or fence indented less than the list item ends the item without 
   // At the item's content column it is the item's own heading: the list goes on.
   assert.deepEqual(rowLines(plan(kbPayload, segments('- Item\n  ## Inside', '    | A | B |\n    | --- | --- |\n    | listed | 1 |'))),
     ['| listed | 1 |']);
+});
+
+// Backlog after the Gemini re-check of KB 1.2.17: a thematic break or a setext underline ends the item as a heading does.
+test('a thematic break or setext underline indented less than the list item ends the item without a blank line', () => {
+  const indented = '    | A | B |\n    | --- | --- |\n    | code | 1 |';
+  for (const closing of ['- Item\n---', '- Item\n * * *', '1. Item\n  ___', '- Item\nlazy text\n---', '- Item\n-\t-\t-', '* * *']) {
+    const result = plan(kbPayload, segments(closing, indented, real));
+    assert.deepEqual(rowLines(result), ['| real-1 | yes |'], closing);
+    assert.ok(texts(result).includes(indented), closing);
+  }
+  // At the item's content column it is the item's own, as is a line starting with a tab (four columns); a separator row
+  // with a | is never a break.
+  for (const inside of ['- Item\n  ---', '- Item\n\t-\t-\t-', '- Item\n  --- | ---']) {
+    assert.deepEqual(rowLines(plan(kbPayload, segments(inside, '    | A | B |\n    | --- | --- |\n    | listed | 1 |'))),
+      ['| listed | 1 |'], inside);
+  }
 });
 
 test('BI Knowledge keeps its frozen 1.9.8 worker: same files, and a table still goes whole', () => {

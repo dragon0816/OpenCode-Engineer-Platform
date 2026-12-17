@@ -4596,9 +4596,9 @@ const plugins = bindPlugins((view, title, entry) => {
   if (narrowNavigation.matches) setSidebar(false);
   title.focus();
   return true;
-}, openFeaturePreview, async (id, opener, signal, scope) => {
+}, openFeaturePreview, async (id, opener, signal, scope, focus) => {
   if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
-  return knowledge.openBiReview(id, opener, signal, scope);
+  return knowledge.openBiReview(id, opener, signal, scope, focus);
 }, loadCustomMcp, (id, options) => knowledge?.openVault(id, options), async (name, assistantId) => {
   const previous = current?.id;
   const session = await createAgentSession(assistantId);

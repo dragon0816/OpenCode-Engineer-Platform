@@ -89,6 +89,33 @@ test('a BI review keeps its evidence and schema after the knowledge base adopts 
   } finally { store.close(); }
 });
 
+test('a question naming a model finds the rows of its cards in a BI knowledge base without a repository', () => {
+  // Field test of KB 1.2.17: a table row's passage is only the row; the model is in its card's name. 問答 about
+  // the model found nothing, as a card was matched by its name only in knowledge bases kept in a repository.
+  const store = new KnowledgeStore(':memory:');
+  try {
+    const template: BiSchemaTemplate = { file: 'schemas/synthetic@1.0.0.json', reference: 'synthetic@1.0.0',
+      version: '1.0.0', cardType: 'Reading', label: 'Reading', rules: { reading: 'Reading, str' }, required: ['reading'] };
+    const vault = { id: 'synthetic-rows', title: 'Synthetic rows', kind: 'bi' as const };
+    const schema = store.installReviewSchema(vault.id, 'synthetic/Reading', '1.0.0-reading', ['reading'], ['Bench'], template);
+    const rows = [['SYN-OX900', '18 months'], ['SYN-OX700', '24 months']].map(([model, value]) => ({ model, value,
+      text: `| Calibration interval | ${value} |` }));
+    const cards: Card[] = rows.map(({ model, value }) => ({ id: model, type: 'Reading', key: model.toLowerCase(),
+      title: `${model} specifications › Calibration interval`, version: '1', fields: { reading: value } }));
+    store.stage('rows', { vault, schema: schema.sha256, cards, relationships: [],
+      sources: rows.map(({ model, text }) => ({ id: model, ref: model.toLowerCase() + '-spec.md', original: text, markdown: text })),
+      evidence: rows.map(({ model, text }) => ({ sourceId: model, cardId: model, field: 'reading', start: 0, end: text.length })) });
+    store.decideReview('rows', 0, 'approved');
+    store.publishReview('rows');
+    assert.equal(store.snapshot(vault.id)?.repository, undefined);
+    for (const question of ['What is the calibration interval of SYN-OX900?', 'SYN-OX900 的校正週期是多久？']) {
+      const { passages } = store.retrieve(vault.id, question)!;
+      assert.deepEqual(passages.map(({ text, card }) => [text, card?.title]),
+        [['| Calibration interval | 18 months |', 'SYN-OX900 specifications › Calibration interval']], question);
+    }
+  } finally { store.close(); }
+});
+
 test('BI working-copy deletion invalidates pending reviews and preserves the published revision', () => {
   const store = new KnowledgeStore(':memory:');
   try {

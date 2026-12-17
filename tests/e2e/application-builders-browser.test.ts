@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
@@ -302,6 +303,10 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
     await delay(300);
     header['panel' + width] = await measureHeader(frame);
     await screenshot('kb-header-panel-' + width);
+    // Field test of KB 1.2.17: at 1440 px with the side panel open the stage names were cut (「輸入與…」).
+    const cut = await frame.dom<string[]>(`[...document.querySelectorAll('#bi-builder-steps button > span:not(.bi-step-number)')]
+      .filter(name => name.checkVisibility() && name.scrollWidth > name.clientWidth + 1).map(name => name.textContent)`);
+    assert.deepEqual(cut, [], 'panel' + width);
   }
   await frameClick(frame, '#frame-panel-tabs .close-tab');
   await frame.ready('document.querySelector("#frame-panels").hidden');
@@ -607,6 +612,28 @@ test('the Knowledge-Base builder runs in its Application frame with OEP services
   await browser.evaluate(`document.documentElement.dataset.theme = 'dark'`);
   await frame.ready(`document.documentElement.dataset.theme === 'dark' && getComputedStyle(document.documentElement).colorScheme === 'dark'`);
   await screenshot('kb-sources-en-dark');
+  // Gemini review of KB 1.2.19: in English the stage row ran past the header at a 516–650 px top block. At every width
+  // of that range the row stays inside it, the stage names stay whole and nothing overlaps.
+  const narrowRow = await frame.dom<Record<string, unknown>[]>(`(() => {
+    const bar = document.querySelector('.bi-command-bar');
+    const results = [];
+    for (const width of [516, 540, 580, 620, 650, 700]) {
+      bar.style.inlineSize = width + 'px';
+      const row = document.querySelector('.bi-build-bar');
+      const limit = bar.getBoundingClientRect();
+      const items = [...document.querySelectorAll('#bi-builder-steps > li, #bi-builder-auto, .bi-collapsed-tools')].filter(item => item.checkVisibility());
+      const boxes = items.map(item => item.getBoundingClientRect());
+      const overlap = boxes.some((box, index) => boxes.some((other, at) => at > index && box.left < other.right - 1 &&
+        other.left < box.right - 1 && box.top < other.bottom - 1 && other.top < box.bottom - 1));
+      const cut = [...document.querySelectorAll('#bi-builder-steps button > span:not(.bi-step-number)')]
+        .filter(name => name.checkVisibility() && name.scrollWidth > name.clientWidth + 1).map(name => name.textContent);
+      results.push({ width, overflow: row.scrollWidth > row.clientWidth + 1 || boxes.some(box => box.right > limit.right + 1),
+        overlap, cut });
+    }
+    bar.style.inlineSize = '';
+    return results;
+  })()`);
+  assert.deepEqual(narrowRow, [516, 540, 580, 620, 650, 700].map(width => ({ width, overflow: false, overlap: false, cut: [] })));
 
   // On a narrow screen the frame's content fits without sideways scrolling.
   await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
@@ -649,15 +676,29 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   const folders = ['first', 'second'].map(name => join(root, name + '-folder'));
   for (const folder of folders) mkdirSync(folder, { recursive: true });
   const queue = [...folders];
-  const file = join(root, 'orbit-note.txt');
-  const fact = 'SYN-ORBIT calibration interval is 18 months.';
-  writeFileSync(file, 'Synthetic orbit note\n\n' + fact + '\n');
+  // A specification sheet: the model is named in the heading, each table row holds one value (field test of
+  // KB 1.2.17: the row cards were published, but 問答 found nothing when asked about the model).
+  const file = join(root, 'orbit-spec.md');
+  const fact = '| Calibration interval | 18 months |';
+  writeFileSync(file, '# SYN-OX900 specifications\n\n| Parameter | Value |\n| --- | --- |\n' + fact + '\n');
+  const asked: { id: string; text: string }[][] = [];
   const model: typeof fetch = async (_target, init) => {
     const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
     const input = JSON.parse(messages.find(({ role }) => role === 'user')!.content);
-    const segment = (input.segments as { id: string; text: string }[] | undefined)?.find(({ text }) => text.includes(fact));
-    if (!segment) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
-    const content = JSON.stringify({ candidates: [{ name: 'SYN-ORBIT', fields: { content: { value: fact, quote: fact, segment: segment.id } } }] });
+    if (typeof input.question === 'string' && Array.isArray(input.evidence)) {
+      const evidence = input.evidence as { id: string; text: string }[];
+      asked.push(evidence);
+      const cited = evidence.find(({ text }) => text.includes('18 months'));
+      const content = JSON.stringify(cited ? { state: 'answer', citations: [{ passageID: cited.id, quote: '18 months' }] } : { state: 'abstain' });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+    }
+    if (!Array.isArray(input.segments)) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
+    // The heading is sent on its own: no card there.
+    const segment = (input.segments as { id: string; text: string }[]).find(({ text }) => text.includes(fact));
+    if (!segment) return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates: [] }) } }] });
+    // A model follows the prompt: a property row is named with its "Card name" line.
+    const name = /^Card name: (.+)$/m.exec(segment.text)?.[1] ?? 'Calibration interval';
+    const content = JSON.stringify({ candidates: [{ name, fields: { content: { value: '18 months', quote: fact, segment: segment.id } } }] });
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   };
   const oep = await launch(join(root, 'oep'), folders[0], memoryCredentials(), { model, pick: () => queue.shift() ?? folders[1] });
@@ -725,7 +766,12 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
       .catch(async error => { throw new Error(id + ': ' + await frame.dom(form), { cause: error }); });
   };
   await step('#bi-builder-run', '#bi-builder-run-ingest');
+  // Field test of KB 1.2.17: 擷取入庫's time counts from its own start, not from the conversion's (「23 秒」 as it
+  // started): the four seconds before it are not in it.
+  await delay(4000);
   await step('#bi-builder-run-ingest', '#bi-builder-run-testing');
+  const ingestTime = await frame.dom<string>('document.querySelector("#bi-builder-elapsed").textContent');
+  assert.match(ingestTime, /^[0-3] 秒$/);
   await frameClick(frame, '#bi-builder-run-testing');
   await frame.ready('document.querySelector("#bi-builder-step-testing small")?.dataset.status === "skipped"', 120_000)
     .catch(async error => { throw new Error('Benchmark: ' + await frame.dom(form), { cause: error }); });
@@ -760,6 +806,8 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
     stage: document.querySelector('#bi-builder-step-publish small').textContent })`);
   assert.deepEqual(await nextStep(), { progress: '已決定 0／1 張 · 剩餘 1 張', link: '決定卡片並核准', primary: false, linkShown: true,
     reason: '還有 1 張卡片未決定。', publish: true, review: '可開始', stage: '等待' });
+  const reviewPrimary = () => frame.dom<boolean>(`document.querySelector('#bi-builder-review').classList.contains('bi-primary')`);
+  assert.equal(await reviewPrimary(), true);
   await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()');
   await browser.evaluate('document.querySelector("#review-cards-select-all").click()');
   await browser.ready('document.querySelector("#review-cards-apply-selected")?.disabled === false');
@@ -769,6 +817,12 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   assert.deepEqual(await nextStep(), { progress: '已決定全部 1 張卡片。下一步：開啟審核，按最下方的「核准」。', link: '開啟審核並核准',
     primary: true, linkShown: true, publish: true, review: '待核准', stage: '等待',
     reason: '還差最後一步：在審核中按「核准」。核准後這裡的發布會自動啟用。全部卡片都排除時「核准」無法使用，請至少採用一張，或退回審核。' });
+  // Field test of KB 1.2.17: 建置進度 says the next step too, not 「已送審。請開啟審核工作台…」, and the
+  // 「已建立…請前往「輸入與轉檔」」 notice went once the conversion started.
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-status").textContent'), '已決定全部 1 張卡片。下一步：開啟審核，按最下方的「核准」。');
+  assert.doesNotMatch(await frame.dom<string>('document.querySelector("#bi-builder-source-status").textContent'), /請前往/);
+  // Only 「開啟審核並核准」 is highlighted now (field test of KB 1.2.17: 「開啟審核」 was too).
+  assert.equal(await reviewPrimary(), false);
   assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review small").dataset.status'), 'ready');
   // The highlighted action opens the same review, where 「核准」 is the last step.
   // The review covers the page; closing it returns to the page, as the person does.
@@ -783,6 +837,8 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   await frameClick(frame, '#bi-builder-step-publish');
   await frameClick(frame, approveLink);
   await browser.ready("document.querySelector('.review-actions button[data-review-approve]')?.disabled === false", 30_000);
+  // The review opens at its 核准 button (field test of KB 1.2.17: it stayed out of sight at the bottom).
+  await browser.ready("document.activeElement?.matches('[data-review-approve]')", 10_000);
   await browser.evaluate("document.querySelector('.review-actions button[data-review-approve]').click()");
   await browser.ready(`document.querySelector('#review-card-workspace [data-bi-review-publish]')?.checkVisibility()`, 30_000);
   await closeReview();
@@ -791,6 +847,21 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   assert.deepEqual(await nextStep(), { progress: '已核准', link: '決定卡片並核准', primary: false, linkShown: false, publish: false,
     review: '已完成', stage: '可開始', reason: await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`) });
   assert.doesNotMatch(await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`), /還差最後一步|核准審核項目/);
+
+  // Published, 問答 answers a question that names the model from the heading, in both languages, with the row as evidence:
+  // the row's card is named "SYN-OX900 specifications › Calibration interval" (KB app) and 問答 finds a card by a model
+  // number in its name (OEP core), as it already did for knowledge bases kept in a repository.
+  await frameClick(frame, publish);
+  const vaultId = await until(async () => {
+    const { vaults } = await (await api.get('/api/knowledge/vaults')).json() as { vaults: { id: string; title?: string }[] };
+    return vaults.find(({ title }) => title === 'Synthetic second knowledge')?.id;
+  }, 60_000).catch(async error => { throw new Error('Published: ' + await frame.dom('document.querySelector("#bi-builder-status")?.textContent'), { cause: error }); });
+  for (const question of ['What is the calibration interval of SYN-OX900?', 'SYN-OX900 的校正週期是多久？']) {
+    const result = await (await api.post('/api/knowledge/ask', { vault: vaultId, question })).json() as
+      { state: string; reason?: string; answer?: string; citations?: { quote: string }[] };
+    assert.equal(result.state, 'verified', question + ' ' + JSON.stringify(result) + ' ' + JSON.stringify(asked));
+    assert.equal(result.answer, '18 months');
+  }
 });
 
 test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed files to 審核, and says why it stops otherwise', { timeout: 360_000 }, async context => {
@@ -810,8 +881,12 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   const bad = { 'broken-encoding.txt': Buffer.from([0x53, 0x59, 0x4e, 0xc3, 0x28, 0xa0, 0xa1, 0x0a]), 'broken.pdf': '%PDF-1.7\nnot a real document\n' };
   const empty = folder('empty-folder', {});
   const failing = folder('failing-folder', bad);
-  const mixed = folder('mixed-folder', { 'alpha-note.txt': 'Alpha note\n\n' + facts[0] + '\n', 'beta-note.md': '# Beta note\n\n' + facts[1] + '\n', ...bad });
+  // The overview's card has a value its quote does not hold: it needs attention and is held back from the review.
+  const overview = 'SYN-DELTA is a synthetic overview.';
+  const mixed = folder('mixed-folder', { 'alpha-note.txt': 'Alpha note\n\n' + facts[0] + '\n',
+    'beta-note.md': '# Beta note\n\n' + facts[1] + '\n\n' + overview + '\n', ...bad });
   const gamma = 'SYN-GAMMA torque limit is 4 newton metres.';
+  const epsilon = 'SYN-EPSILON drift is 3 parts per million.';
   const stale = folder('stale-folder', { 'gamma-note.txt': 'Gamma note\n\n' + gamma + '\n', 'broken.pdf': bad['broken.pdf'] });
   // Runs once, while the benchmark asks its question (Gemini review of KB 1.2.15, finding 1).
   let duringBenchmark: (() => Promise<void>) | undefined;
@@ -826,11 +901,13 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
     }
     const segments = (input.segments as { id: string; text: string }[] | undefined) ?? [];
     if (!segments.length) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
-    const candidates = segments.flatMap(segment => [...facts, gamma].filter(fact => segment.text.includes(fact)).map(fact =>
-      ({ name: fact.split(' ')[0], fields: { content: { value: fact, quote: fact, segment: segment.id } } })));
+    const candidates = segments.flatMap(segment => [...facts, gamma, epsilon, overview].filter(fact => segment.text.includes(fact)).map(fact =>
+      ({ name: fact.split(' ')[0], fields: { content: { value: fact === overview ? '42 units' : fact, quote: fact, segment: segment.id } } })));
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates }) } }] });
   };
-  const oep = await launch(join(root, 'oep'), home, memoryCredentials(), { model });
+  // The first folder chosen holds other files.
+  const picks = [failing];
+  const oep = await launch(join(root, 'oep'), home, memoryCredentials(), { model, pick: () => picks.shift() ?? home });
   context.after(() => oep.close());
   const api = await webAPI(oep.app.pairURL());
   const kb = await packKbSourcesPlugin();
@@ -846,6 +923,21 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   await selectLocale(browser, 'zh-TW');
   const frame = await openBuilder(browser, kbEntry, 'oep.kb-sources');
   await frameFill(frame, sourceKind, 'local');
+  // Field test of KB 1.2.17: 本機資料夾 creates a knowledge base in an empty folder. The page says so, and says
+  // why a folder holding other files is refused; that notice goes when the source type changes.
+  const sourceStatus = () => frame.dom<string>('document.querySelector("#bi-builder-source-status").textContent');
+  // The stage-1 hint says 自動執行 goes on to 送審 and stops at 審核 (it said it stopped at the benchmark).
+  assert.match(await frame.dom<string>('document.querySelector("#bi-builder-convert-hint").textContent'), /並送審，停在「審核」/);
+  assert.match(await frame.dom<string>(`document.querySelector('${authorPicker}').innerText`), /請選擇空資料夾：OEP 會把知識庫的檔案放在裡面/);
+  await frameClick(frame, `${authorPicker} button`);
+  await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
+  await frameFill(frame, '#bi-builder-title', 'Synthetic refused knowledge');
+  await frameClick(frame, '#bi-builder-create-workspace');
+  await frame.ready(`document.querySelector("#bi-builder-source-status")?.textContent.includes('要建立知識庫請選擇空資料夾')`, 60_000)
+    .catch(async error => { throw new Error(await sourceStatus(), { cause: error }); });
+  await frameFill(frame, sourceKind, 'git');
+  assert.equal(await sourceStatus(), '');
+  await frameFill(frame, sourceKind, 'local');
   await frameClick(frame, `${authorPicker} button`);
   await frame.ready(`document.querySelector('${authorPicker} [name=path]').value !== ''`);
   await frameFill(frame, '#bi-builder-title', 'Synthetic batch knowledge');
@@ -853,12 +945,17 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   await frame.ready(`document.querySelector("#bi-builder-source-status")?.textContent.includes('Synthetic batch knowledge')`, 60_000);
 
   const feedback = () => frame.dom<string>('document.querySelector("#bi-builder-status")?.textContent ?? ""');
+  const seconds = async () => Number((await frame.dom<string>('document.querySelector("#bi-builder-elapsed").textContent')).match(/^(\d+) 秒$/)?.[1] ?? NaN);
+  // When each 自動執行 started, and the time shown as it started.
+  const started = { at: 0, shown: '' };
   const autoRun = async (path: string, until: string) => {
     await frameClick(frame, '#bi-builder-step-convert');
     await frameFill(frame, '#bi-builder-folder-path', path);
     await frameClick(frame, '#bi-builder-use-folder-path');
     await frame.ready(`!document.querySelector('#bi-builder-picked-sources')?.hidden`);
+    started.at = Date.now();
     await frameClick(frame, '#bi-builder-auto');
+    started.shown = await frame.dom<string>('document.querySelector("#bi-builder-elapsed").textContent');
     await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes(${JSON.stringify(until)}) && !document.querySelector('#bi-builder-auto').disabled`, 180_000)
       .catch(async error => { throw new Error(until + ': ' + await feedback(), { cause: error }); });
     return feedback();
@@ -874,6 +971,9 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   assert.match(none, /broken\.pdf/);
   assert.equal(await frame.dom('document.querySelectorAll("#bi-builder-batch-results [data-batch-state=failed]").length'), 2);
   assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
+  // No run came of it, so no time is shown for one (Gemini review of KB 1.2.19: an ended 自動執行 without a run matched
+  // 「no current run」 and kept showing its time).
+  assert.equal(await frame.dom<string>('document.querySelector("#bi-builder-elapsed").textContent'), '');
 
   // Gemini review of KB 1.2.15, finding 1: the benchmark settings change while the benchmark runs, so 送審 would refuse
   // the run. 自動執行 stops at that stage the way 送審 would (hidden), and keeps the failed-file notice; in English the
@@ -894,22 +994,37 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   duringBenchmark = async () => { await checks(40); };
   const stopped = await autoRun(stale, '自動執行停在');
   assert.equal(duringBenchmark, undefined);
-  assert.match(stopped, /1 個檔案轉檔失敗，未納入：broken\.pdf。/);
+  // Each failed file is named with its reason (field test of KB 1.2.17).
+  assert.match(stopped, /1 個檔案轉檔失敗，未納入：broken\.pdf（這個 PDF 已損壞或不是 PDF）。/);
   assert.equal(await frame.dom('document.querySelector("#bi-builder-submit").hidden'), true);
   assert.equal(await frame.dom('document.querySelector("#bi-builder-benchmark-stale").hidden'), false);
   assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
   await selectLocale(browser, 'en');
-  await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes('1 file could not be converted and was left out: broken.pdf.')`, 30_000)
+  await frame.ready(String.raw`document.querySelector("#bi-builder-status")?.textContent.match(/1 file could not be converted and was left out: broken\.pdf \(This PDF is damaged or is not a PDF\)\./)`, 30_000)
     .catch(async error => { throw new Error(await feedback(), { cause: error }); });
   await selectLocale(browser, 'zh-TW');
   await runtime('bi.configure', { schema: schemaId, stage: 'testing', domain: '', value: saved.testing });
 
   // Two good files and two bad: the good ones go through 擷取入庫 and 基準測試 to 送審; the run stops at 審核.
+  const shownBefore = await frame.dom<string>('document.querySelector("#bi-builder-elapsed").textContent');
   const done = await autoRun(mixed, '自動執行完成');
+  // Field test of KB 1.2.17: the time is 自動執行's whole time, from its start to its end, not the last stage's,
+  // and the previous run's time is not shown as it starts.
+  const took = (Date.now() - started.at) / 1000;
+  assert.ok(shownBefore !== '' && /^(|0 秒)$/.test(started.shown), JSON.stringify([shownBefore, started.shown]));
+  assert.ok(await seconds() >= Math.floor(took) - 1 && await seconds() <= Math.ceil(took), JSON.stringify([await seconds(), took]));
   assert.match(done, /已轉檔 2 個檔案/);
-  assert.match(done, /2 個檔案轉檔失敗，未納入：(broken-encoding\.txt、broken\.pdf|broken\.pdf、broken-encoding\.txt)。/);
+  // Field test of KB 1.2.17: the card held back is counted, with where to fix it.
+  assert.match(done, /1 張卡片需處理，未送審：請到「擷取入庫」查看原因並修正。/);
+  const encoding = String.raw`broken-encoding\.txt（請將來源另存為 UTF-8 後再試）`;
+  const pdf = String.raw`broken\.pdf（這個 PDF 已損壞或不是 PDF）`;
+  assert.match(done, new RegExp(`2 個檔案轉檔失敗，未納入：(${encoding}、${pdf}|${pdf}、${encoding})。`));
+  // The run log names each source and its state apart, and a file that was not converted says why.
+  const log = await frame.dom<string[]>(`[...document.querySelectorAll('#bi-builder-history li')].map(row => row.textContent)`);
+  assert.ok(log.includes('broken-encoding.txt · 失敗：請將來源另存為 UTF-8 後再試。'), JSON.stringify(log));
+  assert.ok(log.every(row => !/\S擷取未完成/u.test(row)), JSON.stringify(log));
   await selectLocale(browser, 'en');
-  await frame.ready(String.raw`/2 files could not be converted and were left out: (broken-encoding\.txt, broken\.pdf|broken\.pdf, broken-encoding\.txt)\./.test(document.querySelector("#bi-builder-status")?.textContent)`, 30_000)
+  await frame.ready(String.raw`/2 files could not be converted and were left out: (broken-encoding\.txt \(Save the source as UTF-8 and try again\), broken\.pdf \(This PDF is damaged or is not a PDF\)|broken\.pdf \(This PDF is damaged or is not a PDF\), broken-encoding\.txt \(Save the source as UTF-8 and try again\))\./.test(document.querySelector("#bi-builder-status")?.textContent)`, 30_000)
     .catch(async error => { throw new Error(await feedback(), { cause: error }); });
   await selectLocale(browser, 'zh-TW');
   const { reviews } = await (await api.get('/api/knowledge/reviews')).json() as { reviews: { id: string }[] };
@@ -920,6 +1035,36 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   const { candidate } = await (await api.post('/api/knowledge/reviews', { action: 'compare', id: reviews[0].id })).json() as
     { candidate: { cards: { fields: Record<string, string> }[] } };
   assert.deepEqual(candidate.cards.map(card => card.fields.content).sort(), [...facts].sort());
+
+  // Gemini review of KB 1.2.19: 自動執行 on one file (as on one URL, the same path) went only as far as the benchmark.
+  // It now goes on to 送審 and stops at 審核, with the whole time and the card held back, as for several files.
+  const single = join(root, 'epsilon-note.md');
+  writeFileSync(single, '# Epsilon note\n\n' + epsilon + '\n\n' + overview + '\n');
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.command('DOM.setFileInputFiles', { nodeId: (await frame.command<{ nodeId: number }>('DOM.querySelector',
+    { nodeId: (await frame.command<{ root: { nodeId: number } }>('DOM.getDocument')).root.nodeId, selector: '#bi-builder-file' })).nodeId, files: [single] });
+  started.at = Date.now();
+  await frameClick(frame, '#bi-builder-auto');
+  await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes('自動執行完成') && !document.querySelector('#bi-builder-auto').disabled`, 180_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  const one = await feedback();
+  const singleTook = (Date.now() - started.at) / 1000;
+  assert.match(one, /已轉檔 1 個檔案、擷取入庫並送審/);
+  assert.match(one, /1 張卡片需處理，未送審：請到「擷取入庫」查看原因並修正。/);
+  assert.ok(await seconds() >= Math.floor(singleTook) - 1 && await seconds() <= Math.ceil(singleTook), JSON.stringify([await seconds(), singleTook]));
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review").getAttribute("aria-current")'), 'step');
+  const after = (await (await api.get('/api/knowledge/reviews')).json() as { reviews: { id: string }[] }).reviews;
+  assert.equal(after.length, 2);
+  // Once every card is decided, 自動執行's 「已送審」 message gives way to the next step and keeps its held-card note
+  // (Gemini review of KB 1.2.19).
+  await frameClick(frame, '#bi-builder-review');
+  await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()', 30_000);
+  await browser.evaluate('document.querySelector("#review-cards-select-all").click()');
+  await browser.ready('document.querySelector("#review-cards-apply-selected")?.disabled === false');
+  await browser.evaluate('document.querySelector("#review-cards-apply-selected").click()');
+  await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.startsWith('已決定全部 1 張卡片。下一步：開啟審核，按最下方的「核准」。')`, 30_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  assert.match(await feedback(), /1 張卡片需處理，未送審/);
 });
 
 test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names where the text goes, and flags a helper that cannot run', { timeout: 360_000 }, async context => {
@@ -1107,6 +1252,38 @@ test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names
   await frameClick(frame, '#bi-builder-save-ingest');
   await frame.ready(`document.querySelector('#bi-builder-ingest-stage-destination')?.textContent.includes('Synthetic second helper')`, 30_000);
   assert.equal(await frame.dom(`[...document.querySelector('#bi-builder-extractor').options].some(option => option.disabled && option.value.startsWith('helper:'))`), false);
+
+  // Field test of KB 1.2.17: the main assistant, whose name stays empty until the owner names it, set to an
+  // external helper showed as 「外部幫手：（Claude Code）」. It shows as its provider.
+  const main = (await json(await api.get('/api/agents/main'))).agent as { name: string; revision: string };
+  assert.equal(main.name, '');
+  await json(await api.post('/api/agents/main', { action: 'edit', revision: main.revision, modelSource: 'codex_cli' }));
+  await frame.dom(`document.querySelector('#bi-builder-save-conversion-defaults').click()`);
+  await frame.ready(`[...document.querySelector('#bi-builder-extractor').options].some(option => option.value === 'helper:main')`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#bi-builder-extractor option[value="helper:main"]').textContent`), '外部幫手：Codex');
+
+  // Backlog after the KB 1.2.17 re-check: 自動執行, on every stage, names where the text goes in its tooltip; and on a
+  // switch to another knowledge base whose settings fail to load, the previous one's helper notice goes.
+  const stageNotice = () => frame.dom<[boolean, string, string]>(`[
+    document.querySelector('#bi-builder-ingest-stage-destination').checkVisibility(),
+    document.querySelector('#bi-builder-ingest-stage-destination').textContent, document.querySelector('#bi-builder-auto').title]`);
+  const [shown, notice, tooltip] = await stageNotice();
+  assert.ok(shown && notice.includes('Synthetic second helper'), notice);
+  assert.equal(tooltip, notice);
+  await browser.evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = (input, init) => typeof init?.body === 'string' && init.body.includes('"bi.questions"') ?
+      Promise.reject(new TypeError('Synthetic settings failure')) : original(input, init);
+    window.restoreSyntheticFetch = () => { window.fetch = original; };
+  })()`);
+  const other = await frame.dom<string>(`[...document.querySelector('#bi-builder-schema').options]
+    .find(option => option.value && !option.disabled && option.value !== document.querySelector('#bi-builder-schema').value)?.value ?? ''`);
+  assert.ok(other);
+  await frameFill(frame, '#bi-builder-schema', other);
+  await frame.ready(`!document.querySelector('#bi-builder-ingest-stage-destination').checkVisibility()`, 30_000)
+    .catch(async error => { throw new Error(JSON.stringify(await stageNotice()), { cause: error }); });
+  assert.equal((await stageNotice())[2], '');
+  await browser.evaluate('window.restoreSyntheticFetch()');
 });
 
 test('the BI Knowledge builder runs in its Application frame and renders a PDF with its own pdf.js', { timeout: 360_000 }, async context => {

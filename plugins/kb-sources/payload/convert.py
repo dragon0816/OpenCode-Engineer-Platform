@@ -40,10 +40,18 @@ def pdf_pages(data, recognize, media=None):
         import pypdf
     except ImportError as error:
         raise ConversionError("pdf-unavailable") from error
-    reader = pypdf.PdfReader(io.BytesIO(data), strict=True)
-    if reader.is_encrypted:
+    # A damaged file, or one that is not a PDF, is said to be one: pypdf can fail with any error here, a UnicodeError
+    # included, which was reported as "save the source as UTF-8" (field test of KB 1.2.17). OEP 1.0.64 shows
+    # an issue it does not know as "invalid".
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(data), strict=True)
+        encrypted = reader.is_encrypted
+        count = 0 if encrypted else len(reader.pages)
+    except Exception as error:
+        raise ConversionError("pdf-invalid") from error
+    if encrypted:
         raise ConversionError("pdf-encrypted")
-    if len(reader.pages) > MAX_PAGES:
+    if count > MAX_PAGES:
         raise ConversionError("limit")
     from raster import PdfRaster
 
