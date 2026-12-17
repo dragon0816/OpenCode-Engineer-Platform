@@ -1,0 +1,40 @@
+/* OEP base styles for Application pages (design §2.4): the workbench's controls, focus ring and spacing on top of
+   oep-tokens.css. Load oep-tokens.css first. Your own stylesheet goes after this one. */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; padding: var(--page-gutter); }
+::selection { color: var(--primary-text); background: var(--primary); }
+::placeholder { color: var(--muted); opacity: 1; }
+:is(input[type="checkbox"], input[type="radio"], progress) { accent-color: var(--link); }
+a { color: var(--link); }
+h1, h2, h3 { line-height: 1.25; margin: 0 0 var(--space-3); }
+h1 { font-size: var(--text-xl); }
+h2 { font-size: var(--text-lg); }
+p { margin: 0 0 var(--space-3); }
+small, .muted { color: var(--muted); }
+
+button, textarea, select, input { font: inherit; }
+button, textarea, select, input:not([type="checkbox"], [type="radio"], [type="file"]), ::file-selector-button {
+  border: 1px solid var(--control-border); border-radius: var(--radius-control); color: inherit; background: var(--surface);
+  padding: var(--space-2) var(--space-2);
+}
+button:not(:disabled) { cursor: pointer; }
+button:disabled, :is(input, select, textarea):disabled {
+  color: var(--disabled-text); background: var(--disabled-surface); border-color: var(--control-border);
+}
+:is(button, a, textarea, select, input, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+button:is([type="submit"], .button-primary):enabled { color: var(--primary-text); background: var(--primary); border-color: var(--primary); }
+button.button-danger:enabled { color: var(--danger-text); background: var(--danger); border-color: var(--danger); }
+
+label { display: grid; gap: var(--space-1); }
+label:has(> input:is([type="checkbox"], [type="radio"])) { display: flex; align-items: flex-start; gap: var(--space-2); }
+fieldset { border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-3); margin: 0 0 var(--space-3); }
+legend { padding-inline: var(--space-1); font-weight: 600; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-control); padding: var(--space-4); }
+.error { color: var(--error-text); background: var(--error-surface); border-radius: var(--radius-control); padding: var(--space-2); }
+.status:empty { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

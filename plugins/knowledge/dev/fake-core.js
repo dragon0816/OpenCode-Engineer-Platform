@@ -1,0 +1,347 @@
+// A fake OEP core and a fake Knowledge worker for developing and testing the page without OEP (design §9 S13: "against
+// the call list of §6.2 with a fake bridge"). It keeps knowledge bases in memory and answers the page's bridge calls
+// with the shapes docs/design/KNOWLEDGE_PIPELINE_PAGE.md describes. Tests steer it through window.fake. Synthetic data
+// only. Not part of the Application package.
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const clone = value => structuredClone(value);
+let counter = 0;
+const nextId = prefix => `${prefix}-${++counter}`;
+const sha = text => {
+  // A stable fake SHA-256 (64 hex characters) from a name; not a real hash.
+  let a = 0x811c9dc5;
+  let out = '';
+  for (let round = 0; out.length < 64; round++) {
+    for (const char of text + round) a = Math.imul(a ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    out += a.toString(16).padStart(8, '0');
+  }
+  return out.slice(0, 64);
+};
+const stem = name => name.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+const slug = name => stem(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'card';
+
+/** A refusal shaped as the runtime's PluginError: the bridge passes detail { code, params } to the page. */
+export function refusal(code, params) {
+  return Object.assign(new Error(code), { detail: { code, ...(params && { params }) } });
+}
+
+const exampleSkill = { name: 'example-instrument-specs', tags: { product: { required: true }, topic: { required: true, values: ['calibration', 'interface', 'safety', 'specifications'] } }, sections: ['Specifications', 'Procedure'] };
+
+function card(id, title, tags, origin, raw) {
+  return { id, title, tags, origin, raw, relations: [], sections: [
+    { name: 'Summary', body: `${title}. Synthetic example text.` },
+    { name: 'Evidence', body: `> Synthetic quoted passage. [raw 1, p. 1]` },
+    { name: 'Specifications', body: '| Property | Value |\n| --- | --- |\n| Example | 42 |' },
+  ] };
+}
+
+export function createFake() {
+  const fake = {
+    git: 'found',
+    repos: new Map(),
+    helpers: [{ id: 'claude-code', ready: true }, { id: 'codex', ready: false, reason: 'probe-timeout' }],
+    /** What helpers.list { recheck: true } finds next, per helper id. */
+    recheck: {},
+    service: { state: 'connected', repositories: [{ id: 'svc-shared-procedures', title: 'Example procedures', about: 'Synthetic shared procedures' },
+      { id: 'svc-example-manuals', title: 'Example manuals', about: 'Synthetic manuals' }] },
+    /** The next refusal of repo.remote (push/pull/create): { code, params }. */
+    remoteRefusal: null,
+    /** What the next pull brings: number of new cards. */
+    pullCards: 1,
+    /** The next helpers.run failure: { code, params }. */
+    helperFailure: null,
+    /** Picks the next files.pick calls return, in order: { names: [...], kind?, count? } or 'cancel'. */
+    picks: [],
+    picked: new Map(),
+    /** A job op that fails next: { op, code }. */
+    jobFailure: null,
+    jobDelay: 60,
+    calls: [],
+    opened: [],
+    emit: () => {},
+    jobs: new Map(),
+  };
+
+  // ---- seed data ----
+  function addRepo({ id, title, about = '', remote = null, cards = [], raw = [], kind = 'import', undoable }) {
+    const kb = { id, title, about, created: '2026-12-01T09:00:00Z', remote, skill: clone(exampleSkill), commits: [], dirty: false, indexHead: null,
+      skillRaw: raw.map(item => item.sha256) };
+    commit(kb, kind, new Map(cards.map(item => [item.id, item])), new Map(raw.map(item => [item.sha256, item])), undoable);
+    kb.indexHead = kb.commits.at(-1).id;
+    fake.repos.set(id, kb);
+    return kb;
+  }
+  function commit(kb, kind, cards, raw, undoable) {
+    const head = { id: sha(kb.id + kb.commits.length + kind).slice(0, 40), time: new Date(Date.UTC(2026, 11, 17, 10, 2 + kb.commits.length)).toISOString(), kind,
+      ...(undoable === false && { undoable: false }) };
+    kb.commits.push({ ...head, cards: clone(cards), raw: clone(raw) });
+    return head;
+  }
+  const head = kb => kb.commits.at(-1);
+  fake.seed = () => {
+    const raw = ['x100-user-manual.pdf', 'x200-datasheet.pdf'].map(name => ({ sha256: sha(name), path: `raw/${sha(name).slice(0, 12)}-${slug(name)}.pdf`, name }));
+    const cards = [
+      card('x100-calibration-interval', 'X100 calibration interval', { product: ['X100'], topic: ['calibration'] }, 'skill', [{ n: 1, ...raw[0], locator: 'p. 12' }]),
+      card('x100-front-panel', 'X100 front panel overview', { product: ['X100'], topic: ['interface'] }, 'skill', [{ n: 1, ...raw[0], locator: 'p. 3' }]),
+      card('x200-safety-notes', 'X200 safety notes', { product: ['X200'], topic: ['safety'] }, 'import', [{ n: 1, ...raw[1], locator: 'p. 2' }]),
+    ];
+    cards[0].relations = [{ type: 'part-of', card: 'x100-front-panel', title: 'X100 front panel overview', direction: 'out', resolved: true },
+      { type: 'see-also', card: 'x100-accessories', direction: 'out', resolved: false }];
+    addRepo({ id: 'example-instruments', title: 'Example instruments', about: 'Specifications of example instruments', cards, raw });
+    addRepo({ id: 'example-procedures', title: 'Example procedures', about: '', remote: { repositoryId: 'svc-shared-procedures' },
+      cards: [card('proc-warm-up', 'Warm-up procedure', { product: ['X100'], topic: ['specifications'] }, 'import', [{ n: 1, ...raw[1] }])], raw: [raw[1]],
+      kind: 'import', undoable: false });
+  };
+
+  // ---- the bridge calls of design §6.2 ----
+  const listRepo = kb => ({ id: kb.id, title: kb.title, about: kb.about, created: kb.created, remote: kb.remote,
+    head: head(kb) ? (({ id, time, kind, undoable }) => ({ id, time, kind, ...(undoable === false && { undoable }) }))(head(kb)) : null });
+  const need = id => {
+    const kb = fake.repos.get(id);
+    if (!kb) throw refusal('runtime-input');
+    return kb;
+  };
+  const checkHead = (kb, expected) => { if (expected && expected !== head(kb).id) throw refusal('repo-changed'); };
+  const pickNames = handles => handles.flatMap(handle => fake.picked.get(handle)?.names ?? []);
+
+  const methods = {
+    'repo.list': () => ({ git: fake.git, repos: fake.git === 'missing' ? [] : [...fake.repos.values()].map(listRepo) }),
+    'repo.create': ({ id, title, about }) => {
+      if (fake.git === 'missing') throw refusal('git-missing');
+      if (fake.repos.has(id)) throw refusal('runtime-input');
+      const kb = { id, title, about, created: new Date().toISOString(), remote: null, skill: null, commits: [], dirty: false, indexHead: null, skillRaw: [] };
+      fake.repos.set(id, kb);
+      return { id };
+    },
+    'repo.delete': ({ id }) => { need(id); fake.repos.delete(id); return { ok: true }; },
+    'repo.revert': ({ id, expectedHead }) => {
+      const kb = need(id);
+      checkHead(kb, expectedHead);
+      if (kb.dirty) throw refusal('repo-dirty');
+      const last = head(kb);
+      if (last.kind !== 'import' || last.undoable === false) throw refusal('runtime-input');
+      const before = kb.commits.at(-2);
+      commit(kb, 'undo', new Map(before.cards), new Map(before.raw));
+      return { head: head(kb).id };
+    },
+    'repo.discard': ({ id }) => { need(id).dirty = false; return { ok: true }; },
+    'repo.service': ({ action }) => {
+      if (action === 'connect') fake.service.state = 'connected';
+      if (action === 'disconnect') fake.service.state = 'signed-out';
+      return { state: fake.service.state };
+    },
+    'repo.serviceList': () => {
+      if (fake.service.state !== 'connected') throw refusal('service-signed-out');
+      return { repositories: clone(fake.service.repositories) };
+    },
+    'repo.clone': ({ repositoryId }) => {
+      const item = fake.service.repositories.find(entry => entry.id === repositoryId);
+      if (!item) throw refusal('service-refused', { reason: 'not-found' });
+      const id = repositoryId.replace(/^svc-/, '');
+      const raw = [{ sha256: sha(id), path: `raw/${sha(id).slice(0, 12)}.pdf`, name: id + '.pdf' }];
+      const kb = addRepo({ id, title: item.title, about: item.about, remote: { repositoryId },
+        cards: [card(id + '-overview', item.title + ' overview', { product: ['X300'], topic: ['interface'] }, 'import', [{ n: 1, ...raw[0] }])],
+        raw, undoable: false });
+      kb.indexHead = null;
+      return { id };
+    },
+    'repo.remote': async ({ id, action, expectedHead }) => {
+      const kb = need(id);
+      await pause(fake.jobDelay);
+      if (fake.remoteRefusal) {
+        const { code, params } = fake.remoteRefusal;
+        fake.remoteRefusal = null;
+        throw refusal(code, params);
+      }
+      if (fake.service.state !== 'connected') throw refusal('service-signed-out');
+      if (action === 'create') { kb.remote = { repositoryId: 'svc-' + kb.id }; return { ok: true }; }
+      checkHead(kb, expectedHead);
+      if (action === 'push') return { ok: true };
+      if (action === 'pull') {
+        if (!fake.pullCards) return { head: head(kb).id, changed: false };
+        const cards = new Map(head(kb).cards);
+        for (let index = 0; index < fake.pullCards; index++) {
+          const added = card(`pulled-${cards.size + 1}`, `Pulled card ${cards.size + 1}`, { product: ['X100'], topic: ['safety'] }, 'import', []);
+          cards.set(added.id, added);
+        }
+        commit(kb, 'pull', cards, new Map(head(kb).raw));
+        return { head: head(kb).id, changed: true };
+      }
+      throw refusal('runtime-input');
+    },
+    'files.pick': ({ kind }) => {
+      const next = fake.picks.shift();
+      if (!next || next === 'cancel') return { cancelled: true };
+      const handle = nextId('pick');
+      const names = next.names ?? [];
+      fake.picked.set(handle, { kind, names });
+      return { handle, names: kind === 'folder' ? [next.folder ?? 'folder'] : names, count: next.count ?? names.length };
+    },
+    'helpers.list': ({ recheck } = {}) => {
+      if (recheck) {
+        fake.helpers = fake.helpers.map(helper => fake.recheck[helper.id] ? { id: helper.id, ...fake.recheck[helper.id] } : helper);
+        fake.recheck = {};
+      }
+      return { helpers: clone(fake.helpers) };
+    },
+    'helpers.run': async ({ helper }) => {
+      await pause(fake.jobDelay);
+      if (fake.helperFailure) {
+        const { code, params } = fake.helperFailure;
+        fake.helperFailure = null;
+        throw refusal(code, params);
+      }
+      const state = fake.helpers.find(item => item.id === helper);
+      if (!state?.ready) throw refusal('helper-failed', { helper, failure: 'unavailable', reason: state?.reason ?? 'missing' });
+      return { output: nextId('helper-out') };
+    },
+    'jobs.start': ({ input, picks = [], repo }) => {
+      const id = nextId('job');
+      fake.jobs.set(id, { input, picks, repo, watched: false });
+      return { id, state: 'running', percent: 0 };
+    },
+    'jobs.cancel': ({ id }) => { const job = fake.jobs.get(id); if (job) job.cancelled = true; return null; },
+    'jobs.status': ({ id }) => ({ id, state: fake.jobs.has(id) ? 'running' : 'failed' }),
+  };
+
+  // ---- the fake worker (app A's jobs, as the page sees them) ----
+  function runJob(job) {
+    const { input, picks, repo } = job;
+    if (fake.jobFailure && fake.jobFailure.op === (input.op === 'run' ? input.kind : input.op)) {
+      const { code } = fake.jobFailure;
+      fake.jobFailure = null;
+      throw Object.assign(new Error(code), { code });
+    }
+    const kb = repo?.id ? fake.repos.get(repo.id) : null;
+    switch (input.op) {
+      case 'skill-check': {
+        const [name] = pickNames(picks);
+        if (/bad/i.test(name ?? '')) return { ok: false, code: 'header-invalid', params: { line: 4 } };
+        return { ok: true, name: slug(name ?? 'skill').replace(/^skill$/, 'example-skill'), tags: 2, sections: 2 };
+      }
+      case 'run': return runStep(kb, input, picks);
+      case 'place': return place(kb, input, picks);
+      case 'process': return { next: { input: { ...input, op: 'place' }, picks: true } };
+      case 'index': kb.indexHead = head(kb).id; return { summary: { kind: 'index', builtFrom: kb.indexHead } };
+      case 'summary': {
+        if (!kb.indexHead) throw Object.assign(new Error('index-unavailable'), { code: 'index-unavailable' });
+        const state = kb.commits.find(item => item.id === kb.indexHead);
+        return { cards: state.cards.size, raw: state.raw.size, builtFrom: kb.indexHead };
+      }
+      case 'browse': return browse(kb, input);
+      case 'card': {
+        const found = head(kb).cards.get(input.id);
+        if (!found) throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
+        return clone(found);
+      }
+      default: throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
+    }
+  }
+
+  function runStep(kb, input, picks) {
+    if (input.kind === 'create') {
+      kb.skill = clone(exampleSkill);
+      kb.skill.name = slug(pickNames(picks)[0] ?? 'skill');
+      commit(kb, 'create', new Map(), new Map());
+      kb.indexHead = head(kb).id;
+      return { summary: { kind: 'create', commit: head(kb).id } };
+    }
+    if (kb.dirty) throw Object.assign(new Error('repo-dirty'), { code: 'repo-dirty' });
+    if (input.expectedHead && input.expectedHead !== head(kb).id) throw Object.assign(new Error('repo-changed'), { code: 'repo-changed' });
+    if (input.kind === 'cards') return place(kb, { ...input, op: 'place' }, picks);
+    // ① and 更換 Skill: convert first, then the processor, then placement (design §2.4).
+    const names = input.kind === 'skill' ? kb.skillRaw.map(item => head(kb).raw.get(item)?.name ?? item) : pickNames(picks);
+    const readable = names.filter(name => !/\.(tiff?|bmp|gif|webp|heic)$/i.test(name) && !/blank/i.test(name));
+    const placeInput = { ...input, op: 'place' };
+    if (input.processor === 'gateway') return { next: { input: { ...input, op: 'process' }, picks: true } };
+    return { next: { input: placeInput, picks: true, stage: ['cards/', 'skill/'],
+      helpers: readable.map(name => ({ label: name, prompt: 'Synthetic runner prompt', inputs: [{ repo: 'skill/SKILL.md' }, { output: '$self', path: `text/${slug(name)}.txt` }] })) } };
+  }
+
+  function place(kb, input, picks) {
+    const cards = new Map(head(kb).cards);
+    const raw = new Map(head(kb).raw);
+    const summary = { accepted: 0, updated: 0, rejected: [], removed: [], ocr: 0 };
+    const names = pickNames(picks);
+    if (input.kind === 'skill') {
+      kb.skill.name = slug(names[0] ?? 'new-skill');
+      for (const [id, item] of cards) {
+        if (item.origin === 'skill') { summary.accepted++; continue; }
+        if (/legacy|x200/.test(id)) { cards.delete(id); summary.removed.push({ id, title: item.title, code: 'tag-value', params: { tag: 'topic', value: item.tags.topic?.[0] ?? '' } }); }
+      }
+    } else {
+      for (const name of names) {
+        if (input.kind === 'raw' && /\.(tiff?|bmp|gif|webp|heic)$/i.test(name)) { summary.rejected.push({ name, code: 'image-format' }); continue; }
+        if (input.kind === 'raw' && /blank/i.test(name)) { summary.rejected.push({ name, code: 'no-text', params: { warning: 'local-unavailable' } }); continue; }
+        if (input.kind === 'cards' && !/\.md$/i.test(name)) {
+          raw.set(sha(name), { sha256: sha(name), path: `raw/${sha(name).slice(0, 12)}-${slug(name)}.bin`, name });
+          continue;
+        }
+        if (/scan/i.test(name)) summary.ocr++;
+        if (/bad/i.test(name)) { summary.rejected.push({ name: input.kind === 'cards' ? name : slug(name) + '.md', code: 'tag-required', params: { tag: 'topic' } }); continue; }
+        if (/orphan/i.test(name)) { summary.rejected.push({ name, code: 'raw-missing', params: { sha256: sha(name) } }); continue; }
+        if (/weird/i.test(name)) { summary.rejected.push({ name, code: 'card-other', reason: 'Synthetic worker reason' }); continue; }
+        const id = slug(name);
+        if (cards.has(id)) summary.updated++;
+        const source = { sha256: sha(name), path: `raw/${sha(name).slice(0, 12)}-${id}.pdf`, name };
+        if (input.kind === 'raw') { raw.set(source.sha256, source); kb.skillRaw.push(source.sha256); }
+        cards.set(id, card(id, stem(name).replace(/[-_]/g, ' '), { product: ['X100'], topic: ['specifications'] }, input.kind === 'raw' ? 'skill' : 'import',
+          [{ n: 1, ...source, locator: 'p. 1' }]));
+        summary.accepted++;
+      }
+    }
+    if (summary.accepted || summary.removed.length) {
+      commit(kb, input.kind === 'skill' ? 'skill' : 'import', cards, raw);
+      kb.indexHead = head(kb).id;
+      summary.commit = head(kb).id;
+    } else summary.commit = null;
+    return { summary };
+  }
+
+  function browse(kb, input) {
+    if (!kb.indexHead) throw Object.assign(new Error('index-unavailable'), { code: 'index-unavailable' });
+    const state = kb.commits.find(item => item.id === kb.indexHead);
+    const all = [...state.cards.values()].sort((a, b) => a.title.localeCompare(b.title));
+    const wanted = Object.entries(input.tags ?? {});
+    const words = String(input.title ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    const matched = all.filter(item => wanted.every(([name, values]) => values.some(value => item.tags[name]?.includes(value)))
+      && words.every(word => item.title.toLowerCase().includes(word)));
+    const start = Number(input.cursor ?? 0);
+    const page = 20;
+    const vocabulary = Object.entries(kb.skill?.tags ?? {}).map(([name, rule]) => {
+      const counts = new Map((rule.values ?? []).map(value => [value, 0]));
+      for (const item of all) for (const value of item.tags[name] ?? []) counts.set(value, (counts.get(value) ?? 0) + 1);
+      return { name, values: [...counts].map(([value, count]) => ({ value, count })) };
+    });
+    return { builtFrom: kb.indexHead, skill: { name: kb.skill?.name ?? '' }, counts: { cards: state.cards.size, raw: state.raw.size }, vocabulary,
+      cards: matched.slice(start, start + page).map(({ id, title, tags }) => ({ id, title, tags })),
+      next: start + page < matched.length ? String(start + page) : null };
+  }
+
+  /** jobs.watch: the job runs once watched, reports progress and its end as job.update events. */
+  fake.watch = async id => {
+    const job = fake.jobs.get(id);
+    if (!job || job.watched) return;
+    job.watched = true;
+    await pause(fake.jobDelay);
+    fake.emit('job.update', { id, state: 'running', percent: 50 });
+    await pause(fake.jobDelay);
+    if (job.cancelled) { fake.emit('job.update', { id, state: 'cancelled', percent: 50 }); return; }
+    try {
+      const result = runJob(job);
+      fake.emit('job.update', { id, state: 'succeeded', percent: 100, result, output: 'out-' + id });
+    } catch (error) {
+      fake.emit('job.update', { id, state: 'failed', percent: 50, error: error.code ?? 'plugin-runtime-failed' });
+    }
+    fake.jobs.delete(id);
+  };
+
+  fake.call = async (method, params) => {
+    fake.calls.push({ method, params: clone(params) });
+    if (!Object.hasOwn(methods, method)) throw refusal('runtime-forbidden');
+    return clone(await methods[method](params));
+  };
+  fake.kb = id => fake.repos.get(id);
+  fake.head = id => head(fake.repos.get(id));
+  return fake;
+}
