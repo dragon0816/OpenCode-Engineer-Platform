@@ -301,8 +301,8 @@ knowledge service. Push and pull are manual; pull is fast-forward only; there is
 - **Additive service change** (the KB server is shared with the frozen legacy app, so nothing existing changes):
   `POST /v1/kbs` accepts a new `kind: "repo"` (today only `bi` and `document`, `repositories.ts:221-263`). For
   `repo`, the server creates an **empty** repository (no `auto_init`, no `manifest.json` commit), so the local root
-  commit pushes as a fast-forward. `GET /v1/kbs` already returns `kind`; the app lists only `kind: "repo"`, so legacy
-  repositories never appear and legacy listings are unchanged.
+  commit pushes as a fast-forward. `GET /v1/kbs` lists `repo` KBs only when asked with `?kind=repo` (S6), so legacy
+  repositories never appear in the app and legacy listings, including those of older OEP clients, are unchanged.
 - **建立在知識服務**: `repo.remote { id, action: create }` creates the service repository, sets `origin` and pushes.
 - **從知識服務複製**: `repo.serviceList` lists the member's `repo` repositories; `repo.clone { repositoryId }` clones
   one into `repos/<id>`. Core refuses a clone whose `kb.json` is not `oep.kb/1` with a matching id and deletes the
@@ -405,7 +405,8 @@ set-up; S0 measures it (risk in §10).
 Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `settings.*`, `notify.*`; worker
 `progress.emit`. Failures of every new call are `PluginError` codes added to `pluginErrors` and `WebMessageCode`
 (`plugins/http.ts:14-40`), so the page sees `helper-missing`, `helper-signed-out`, `helper-failed`, `git-missing`,
-`repo-dirty`, `repo-changed`, `repo-diverged`, `service-refused` and `index-unavailable` instead of the generic
+`repo-dirty`, `repo-changed`, `repo-diverged`, `service-refused`, `service-signed-out`, `service-unreachable`,
+`service-unavailable` and `index-unavailable` instead of the generic
 `plugin-runtime-failed` (`http.ts:218`).
 
 | Call | Side | What it does |
@@ -422,6 +423,59 @@ Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `setting
 | `models.generate { system, user }` | worker → core | below |
 | `documents.ocr { page, mime, base64, chart? }` | worker → core | OCR of one PNG or JPEG image, available to the normal jobs of every Application (owner C2); below |
 | `components.agentTools` (manifest) and tool jobs | installation, core → worker | §5 |
+
+**`helpers.list` and `helpers.run` in detail (core B, S4).**
+
+- `helpers.list { recheck? }` returns `{ helpers: [{ id, label, provider, ready, reason? }] }`: the active Claude Code and
+  Codex assistants. `reason` (R1) is `disabled`, `missing`, `signed-out`, `checking` (only while a check is queued or
+  running), `probe-failed`, `probe-timeout` or `unavailable`. `recheck: true` probes every listed helper again.
+- `helpers.run { helper, prompt, inputs: { repo?: { id, paths }, outputs?: [handle] } }`. `helper` is an id from
+  `helpers.list`; `paths` are files or folders of that repository (walked without following links; `.git` refused).
+  Inputs are staged read-only in the helper's `oep-inputs/` as `repo/<path>` and `outputs/<handle>/<path>`; a name
+  segment's leading dot becomes `dot-` (`repo/.index/text/<sha>.txt` is `repo/dot-index/text/<sha>.txt`), because the
+  helper copy takes no dot names. Core appends the staged names to the prompt and tells the helper to write each result
+  as one `.md` file under `output/` of its working copy.
+- Success: `{ output: <handle>, files: [{ path, bytes }] }`, the `.md` files under `output/` (other files are dropped).
+  Helper failures are typed error codes (R2), each with `params { helper, failure, reason? }`: `helper-missing`
+  (`failure: 'unavailable'`, `reason: 'missing'`), `helper-signed-out` (`reason: 'signed-out'`), and `helper-failed`
+  for the rest: `failure: 'unavailable'` with another `helpers.list` reason (`disabled`, `checking`, `probe-failed`,
+  `probe-timeout`, `unavailable`), or `failure` `secret`, `input-limit`, `stop-unverified`, `timeout` (the existing
+  ten-minute cap), `output-missing`, `output-invalid`, `cancelled` (the page went away) or `failed`. Input and scope
+  errors are `runtime-input` and `runtime-forbidden`. (Revised to the page's codes, KNOWLEDGE_PIPELINE_PAGE §5
+  question 7; the first draft returned `{ failure }` as a result.)
+
+**The knowledge-service calls in detail (core B, S6).** All four are page calls with the same scope as the other
+`repo.*` calls (`dataScope: plugin-workspace`); a worker job cannot reach them, and no address secret, token or
+certificate reaches the page or a worker.
+
+- `repo.service { action: 'status' }` → `{ connection: null | { serviceId, origin, username, auth, actor, fingerprint } }`.
+  `{ action: 'connect', url }` signs in with OEP's Marketplace account (no operator token from a page). A new address is
+  trusted on first use (`trustedNow: true`); a changed or system-trusted certificate comes back as
+  `{ connection: null, issue: 'service-pin-changed' | 'service-use-system-trust' | 'service-trust', origin, fingerprint,
+  previous?, issuer? }`, and the host (`app-frame.js` `repo.service`, the same `serviceCall` as `sources.service`)
+  shows OEP's own trust dialog and sends `fingerprint` (and `useSystemTrust`) only after the person trusted it. Other
+  sign-in failures come back as `{ connection: null, issue, … }` with the legacy broker's issue codes.
+  `{ action: 'disconnect' }` deletes the stored token and keeps the address and trusted certificate.
+- `repo.serviceList` → `{ repositories: [{ repositoryId, kbId, name, local }] }`, `local` being the id of this app's
+  copy or `null`.
+- `repo.clone { repositoryId }` → the `repo.list` view of the new repository. Its id, `title` and `about` come from the
+  clone's `kb.json`; a missing or invalid `kb.json` (including a KB nobody pushed to yet) is `repo-invalid`, an id that
+  exists here is `repo-exists`, and the partial folder is deleted in both cases.
+- `repo.remote { id, action, expectedHead }`: `create` → `{ head, remote: { repositoryId, kbId }, pushed: true }` (needs a
+  first commit; the request key is derived from the local repository, so a retry reuses the same service KB); `push` →
+  `{ head, pushed: true }`; `pull` → `{ head, updated, ahead? }` (refused with `repo-dirty` on manual edits and
+  `repo-diverged` when not a fast-forward). Core's record keeps `remote: { serviceId, repositoryId, kbId }`.
+- Failures: `service-refused` carries `params.reason`: `non-fast-forward`, `secret` (the service's secret scan),
+  `too-large` (HTTP 413: one Git request is limited to 95,000,000 bytes, S0), `service-outdated` (a server from before
+  `kind: "repo"` answers 400; the page shows 「知識服務版本太舊」) or `refused`; `too-large` also carries `params.limit` (95000000, bytes). Connection problems keep the
+  legacy broker's issue in `params.issue`: `service-signed-out` when a sign-in is needed (`service-connect`,
+  `service-auth`, `git-auth`, `service-marketplace-sign-in`), `service-unreachable` when the service cannot be reached
+  (`service-offline`, `service-timeout`, `service-dns`, `service-refused`, `git-offline`, `service-marketplace-offline`),
+  and `service-unavailable` for anything else (for example `service-pin-changed`, `service-certificate`). (Codes as
+  asked in KNOWLEDGE_PIPELINE_PAGE §5 question 6.)
+- **Contract change to §3.5:** `GET /v1/kbs` lists `repo` KBs only with `?kind=repo`, and without it keeps listing only
+  `bi` and `document`. The legacy client (OEP 1.0.65 and older, still in use) refuses a listing with an unknown kind,
+  so filtering on the client alone would break their listings as soon as a member creates a `repo` KB.
 
 `models.generate`, `documents.ocr`, `repo.read` and `repo.apply` are worker-only: they join the `reserved` set of
 `app-bridge-host.js:11-12`, so a page frame cannot call them. Nothing else is added: no `net.request`, no signing, no
@@ -470,10 +524,12 @@ Exact shapes for the app agents. Where this differs from the table above, this s
 - **Errors.** The page sees `error.detail.code` = `plugin-<code>`: `plugin-git-missing` (424), `plugin-repo-dirty`,
   `plugin-repo-changed`, `plugin-repo-diverged`, `plugin-repo-exists`, `plugin-repo-undo-unavailable` (409),
   `plugin-repo-failed` (422, the change was rolled back), `plugin-file-not-found` (404), `plugin-service-refused`,
-  `plugin-index-unavailable`, `plugin-helper-missing`, `plugin-helper-signed-out`, `plugin-helper-failed`. A worker
-  call that fails raises `BrokerError` with the bare code (`repo-changed`, `runtime-forbidden`, …). A core error may
-  carry details in `error.detail.params` (`PluginError(code, params)`); core B's `helpers.run` failures use
-  `{ helper, failure, reason }` this way (page contract question 7).
+  `plugin-service-signed-out` (409), `plugin-service-unreachable`, `plugin-service-unavailable` (503),
+  `plugin-repo-invalid` (422), `plugin-index-unavailable`, `plugin-helper-missing`, `plugin-helper-signed-out`,
+  `plugin-helper-failed`. A worker call that fails raises `BrokerError` with the bare code (`repo-changed`,
+  `runtime-forbidden`, …). A core error may carry details in `error.detail.params` (`PluginError(code, params)`):
+  `helpers.run` failures use `{ helper, failure, reason }`, service failures `{ issue }` and `service-refused`
+  `{ reason, limit? }`.
 - **Permissions (existing ones, no new gate).** `repo.*` need `dataScope: "plugin-workspace"` (the repositories live in
   the app's data folder); `files.pick` needs `sourceBroker: "approved-sources"`.
 - **`files.pick { kind: 'file' | 'folder', locale? }`** → `{ handle, kind, count, names }` or `{ cancelled: true }`.

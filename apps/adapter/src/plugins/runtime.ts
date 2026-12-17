@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
 import semver, { gte } from 'semver';
@@ -10,8 +10,8 @@ import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts'
 import { sensitiveKnowledgeKey, sensitiveKnowledgeText } from '../../../../packages/knowledge/src/portable.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../bi/document-extraction.ts';
-import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
-import type { DocumentOcr } from '../bi/document-ocr.ts';
+import { defaultOcr, documentOcr, ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
+import type { DocumentOcr, OcrOptions } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { convertAssetMethod, convertAssetReceiver, documentResult, type CustomConvert, type documentWorker } from '../bi/document-worker.ts';
 import { SourceBatch, sourceFolder, type BatchConverter, type PickedRoot } from '../bi/source-batch.ts';
@@ -35,7 +35,11 @@ import type { PluginKnowledge } from './knowledge.ts';
 import { JobOutputs, handlePattern, stageJob, type FilePick, type JobStaging } from './job-staging.ts';
 import { pluginRequest } from './network.ts';
 import { AppRepositories, repositoryId, repositoryPath, type Identity } from './repositories.ts';
+import type { ServiceRepositories } from '../knowledge-service/repos.ts';
 import { runPython } from './python.ts';
+import { helperInputName, readTree, writeTree } from './app-files.ts';
+import type { ExternalDelegations } from '../runs/external-delegations.ts';
+import { GenerateError, type GenerateResult } from '../opencode/app-models.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
@@ -69,9 +73,15 @@ type DashboardServices = {
   markSecret?: (value: string) => void;
   redact?: (value: string) => string;
   request?: Parameters<typeof pluginRequest>[3];
+  /** models.generate (design KNOWLEDGE_PIPELINE_APP §6.2): the launcher's unscoped Applications relay. */
+  generate?: (system: string, user: string, signal: AbortSignal, beforeRequest?: () => void) => Promise<GenerateResult>;
+  /** helpers.list / helpers.run (design KNOWLEDGE_PIPELINE_APP §6.2): Claude Code and Codex through the staged run. */
+  helpers?: Pick<ExternalDelegations, 'appHelpers' | 'appHelperRun'>;
   /** The generic Application calls of §6.2: repositories, job outputs, the host's file dialog and Explorer. */
   repositories?: AppRepositories;
   outputs?: JobOutputs;
+  /** repo.service, repo.serviceList, repo.clone, repo.remote: the knowledge service of §3.5 (core holds the connection). */
+  service?: ServiceRepositories;
   picker?: ReferencePicker;
   openFolder?: (path: string) => Promise<void>;
   /** The repositories of an Application granted to an agent (agent_app_reads), for agent tools (§5). */
@@ -185,6 +195,10 @@ export class PluginRuntime {
   private readonly dashboard: DashboardServices;
   private readonly reference: (session: string, source: string, sha256: string) =>
     { name: string; bytes: Buffer; confidential: boolean };
+  /** Output handles of helper runs (and, with core's job staging, of jobs). */
+
+  /** Tests only: replaces documentOcr, to observe the options and vision a job's recognizer is built with. */
+  ocrFactory: (options: OcrOptions, vision: NonNullable<Runtime['knowledge']>['ocrVision'] | undefined) => DocumentOcr = documentOcr;
 
   constructor(registry: PluginRegistry, root: string, knowledge: Runtime['knowledge'], reference: PluginRuntime['reference'],
     bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents, dashboard: DashboardServices = {}, multiSource?: BiBuilder) {
@@ -368,8 +382,24 @@ export class PluginRuntime {
     }));
     const input = params.input ?? {};
     requirePlugin(Buffer.byteLength(JSON.stringify(input)) <= 32_000, 'runtime-input');
-    return this.launch(grant, worker, input, sources, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      this.staging(grant, params)).update;
+    // documents.ocr options (design KNOWLEDGE_PIPELINE_APP §6.2): the existing parseOcr, default language and mode auto.
+    const ocr = params.ocr === undefined ? defaultOcr : parseOcr(params.ocr);
+    requirePlugin(ocr, 'runtime-input');
+    return this.launch(grant, worker, input, sources, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, this.staging(grant, params), undefined, ocr).update;
+  }
+
+  /**
+   * `documents.ocr` for a normal job of any Application (owner C2): the existing reading, built on the job's first OCR
+   * call. Windows OCR first; the Gateway image model only when the Application holds modelBroker. The existing per-job
+   * bounds of documentOcr apply unchanged. `bi.ocr` stays the frozen apps' alias only.
+   */
+  private genericOcr(grant: Grant, options: OcrOptions) {
+    let recognize: DocumentOcr | undefined;
+    const vision = grant.plugin.manifest.permissions.modelBroker === 'approved-gateway' ? this.knowledge?.ocrVision : undefined;
+    const frozen = grant.id === biPlugin || grant.id === kbSourcesPlugin;
+    return { methods: new Set<unknown>(frozen ? ocrMethods : ['documents.ocr']),
+      recognize: ((params, signal) => (recognize ??= this.ocrFactory(options, vision))(params, signal)) as DocumentOcr };
   }
 
   /**
@@ -421,7 +451,7 @@ export class PluginRuntime {
   private launch(grant: Grant, worker: VerifiedPlugin['manifest']['components']['pythonWorkers'][number], input: unknown,
     sources: Map<string, Source>, parent?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true,
     intake?: { progress: (percent: number) => void; beforeRequest?: () => void }, convertFiles?: ReadonlyMap<string, Uint8Array>,
-    assets?: ReturnType<typeof convertAssetReceiver>, staging?: JobStaging, tool?: true) {
+    assets?: ReturnType<typeof convertAssetReceiver>, staging?: JobStaging, tool?: true, ocr: OcrOptions = defaultOcr) {
     requirePlugin(this.slotFree(grant.id, dashboardRead), 'runtime-busy');
     if (this.jobs.size >= 32) {
       const oldest = [...this.jobs].find(([, job]) => terminal(job.update.state));
@@ -439,6 +469,9 @@ export class PluginRuntime {
     // A staged job's 30 s start timer begins after its files are copied: large staging is not a slow start (§6.2).
     let timer: NodeJS.Timeout | undefined = staging ? undefined : setTimeout(() => controller.abort('timed-out'), this.startTimeoutMs);
     const documentJob = parent && !intake && !tool && grant.owner !== 'plugin-event';
+    // Legacy document jobs keep the recognizer their builder passes; every other job except reads for a dashboard (and
+    // the tool jobs that join that class) gets the generic one.
+    const generic = !recognize && !documentJob && !dashboardRead ? this.genericOcr(grant, ocr) : undefined;
     job.done = Promise.resolve().then(() => {
       this.active(grant);
       signal.throwIfAborted();
@@ -453,6 +486,11 @@ export class PluginRuntime {
           signal.throwIfAborted();
           return recognize(params, signal);
         }
+        if (generic?.methods.has(method)) {
+          this.active(grant);
+          signal.throwIfAborted();
+          return generic.recognize(params, signal);
+        }
         if (assets && method === convertAssetMethod) {
           this.active(grant);
           signal.throwIfAborted();
@@ -460,7 +498,7 @@ export class PluginRuntime {
         }
         requirePlugin(!documentJob || method === 'sources.read', 'runtime-forbidden');
         return this.call(grant, method, params, job);
-      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize || assets ? ocrFrameLimit : undefined, environment, convertFiles,
+      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize || assets || generic ? ocrFrameLimit : undefined, environment, convertFiles,
       staging && {
         stage: async (input, output) => {
           job.workspace = { input, output };
@@ -1269,6 +1307,61 @@ export class PluginRuntime {
     }
   }
 
+  /**
+   * helpers.run (design KNOWLEDGE_PIPELINE_APP §6.2): `inputs` name files of this Application's own repositories
+   * (`repo: { id, paths }`) and its output handles (`outputs`), never page bytes. They are staged in the helper's
+   * `oep-inputs/` as `repo/<path>` and `outputs/<handle>/<path>`, a leading dot of a name becoming `dot-` (`.index` is
+   * `dot-index`), and listed for the helper in its prompt. The helper's Markdown files come back as a new output handle; helper failures are typed
+   * codes (requirement R2): `helper-missing`, `helper-signed-out` or `helper-failed`, with `params { helper, failure, reason? }`.
+   */
+  private async helperRun(grant: Grant, params: Record<string, unknown>, client?: AbortSignal) {
+    const helpers = this.dashboard.helpers;
+    requirePlugin(helpers, 'runtime-forbidden');
+    requirePlugin(Object.keys(params).every(key => ['helper', 'prompt', 'inputs'].includes(key)), 'runtime-input');
+    const helper = text(params.helper, 128);
+    const prompt = text(params.prompt, 64 * 1024);
+    const inputs = (params.inputs ?? {}) as Record<string, unknown>;
+    requirePlugin(inputs && typeof inputs === 'object' && !Array.isArray(inputs) &&
+      Object.keys(inputs).every(key => key === 'repo' || key === 'outputs'), 'runtime-input');
+    const files: { name: string; bytes: Buffer }[] = [];
+    if (inputs.repo !== undefined) {
+      const repo = inputs.repo as Record<string, unknown>;
+      requirePlugin(repo && typeof repo === 'object' && Object.keys(repo).every(key => key === 'id' || key === 'paths') &&
+        Array.isArray(repo.paths) && repo.paths.length > 0 && repo.paths.length <= 256, 'runtime-input');
+      const repositories = this.repositories(grant);
+      const root = repositories.directory(grant.id, repositoryId(repo.id));
+      const read: { path: string; bytes: Buffer }[] = [];
+      for (const path of new Set(repo.paths.map(path => repositoryPath(path, true).join('/')))) readTree(root, path, read, 'repo/');
+      files.push(...read.map(({ path, bytes }) => ({ name: helperInputName(path), bytes })));
+    }
+    if (inputs.outputs !== undefined) {
+      requirePlugin(Array.isArray(inputs.outputs) && this.dashboard.outputs, 'runtime-input');
+      for (const handle of new Set(inputs.outputs)) {
+        const folder = this.dashboard.outputs.path(grant.id, handle);
+        const read: { path: string; bytes: Buffer }[] = [];
+        for (const entry of readdirSync(folder).sort()) readTree(folder, entry, read);
+        files.push(...read.map(({ path, bytes }) => ({ name: helperInputName(`outputs/${handle}/${path}`), bytes })));
+      }
+    }
+    requirePlugin(files.length > 0, 'runtime-input');
+    requirePlugin(this.dashboard.outputs, 'runtime-forbidden');
+    const signal = AbortSignal.any([grant.stop.signal, ...client ? [client] : []]);
+    const result = await helpers.appHelperRun(helper, { prompt, inputs: files }, signal);
+    this.active(grant);
+    if ('failure' in result) {
+      const reason = 'reason' in result ? result.reason : undefined;
+      const code = reason === 'missing' ? 'helper-missing' : reason === 'signed-out' ? 'helper-signed-out' : 'helper-failed';
+      throw new PluginError(code, { helper, failure: result.failure, ...reason !== undefined && { reason } });
+    }
+    // The helper's files become an output handle like a job's `out/files/`, so later jobs stage them with `outputs`.
+    const folder = join(this.root, 'plugins', 'runtime', 'helper-output-' + randomUUID());
+    try {
+      writeTree(folder, result.files);
+      const output = await this.dashboard.outputs.register(grant.id, folder, signal);
+      return { output, files: result.files.map(({ path, bytes }) => ({ path, bytes: bytes.length })) };
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  }
+
   /** The file behind a repo-preview link of this owner and Application (§6.2), checked again when it is served. */
   previewFile(plugin: string, owner: string, token: string) {
     const preview = this.previews.get(token);
@@ -1372,6 +1465,18 @@ export class PluginRuntime {
           requirePlugin('content' in response && Buffer.byteLength(response.content) <= 24_000, 'model-unavailable');
           return { content: response.content };
         }
+        case 'models.generate': {
+          // The model's own limits (owner Q1): no call count, no prompt or size caps beyond the worker frame, no
+          // max_tokens and no own timeout; the job's timeout and cancel end it. The frozen apps keep models.complete.
+          requirePlugin(permissions.modelBroker === 'approved-gateway' && this.dashboard.generate, 'runtime-forbidden');
+          requirePlugin(Object.keys(params).every(key => key === 'system' || key === 'user') &&
+            typeof params.system === 'string' && typeof params.user === 'string' && params.user.trim(), 'runtime-input');
+          try { return await this.dashboard.generate(params.system, params.user, job.signal, job.beforeRequest); }
+          catch (error) {
+            job.signal.throwIfAborted();
+            throw error instanceof GenerateError ? new PluginError(error.code) : new PluginError('model-unavailable');
+          }
+        }
         case 'repo.read': {
           requirePlugin(job.repo, 'runtime-forbidden');
           return this.repositories(grant).read(grant.id, job.repo, params);
@@ -1416,6 +1521,12 @@ export class PluginRuntime {
         return { panels: components.panels.map(({ id }) => id), reviewTypes: components.reviewTypes,
           collections: components.collections, workers: components.pythonWorkers.map(({ id }) => id) };
       case 'jobs.start': return this.start(grant, params);
+      case 'helpers.list':
+        requirePlugin(this.dashboard.helpers, 'runtime-forbidden');
+        requirePlugin(Object.keys(params).every(key => key === 'recheck') &&
+          (params.recheck === undefined || typeof params.recheck === 'boolean'), 'runtime-input');
+        return { helpers: this.dashboard.helpers.appHelpers(params.recheck === true) };
+      case 'helpers.run': return this.helperRun(grant, params, client);
       case 'files.pick': {
         // The host's file dialog without the builder gate (§6.2): files multi-select, one folder per pick.
         requirePlugin(permissions.sourceBroker === 'approved-sources' && this.dashboard.picker, 'runtime-forbidden');
@@ -1435,6 +1546,21 @@ export class PluginRuntime {
       case 'repo.update': return this.repositories(grant).update(grant.id, params);
       case 'repo.delete': return this.repositories(grant).delete(grant.id, params);
       case 'repo.revert': return this.repositories(grant).revert(grant.id, params, this.identity(grant));
+      case 'repo.service':
+      case 'repo.serviceList':
+      case 'repo.clone':
+      case 'repo.remote': {
+        // The knowledge service for the Application's own repositories (§3.5); the same scope as the other repo calls.
+        this.repositories(grant);
+        const service = this.dashboard.service;
+        requirePlugin(service, 'runtime-forbidden');
+        const signal = AbortSignal.any([grant.stop.signal, ...client ? [client] : []]);
+        const result = method === 'repo.service' ? await service.service(params, signal) :
+          method === 'repo.serviceList' ? await service.list(grant.id, signal) :
+            method === 'repo.clone' ? await service.clone(grant.id, params, signal) : await service.remote(grant.id, params, signal);
+        this.active(grant);
+        return result;
+      }
       case 'repo.discard': return this.repositories(grant).discard(grant.id, params);
       case 'repo.preview': {
         // nav.open { target: 'repo-file' }: a short-lived link to the read-only preview endpoint (§6.2).

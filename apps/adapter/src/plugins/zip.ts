@@ -7,14 +7,15 @@ export const expandedLimit = 32 * 1024 * 1024;
 export const entryLimit = 258;
 
 export class PluginError extends Error {
+  /** `params` reach the page as `error.detail.params` (for example `{ helper, failure, reason }` or the reason of
+   * `service-refused`); never a secret. */
   constructor(readonlyCode: string, params?: Record<string, string | number>) {
     super(readonlyCode);
     this.code = readonlyCode;
-    this.params = params;
+    if (params) this.params = params;
   }
 
   readonly code: string;
-  /** Details the page reads from `error.detail.params` (for example `{ helper, failure, reason }`). */
   readonly params?: Record<string, string | number>;
 }
 

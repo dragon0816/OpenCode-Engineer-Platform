@@ -9,6 +9,7 @@ import { assistantMessages, createSession, promptID, submitOnce } from '../../ad
 import { waitForOutcome } from '../../adapter/src/opencode/reconcile.ts';
 import { supervise } from './supervisor.ts';
 import { startKnowledgeRuntime } from './knowledge.ts';
+import { startAppModels } from '../../adapter/src/opencode/app-models.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { defaultTurnConcurrency, ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
 import { startBrokerMcp } from '../../adapter/src/opencode/broker-mcp.ts';
@@ -150,6 +151,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   let supervisor: Awaited<ReturnType<typeof supervise>>;
   const startupReadiness = new StartupReadiness();
   let knowledge: Awaited<ReturnType<typeof startKnowledgeRuntime>> | undefined;
+  let appModels: Awaited<ReturnType<typeof startAppModels>> | undefined;
   const toolTickets = profile ? new ToolTickets() : undefined;
   const mcpOAuth = profile ? new McpOAuth(dirname(profile), synthetic?.openMcpBrowser ?? openBrowser, synthetic?.mcpCredentials) : undefined;
   let broker: Awaited<ReturnType<typeof startBrokerMcp>> | undefined;
@@ -201,7 +203,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     await reloading.catch(() => {});
     toolTickets?.close();
     mcpOAuth?.close();
-    const results = await Promise.allSettled([broker?.close(), remoteMcp?.close(), knowledge?.close(), relay.close(),
+    const results = await Promise.allSettled([broker?.close(), remoteMcp?.close(), knowledge?.close(), appModels?.close(), relay.close(),
       synthetic?.isolatedJob ? undefined : webEdge?.close(), synthetic?.isolatedJob ? undefined : searxng?.stop(), teamsDriver?.close()]);
     systemNetwork?.close();
     if (results.some((result) => result.status === 'rejected')) throw new Error('Runtime relays could not close');
@@ -210,6 +212,9 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     if (profile) {
       startup.stage = 'knowledge';
       knowledge = await startKnowledgeRuntime(profile, root, { ...settings, upstream: settings, alias, aliases,
+        additionalAlias: name => quickAliases().includes(name), invalidModel }, () => alias, modelSeat);
+      // Applications' models.generate: its own unscoped relay, independent of the legacy knowledge runtime.
+      appModels = await startAppModels(root, { ...settings, upstream: settings, alias, aliases,
         additionalAlias: name => quickAliases().includes(name), invalidModel }, () => alias, modelSeat);
     }
     if (toolTickets) {
@@ -343,6 +348,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       const changedConnection = !credentialsConfigured || settings.url !== connection.url || settings.key !== connection.key;
       relay.protectUpstream(connection);
       knowledge?.protectUpstream(connection);
+      appModels?.protectUpstream(connection);
       Object.assign(settings, connection);
       aliases.splice(0, aliases.length, ...selected);
       alias = nextAlias;
@@ -379,7 +385,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
         alias = name;
       },
       endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact,
-      addRedactionMarker: relay.addMarker, knowledge,
+      addRedactionMarker: relay.addMarker, knowledge, appModels,
       /** Serves the enabled Applications' read-only agent tools through the broker (kept for a broker that starts later). */
       setApplicationTools(tools: readonly ApplicationToolDefinition[]) { applicationTools = tools; broker?.setApplicationTools(tools); },
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,

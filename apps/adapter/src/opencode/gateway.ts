@@ -200,9 +200,25 @@ const invalidModelText = /invalid model|unknown model|no such model|model[^.\n]{
 
 /** Whether an upstream error says the requested model is not served (so the model list is out of date). */
 export async function invalidModelResponse(response: Response) {
-  if (response.status !== 400 && response.status !== 404) { await response.body?.cancel().catch(() => undefined); return false; }
-  try { return invalidModelText.test((await boundedUpstreamText(response)).slice(0, 4_000)); }
-  catch { return false; }
+  return (await upstreamFailure(response)).invalidModel;
+}
+
+// Providers' context-length refusals, as LiteLLM passes them on: OpenAI `context_length_exceeded` / "maximum context
+// length", Anthropic "prompt is too long", LiteLLM `ContextWindowExceededError`, Gemini "input token count … exceeds".
+const contextTooLongText = /context[_ ]length[_ ]exceeded|maximum context length|context ?window ?exceeded|exceeds? (?:the )?(?:model's )?(?:maximum )?context (?:window|length)|prompt is too long|input is too long|too many (?:input )?tokens|input token count[^.\n]{0,80}exceeds/i;
+
+/**
+ * Reads an upstream error once and classifies it: a model the gateway does not serve (400 or 404) and a request longer
+ * than the model's context (any 4xx but 429). Only these fixed flags leave this function, never the upstream text.
+ */
+export async function upstreamFailure(response: Response) {
+  const clientError = response.status >= 400 && response.status < 500 && response.status !== 429;
+  if (!clientError) { await response.body?.cancel().catch(() => undefined); return { invalidModel: false, contextTooLong: false }; }
+  let text = '';
+  try { text = (await boundedUpstreamText(response)).slice(0, 4_000); }
+  catch { /* An unreadable body classifies as neither. */ }
+  return { invalidModel: (response.status === 400 || response.status === 404) && invalidModelText.test(text),
+    contextTooLong: contextTooLongText.test(text) };
 }
 
 /** `invalidModel` hears of a model the gateway says it does not serve, so OEP refreshes its model list instead of retrying. */
@@ -641,10 +657,11 @@ export async function startGateway(options: GatewayConnection & {
           signal.throwIfAborted();
           if (!upstream.ok) {
             status = upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502;
-            if (await invalidModelResponse(upstream)) {
+            const failure = await upstreamFailure(upstream);
+            if (failure.invalidModel) {
               issue = 'invalid-model';
               options.invalidModel?.(body.model);
-            }
+            } else if (failure.contextTooLong) issue = 'context-too-long';
           } else if (body.stream === true) {
             if (upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
               await upstream.body?.cancel().catch(() => undefined);
@@ -718,7 +735,10 @@ export async function startGateway(options: GatewayConnection & {
         ...(options.scoped && { turn: turnID }) });
     }
     if (!response.destroyed && !response.headersSent) send(response, status, {
-      error: { message: error === 'local-gateway-restarting' ? localGatewayRestartMessage : `OEP relay status ${status}` },
+      error: { message: error === 'local-gateway-restarting' ? localGatewayRestartMessage : `OEP relay status ${status}`,
+        // A fixed code, never the upstream text: callers that split their input (models.generate) need to tell a
+        // context-length refusal from other refusals.
+        ...(issue === 'context-too-long' && { code: 'context-too-long' }) },
     });
   });
   await new Promise<void>((resolve, reject) => {

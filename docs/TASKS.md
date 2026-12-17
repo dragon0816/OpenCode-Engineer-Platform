@@ -4138,7 +4138,31 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   bridge; core B S5 `models.generate` → S15 `documents.ocr` for every Application → S4 `helpers.run` → S6 service
   connection and KB server `kind: "repo"` → S8 release; app A S9 card check → S10 placement, undo, Skill redo → S11
   converter (with OCR) and runner → S12 index and tools; app B S13 page; then S14 end to end, labels and review.
-- [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
+- [x] App A S9–S12 (branch `t3/kb-pipeline-app-engine`): card check, header subset and Skill contract; placement,
+  raw naming, undo, Skill redo with C1; converter with OCR and the runner; SQLite index, summary and the four
+  `oep_kb_*` answers; the page's run chain and read jobs. 162 app tests pass (`npm run test:app:knowledge`);
+  `npm run build:plugin:knowledge` gives `dist/plugins/Knowledge.oepapp`. Lint, typecheck and scan (0 hits) pass;
+  full `npm test` 1,591: 1,583 pass, 5 skipped, 3 failed, of which two pass alone and one is the known `update-ref`
+  KB server test. Against the fake core only: real core calls wait for core A/B (S14).
+- [x] Core B S5, S15, S4, S6, S8 (branch `t3/kb-pipeline-core-services`, core A and app A merged in): `models.generate`,
+  `documents.ocr` for every Application, `helpers.run`, the neutral knowledge-service connection with `repo.service`,
+  `repo.serviceList`, `repo.clone`, `repo.remote` and KB server `kind: "repo"` (`GET /v1/kbs?kind=repo`), and the
+  release bundling of `Knowledge.oepapp` with Knowledge-Base 1.2.21. Release determinism passes.
+- [ ] **Blocking `npm test` (3 SDK contract tests):** the runtime now dispatches `models.generate`, `helpers.*`,
+  `files.pick` and `repo.*` (core A and core B), but the OEP-plugin SDK contract (`tests/fixtures/plugin-sdk/contract.json`
+  `rpcMethods`, `hostRules.sha256`, contract/SDK version) and the SDK preview (`apps/app-sdk/src/preview.ts`
+  `previewPageMethods`, `previewAllows`) do not list them. Needs a coordinated SDK contract bump (external SDK
+  repository) before merge; decision for the orchestrator or owner.
+- [ ] Page adopts core's names (S14, DECISIONS core B error codes): drop the `plugin-` prefix in `errors.js`, refusal
+  reasons `too-large` and `service-outdated`, `repo.service` status `{ connection }`, `connect` with `url`.
+- [ ] Core B follow-ups: a test that dashboard-read and tool jobs do not get `documents.ocr`; SDK preview
+  (`previewAllows`) does not know `helpers.*` or the repo service calls; app A's manifest declares `dataScope: none`
+  but `repo.*` needs `plugin-workspace` (S14); move `openlab-client.ts` out of `knowledge-sources/` before the legacy
+  app is removed.
+- [ ] S14: wire `payload/tools.json` into core A's agent-tool declaration; confirm the job-folder layout
+  (`kbapp/jobdir.py`) and the contract questions in DECISIONS (app A S9–S12); page treats `{error}` results as job
+  errors; move the `ui` block into `manifest.json` after the merge.
+- [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is only the rebuilt release bundle, worker 1.7.6); removal later
   with the owner's OK.
 - [x] Core A S1–S3 and S7 (branch `t3/kb-pipeline-core-repo`, not merged; the orchestrator merges): generic `repo.*`,
   `files.pick`, job staging and output handles, repo-file preview, new error codes; `components.agentTools`,
@@ -4157,6 +4181,7 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   tests: 1,585 pass, 5 skipped, 1 fail. The failure is `tests/contract/kb-server.test.ts` "KB Git history retains and
   packs …" (`git update-ref --stdin` exits 128). It is intermittent: 15 of 17 reruns alone passed. `apps/kb-server` and
   the test are identical to main, so the merge did not cause it.
-- [ ] Decide the number of the bundled Knowledge-Base package (DECISIONS: rebuilt bundle differs in `payload/ui/main.js`).
+- [x] Decide the number of the bundled Knowledge-Base package: 1.2.21, worker 1.7.6 (worker files byte-identical;
+  DECISIONS 2026-12-17, core B S5/S15/S4/S6/S8).
 - [ ] Find the cause of the intermittent `update-ref` failure in the KB server history test.
 - [ ] S6: owner decision on knowledge bases whose push exceeds the service's 95 MB per-request limit (S0 finding).

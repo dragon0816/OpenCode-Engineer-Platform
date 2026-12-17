@@ -8922,3 +8922,99 @@ Contracts are in design §6.2.1 (calls) and §6.2.2 (agent tools). Decisions tak
   optional manifest key); the templates use none of it, and an app that does declares its own higher
   `oepCompatibility` (the Knowledge app: 1.0.66). Rejected: raising the contract's host range, which would change the
   template bytes for no benefit to existing apps.
+
+## 2026-12-17 · Knowledge pipeline app A, S9–S12: the app's engine and its own choices (branch `t3/kb-pipeline-app-engine`)
+
+- **Scope.** `plugins/knowledge` (`oep.knowledge` 1.0.0, worker `oep.knowledge.worker`): S9 card check, header
+  subset and Skill contract; S10 placement, raw naming, one-commit runs, undo by Git, Skill redo with C1; S11
+  converter, OCR through `documents.ocr`, runner on `models.generate` or `helpers.run`; S12 SQLite index,
+  `summary.json`, staleness and the four `oep_kb_*` tool answers. Python stdlib plus pypdfium2 only; no legacy code is
+  imported or called. Core calls are coded against design §6.2 with a fake core (`tests/fakecore.py`, a real
+  temporary Git repository) until core A and core B land.
+- **Job folder layout is one file.** `kbapp/jobdir.py` holds every staging name (`in/picks/<h>`, `in/outputs/<h>`,
+  `in/repo`, `in/kbs/<kb>/summary.json`, `out/files`, `out/repo`, `out/repo.remove`). The design does not fix
+  these names; when core A's staging lands, only this file changes. Rejected: reading paths from each request,
+  which would spread the contract over every operation.
+- **The index is built in the job that commits.** `place` and `init` build `.index/index.sqlite` and
+  `.index/summary.json` right after `repo.apply` returns the new commit and write them with a message-less
+  `repo.apply`. `rebuild` (page open, clone, pull) converts missing renditions from `raw/` and re-indexes. A failed
+  build writes nothing; the old index keeps answering with `index.stale`. `index-status` reads `meta.built_from` from
+  the staged index (the file core stages for tool jobs), falling back to `summary.json`.
+- **Paging.** Every tool answer stays under 64 KiB measured as the worker frame encodes it (ASCII-escaped JSON), far
+  below the 256 KiB frame. Cursors are `v1.<base64url>` bound to the index commit (find, read_card with the card id) or
+  to the raw file (read_raw byte offset), so a cursor from an older index is refused with `tool-cursor` instead of
+  returning shifted results. No count limit is added. `read_raw` loops over `repo.read` ranges and never splits a UTF-8
+  character.
+- **Own choices where the design is silent:** in a Skill redo a regenerated card may not take the id of a kept
+  imported card (rejected with a reason); raw files no accepted card cites are not stored; in path ② a `.md` file is a
+  card when its header has a `format:` line; `oep_kb_find` reports `both` when a card relates both ways; a job result
+  above 192 KiB goes to `out/files/result.json` and the frame carries counts.
+- **Open contract questions for core A/B** (listed in the app A report): the HEAD field in requests and the reply
+  shapes of `repo.apply` and `repo.read`; the `out/repo.remove` format; whether `repo.create` makes a first commit
+  (the app commits `Kind: skill` itself); who sets the commit author; the manifest key for agent tools (the current
+  parser refuses unknown keys, so the declarations ship as `payload/tools.json` for core A to wire); how the list tool
+  receives granted KBs (`kbs` in the request or `in/kbs/`); how helper inputs name files inside an output handle.
+- **Aligned with app B's page contract** (`KNOWLEDGE_PIPELINE_PAGE.md` §3, branch `t3/kb-pipeline-app-page` at
+  `5fa3bf2`). Accepted the run chain: `{op: 'run', kind: create|raw|cards|skill}` answers `{next: {input, stage?,
+  picks?, helpers?}}` or `{summary}`; `kbapp/chain.py` drives convert → generate (Gateway) or prepare + helper tasks →
+  place, and `$self` names the returning job's output (`SKILL.md` and `parts/<sha>/<n>.txt` in it). The worker does not
+  get handle names, so every chain job marks its output with `step.json {run, step, seq}` and later jobs pick the
+  latest conversion or generation among the staged outputs; unmarked outputs are helper cards. Path ② also converts
+  its raw files, so renditions exist right after the commit. Page jobs `index`, `summary`, `browse`, `card` and the
+  `skill-check` counts are in `kbapp/pageops.py`; our reason codes map to the page's codes (`image-format`,
+  `no-text`, `tag-required`, …) with the full reason attached. `index` hands over once to a job that also stages
+  `raw/` and `.index/` when the page's first stage lacks `raw/`. The manifest's page gets its `ui` block from the build
+  script when `payload/ui/index.html` exists (validated with app B's files: 50 files, parser OK).
+- **One change asked of the page:** a worker cannot fail a job with a code today (an exception only gives
+  `plugin-runtime-failed`), so failures come back as a result `{error, params, reason}`; the page's job helper should
+  treat such a result as a job error with that code (`repo-changed`, `repo-dirty`, `index-unavailable`, …).
+
+## 2026-12-17 · Knowledge pipeline core B, S5/S15/S4/S6/S8: core services and release bundling (branch `t3/kb-pipeline-core-services`)
+
+- **S5 `models.generate` (`d52fc90`).** A worker-only call on an unscoped relay path: no `max_tokens`, no call count,
+  no prompt or size cap and no own timeout, as the design states. It returns `finish` (`stop` or `length`) and tells a
+  context-length refusal apart from other model failures. The relay reads an upstream 4xx body once and adds only a
+  fixed code. The frozen apps keep `models.complete` unchanged. Rejected: extending `models.complete`, which the frozen
+  apps depend on byte for byte.
+- **S15 `documents.ocr` (`4569ff5`).** The existing `documentOcr` recognizer is built lazily on a job's first OCR call
+  for the normal jobs of every Application; Windows OCR first, the Gateway image model only for an Application holding
+  `modelBroker`. The existing per-job bounds stay; `bi.ocr` stays the frozen apps' alias. Pages and dashboard-read jobs
+  do not get it (no test yet pins the exclusion for dashboard-read and tool jobs: a known gap).
+- **S4 `helpers.run` (`be1250d`, adapted in the merge `d9aca1d`).** Reuses the staged helper run behind the BI stages
+  (ten-minute cap, input limit, secret check). Inputs are repository paths and output handles only; the helper's
+  Markdown under `output/` comes back as a new output handle through core A's `JobOutputs`. After merging core A
+  (`b0121e0`), repository inputs are read through `AppRepositories` and the app-local `OutputStore` was removed.
+- **S6 neutral knowledge-service connection (`d9c47b2`).** OpenLab's connection code moved unchanged into
+  `apps/adapter/src/knowledge-service/connection.ts`, stored under `<data>/knowledge-service/openlab.json` (same file
+  format), adopted once from the legacy app's file when the neutral one is missing. The legacy Knowledge-Base app
+  receives the shared connection, so both apps see one sign-in; its own tests still create a private connection.
+  `ServiceRepositories` adds `repo.service`, `repo.serviceList`, `repo.clone` and `repo.remote` (create, push,
+  fast-forward-only pull with metadata sync). Rejected: keeping the connection inside the legacy app, which the
+  design wants removable.
+- **Contract change: `GET /v1/kbs` lists `kind: "repo"` KBs only with `?kind=repo`.** OEP 1.0.65's client throws on an
+  unknown kind, so a client-side filter would break existing installations' listings. Design §3.5 and §6.2 updated in
+  the same commit. Also new: `PluginError` carries `params` to the page (`detail.params`) and two codes,
+  `service-unavailable` (503) and `repo-invalid` (422).
+- **Push limit.** A 413 from the service maps to `service-refused {reason: 'too-large'}`; a secret-scan refusal to
+  `reason: 'secret'`. What to do with KBs above the 95 MB per-request limit stays an open owner question.
+- **S8 release (`4a6b7fa`).** `plugins/Knowledge.oepapp` (`oep.knowledge` 1.0.0, OEP `>=1.0.66`) ships beside the
+  frozen apps; the release scan reads it entry by entry and its Python tests are not shipped. No binary allowlist
+  change: the app carries no executables. The bundled legacy Knowledge-Base becomes **1.2.21**: a byte comparison of
+  all 21 tracked payload files (16 worker `.py`) against 1.2.20 (`65b81d2`) found them identical, so the worker stays
+  **1.7.6**; only the generated UI bundle differs. Rejected: re-shipping 1.2.20 with different bytes (versions are
+  never reused).
+
+## 2026-12-17 · Knowledge pipeline core B: error codes aligned with the finished page (branch `t3/kb-pipeline-core-services`)
+
+- **`helpers.run` failures are thrown codes, not results.** `helper-missing`, `helper-signed-out` and `helper-failed`,
+  each with `params { helper, failure, reason? }`, as app B's page expects (KNOWLEDGE_PIPELINE_PAGE §5 question 7) and as
+  design §6.2's own error list already said. Rejected: keeping the typed `{ failure }` result, which would have left
+  the page's helper messages unreachable.
+- **Service failures split three ways.** `service-signed-out` (issues `service-connect`, `service-auth`, `git-auth`,
+  `service-marketplace-sign-in`), `service-unreachable` (`service-offline`, `service-timeout`, `service-dns`,
+  `service-refused`, `git-offline`, `service-marketplace-offline`) and `service-unavailable` for the rest; all keep
+  `params.issue`. The size refusal adds `params.limit` (95,000,000 bytes, the service's S0 limit). Page question 6.
+- **Kept as designed; the page adapts in S14:** refusal reasons `too-large` and `service-outdated` (the page reads
+  `size` and `outdated`); `repo.service` status `{ connection }` (the page reads `state`); `connect` needs `url`; the
+  page receives `plugin-<code>` in `error.code` and `error.detail.code`, so its `errors.js` must drop the `plugin-`
+  prefix. Reason: these are design §6.2 names that the legacy-compatible host already uses.

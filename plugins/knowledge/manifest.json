@@ -1,0 +1,57 @@
+{
+  "format": "oep.app/v1",
+  "id": "oep.knowledge",
+  "version": "1.0.0",
+  "name": {
+    "en": "Knowledge",
+    "zh-TW": "知識庫"
+  },
+  "publisher": "OEP",
+  "category": "knowledge-building",
+  "oepCompatibility": "0.0.0 || >=1.0.66 <2.0.0",
+  "permissions": {
+    "operations": [
+      "worker.run"
+    ],
+    "dataScope": "none",
+    "workers": [
+      "oep.knowledge.worker"
+    ],
+    "modelBroker": "approved-gateway",
+    "sourceBroker": "none"
+  },
+  "components": {
+    "skills": [],
+    "workflows": [],
+    "pythonWorkers": [
+      {
+        "id": "oep.knowledge.worker",
+        "version": "1.0.0",
+        "entry": "worker.py",
+        "timeoutMs": 600000,
+        "dependencies": [
+          {
+            "distribution": "pypdfium2",
+            "module": "pypdfium2"
+          }
+        ]
+      }
+    ],
+    "dataSchemas": [],
+    "pages": [
+      {
+        "id": "oep.knowledge.home",
+        "version": "1.0.0",
+        "entry": "page.json",
+        "titleKey": "page.title",
+        "strings": {
+          "en": "en.json",
+          "zh-TW": "zh-TW.json"
+        }
+      }
+    ],
+    "panels": [],
+    "reviewTypes": [],
+    "collections": []
+  }
+}

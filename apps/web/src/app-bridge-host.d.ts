@@ -7,9 +7,11 @@ export declare const secretCooldownMs: number;
 export declare function requiredText(value: unknown, limit: number, what?: string): string;
 export declare function exclusive(cooldownMs?: number, clock?: () => number): <T>(run: () => Promise<T> | T) => Promise<T>;
 export type CertificateOfferInfo = { issue: string; origin: string; fingerprint: string; issuer?: string };
+export declare const repoServiceFields: Readonly<Record<string, readonly string[]>>;
 export declare function serviceCall(params: Record<string, unknown>, options: {
   send: (data: Record<string, unknown>) => Promise<any>;
   confirm: (offer: CertificateOfferInfo) => Promise<boolean> | boolean;
+  fields?: Readonly<Record<string, readonly string[]>>;
 }): Promise<any>;
 export declare class BridgeError extends Error {
   constructor(code: string, message?: string, detail?: unknown);

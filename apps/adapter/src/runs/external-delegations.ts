@@ -23,7 +23,17 @@ export type ExternalWorkerOptions = {
   // Check every helper in the background when the adapter starts, as after an upgrade or a settings restart, so Settings
   // never shows a helper as unchecked.
   checkOnStart?: boolean;
+  /** Tests only: a shorter cap for Applications' helper runs. */
+  appHelperTimeoutMs?: number;
 };
+
+/** Why an Application's helper is not ready (helpers.list, requirement R1). */
+export type AppHelperReason = 'disabled' | 'missing' | 'signed-out' | 'checking' | 'probe-failed' | 'probe-timeout' | 'unavailable';
+/** A typed helpers.run failure (requirement R2): never a generic error. */
+export type AppHelperFailure = { failure: 'unavailable'; reason: AppHelperReason } |
+  { failure: 'secret' | 'input-limit' | 'stop-unverified' | 'timeout' | 'output-missing' | 'output-invalid' | 'cancelled' | 'failed' };
+/** The existing ten-minute cap of the staged helper runs. */
+export const appHelperTimeoutMs = 600_000;
 
 /** Each helper extraction run gets two minutes plus twenty seconds per chunk, at most ten minutes. */
 export const biExtractionTimeout = (chunks: number) => Math.min(600_000, 120_000 + 20_000 * chunks);
@@ -179,9 +189,33 @@ export class ExternalDelegations {
   private async biHelperRun(assistant: string, request: { operation: 'bi-conversion' | 'bi-extraction'; task: string;
     inputs: { name: string; bytes: Buffer; kind: SnapshotFile['kind'] }[]; output: string; outputLimit: number; timeoutMs: number },
     signal: AbortSignal) {
+    let output: unknown;
+    await this.stagedRun(assistant, request, signal, (provider) => provider !== 'gemini_cli' && provider !== 'antigravity_cli' &&
+      provider !== 'copilot_cli', (directory, digest) => {
+      const index = verifiedExternalChanges(directory, digest).findIndex(({ path }) => path === request.output);
+      const file = index >= 0 ? verifiedExternalOutput(directory, digest, index) : undefined;
+      if (!file || file.data.length > request.outputLimit) throw new DelegationError(externalCopyUnsafe);
+      try { output = JSON.parse(file.data.toString('utf8')); }
+      catch (error) {
+        // Extraction retries a malformed result once; conversion keeps failing as it did.
+        if (request.operation === 'bi-conversion') throw error;
+        output = undefined;
+      }
+    }, 'bi-convert:');
+    return output;
+  }
+
+  /**
+   * The staged run shared by the BI stages and Applications' helpers.run: a read-only copy of the inputs, the helper's
+   * sandbox on, no search and no MCP server, the input limit and secret check, and the verified changes handed to
+   * `consume`. Serialized per helper by the assistant's writer lock.
+   */
+  private async stagedRun(assistant: string, request: { operation: string; task: string;
+    inputs: { name: string; bytes: Buffer; kind: SnapshotFile['kind'] }[]; timeoutMs?: number },
+    signal: AbortSignal, allowed: (provider: Provider) => boolean, consume: (directory: string, digest: string) => void, lock: string) {
     const agent = this.store.agents().find(({ id }) => id === assistant);
     const provider = agent?.modelSource;
-    if (!agent || !isProvider(provider) || provider === 'gemini_cli' || provider === 'antigravity_cli' || provider === 'copilot_cli' || agent.state !== 'active') {
+    if (!agent || !isProvider(provider) || !allowed(provider) || agent.state !== 'active') {
       throw new DelegationError('external-disabled');
     }
     const settings = this.store.external.settings(provider);
@@ -208,30 +242,98 @@ export class ExternalDelegations {
       inputs: request.inputs.map(({ name, bytes, kind }) => describe(name, bytes, kind)) };
     const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: settings.revision,
       digest: sha256(canonical({ manifest, provider, settingsRevision: settings.revision })), manifest, content };
-    let output: unknown;
     const launch = () => this.options.executor!.execute(snapshot, id, { timeoutMs: request.timeoutMs, purpose: 'bi-conversion' }, signal,
-      validate, validate, () => {}, validate, true, (directory, digest) => {
-        const index = verifiedExternalChanges(directory, digest).findIndex(({ path }) => path === request.output);
-        const file = index >= 0 ? verifiedExternalOutput(directory, digest, index) : undefined;
-        if (!file || file.data.length > request.outputLimit) throw new DelegationError(externalCopyUnsafe);
-        try { output = JSON.parse(file.data.toString('utf8')); }
-        catch (error) {
-          // Extraction retries a malformed result once; conversion keeps failing as it did.
-          if (request.operation === 'bi-conversion') throw error;
-          output = undefined;
-        }
-      });
+      validate, validate, () => {}, validate, true, consume);
     const folders = this.store.assistantProjects!;
     try {
       if (folders.get(assistant)) await folders.withWriter(assistant, id, signal, launch);
-      else await folders.writers.run('bi-convert:' + assistant, id, signal, launch);
+      else await folders.writers.run(lock + assistant, id, signal, launch);
     } catch (error) {
       if (error instanceof ExternalExecutionUnknown) throw new DelegationError('external-stop-unverified');
       signal.throwIfAborted();
       if (error instanceof DelegationError) throw error;
       throw new DelegationError('external-cli-failed');
     }
-    return output;
+  }
+
+  /**
+   * Readiness of a helper for Applications' helpers.list (design KNOWLEDGE_PIPELINE_APP §6.2, requirement R1): `checking`
+   * only while a check is queued or running; a check that timed out or failed is `probe-timeout` or `probe-failed`,
+   * never `checking` or `signed-out`. A helper that was never checked is checked now.
+   */
+  helperReadiness(provider: Provider, enabled: boolean): { ready: true } | { ready: false; reason: AppHelperReason } {
+    if (!enabled || !this.store.external.settings(provider).enabled) return { ready: false, reason: 'disabled' };
+    if (!this.options.executor && !this.options.intakeFixture) return { ready: false, reason: 'unavailable' };
+    this.checkUnknown(provider);
+    if (this.checking(provider)) return { ready: false, reason: 'checking' };
+    const status = this.status(provider);
+    if (helperReady(status)) return { ready: true };
+    if (status.issue === 'timeout') return { ready: false, reason: 'probe-timeout' };
+    if (status.issue === 'failed') return { ready: false, reason: 'probe-failed' };
+    if (status.installation === 'missing') return { ready: false, reason: 'missing' };
+    if (status.installation !== 'detected') return { ready: false, reason: 'unavailable' };
+    if (status.login === 'signedOut' || status.login === 'reauthRequired') return { ready: false, reason: 'signed-out' };
+    if (status.login === 'probeFailed') return { ready: false, reason: 'probe-failed' };
+    return { ready: false, reason: 'unavailable' };
+  }
+
+  /** Applications' helpers: Claude Code and Codex assistants, each with its readiness (R1). `recheck` probes again. */
+  appHelpers(recheck = false) {
+    const agents = this.store.agents().filter(({ modelSource }) => modelSource === 'claude_code' || modelSource === 'codex_cli');
+    if (recheck) {
+      for (const provider of new Set(agents.map(({ modelSource }) => modelSource as Provider))) {
+        void this.check(provider, this.closing.signal, true).catch(() => {});
+      }
+    }
+    return agents.map(({ id, name, modelSource, state }) => ({ id, label: name, provider: modelSource as Provider,
+      ...this.helperReadiness(modelSource as Provider, state === 'active') }));
+  }
+
+  /**
+   * One helper run for an Application page (helpers.run): the staged run with the app's prompt and input files. The
+   * helper writes Markdown files into `output/` of its working copy; those files come back, nothing else. The run has
+   * the existing ten-minute cap of the staged helper runs. Failures are typed (requirement R2), never generic.
+   */
+  async appHelperRun(assistant: string, request: { prompt: string; inputs: { name: string; bytes: Buffer }[] }, signal: AbortSignal):
+    Promise<{ files: { path: string; bytes: Buffer }[] } | AppHelperFailure> {
+    const agent = this.store.agents().find(({ id }) => id === assistant);
+    const provider = agent?.modelSource;
+    if (!agent || (provider !== 'claude_code' && provider !== 'codex_cli')) return { failure: 'unavailable', reason: 'missing' };
+    const readiness = this.helperReadiness(provider, agent.state === 'active');
+    if (!readiness.ready) return { failure: 'unavailable', reason: readiness.reason };
+    const timeoutMs = this.options.appHelperTimeoutMs ?? appHelperTimeoutMs;
+    const timer = AbortSignal.timeout(timeoutMs);
+    const run = AbortSignal.any([signal, timer]);
+    const files: { path: string; bytes: Buffer }[] = [];
+    try {
+      // The cap is this run's own signal, so its end is told apart from a helper that failed.
+      await this.stagedRun(assistant, { operation: 'app-helper',
+        task: request.prompt + '\n\nThe input files are in oep-inputs/ and are read-only. Write each result as one Markdown (.md) ' +
+          'file in the folder output/ of the working copy. Nothing else you write is kept.',
+        inputs: request.inputs.map(({ name, bytes }) => ({ name, bytes, kind: 'derived' as const })) }, run,
+      candidate => candidate === 'claude_code' || candidate === 'codex_cli', (directory, digest) => {
+        verifiedExternalChanges(directory, digest).forEach(({ path }, index) => {
+          if (!/^output\/(?:[^/]+\/)*[^/]+\.md$/i.test(path)) return;
+          const file = verifiedExternalOutput(directory, digest, index);
+          if (file) files.push({ path: path.slice('output/'.length), bytes: file.data });
+        });
+      }, 'app-helper:');
+    } catch (error) {
+      if (signal.aborted) return { failure: 'cancelled' };
+      if (timer.aborted) return { failure: 'timeout' };
+      const code = error instanceof DelegationError ? error.code : 'external-cli-failed';
+      if (code === 'external-secret') return { failure: 'secret' };
+      if (code === 'external-input-limit') return { failure: 'input-limit' };
+      if (code === 'external-stop-unverified') return { failure: 'stop-unverified' };
+      if (code === externalCopyUnsafe) return { failure: 'output-invalid' };
+      if (['external-disabled', 'external-settings-changed', 'external-cli-login-unavailable', 'external-cli-unsupported',
+        'external-helper-unavailable', 'external-auth-busy'].includes(code)) {
+        const now = this.helperReadiness(provider, this.store.agents().find(({ id }) => id === assistant)?.state === 'active');
+        return { failure: 'unavailable', reason: now.ready ? 'unavailable' : now.reason };
+      }
+      return { failure: 'failed' };
+    }
+    return files.length ? { files } : { failure: 'output-missing' };
   }
 
   biConversion() {

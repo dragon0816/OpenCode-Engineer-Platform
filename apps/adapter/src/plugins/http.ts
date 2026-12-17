@@ -57,6 +57,10 @@ export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'repo-failed': [422, 'plugin-repo-failed'],
   'file-not-found': [404, 'plugin-file-not-found'],
   'service-refused': [502, 'plugin-service-refused'],
+  'service-unavailable': [503, 'plugin-service-unavailable'],
+  'service-signed-out': [409, 'plugin-service-signed-out'],
+  'service-unreachable': [503, 'plugin-service-unreachable'],
+  'repo-invalid': [422, 'plugin-repo-invalid'],
   'index-unavailable': [409, 'plugin-index-unavailable'],
   'helper-missing': [409, 'plugin-helper-missing'],
   'helper-signed-out': [409, 'plugin-helper-signed-out'],
@@ -241,7 +245,9 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+(?:\.[a-z]+)?$/.test(method) || Object.keys(rest).length ||
           !params || typeof params !== 'object' || Array.isArray(params)) throw new HttpError(400, 'plugin-runtime-input');
         if (method.startsWith('knowledge.') || method.startsWith('settings.')) response.setHeader('Cache-Control', 'no-store');
-        if (method === 'bi.inspect' || method === 'bi.source' || method === 'bi.create' || method === 'bi.attach') {
+        if (method === 'bi.inspect' || method === 'bi.source' || method === 'bi.create' || method === 'bi.attach' || method === 'helpers.run' ||
+          // A closed page stops a sign-in or listing; a clone, push or pull runs to its end (only disabling the app stops it).
+          method === 'repo.service' || method === 'repo.serviceList') {
           const client = new AbortController();
           const disconnect = () => client.abort();
           response.once('close', disconnect);

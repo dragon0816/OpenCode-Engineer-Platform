@@ -289,7 +289,13 @@ export class ExternalExecutor {
     }
     let candidate: HelperCli | undefined;
     try { candidate = await this.#probe(provider, signal); }
-    catch { this.#ready.delete(provider); this.#status.set(provider, unavailableHelper); return this.status(provider); }
+    catch {
+      this.#ready.delete(provider);
+      // A check that ran out of time or could not run says so, instead of looking like a helper never checked (which
+      // would show 「正在檢查」 for good; requirement R1 of the Knowledge pipeline design).
+      this.#status.set(provider, { ...unavailableHelper, issue: signal.aborted ? 'timeout' : 'failed' });
+      return this.status(provider);
+    }
     // Explicit rechecks return the refreshed catalog. Startup status checks publish readiness while discovery runs.
     const models = candidate && this.#refreshModels(provider, candidate, signal, again);
     await Promise.race([Promise.all([this.argumentsChecked(provider), again && models]),
@@ -395,7 +401,8 @@ export class ExternalExecutor {
     if (auth.probeIssue) detected.issue = auth.probeIssue;
     stopped(auth);
     signal.throwIfAborted();
-    if (auth.reason || auth.exit === null) return record(detected);
+    // A login probe that ran out of time is a timeout, not a signed-out helper (requirement R1).
+    if (auth.reason || auth.exit === null) return record(auth.exit === null && !auth.reason && !detected.issue ? { ...detected, issue: 'timeout' } : detected);
     let details = cliLoginDetails(provider, auth.exit, auth.stdout);
     if (details.login === 'probeFailed' && auth.stderr) details = cliLoginDetails(provider, auth.exit, auth.stderr);
     const status: HelperStatus = { ...detected, ...details,

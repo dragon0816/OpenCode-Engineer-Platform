@@ -129,7 +129,9 @@ import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
 import type { ShareTiming } from './share-platform/uploads.ts';
 import { knowledgeGitManagement } from './http/knowledge-git.ts';
-import { kbSourcesPlugin, KnowledgeSources, reportSourceFailure, sourceVaultPrefix } from './knowledge-sources/service.ts';
+import { credentialManager, kbSourcesPlugin, KnowledgeSources, reportSourceFailure, sourceFailure, sourceVaultPrefix } from './knowledge-sources/service.ts';
+import { ServiceConnection, stateFile } from './knowledge-service/connection.ts';
+import { ServiceRepositories } from './knowledge-service/repos.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
@@ -752,7 +754,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const portableContext: PortableContext = { domains: (vault) => builderFor(vault)?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => builderFor(vault)?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value, localEdition, vaultIdentity: (vault) => knowledgeSources?.binding(vault)?.kbId };
-  const knowledgeSources = knowledgeStore && new KnowledgeSources(pluginRoot, knowledgeStore, portableContext, pluginOptions?.knowledgeSourceCredentials);
+  // Core's knowledge-service connection (design KNOWLEDGE_PIPELINE_APP §3.5), shared by the frozen Knowledge-Base app and the
+  // Knowledge app. It adopts the legacy app's saved connection once, on the first start after an upgrade.
+  const serviceConnection = new ServiceConnection(join(pluginRoot, 'knowledge-service'),
+    pluginOptions?.knowledgeSourceCredentials ?? credentialManager, sourceFailure,
+    join(pluginRoot, 'plugin-data', kbSourcesPlugin, 'sources', stateFile));
+  const knowledgeSources = knowledgeStore && new KnowledgeSources(pluginRoot, knowledgeStore, portableContext, pluginOptions?.knowledgeSourceCredentials,
+    serviceConnection);
   if (knowledgeSources) knowledgeSources.attachments = attachmentStore;
   if (sourceExtraction && knowledgeSources) sourceExtraction.sourceKind = (vault) => knowledgeSources.binding(vault)?.kind;
   let receivingBiDocument = false;
@@ -766,6 +774,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     { executable: pluginOptions.appRepositoryGit });
   const jobOutputs = new JobOutputs(pluginRoot);
   jobOutputs.prune();
+  // repo.service / repo.serviceList / repo.clone / repo.remote over core's knowledge-service connection (§3.5).
+  const serviceRepositories = new ServiceRepositories(serviceConnection, appRepositories, join(pluginRoot, 'knowledge-service'),
+    reportSourceFailure, pluginOptions?.appRepositoryGit === undefined ? {} : { executable: pluginOptions.appRepositoryGit ?? '' });
   pluginRuntime = new PluginRuntime(plugins, pluginRoot, runtime.knowledge, (sessionId, source, hash) => {
     const session = sessions.get(sessionId);
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
@@ -773,8 +784,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
     modelNotes: (aliases) => store.modelNotes(aliases) }, intake, mailbox,
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
-      markSecret, redact: runtime.redact, repositories: appRepositories, outputs: jobOutputs,
-      appGrants: (agent, plugin) => store.appReads().granted(agent, plugin),
+      markSecret, redact: runtime.redact, generate: runtime.appModels?.generate, helpers: external, repositories: appRepositories,
+      outputs: jobOutputs, service: serviceRepositories, appGrants: (agent, plugin) => store.appReads().granted(agent, plugin),
       picker: referencePicker ?? pickLocalReference, openFolder: pluginOptions?.openAppFolder ?? localProjectHost.openFolder },
     sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
       picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule, modelNotes: (aliases) => store.modelNotes(aliases) });
@@ -891,7 +902,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } });
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins, agentPlugins, pluginOptions?.shareTiming);
   const offlineFiles = capabilityFiles(store, plugins, () => enabledPreviews().includes('workflows'));
-  knowledgeSources?.openLab.useMarketplace(audience => sharePlatform.marketplaceTicket(audience));
+  serviceConnection.useMarketplace(audience => sharePlatform.marketplaceTicket(audience));
   const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext, { freezeSubscriptions: true });
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
@@ -4114,6 +4125,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await intakeStopped;
       await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), sourceExtraction?.close(), knowledgeGit?.stop(), knowledgeSources?.openLab.stop(),
         external.close(), terminalsStopped, watchingGateway, ...active]);
+      serviceConnection.close();
       attachmentStore?.close();
       store.close();
     },

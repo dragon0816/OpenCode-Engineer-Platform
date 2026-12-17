@@ -7,6 +7,7 @@ import { dirname, join, posix } from 'node:path';
 import { test } from 'node:test';
 import { unzipSync } from 'fflate';
 import { biArtifact, kbSourcesArtifact } from '../plugins/bi.mjs';
+import { knowledgeArtifact } from '../plugins/knowledge.mjs';
 import { compatibleWith, verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -26,7 +27,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       const archive = readFileSync(join(output, filename));
       assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), sha256(archive) + '  ' + filename + '\n');
       const files = unzipSync(archive);
-      for (const artifact of [biArtifact, kbSourcesArtifact]) {
+      for (const artifact of [biArtifact, kbSourcesArtifact, knowledgeArtifact]) {
         assert.deepEqual(Buffer.from(files[artifact]), readFileSync(join(output, artifact)));
       }
       return archive;
@@ -57,6 +58,16 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     for (const [path, data] of multiSource.payload) {
       if (path.startsWith('payload/')) assert.deepEqual(Buffer.from(files['plugins/kb-sources/' + path]), data);
     }
+    // The Knowledge pipeline Application ships beside the frozen apps and installs only on OEP 1.0.66 and later.
+    const knowledge = verifyPackage(Buffer.from(files[knowledgeArtifact]));
+    assert.equal(knowledge.manifest.id, 'oep.knowledge');
+    assert.equal(compatibleWith('1.0.66', knowledge.manifest.oepCompatibility), true);
+    assert.equal(compatibleWith('1.0.65', knowledge.manifest.oepCompatibility), false);
+    assert.equal(compatibleWith(releaseVersion, knowledge.manifest.oepCompatibility), true);
+    for (const [path, data] of knowledge.payload) {
+      if (path.startsWith('payload/')) assert.deepEqual(Buffer.from(files['plugins/knowledge/' + path]), data);
+    }
+    assert.ok(!Object.keys(files).some(path => path.startsWith('plugins/knowledge/tests/')));
     assert.match(Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8'), /pypdf 6\.21\.4/);
     assert.match(Buffer.from(files['NOTICE']).toString('utf8'), /pypdfium2 5\.15\.2/);
     assert.ok(JSON.parse(Buffer.from(files['sbom.cdx.json'])).components.some(({ purl }) => purl === 'pkg:pypi/pypdfium2@5.15.2'));

@@ -17,6 +17,7 @@ import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, frozenBi, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
+import { knowledgeArtifact, packKnowledgePlugin } from '../plugins/knowledge.mjs';
 import { pdfVendorFiles } from '../plugins/application-ui.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
@@ -163,7 +164,7 @@ function scan(files, currentPdfDigests) {
       }
     } else if (detect(path, secrets).length) {
       throw new Error('發行路徑未通過敏感資料掃描。');
-    } else if (path === biArtifact || path === kbSourcesArtifact) {
+    } else if (path === biArtifact || path === kbSourcesArtifact || path === knowledgeArtifact) {
       // The first-party Applications are read entry by entry: their own files with the full rules, the pdf.js they
       // carry unchanged under payload/ui/vendor/ with the upstream policy (release-scan.mjs).
       for (const [entry, data] of Object.entries(unzipSync(bytes))) {
@@ -194,7 +195,9 @@ async function main() {
     const files = Object.create(null);
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
     for (const path of tracked.filter((name) => exact.has(name) ||
-      /^(apps|packages|scripts\/windows|plugins\/(?:bi-knowledge|kb-sources))\//.test(name) && !/\.test\.[^/]+$/.test(name) &&
+      /^(apps|packages|scripts\/windows|plugins\/(?:bi-knowledge|kb-sources|knowledge))\//.test(name) && !/\.test\.[^/]+$/.test(name) &&
+        // The Knowledge app's own Python tests run in its build (npm run test:app:knowledge) and are not shipped.
+        !name.startsWith('plugins/knowledge/tests/') &&
         !name.startsWith('apps/desktop/') && !name.startsWith('apps/kb-server/') &&
         !name.startsWith(appSdkSource + 'bin/') && !name.startsWith(appSdkSource + 'templates/') ||
       /^docs\/validation\/(gui|bi-plugin)\//.test(name) && guideImages.has(name))) {
@@ -215,6 +218,12 @@ async function main() {
       if (path.startsWith('payload/')) files['plugins/kb-sources/' + path] = bytes;
     }
     files[kbSourcesArtifact] = multiSource.bytes;
+    // The Knowledge pipeline Application (oep.knowledge, design KNOWLEDGE_PIPELINE_APP §6.5), beside the frozen apps.
+    const knowledge = await packKnowledgePlugin();
+    for (const [path, bytes] of knowledge.payload) {
+      if (path.startsWith('payload/')) files['plugins/knowledge/' + path] = bytes;
+    }
+    files[knowledgeArtifact] = knowledge.bytes;
     for (const path of ['package.json', 'package-lock.json']) writeFileSync(join(scratch, path), files[path]);
     execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
       { cwd: scratch, stdio: 'ignore' });
@@ -294,6 +303,7 @@ async function main() {
     assertTarFriendly(resolve(output, filename), Object.keys(files));
     writeBiPlugin(output, bi.bytes);
     writeBiPlugin(output, multiSource.bytes, kbSourcesArtifact);
+    writeBiPlugin(output, knowledge.bytes, knowledgeArtifact);
     const sums = readdirSync(resolve(output)).filter((name) => /^OEP-\d+\.\d+\.\d+-windows-x64(?:-bundled|-desktop)?\.zip$/.test(name))
       .sort().map((name) => sha256(name === filename ? zip : readFileSync(resolve(output, name))) + '  ' + name + '\n');
     writeFileSync(resolve(output, 'SHA256SUMS'), sums.join(''));

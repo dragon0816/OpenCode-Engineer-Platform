@@ -2,7 +2,7 @@
 // code runs in a sandboxed frame with an opaque origin, loaded from the UI route with its page grant. The frame reaches
 // OEP only through the bridge served here; runtime methods are checked against the manifest by the adapter.
 import { errorText, request } from './api.js';
-import { bridgeMethods, bridgeVersion, BridgeError, exclusive, requiredText, serveBridge, serviceCall } from './app-bridge-host.js';
+import { bridgeMethods, bridgeVersion, BridgeError, exclusive, repoServiceFields, requiredText, serveBridge, serviceCall } from './app-bridge-host.js';
 import { confirmForApplication } from './app-confirm.js';
 import { externalURL, openReader } from './document-preview.js';
 import { getLocale, message, resolveText, setText } from './i18n.js';
@@ -14,7 +14,8 @@ const runtimeMethods = ['jobs.start', 'jobs.status', 'jobs.cancel', 'sources.lis
   'knowledge.editions.list', 'knowledge.cards.list', 'intake.list', 'intake.resume', 'intake.submit',
   'viewer.get', 'viewer.set', 'viewer.delete', 'viewer.list',
   // Generic Application calls of the Knowledge pipeline design §6.2.
-  'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete', 'repo.revert', 'repo.discard'];
+  'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete', 'repo.revert', 'repo.discard', 'helpers.list', 'helpers.run',
+  'repo.serviceList', 'repo.clone', 'repo.remote'];
 // Host methods only the first-party builder pages may use (the builder ID gate stays, owner answer 1).
 const builderOnly = new Set(['reviews.action', 'knowledge.cardpreview', 'knowledge.passage', 'sources.service',
   'bi.originalpdf', 'secrets.status', 'secrets.request', 'secrets.clear']);
@@ -131,6 +132,17 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
   });
   // One host secret dialog at a time, with a short pause after it closes (§6.2 per-method limits).
   const secretDialog = exclusive();
+  // OEP's own trust dialog for a knowledge-service certificate: server, fingerprint and, when known, the earlier one and issuer.
+  const confirmTrust = offer => confirmForApplication({
+    title: message('applications.confirm-trust-title'),
+    intro: offer.issue === 'service-use-system-trust' ? message('applications.confirm-system-trust-intro', { name: applicationName() }) :
+      message('applications.confirm-trust-intro', { name: applicationName() }),
+    rows: [[message('applications.confirm-application'), applicationName()], [message('applications.confirm-server'), offer.origin],
+      [message('applications.confirm-fingerprint'), offer.fingerprint],
+      ...(offer.previous ? [[message('applications.confirm-previous-fingerprint'), offer.previous]] : []),
+      ...(offer.issuer ? [[message('applications.confirm-issuer'), offer.issuer]] : [])],
+    confirmLabel: message('applications.confirm-trust'), opener: frame, signal,
+  });
   const handlers = {
     'host.info': () => ({ bridge: bridgeVersion, locale: getLocale(), theme: hostTheme(),
       application: { id: plugin.id, version: plugin.version, name: plugin.name },
@@ -283,18 +295,14 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
       if (!view.knowledgeSources) throw new BridgeError('bridge-forbidden', 'Unknown Knowledge Server action.');
       return serviceCall(params, {
         send: data => request('/api/knowledge/sources', { data: { ...data, kind: 'service' }, signal }),
-        confirm: offer => confirmForApplication({
-          title: message('applications.confirm-trust-title'),
-          intro: offer.issue === 'service-use-system-trust' ? message('applications.confirm-system-trust-intro', { name: applicationName() }) :
-            message('applications.confirm-trust-intro', { name: applicationName() }),
-          rows: [[message('applications.confirm-application'), applicationName()], [message('applications.confirm-server'), offer.origin],
-            [message('applications.confirm-fingerprint'), offer.fingerprint],
-            ...(offer.previous ? [[message('applications.confirm-previous-fingerprint'), offer.previous]] : []),
-            ...(offer.issuer ? [[message('applications.confirm-issuer'), offer.issuer]] : [])],
-          confirmLabel: message('applications.confirm-trust'), opener: frame, signal,
-        }),
+        confirm: confirmTrust,
       });
     },
+    // The knowledge service for any Application's own repositories (Knowledge pipeline design §3.5). The page sends the
+    // address only; the fingerprint is added here after the person trusted it in OEP's own dialog, as for sources.service.
+    'repo.service': params => serviceCall(params, {
+      fields: repoServiceFields, send: data => api.call('repo.service', data, signal), confirm: confirmTrust,
+    }),
     'secrets.status': async params => api.call('bi.gitcredential', { action: 'status', ...gitSecret(params) }),
     'secrets.request': params => {
       const target = gitSecret(params);
