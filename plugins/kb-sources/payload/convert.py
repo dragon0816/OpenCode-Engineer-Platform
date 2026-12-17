@@ -41,7 +41,7 @@ def pdf_pages(data, recognize, media=None):
     except ImportError as error:
         raise ConversionError("pdf-unavailable") from error
     # A damaged file, or one that is not a PDF, is said to be one: pypdf can fail with any error here, a UnicodeError
-    # included, which was reported as "save the source as UTF-8" (TP401555 field test of KB 1.2.17). OEP 1.0.64 shows
+    # included, which was reported as "save the source as UTF-8" (field test of KB 1.2.17). OEP 1.0.64 shows
     # an issue it does not know as "invalid".
     try:
         reader = pypdf.PdfReader(io.BytesIO(data), strict=True)

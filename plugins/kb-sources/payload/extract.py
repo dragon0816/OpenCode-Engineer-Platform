@@ -355,7 +355,7 @@ def _table_parts(text, state, locator):
         for number, row in enumerate(rows, 1):
             context = f"Table row {number} of {len(rows)}" + (f" ({place})" if place else "")
             # The row's card is named with the document title, the headings above the table and the row's first
-            # cell (TP401555 field test of KB 1.2.17: "Output power" alone named no product, so 問答 about the
+            # cell (field test of KB 1.2.17: "Output power" alone named no product, so 問答 about the
             # product found no row, and the same row of two products' tables would be one card).
             label = next((cell.strip() for cell in _split(row)[0] if cell.strip()), "")
             subject = ([title] if title else []) + [item for item in path if item != title]

@@ -8574,7 +8574,7 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
 - **Version.** Knowledge-Base 1.2.17, worker 1.7.4. 1.2.16 was packed and reviewed but not distributed; its number is
   not reused.
 
-## 2026-12-17 · Knowledge-Base 1.2.18: TP401555 field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
+## 2026-12-17 · Knowledge-Base 1.2.18: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
 
 - **問答 found nothing (High), KB and core.** A published Knowledge-Base edition has no repository, and a table row's
   passage is only the row (`| Calibration interval | 18 months |`): the product named in the document's heading was in
@@ -8612,4 +8612,5 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
   redraws the helper notice, also when the new settings fail; 自動執行's tooltip names where the text goes.
 - **Help.** 自動執行 goes on to 送審 and stops at 審核, for one file or URL as for several (the page's hint said it
   stopped at the benchmark).
-- **Version.** Knowledge-Base 1.2.18, worker 1.7.5.
+- **Version.** Knowledge-Base 1.2.18, worker 1.7.5. It also carries the Telegram inbox (`t3/bi-freeze-kb-inbox`, merged
+  with the resolutions of the 1.0.65 integration merge), so the integrated package is no longer called 1.2.17.

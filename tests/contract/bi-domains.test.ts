@@ -90,7 +90,7 @@ test('a BI review keeps its evidence and schema after the knowledge base adopts 
 });
 
 test('a question naming a model finds the rows of its cards in a BI knowledge base without a repository', () => {
-  // TP401555 field test of KB 1.2.17: a table row's passage is only the row; the model is in its card's name. 問答 about
+  // Field test of KB 1.2.17: a table row's passage is only the row; the model is in its card's name. 問答 about
   // the model found nothing, as a card was matched by its name only in knowledge bases kept in a repository.
   const store = new KnowledgeStore(':memory:');
   try {

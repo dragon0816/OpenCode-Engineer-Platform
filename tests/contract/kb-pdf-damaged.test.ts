@@ -7,7 +7,7 @@ import { test } from 'node:test';
 
 const kbPayload = resolve('plugins/kb-sources/payload');
 
-// TP401555 field test of KB 1.2.17: a file of random bytes named broken.pdf said "save the source as UTF-8". pypdf
+// Field test of KB 1.2.17: a file of random bytes named broken.pdf said "save the source as UTF-8". pypdf
 // fails on a header that is not a PDF's with a UnicodeDecodeError while it words its own error, and the worker read
 // any UnicodeError as an encoding problem. The stand-in pypdf fails the same ways, as pypdf is not installed here.
 const stand = [

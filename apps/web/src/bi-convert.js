@@ -33,7 +33,7 @@ export function helperProviderName(provider) {
 export function helperAgentLabel({ id, label, provider }) {
   const providerName = helperLabels[provider] ?? provider;
   // An assistant without a name (the main assistant's is empty until the owner names it) shows as its provider, or its
-  // id (TP401555 field test of KB 1.2.17: 「外部幫手：（Claude Code）」).
+  // id (field test of KB 1.2.17: 「外部幫手：（Claude Code）」).
   if (!label?.trim()) return providerName || id || '';
   return message('biConvert.helperAgent', { name: label, provider: providerName });
 }

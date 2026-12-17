@@ -680,8 +680,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   }
   const pickFile = button(message('kbSources.pick-file'), () => void pick('file'));
   actions.append(button(message('kbSources.pick-folder'), () => void pick('folder')), pickFile);
-  // A new knowledge base in a local folder needs an empty folder; a folder holding other files is refused (TP401555
-  // field test of KB 1.2.17: 「請選擇有效的知識庫資料夾…」 with no word on what to choose).
+  // A new knowledge base in a local folder needs an empty folder; a folder holding other files is refused (field
+  // test of KB 1.2.17: 「請選擇有效的知識庫資料夾…」 with no word on what to choose).
   const localHint = node('p', message('kbSources.local-hint'));
   localHint.className = 'kb-source-hint';
   pathFields.append(label(message('kbSources.path'), path), libraryField, actions, localHint);

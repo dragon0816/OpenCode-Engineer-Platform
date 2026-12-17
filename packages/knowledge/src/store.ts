@@ -1713,7 +1713,7 @@ const schema = this.reviewSchema(vault, base);
       const byId = new Map(snapshot.passages.map((passage) => [passage.id, passage]));
       const cards = new Map(snapshot.cards.map((card) => [card.id, card]));
       // A card named in the question brings its passages, in a repository and in any BI knowledge base: a table row's
-      // passage is only the row, and its card's name carries the model (TP401555 field test of KB 1.2.17: 問答 about
+      // passage is only the row, and its card's name carries the model (field test of KB 1.2.17: 問答 about
       // "SX-900" found none of its rows).
       const byCard = Boolean(snapshot.repository) || snapshot.vault.kind === 'bi';
       const scopedCards = new Set(byCard ? snapshot.cards.filter(cardIdentityMatcher(question)).map(({ id }) => id) : []);

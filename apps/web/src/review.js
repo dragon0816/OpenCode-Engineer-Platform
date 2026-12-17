@@ -473,7 +473,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
     };
 
     // 「開啟審核並核准」 opens the review at its 核准 button, once the card decisions have loaded and it can be used
-    // (TP401555 field test of Knowledge-Base 1.2.17: the button stayed out of sight at the bottom).
+    // (field test of Knowledge-Base 1.2.17: the button stayed out of sight at the bottom).
     function focusApprove(tab) {
       const deadline = Date.now() + 15_000;
       const step = () => {

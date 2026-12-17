@@ -3970,7 +3970,7 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
      or tooltip on 自動執行, which is visible from stages 3–5 while the helper notice is on stages 1–2.
 - [ ] OEP 1.0.65 core plan (see the 1.2.16 section) unchanged.
 
-## 2026-12-17 · Knowledge-Base 1.2.18: TP401555 field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
+## 2026-12-17 · Knowledge-Base 1.2.18: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
 
 - [x] 1 問答 found nothing for a new knowledge base: table-row cards named with the document and headings (KB) and
   cards matched by name in every BI knowledge base (core `bd5b8cd`).

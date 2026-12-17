@@ -72,7 +72,7 @@ test('a spec-sheet Markdown file: the overview stays prose and each spec row bec
   const definitions = new Map(fields.map(field => [field, { kind: 'str', class: 'fact' }]));
   const line = '| Maximum output power | 20 dBm |';
   const part = rowChunk.find(({ text }) => text.startsWith('Table row 1'))!;
-  // TP401555 field test of KB 1.2.17: the name carries the product (the document title), so 問答 about the product finds
+  // Field test of KB 1.2.17: the name carries the product (the document title), so 問答 about the product finds
   // the row and the same parameter of two products stays two cards. It is in the excerpt, so the name checks.
   const name = 'Synthetic SW-500 signal widget > Specifications › Maximum output power';
   const found = verifyCandidate({ name, fields: {
