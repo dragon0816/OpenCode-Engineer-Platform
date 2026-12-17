@@ -8694,3 +8694,26 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
     disabled, one previous version).
 - **Estimate.** 94 → 162.5 agent-hours, sized per step; critical path about 95 hours. Owner questions: 12.
 - Still no new permission, approval or classification gates and no new time or turn limits (design §2.6).
+
+## 2026-12-17 · Knowledge re-scoped to a minimal pipeline Application (owner decision, design, branch `t3/kb-independence-design`)
+
+- **Decision (owner, 2026-12-17).** The Knowledge Application's job is the pipeline, not answer quality: take raw data
+  plus a domain data-processing Skill, or ready-made cards plus their raw data; place them at fixed locations; check
+  every card against one fixed format with the Skill's tags and sections and reject non-conforming cards with a reason;
+  build a relational SQLite database from the cards; give agents retrieval-only tools (find by tag or relation, read a
+  card, read its raw data). Simplicity is the top requirement, because users found the current Knowledge-Base too
+  complex. Answer quality (the data-processing and question Skills) is out of scope for this phase.
+- **Legacy.** Knowledge-Base 1.2.x and all its other features (review and approval, publish, benchmark, AI repair,
+  extraction-helper choice, knowledge server and Git sharing, the Telegram inbox, the old Q&A) are frozen as legacy
+  like BI Knowledge 1.9.8 and removed later. The step-3 commits (`f875e1e`, `16302f4`, `83bf261`) are not merged.
+  The boundary still applies: the Application shares only the communication interface and installation with OEP.
+- **Design.** [KNOWLEDGE_PIPELINE_APP](design/KNOWLEDGE_PIPELINE_APP.md): a new Application `oep.knowledge` 1.0.0 for
+  OEP 1.0.66 that runs on the existing Python worker and page (no long-lived service); one Git repository per knowledge
+  base in the app's data folder, committed by core; card format `oep.card/1`; a rebuildable SQLite index that is not
+  committed (it is derived from the cards, and a committed binary would bloat history); four tools `oep_kb_list`,
+  `oep_kb_find`, `oep_kb_read_card`, `oep_kb_read_raw`; about 34 agent-hours; four owner questions.
+- **Superseded.** [KNOWLEDGE_APP_INDEPENDENCE](design/KNOWLEDGE_APP_INDEPENDENCE.md) (move everything) stays as
+  background and as the checklist for the later legacy removal. Rejected: continuing the move-everything plan (it
+  keeps every feature users found too complex, at about 160 agent-hours).
+- No new permission, approval or classification gates and no new time or turn limits; Q1 of the design would remove
+  the worker's Gateway caps for this app's processing jobs, pending the owner.

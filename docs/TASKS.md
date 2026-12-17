@@ -4118,3 +4118,17 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   core with a boundary check, S12 test port, S13 release gates and review.
 - [ ] Until the move lands: no new Knowledge-specific code in core; Knowledge-Base rounds on OEP 1.0.65 continue from
   `t3/compact-kb-builder-header`.
+
+## 2026-12-17 · Knowledge pipeline Application (owner re-scope; target OEP 1.0.66, `oep.knowledge` 1.0.0)
+
+- [x] The move-everything plan (section above) is superseded; its design is kept as background and as the removal
+  checklist for the legacy code.
+- [x] Design: `docs/design/KNOWLEDGE_PIPELINE_APP.md` (branch `t3/kb-independence-design`).
+- [ ] Owner answers to the four questions in §10 (Gateway processing caps, export of old knowledge bases, where
+  knowledge bases live, tool names).
+- [ ] Steps S0–S10 (§9 of the design, about 34 agent-hours, critical path about 15): S0 spike, S1 core `repo.*`,
+  S2 core `agentTools` and `catalog.publish`, S3 core `helpers.*` for app jobs (with R1 and R2), S4 Gateway caps per
+  Q1, S5 card check and Skill parsing, S6 placement and commits, S7 Skill runner, S8 index and tools, S9 page, S10
+  legacy labels, release integration and review.
+- [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
+  with the owner's OK.
