@@ -545,6 +545,13 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
   .bi-command-bar[data-sources="multi"] #bi-builder-steps { flex-wrap: nowrap; }
   .bi-command-bar[data-sources="multi"] #bi-builder-steps > li { flex: 1 1 0; }
   .bi-command-bar[data-sources="multi"] #bi-builder-steps button > :not(.bi-step-number) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The names stay whole: a chip is as wide as its name at least, and only its state may end in an ellipsis (TP401555
+     field test of KB 1.2.17: 「輸入與…」 at 1440 px with the side panel open). The number takes less room. */
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps > li { flex: 1 1 auto; min-width: max-content; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button { gap: 0 var(--space-1); }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > span:not(.bi-step-number) { overflow: visible; text-overflow: clip; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps .bi-step-number { inline-size: 1.15rem; }
+  .bi-command-bar[data-sources="multi"] #bi-builder-steps button > small { max-inline-size: 100%; }
 }
 .bi-page-tools > button, .bi-tab-row [role="tab"] { min-block-size: 2rem; padding-block: 0; }
 .bi-choice-row select { inline-size: 100%; }

@@ -314,6 +314,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     rememberSelection();
     if (!switchingKind) fallbackTemplate = false;
     settings = undefined;
+    // The previous knowledge base's helper notice goes with its settings, also when the new ones fail to load (backlog
+    // after the KB 1.2.17 re-check).
+    drawStageDestination();
     // A choice made while the page is busy (a type switch right after another) loads once the page is idle; before,
     // it was dropped and every stage button stayed disabled without settings.
     if (busy) selectionPending = true;
@@ -411,7 +414,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   // below). Until then a request to open it waits, and state changes are only kept.
   const server = { ui: undefined, state: undefined, open: false };
   const location = multiSource ? sourcePicker('kb-build-source', (kind, locale) => api.call('bi.sourcepick', { kind, locale }), {
-    changed: controls, kind: topKind, kindChanged: filterByKind,
+    // A notice about the previous source type goes with it (TP401555 field test of KB 1.2.17: 「請選擇有效的知識庫資料夾…」
+    // stayed after switching to another type).
+    changed: controls, kind: topKind, kindChanged: kind => { setText(sourceStatus, ''); filterByKind(kind); },
     openSettings: opener => openServerSettings(opener),
     stateChanged: state => { server.state = state; drawServerState(); },
     findOpened: (serviceId, repositoryId) => findOpened(serviceId, repositoryId),
@@ -559,12 +564,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
   }
   const reviewId = () => current?.reviewId ?? current?.staleReviewId;
-  async function openCurrentReview(opener) {
+  async function openCurrentReview(opener, focus) {
     const id = current?.id;
     const reviewIdToOpen = reviewId();
     if (!reviewIdToOpen) return;
     return perform(async () => {
-      const preview = await openReview(reviewIdToOpen, opener, signal, packDomain);
+      const preview = await openReview(reviewIdToOpen, opener, signal, packDomain, focus);
       const refresh = () => {
         if (signal.aborted || current?.id !== id) return;
         void refreshReview(true);
@@ -726,7 +731,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (chosenMethod !== 'assistant') return message('biDocument.gateway');
     const chosen = extractionHelpers.find(({ id }) => id === assistantId);
     if (!chosen) return multiSource ? message('kbSources.helper-unavailable') : message('biDocument.assistantMissing');
-    return multiSource ? message('kbSources.helper-destination', { name: chosen.label, service: helperProviderName(chosen.provider) }) :
+    // A helper without a name (the main assistant) is named by its provider, as in the list.
+    return multiSource ? message('kbSources.helper-destination', { name: chosen.label?.trim() || helperProviderName(chosen.provider) || chosen.id, service: helperProviderName(chosen.provider) }) :
       message('biDocument.assistantDestination', { name: chosen.label, provider: helperAgentLabel(chosen) });
   }
   function drawIngestMethod() {
@@ -748,6 +754,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (settings) setText(stageDestination, destinationNote(settings.ingest.method, settings.ingest.assistant));
     convertDestination.hidden = settings?.ingest.method !== 'assistant';
     if (!convertDestination.hidden) setText(convertDestination, destinationNote(settings.ingest.method, settings.ingest.assistant));
+    // 自動執行 is on every stage, the notice only on stages 1 and 2: its tooltip names where the text goes too.
+    setAttribute(auto, 'title', convertDestination.hidden ? '' : destinationNote(settings.ingest.method, settings.ingest.assistant));
   }
   function drawExtractionHelpers(agents) {
     extractionHelpers = agents.filter(({ provider }) => provider !== 'gateway');
@@ -1228,7 +1236,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const pathActions = element('div');
   pathActions.className = 'bi-actions bi-folder-path';
   pathActions.append(field(message('biBuilder.folderPath'), folderPath), useFolderPath);
-  areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file), pickActions, pickedStatus,
+  // Knowledge-Base: 自動執行 goes on to 送審 and stops at 審核 (TP401555 field test of KB 1.2.17: the hint said it stopped
+  // at the benchmark). BI Knowledge keeps its own.
+  areas[0].append(element('p', multiSource ? message('kbSources.convert-hint') : message('biBuilder.convertHint'), 'convert-hint'), field(message('biDocument.file'), file), pickActions, pickedStatus,
     pathActions, field(message('biDocument.url'), url), conversionOverride, ...(multiSource ? [convertDestination] : []), convertActions, batchSection, deleteSources, sourceSplit, moreSources);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
@@ -1371,7 +1381,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const progressLabel = element('p', undefined, 'review-progress');
   const publishReason = element('p', undefined, 'publish-reason');
   for (const status of [progressLabel, publishReason]) status.setAttribute('role', 'status');
-  const approvalLink = button(message('biBuilder.returnToReview'), 'approve-review', event => openCurrentReview(event.currentTarget));
+  // 「開啟審核並核准」 opens the review at its 核准 button (TP401555 field test of KB 1.2.17).
+  const approvalLink = button(message('biBuilder.returnToReview'), 'approve-review', event =>
+    openCurrentReview(event.currentTarget, awaitingApproval() ? 'approve' : undefined));
   const publishButton = button(message('review.publish'), 'publish-review', publishCurrentReview);
   publishButton.className = 'bi-primary';
   publishButton.setAttribute('aria-describedby', publishReason.id);
@@ -1638,6 +1650,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let choosing = false;
   let inboxSchedule, resumableIntakes = [];
   let startedAt;
+  let createdNoticeShown = false;
+  // 自動執行's own span, from its start to its end, shown instead of the last stage's (Knowledge-Base).
+  let automaticSpan;
   let progressTimer;
   let reviewOpener;
   let reviewProgress;
@@ -1730,8 +1745,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const [node, text] of [[progressLabel, label], [publishReason, reason], [approvalLink, linkLabel]]) {
       if (node.textContent !== resolveText(text)) setText(node, text);
     }
-    // The way on is the one highlighted action of the step.
+    if (approve && [states.pending, states['awaiting-review']].some(text => feedback.textContent === resolveText(text))) {
+      setText(feedback, message('kbSources.review-decided', cards));
+    }
+    // The way on is the one highlighted action: 「開啟審核並核准」 once every card is decided, 「開啟審核」 before
+    // (TP401555 field test of KB 1.2.17: both were highlighted).
     approvalLink.classList.toggle('bi-primary', approve);
+    review.classList.toggle('bi-primary', !approve);
     review.disabled = approvalLink.disabled = busy;
     approvalLink.hidden = state !== 'pending';
     publishButton.disabled = !canPublish() && !canPromote();
@@ -2023,6 +2043,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const { workspace, choices } = result;
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceCreated', { title: workspace.title }));
+    createdNoticeShown = true;
+  }
+
+  // 「已建立「…」。請前往「輸入與轉檔」。」 is done with once a run starts (TP401555 field test of KB 1.2.17: still shown
+  // after 發布).
+  function clearCreatedNotice() {
+    if (!createdNoticeShown) return;
+    createdNoticeShown = false;
+    setText(sourceStatus, '');
   }
 
   function showCreating() {
@@ -2540,6 +2569,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       (result.extractionAssistant ? message('biDocument.assistantProgress', { completed: result.completedChunks, total: result.totalChunks,
         runs: result.assistantRuns, provider: helperAgentLabel(result.extractionAssistant) }) :
         message('biDocument.progress', { completed: result.completedChunks, total: result.totalChunks })) :
+      // Every card decided: the next step is 核准, not 「已送審。請開啟審核工作台…」 (TP401555 field test of KB 1.2.17).
+      ['pending', 'awaiting-review'].includes(state) && awaitingApproval() ? message('kbSources.review-decided', reviewProgress.cards) :
       states[state] || states[result.state];
     if (feedback.textContent !== resolveText(detail)) setText(feedback, detail);
     validation.replaceChildren();
@@ -3400,10 +3431,19 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const row = element('li');
       row.append(button(sourceName(item), undefined, () => perform(async () => {
         await watch(await api.call('bi.status', { id: item.id }));
-      })), element('span', states[item.reviewState] || states[item.state]));
+      })), ' · ', element('span', historyState(item)));
       return row;
     }));
     if (!history.children.length) history.append(element('li', message('biBuilder.noRuns')));
+  }
+
+  // A run that failed with a reason says it, as its file's result does: a file that could not be converted is not
+  // 「擷取未完成」, and the name and state stay apart (TP401555 field test of KB 1.2.17: 「broken.pdf擷取未完成」).
+  function historyState(item) {
+    if (item.state === 'failed' && item.issue) {
+      return message('biBuilder.batchFailed', { reason: biDocumentIssues[item.issue] ?? biDocumentIssues.invalid });
+    }
+    return states[item.reviewState] || states[item.state];
   }
 
   function runStage(result) {
@@ -3452,14 +3492,32 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     });
   }
 
+  // The time of the stage that runs or ran last: from the first of its working states to the state that ended it
+  // (TP401555 field test of KB 1.2.17: 擷取入庫 counted from the start of the conversion, 「23 秒」 at its start).
+  function stageSpan(run) {
+    const events = run?.events ?? [];
+    let last = events.length - 1;
+    while (last >= 0 && !working.has(events[last].state)) last--;
+    if (last < 0) return [Date.parse(events[0]?.at) || startedAt, Date.parse(events.at(-1)?.at)];
+    let first = last;
+    while (first > 0 && working.has(events[first - 1].state)) first--;
+    return [Date.parse(events[first].at), last === events.length - 1 ? Date.now() : Date.parse(events[last + 1].at)];
+  }
+
   function drawElapsed() {
-    const start = Date.parse(current?.events?.[0]?.at) || startedAt;
-    const end = working.has(current?.state) ? Date.now() : Date.parse(current?.events?.at(-1)?.at);
+    let [start, end] = stageSpan(current);
+    if (!working.has(current?.state) && !current?.events?.length) end = undefined;
+    if (automaticSpan && (!automaticSpan.end || automaticSpan.run === current?.id)) {
+      [start, end] = [automaticSpan.start, automaticSpan.end ?? Date.now()];
+    }
     const text = start && end ? message('biBuilder.elapsed', { seconds: Math.max(0, Math.floor((end - start) / 1000)) }) : '';
     if (elapsed.textContent !== resolveText(text)) setText(elapsed, text);
   }
 
   async function watch(result, stayInReview = false) {
+    clearCreatedNotice();
+    // A finished 自動執行's span gives way to the next action's time.
+    if (automaticSpan?.end) automaticSpan = undefined;
     startedAt = Date.now();
     progressTimer = setInterval(drawElapsed, 1000);
     try {
@@ -3558,6 +3616,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   async function startBatch(mode) {
+    clearCreatedNotice();
+    automaticSpan = multiSource && mode === 'automatic' ? { start: Date.now() } : undefined;
+    setText(elapsed, '');
+    try {
+      await runBatch(mode);
+    } finally {
+      // 自動執行 shows its whole time when it ends, not the last stage's (TP401555 field test of KB 1.2.17: 「27 秒」
+      // for a run of 51 seconds).
+      if (automaticSpan && !automaticSpan.end) {
+        Object.assign(automaticSpan, { end: Date.now(), run: current?.id });
+        drawElapsed();
+      }
+    }
+  }
+
+  async function runBatch(mode) {
     const selection = picked;
     clearPicked();
     selectStep(1);
@@ -3572,6 +3646,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         signal.throwIfAborted();
         status = await api.call('bi.batch', { id: status.id });
         drawBatch(status);
+        if (automaticSpan) drawElapsed();
       }
     } finally {
       activeBatch = undefined;
@@ -3592,7 +3667,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     // Knowledge-Base: 自動執行 on several files or a folder goes on after conversion with every converted file, through
     // 擷取入庫 and 基準測試 to 送審, and stops at 審核 (owner report on KB 1.2.12: it stopped after 「已轉檔 5 · 略過 0 ·
     // 失敗 2」). The batch converts in step mode, so the page runs the remaining stages as their buttons would.
-    const failed = status.items.filter(item => item.state === 'failed').map(item => item.name);
+    // Each failed file is named with the first sentence of its reason (TP401555 field test of KB 1.2.17).
+    const failed = status.items.filter(item => item.state === 'failed').map(item => message('kbSources.auto-failed-reason',
+      { name: item.name, reason: () => resolveText(biDocumentIssues[item.reason] ?? skipReasons[item.reason] ?? biDocumentIssues.invalid)
+        .split(/(?<=[。.])\s*/u)[0].replace(/[。.]$/u, '') }));
     const names = formatList(failed.slice(0, 5));
     const failedParams = { count: failed.length, names: () => resolveText(names) + (failed.length > 5 ? '…' : '') };
     const failedNote = !failed.length ? '' : failed.length === 1 ? message('kbSources.auto-failed-file', failedParams) :
@@ -3610,8 +3688,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       return say(errorText(error), failedNote);
     }
     if (current?.reviewId) {
+      // Cards that need attention were held back from the review: say how many and where to fix them (TP401555 field
+      // test of KB 1.2.17: the overview card 「需處理」 went unmentioned).
+      const held = current.candidates.filter(item => item.state === 'needs-attention').length;
+      const heldParams = { count: held, stage: steps[2] };
+      const heldNote = !held ? '' : held === 1 ? message('kbSources.auto-held-card', heldParams) :
+        message('kbSources.auto-held-cards', heldParams);
       return say(status.converted === 1 ? message('kbSources.auto-submitted-one', counts) : message('kbSources.auto-submitted', counts),
-        failedNote);
+        heldNote, failedNote);
     }
     say(message('kbSources.auto-stopped', { stage: resolveText(steps[runStage(current)]) }), failedNote);
   }
@@ -3647,6 +3731,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     selectStep(1);
     setText(feedback, states.converting);
+    // Not the previous run's time while this one starts (TP401555 field test of KB 1.2.17: 「27 秒」 for two seconds).
+    automaticSpan = undefined;
+    setText(elapsed, '');
     progress.removeAttribute('value');
     const source = selected ? (await api.source(selected)).id : undefined;
     const params = { schema: schema.value, mode, allowModel: consent.checked,

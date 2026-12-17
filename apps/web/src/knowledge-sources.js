@@ -680,7 +680,11 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   }
   const pickFile = button(message('kbSources.pick-file'), () => void pick('file'));
   actions.append(button(message('kbSources.pick-folder'), () => void pick('folder')), pickFile);
-  pathFields.append(label(message('kbSources.path'), path), libraryField, actions);
+  // A new knowledge base in a local folder needs an empty folder; a folder holding other files is refused (TP401555
+  // field test of KB 1.2.17: 「請選擇有效的知識庫資料夾…」 with no word on what to choose).
+  const localHint = node('p', message('kbSources.local-hint'));
+  localHint.className = 'kb-source-hint';
+  pathFields.append(label(message('kbSources.path'), path), libraryField, actions, localHint);
   const git = node('div');
   const credentials = node('details');
   credentials.append(node('summary', message('kbSources.credentials')), label(message('kbSources.username'), user));
@@ -696,6 +700,7 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   function draw() {
     pathFields.hidden = !['local', 'sharepoint'].includes(kind.value);
     libraryField.hidden = kind.value !== 'sharepoint';
+    localHint.hidden = importing || kind.value !== 'local';
     pickFile.hidden = !importing && kind.value !== 'sharepoint';
     git.hidden = kind.value !== 'git';
     service.show(kind.value === 'service');
@@ -712,6 +717,7 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
     ...(kind.value === 'sharepoint' && { library: library.value.trim() }) };
   pathFields.hidden = false;
   libraryField.hidden = true;
+  localHint.hidden = importing;
   pickFile.hidden = !importing;
   git.hidden = true;
   // Back from the Marketplace sign-in on a rebuilt page: choose the service again so its connection continues.

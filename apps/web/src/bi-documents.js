@@ -20,6 +20,7 @@ export const biDocumentIssues = {
   'ocr': message('biDocument.issue.ocr'),
   'pdf-unavailable': message('biDocument.issue.pdf-unavailable'),
   'pdf-encrypted': message('biDocument.issue.pdf-encrypted'),
+  'pdf-invalid': message('biDocument.issue.pdf-invalid'),
   'limit': message('biDocument.issue.limit'),
   'encoding': message('biDocument.issue.encoding'),
   'empty': message('biDocument.issue.empty'),
