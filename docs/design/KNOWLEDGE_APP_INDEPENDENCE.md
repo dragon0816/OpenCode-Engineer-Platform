@@ -2,7 +2,7 @@
 
 Design · 2026-12-17 · branch `t3/kb-independence-design`, based on `21875fc` (head of `t3/compact-kb-builder-header`,
 not merged to main; main is at `6d5cad5`, OEP 1.0.65) · no product code changes · target **OEP 1.0.66**, Knowledge-Base
-**1.3.0**
+**1.3.0** · revision 2 after the Gemini design review (§10)
 
 ## 0. Decision, boundary and summary
 
@@ -36,21 +36,24 @@ needs OEP is one narrow interface call, justified in §3.
 **Summary of the recommended architecture.**
 
 - The app gains a **Node/TypeScript service** (one long-lived process per enabled app, started by core with the Node
-  runtime OEP already ships, isolated like today's Python workers: AppContainer plus Job object, no network, file access
-  only to its own data folder and the knowledge-base folders the owner bound). About 1 MB of Knowledge code moves into
-  it almost unchanged; only its imports of core modules become interface calls.
-- Core keeps a **service API 1.0** of 15 host calls (model, external helper, worker jobs, outbound HTTPS and Git with
-  credentials held by core, folder pick, secrets, schedule, channel reply, notify, navigation, publish consent) and 8
-  calls into the app (start, migrate, stop, page call relay, agent tool call, grant catalog, intake delivery, schedule fire). The
-  page bridge gains one method, `service.call`, and loses the ~60 `bi.*` engine methods.
+  runtime OEP already ships, in a new **service mode** of the worker sandbox: a persistent AppContainer profile, a Job
+  object that lets it run `git.exe`, no network, file access only to its own data folder and the knowledge-base
+  folders the owner bound, granted through an asynchronous ACL ledger). About 1 MB of Knowledge code moves into it
+  almost unchanged; only its imports of core modules become interface calls.
+- Core keeps a **service API 1.0** of 19 host calls (model with turn metering, external helpers, worker jobs, outbound
+  HTTPS and Git with credentials kept by core, Git signing, secrets, folder pick, schedule, channel reply and notices,
+  notify, navigation, publish consent, agent grants, the edition event, page push, file handles) and 10 calls into the
+  app (start, migrate, stop, page call relay, tool guidance, tool call, grant catalog, knowledge provider, intake
+  delivery, schedule fire). The page bridge 1.1 gains `service.call`, pushed events and binary handles, and loses the
+  ~60 `bi.*` engine methods. The App SDK's knowledge methods for other Applications stay, answered by the app (Q10).
 - The main assistant keeps answering with citations: the app **contributes agent tools** under the existing names
-  (`oep_knowledge_ask`, `oep_bi_query`) and its guidance text through the manifest; core only routes the call and
-  renders the citations it gets back in a fixed format.
-- Existing data is **adopted by copy**: the app's first start under 1.3.0 copies its tables and files into its own
-  data folder and leaves the originals untouched, so a rollback to OEP 1.0.65 still finds them.
+  (`oep_knowledge_ask`, `oep_bi_query`) with today's result shapes, and writes the per-turn guidance (granted bases,
+  web-search branch, whether the BI query is offered); core routes calls with the turn's model and metering.
+- Existing data is **adopted by core-side extraction**: core checkpoints its databases, copies only the Knowledge tables
+  and rows into a staging folder, and the app imports from there; core's originals stay untouched for rollback.
 - Frozen BI keeps working by **running its page against the app's service** (option C in §6, owner decision).
-- Estimated **94 agent-hours** of work in 14 steps (§8); with parallel agents the critical path is about 60 hours.
-- 9 owner decisions are listed in §9, each with a recommendation.
+- Estimated **162.5 agent-hours** of work in 14 steps (§8); with parallel agents the critical path is about 95 hours.
+- 12 owner decisions are listed in §9, each with a recommendation.
 
 ## 1. Inventory
 
@@ -192,6 +195,20 @@ Marketplace sign-in needs and the part only the app uses.
 | i18n | ~1,400 keys × 2 locales |
 | Knowledge server (if Q6 = move) | 130,279 |
 
+### 1.9 Core callers and contracts added in revision 2
+
+| Item | What touches Knowledge | Class |
+| --- | --- | --- |
+| `apps/app-sdk` (`src/{cli,pack,preview}.ts`, `lib/app-bridge.js`, templates) and the published SDK contract (`tests/fixtures/plugin-sdk/contract.json`, `manifest.schema.json`, `skills/oep-plugin-developer/references`) | offers third-party Applications `knowledge.editions.list`, `knowledge.cards.list`, `drafts.create`, `reviews.propose` (edition + cards), `reviews.status`, `publish.request` and the event `knowledge.edition.activated` (`plugins/runtime.ts` around 1080–1225, `events.ts:94–120`, `package.ts:143–150`, `preview.ts:36–68`) | **I/I** (a published contract): names and checks stay in core, answers come from the app through `provider.call` (§3.2, Q10) |
+| `runs/external-sources.ts:263–279` | helper input citations read `vaultClassification` and `externalCitation` from the store | I/I: `provider.call { op: "citation" }` |
+| `http/chat-proposal-plans.ts:20–164`, `apps/web/src/chat-proposals.js` | chat proposals offer `.oepkb` import and Git subscribe routes of the Knowledge capabilities | I/I: proposals stay, their target becomes `nav.open` to the app page |
+| `runs/workflow-service.ts:121–146` | Workflow cards use `reviewStore.upsertWorkflowCard` and `LocalKnowledgeEditions.markLocal` | Not Knowledge (Q2) |
+| `knowledge-git/git.ts` utilities (`findGit`, `classify`, `redact`, `remoteLocation`, `GitCredential`) | imported by `runs/{chat-proposals,git-references,project-panel-git,project-repository}.ts` and `agent-plugins/git.ts` | Not Knowledge: extracted to a core Git module in S4; the app keeps its own copy |
+| `runs/doctor.ts` (knowledge checks), `http/pdf-assets.ts`, 42 `bi-*`/`knowledge-*`/`review-*` codes in `http/messages.ts` | Knowledge diagnostics, original-PDF assets, error texts | App (doctor checks become an app-reported health item; texts move to app i18n) |
+| `/api/settings/knowledge` (`web_knowledge_settings`: `toolbox`, `atlas_url`), `apps/web/src/app.js` settings, `chat.ts` Knowledge button | `toolbox` switches the chat's knowledge tools | `toolbox` I/I (Q12); `atlas_url` App |
+| `web.sqlite` `kb_git_*` tables (`030_kb_git.sql`), `scheduled_bi_legacy*`; `telegram.sqlite` `bi_sources`, `bi_source_ownership`, `bi_config`, `bi_schedules`, `bi_occurrences` | Knowledge data in core databases | App data, adopted by core extraction (§5) |
+| `scripts/windows/data-migrations.ts` (`knowledge.sqlite` schema), `scripts/help/build-help.mjs` (validates help `ui-paths` against `apps/web` and its catalogs) | build and upgrade scripts | scoped in S4, S7 and S9 |
+
 ## 2. App backend runtime
 
 ### 2.1 How an `.oepapp` runs backend code today
@@ -253,73 +270,107 @@ them through `jobs.start`, as the page does now.
 
   One service per app. `entry` is a single bundled ES module (esbuild; no `node_modules` at run time) listed in
   `manifest.files` like every payload file, so the package digest and install consent cover it.
+- **A service mode of the job wrapper.** Today's `scripts/windows/plugin-job.py` is built for one short job: a
+  disposable AppContainer profile created and deleted per run, LPAC (`ALL_APPLICATION_PACKAGES_POLICY_ATTRIBUTE=1`),
+  the profile folder denied for writing (`DENY_WRITE` on `AC` and `AC\Temp`), and `ActiveLimit = 1` in the Job (no
+  child processes). A long-lived service that runs `git.exe` and keeps folder ACLs across restarts does not fit, so the
+  wrapper gets a second mode, `service`:
+
+  | | Job mode (workers, unchanged) | Service mode (new) |
+  | --- | --- | --- |
+  | AppContainer profile | created and deleted per run | **one persistent profile per app** (`oep.app.<first 16 hex of sha256(id)>`), created on first start, deleted on uninstall; its SID is stable, so ACLs on bound folders survive restarts and updates |
+  | Child processes | `ActiveLimit = 1` | no `ActiveLimit`; breakaway forbidden, kill on Job close, so `git.exe` runs inside the Job and dies with the service. This removes a limit; it adds none |
+  | `TEMP`, `TMP`, `LOCALAPPDATA` | profile `AC\Temp`, denied for writing | `plugin-data/oep.kb-sources/service/tmp` (read/write for the app SID only), used by `node:sqlite` and Git |
+  | LPAC | yes | **open: Q11.** Under LPAC the service cannot read the Node runtime (OEP's install folder) or Git's install folder unless each is granted to its SID; Git under `Program Files` cannot be granted by a per-user OEP. Recommended: a regular (non-LPAC) AppContainer, which reads only what Windows grants to all app packages (system folders, `Program Files`), plus an explicit read grant on OEP's install folder made by the installer. S0 measures both |
+  | Network | none | none |
+
 - **One process per enabled app**, started by core when OEP starts (the app has intake and schedules) and kept running
   while the app is enabled. No idle shutdown, so no new time limit.
-- **Start.** Core stages the service bundle read-only, starts it in the sandbox (§2.6) with a pipe on stdin/stdout, and
+- **Start.** Core stages the service bundle read-only, starts it in service mode with a pipe on stdin/stdout, and
   sends `app.start { apiVersion, appVersion, dataDir: <handle>, locale, oepVersion }`. The service answers with its
   `ready { api, methods }`. Core accepts calls for the app only after `ready`.
 - **Update** (import of a newer `.oepapp`, same consent as today): stop the old service (`app.stop`, then the Job is
-  closed), install, start the new one with `app.migrate { from, to }` before `ready`. A failed migrate leaves the app
-  shown as "could not start: <reason>" with the existing 「回退應用程式」 action; the data the migrate touched is the
-  app's own business (§5 rules apply).
-- **Disable** stops the service; **uninstall** stops it and handles `plugin-data/<id>/` as today's uninstall does.
+  closed), install, start the new one with `app.migrate { from, to }` before `ready`. Rules for the app's migrate:
+  schemas within one MAJOR.MINOR of the app are additive only, and a migrate from a **newer** patch of the same
+  MAJOR.MINOR (`from: "1.3.1", to: "1.3.0"` after a rollback) is a no-op that must succeed. The app refuses to start
+  only on data written by a newer MAJOR.MINOR, and says which version to import.
+- **Disable** stops the service. **Uninstall** stops it, revokes its folder grants (§2.6), deletes the persistent
+  profile and handles `plugin-data/<id>/` as today's uninstall does.
 - **Rollback** (`POST /api/applications/<id>/rollback`) is the update path with the previous version.
 - **Crash.** If the process exits without `app.stop`, pending calls fail with `service-restarted`, and core restarts
   it with a growing pause (1 s, 5 s, 30 s, then every 5 min), never giving up, and shows "Knowledge-Base is restarting
-  (<n> times since <time>)" on the app page and in Applications. No crash count limit, so no new limit. Long work (a
-  conversion run, an automatic run) is persisted by the app and resumed or marked failed by the app's own start-up
-  recovery, as the adapter does today after a restart.
-- **Python jobs started by the service** are owned by the service: when it dies, core cancels them (Job object close).
+  (<n> times since <time>)" on the app page and in Applications. No crash count limit. Long work (a conversion run, an
+  automatic run) is persisted by the app and resumed or marked failed by the app's own start-up recovery, as the
+  adapter does today after a restart.
+- **Python jobs started by the service** keep using job mode; core cancels them when the service dies.
 
 ### 2.5 Channel and contract
 
 - **Transport.** Length-prefixed JSON-RPC 2.0 frames over the service's stdin/stdout, both directions, the same framing
   and parser hardening as the worker RPC (null-prototype parse, forbidden keys refused, per-method schema).
-- **Bytes.** Up to 16 MiB inline per frame (the existing bridge limit). Larger content (documents, attachments, Git
-  packs) is passed as a **handle** to a file in a per-call exchange folder that core creates inside the app's data
-  folder; no new size limit is introduced.
+- **Bytes.** Up to 16 MiB inline per frame (the existing bridge figure). Larger content (documents, Office files up to
+  the existing 500 MiB attachment limit, `.oepkb` packages up to `portableLimit`, Git packs, original PDFs) travels as
+  a **handle**: a file in a per-call exchange folder that core creates inside the app's data folder. Each method keeps
+  the size limit the same operation has today; the channel adds none.
 - **Concurrency.** The existing bridge figure: 64 calls in flight per direction.
 - **Versioning.** The **service API** has its own SemVer, `1.0.0` in OEP 1.0.66. Added methods or optional fields ⇒
   MINOR; removal or meaning change ⇒ MAJOR, and core keeps the previous MAJOR for the rest of OEP 1.x. The manifest's
   `api` range is checked at preview, install and start, next to `oepCompatibility`; the service can feature-detect
-  with `host.info().methods`. The page bridge keeps its own SemVer and goes to **1.1.0** (adds `service.call`).
+  with `host.info().methods`. The page bridge keeps its own SemVer and goes to **1.1.0** (§3.3).
 - **One source of truth.** `packages/app-api/` (new) holds the JSON schemas of every method in both directions, the
-  error codes and the version constants. Core's dispatcher and the app SDK's client are both generated from it. It is
-  the only code the app shares with core at build time; the SDK bundles it.
+  result shapes of the contributed agent tools (§4.2), the error codes and the version constants. Core's dispatcher and
+  the app SDK's client are both generated from it. It is the only code the app shares with core at build time; the SDK
+  (`apps/app-sdk`) bundles it.
 
 ### 2.6 Security
 
-- **Isolation.** The service runs under the same wrapper as Python workers: AppContainer, Job object (kill on close),
-  no network capability, no access to OEP's data root, the owner's profile or the credential store. This is **less
-  privilege than today**: the same code now runs inside the adapter with the adapter's full rights.
-- **File access** is granted by ACL to the AppContainer identity on exactly:
-  - the app's data folder `plugin-data/oep.kb-sources/` (read/write);
-  - the knowledge-base folders the owner bound (local folder sources, working repositories, Git checkouts), read/write;
-  - its staged bundle (read).
-
-  New folders come only from `folders.pick`, the host's native dialog, which is the owner's consent, as today's folder
-  binding is. Folders bound before the upgrade are granted during adoption from the existing binding records (§5). This
-  is the existing consent moved, not a new prompt. *Flag:* granting the ACL itself is new mechanics; it is not a new
-  approval step.
-- **No new secrets exposure.** Credential values never enter the service: network and Git calls name a credential and
-  core attaches it (§3). The knowledge-server connect flow, which today receives a token in a response, uses
-  `captureCredential` so core stores the token and strips it from the response.
+- **Isolation.** Service mode (§2.4): AppContainer, Job object (kill on close, no breakaway), no network capability, no
+  access to OEP's data root, the owner's profile or the credential store. This is **less privilege than today**: the
+  same code now runs inside the adapter with the adapter's full rights.
+- **File access** by ACL for the app's SID on exactly: its data folder `plugin-data/oep.kb-sources/` (read/write), its
+  staged bundle (read), and the knowledge-base folders the owner bound (local folder sources, working repositories, Git
+  checkouts; read/write).
+- **Grant ledger.** Recursive ACL changes on large trees are slow: DECISIONS 2026-12-02 (Project archive) records more
+  than 8 s on folders with about 100,000 files, which made in-request ACL release fail. So folder grants reuse the
+  project-folder machinery that decision introduced, instead of a new path:
+  - a ledger row is written before any change (`app_folder_grants`: app id, folder, folder identity, state `pending`,
+    `granted`, `failed` or `revoking`);
+  - an asynchronous worker applies the grant after a bind (from `folders.pick` or adoption) and revokes it after an
+    unbind, the knowledge base's removal or the app's uninstall; it is the existing release worker with its existing
+    limit, so no new time limit;
+  - at OEP start, orphans (grants whose binding or app no longer exists) are queued for revoke;
+  - while a grant is `pending`, the app's calls into that folder fail with `folder-pending` and the page shows
+    「正在授權資料夾…」.
+- **A failed grant.** Inside an AppContainer a folder without the grant is unreadable, not read-only. The binding is
+  marked `access-failed` with the Windows reason and a 「重試授權」 action; the knowledge base on that folder is
+  unavailable until it succeeds, others keep working. Folders the owner does not control (some network shares) fail
+  here; the help page says so.
+- **New folders** come only from `folders.pick`, the host's native dialog, which is the owner's consent as today's
+  folder binding is. Folders bound before the upgrade are granted during adoption from the existing binding records
+  (§5). The ACL is new mechanics, not a new approval step.
+- **No new secrets exposure.** Credential values never enter the service (§3.1: `net.request`, `git.remote` with
+  credentials by name or taken from an endpoint's response inside core, `sign.ssh` for the Knowledge Git signing key).
 - **Network** only through `net.request` and `git.remote`, to hosts declared in the manifest or to named endpoints the
-  owner configured (the knowledge server, the Marketplace).
+  owner configured (knowledge servers, the Marketplace).
 - **Privilege.** Today only the two first-party ids may call the builder engine (`biAccess`, owner decision
   2026-12-11). After the move there is no builder engine in core. The Knowledge-specific privileges that remain —
-  contributing the tools named `oep_knowledge_ask`/`oep_bi_query` and running helpers on confidential text under the
-  2026-12-16 exception — stay limited to the first-party id `oep.kb-sources`, so no access widens and no new gate is
-  added. A declared permission for third-party apps comes later, as decided on 2026-12-11.
+  contributing `oep_knowledge_ask`/`oep_bi_query`, serving the SDK's knowledge methods to other Applications (Q10),
+  publishing `knowledge.edition.activated`, the Knowledge Git signing key, and running helpers on confidential text
+  under the 2026-12-16 exception — are limited to the first-party id `oep.kb-sources`. No access widens and no new
+  gate is added. A declared permission for third-party apps comes later, as decided on 2026-12-11.
 - **Gate and limit check.** This design adds no permission, approval or classification gate and no time or turn limit.
-  Points the owner should look at because they are close to the rule:
+  Points close to the rule, for the owner to check:
   1. The new manifest components (`services`, `agentTools`, `help`, installed `skills`) appear in the existing install
      and update consent like any permission change (as `intakeSources` did in 1.2.9). No extra step.
-  2. The ACL grant above (mechanics, not a prompt).
-  3. Existing limits that move unchanged: helper run timeout (two minutes plus twenty seconds per item, at most ten
-     minutes), helper input size and secret check, worker `timeoutMs`, bridge message sizes. Their values become part
-     of the interface contract.
+  2. The ACL grant ledger (mechanics, not a prompt; existing worker and limit).
+  3. Existing limits that move unchanged and become part of the contract: helper run timeouts and the ten-minute cap,
+     helper input size and secret check, worker `timeoutMs`, bridge message sizes, the knowledge-server client's
+     current request behaviour, per-operation size limits (10 MiB documents, 500 MiB Office attachments,
+     `portableLimit` packages). `net.request` does **not** apply the worker egress limits of `plugins/network.ts`
+     (no custom port, 512 KiB, 15 s, no event streams) to knowledge-server and Marketplace traffic, because that would
+     be a new limit for them (§3.1).
   4. The crash restart pause (§2.4) never stops trying, so it is not a limit.
+  5. Removing `ActiveLimit = 1` in service mode removes a limit.
 
 ## 3. Communication interface: what the app asks of OEP
 
@@ -332,20 +383,24 @@ resource. Calls marked *existing* already exist on the bridge or worker RPC and 
 | # | Call | Does | Why it must be core | Perm |
 | --- | --- | --- | --- | --- |
 | 1 | `host.info` | versions, locale, method list | versioning | none |
-| 2 | `llm.complete` / `llm.models` | one Gateway completion (streamed), model aliases | Gateway credentials and the confidentiality rule are core; the app has no network | `modelBroker` *(existing, today job-only)* |
+| 2 | `llm.complete` / `llm.models` | one Gateway completion (streamed), model aliases. With `turn: <token>` from a `tool.call` context, core runs it under that turn's model alias, `ModelSeat` and `beforeRequest` metering, as `scopedAsk` does today | Gateway credentials, the confidentiality rule and turn metering are core; the app has no network | `modelBroker` *(existing, today job-only)* |
 | 3 | `helpers.list` | external helpers with `ready` and `reason` (`disabled`, `missing`, `signed-out`, `checking`, `probe-failed`, `probe-timeout`, `unavailable`) and what they can run (`staged-json`); `{ recheck: true }` probes again (§3.4 R1) | helper CLIs, their sign-in and settings are core | `helpers.run` (new name for an existing capability, first-party) |
-| 4 | `helpers.run` | one restricted helper run: task text, input files, expected output file and its size limit, timeout; fails with a typed `{ failure, reason }` (§3.4 R2), never a generic error | the helper profiles, staging, sandbox, secret check and input limit are core; the app must not start CLIs or see the owner's sign-in | same |
-| 5 | `jobs.start` / `jobs.status` / `jobs.cancel` | run the app's own Python worker | the isolation wrapper is core | `worker.run` *(existing)* |
-| 6 | `net.request` | HTTPS to a declared host or named endpoint (`kb-server:<id>`, `marketplace`), with `credential: <name>`, optional certificate pin of the endpoint, optional streaming (event streams for live knowledge-server updates), optional `captureCredential` | the app has no network; credentials stay in core | `outboundHosts` / `endpoints` *(existing `network.request`, extended)* |
-| 7 | `git.remote` | `clone`, `fetch`, `push`, `ls-remote` for a repository in a granted folder, with a named credential and pin | network and credentials (the existing `GitRunner` environment: no credential helpers, header injection, pinned key) | `sourceBroker` *(existing)* |
-| 8 | `secrets.status` / `secrets.request` / `secrets.clear` | ask the owner for a credential in the host dialog | values never reach the app | `credentialNames` *(existing)* |
-| 9 | `folders.pick` | native folder/file dialog; grants the ACL; returns a handle | native dialog and ACLs are host | `sourceBroker` *(existing as `sources.pick`)* |
-| 10 | `schedule.set` / `schedule.clear` | a schedule core fires (`schedule.fire`) and lists under 排程與工作 | one OEP scheduler with sleep/wake handling and one Schedules & Jobs page | `intakeSources: schedule` *(existing)* |
-| 11 | `channel.reply` | reply or progress to a Telegram/delegation intake item | bot tokens and transports are core | `intakeSources` *(existing)* |
-| 12 | `notify.post` | toast, attention item, job progress | host UI | *existing* (`notify.*`, `event.post`, `progress.emit`) |
-| 13 | `nav.open` | open an app page, the review page, a chat, help | host UI | *existing* |
-| 14 | `publish.consent` | the host's publish confirmation where it exists today | consent must be host UI | `publish.request` *(existing)* |
-| 15 | `agents.grants` | which knowledge bases each agent may read (`agent_knowledge_reads`) | agent configuration is core (§4) | `agentTools` |
+| 4 | `helpers.run` | one restricted helper run: task text, input files (handles), expected output file and its size limit, timeout. Serialized per helper by the existing writer lock (`folders.writers.run`, as `biHelperRun` does). Fails only with a typed `{ failure, reason }`: `unavailable` (+ helper reason), `secret` (`external-secret`), `input-limit` (`external-input-limit`), `stop-unverified` (`external-stop-unverified`), `timeout`, `output-missing`, `output-invalid`, `cancelled` | the helper profiles, staging, sandbox, secret check and input limit are core; the app must not start CLIs or see the owner's sign-in | same |
+| 5 | `jobs.start` / `jobs.status` / `jobs.cancel` | run the app's own Python worker (job mode) | the isolation wrapper is core | `worker.run` *(existing)* |
+| 6 | `net.request` | HTTPS to a declared host or a named endpoint (`kb-server:<id>`, `marketplace`). Options: `credential: <name>`; `marketplaceTicket: <audience>` (core mints the single-use identity ticket from OEP's Marketplace sign-in and attaches it, as `MarketplaceTickets` does today); the endpoint's certificate pin; `stream` (event streams for live knowledge-server updates); `captureCredential: { name, path }` (core stores a token from the response and removes it before the app sees the response); bodies by handle. For named endpoints the knowledge-server client's current behaviour moves with it (any port the endpoint has, its sizes and timeouts); the worker egress limits of `plugins/network.ts` stay only for manifest hosts | the app has no network; credentials and the Marketplace session stay in core | `outboundHosts` / `endpoints` *(existing `network.request`, extended)* |
+| 7 | `git.remote` | `clone`, `fetch`, `push`, `ls-remote` for a repository in a granted folder, with either `credential: <name>` or `credentialFrom: { endpoint, request }`: core makes the knowledge server's author-access request itself (`authorAccess`) and uses the short-lived Git credential it returns for this one operation without passing it to the app | network and credentials (the existing `GitRunner` environment: no credential helpers, header injection, pinned key) | `sourceBroker` *(existing)* |
+| 8 | `sign.ssh` / `sign.key` | sign bytes (a Git tag or commit payload, namespace `git`) with the Knowledge Git Ed25519 key; read the public key and fingerprint, or regenerate the key (`regenerateSigner`) | the private key lives in the OS credential store (`sshsig.ts`, `publisher.ts`); handing it to the app would expose a secret | first-party |
+| 9 | `secrets.status` / `secrets.request` / `secrets.clear` | ask the owner for a credential in the host dialog | values never reach the app | `credentialNames` *(existing)* |
+| 10 | `folders.pick` | native folder/file dialog; queues the ACL grant (§2.6); returns a handle | native dialog and ACLs are host | `sourceBroker` *(existing as `sources.pick`)* |
+| 11 | `schedule.set` / `schedule.clear` | a schedule core fires (`schedule.fire`) and lists under 排程與工作 | one OEP scheduler with sleep/wake handling and one Schedules & Jobs page | `intakeSources: schedule` *(existing)* |
+| 12 | `channel.reply` / `channel.notify` | reply or progress to an intake item; and unsolicited messages: review notices to the inbox bot account (`telegram-bi`, today `inbox.notifyReviews`) and delegation receipts (`delegationReceipt`) | bot tokens, transports and the delegation ledger are core | `intakeSources` *(existing)* |
+| 13 | `notify.post` | toast, attention item, job progress | host UI | *existing* (`notify.*`, `event.post`, `progress.emit`) |
+| 14 | `nav.open` | open an app page, a chat, help, the reader | host UI | *existing* |
+| 15 | `publish.consent` | the host's publish confirmation where it exists today | consent must be host UI | `publish.request` *(existing)* |
+| 16 | `agents.grants` | read which knowledge bases each agent may read (`agent_knowledge_reads`), and **grant or revoke** one (today `.oepkb` import grants and removal revokes, `http/capabilities.ts:257–268`) | agent configuration is core (§4) | `agentTools` |
+| 17 | `events.publish` | publish `knowledge.edition.activated` to Applications that declared it (existing mailbox delivery) | delivery to other Applications is core | first-party, that event only |
+| 18 | `page.push` | push an event to the app's own open page frames (live source updates that today use the `/api/knowledge/sources/live` event stream, run progress) | the page frame can only hear core | none (own pages only) |
+| 19 | `files.handle` | turn a file in the exchange folder into a handle a page or another call can use (original PDF stream to the page, `.oepkb` download) | the page frame cannot read the app's folder | none |
 
 Not in the list on purpose: file system, SQLite, Git working-tree commands, Markdown, PDF and Office handling, retrieval,
 validation, prompts, domain packs, review and approval logic, the inbox logic. The app does those itself.
@@ -354,20 +409,38 @@ validation, prompts, domain packs, review and approval logic, the inbox logic. T
 
 | Call | When | Why |
 | --- | --- | --- |
-| `app.start`, `app.migrate`, `app.stop` | lifecycle (§2.4) | installation |
+| `app.start`, `app.migrate`, `app.stop` | lifecycle (§2.4), adoption (§5) | installation |
 | `page.call { page, viewer, method, params }` | the app's own page called `service.call` | the page frame can only talk to core; core relays without interpreting |
-| `tool.call { tool, args, context }` | an agent used an app tool (§4) | agents run in core |
-| `grants.catalog` | Agents page lists grantable knowledge bases | the grant UI is core; the list is the app's |
+| `tool.guidance { context }` | before a turn of an agent with knowledge grants | the guidance text and which tools to offer depend on the granted bases (§4.2) |
+| `tool.call { tool, args, context }` | an agent, Telegram `/ask` or an external helper used an app tool (§4) | agents run in core |
+| `grants.catalog` | Agents page and `.oepkb` import list grantable knowledge bases | the grant UI is core; the list is the app's |
+| `provider.call { op, params, caller }` | another Application's page or job used an SDK knowledge method (Q10), or core needs a knowledge citation for an external helper (`citation`) | those callers are in core; the data is the app's |
 | `intake.deliver { source, item }` | Telegram, web, schedule or delegation item matched the manifest's intake rule | transports are core |
 | `schedule.fire { id }` | a schedule set by the app is due | scheduler is core |
 
-### 3.3 Page bridge after the move
+`provider.call` ops: `editions.list`, `cards.list`, `evidence` (edition + card ids for `reviews.propose`),
+`drafts.create`, `reviews.propose`, `reviews.status`, `citation` (vault, revision, passage → bytes, sha256, label,
+classification, for `runs/external-sources.ts` citation descriptors).
 
-The page keeps the host methods it uses today (`viewer.*`, `session.*`, `nav.*`, `notify.*`, `secrets.*`, `sources.pick`
-as `folders.pick`, `jobs.*`, `host.info`) and gains `service.call(method, params)`, relayed to the app's service as
-`page.call`. The app chooses its internal method names freely (it can keep `bi.start`, `bi.convertoptions`, …), so the
-page code barely changes. The ~60 `bi.*` methods, `knowledge.*`, `reviews.*` and `publish.request`'s engine part leave
-`runtime.ts`.
+### 3.3 Page bridge after the move (1.1.0)
+
+- The page keeps the host methods it uses today (`viewer.*`, `session.*`, `nav.*`, `notify.*`, `secrets.*`,
+  `sources.pick` as `folders.pick`, `jobs.*`, `host.info`).
+- **Added:** `service.call(method, params)`, relayed to the app's service as `page.call`; the `service.event` push
+  (`page.push`); **binary handles** in both directions: `files.upload` streams bytes from a file input or drop in chunks
+  of at most 16 MiB (the existing per-message figure) into an exchange file and returns a handle, and `files.read`
+  streams a handle out (original PDF, `.oepkb` export). The total size is checked by the app method that receives the
+  handle, with today's limit for that operation; the 8 MiB `sources.add` cap stays only for `sources.add`.
+- The app chooses its internal method names freely (it can keep `bi.start`, `bi.convertoptions`, …), so the page code
+  barely changes.
+- **Leaves `runtime.ts`:** the ~60 `bi.*` methods, the builder routes the shim maps (`reviews.action`,
+  `knowledge.cardpreview`, `knowledge.passage`, `sources.service`, `bi.originalpdf`).
+- **Stays as an SDK contract for other Applications (Q10):** `knowledge.editions.list`, `knowledge.cards.list`,
+  `drafts.create`, `reviews.propose` (with `editionId` + `cardIds`), `reviews.status`, `publish.request` and the event
+  `knowledge.edition.activated` (`plugins/runtime.ts` around 1080–1225, `events.ts`, `package.ts`,
+  `apps/app-sdk/src/preview.ts`, `tests/fixtures/plugin-sdk/contract.json`). Core keeps their names, schemas and
+  permission checks and answers them through `provider.call` to the Knowledge-Base service; without it they fail with
+  `knowledge-unavailable`.
 
 ### 3.4 Step 3 (extraction helpers) on the interface
 
@@ -379,8 +452,8 @@ not merged as they are; the migration reworks them:
 | Ready helpers only; unavailable ones with reason | `ExternalDelegations.biHelperReason()` and `biConversion().list/known/unavailable` | core `helpers.list` returns every active helper with `ready` and `reason`; the app filters and words them (Settings → LLM Provider fix text is app i18n) |
 | Gemini CLI and Antigravity excluded | hard-coded in `biConversion()` | core reports what each helper can run (`staged-json`); those two do not |
 | Copilot excluded (orchestrator decision 2026-12-17) | not in the list because the provider is not merged | **app policy**: the app's helper list leaves it out until the owner says otherwise; core needs no change |
-| Extraction, conversion, benchmark, repair helper runs | `biHelperRun` with operations `bi-conversion`, `bi-extraction`, `bi-benchmark`, `bi-repair` | one `helpers.run { assistant, label, task, inputs[], output: { name, limit }, timeoutMs }`; `label` is free text for the run log, not an operation enum core knows |
-| Timeouts | `biExtractionTimeout`, `biAnswerTimeout` in core | the formula moves to the app; core keeps only its existing ten-minute cap |
+| Extraction, conversion, benchmark, repair helper runs | `biHelperRun` with operations `bi-conversion`, `bi-extraction`, `bi-benchmark`, `bi-repair`, serialized by the writer lock | one `helpers.run { assistant, label, task, inputs[], output: { name, limit }, timeoutMs }`, same lock; `label` is free text for the run log, not an operation enum core knows; typed failures (row 4) |
+| Timeouts | `biExtractionTimeout`, `biAnswerTimeout`, the conversion formula, in core | the formulas move to the app; core keeps only its existing ten-minute cap |
 | Batch benchmark (`benchmarkBatchInstructions`, `BatchCompletion`) and repair prompt, quote checks, audit `provider` | `pipeline-benchmark.ts`, `assist.ts`, `document-extraction.ts` | app code, unchanged logic |
 | Confidential text may go to the helper (owner 2026-12-16, Knowledge only) | core path does not check labels for these operations | the same: core's `helpers.run` for `oep.kb-sources` keeps the secret check and input limit and does not apply the confidential block; labels are app data |
 | Page and help text (`16302f4`, `83bf261`) | `apps/web/src/bi-builder.js`, i18n, `docs/help/usage/knowledge-extraction-helpers.md` | app page, app i18n, app help |
@@ -406,9 +479,9 @@ no new gates or limits, the 1.0.64/1.0.65 degradation, the BI freeze, i18n, and 
 - **R2 — Typed failure when a helper becomes unavailable mid-run (core `helpers.run` + app).** On `21875fc`, AI repair
   (`proposeCandidateRepair` → `BiAssist.repairCandidate`) and review card Markdown let `DelegationError` escape, so the
   person sees a generic HTTP 422 `plugin-runtime-failed` or `review-failed`. Required: `helpers.run` returns a typed
-  failure (`failure: 'unavailable'` with the helper reason, as `knowledge.propose` does today); the app turns it into its
-  own helper-specific message for repair and review, and into `benchmarkFailed` for the benchmark. No helper failure
-  reaches the page as a generic error.
+  failure (`failure: 'unavailable'` with the helper reason, as `knowledge.propose` does today, and the other typed
+  failures of §3.1 row 4); the app turns it into its own helper-specific message for repair and review, and into
+  `benchmarkFailed` for the benchmark. No helper failure reaches the page as a generic error.
 - **R3 — The helper issue on the run (app).** On `21875fc` (`document-extraction.ts:3300–3316`,
   `bi-builder.js:2636–2644`):
   - `status.helperIssue` is not cleared when the benchmark runs again, so a validated run still shows the old error;
@@ -425,150 +498,200 @@ no new gates or limits, the 1.0.64/1.0.65 degradation, the BI freeze, i18n, and 
 
 ### 4.1 Today
 
-`oep_knowledge_ask` and `oep_bi_query` are broker-MCP tools (`opencode/broker-mcp.ts`), allowed per turn by
-`scope.knowledge`/`scope.biQuery` (`opencode/permissions.ts`), executed in `http/chat.ts` against the launcher's
-knowledge runtime (`KnowledgeAsk`, `queryBi`, `KnowledgeStore`), with edition citation labels added by chat. The guidance
-texts (`knowledge-first.ts`, `bi-query-skill.ts`) are added to the system part. Grants are `agent_knowledge_reads`.
-External helpers get the same tools through the per-run helper MCP bridge. Telegram's router calls `ask` directly.
+- `oep_knowledge_ask` and `oep_bi_query` are broker-MCP tools (`opencode/broker-mcp.ts`), allowed per turn by
+  `scope.knowledge`/`scope.biQuery` (`opencode/permissions.ts`), executed in `http/chat.ts` (around 3815–3830) through
+  the launcher's knowledge runtime: `scopedAsk` picks the turn's model alias and runs the model under `ModelSeat` with
+  the delegation's `beforeRequest` metering (`launcher/knowledge.ts:84–99`).
+- The guidance is **dynamic**: `knowledgeFirst(vaults, webSearch)` lists up to 30 granted bases (id, title, kind,
+  about, a 「本機・未發布」 marker for local editions) and branches on whether web search is on; `bi-query-skill.ts` adds
+  BI query instructions. `oep_bi_query` is offered only when `biBindings(vaults)` finds a BI base among the grants
+  (`chat.ts` around 877). Core also mentions `oep_knowledge_ask` in its own tool-order texts (`tool-groups.ts:182`,
+  `web-tools.ts:102`).
+- **Results.** The ask result (state, answer, citations with `sourceId`, `sourceVersion`, `passageID`, quote, plus
+  `vault` and `revision`) and the BI query result (cards and relations) are JSON the model reads. Chat derives the
+  「本機・未發布」 label from `vault` + `revision` through `useKnowledgeEditions` (`chat.ts:530–540`), and the web shows it
+  on the tool card (`app.js:520–531`). There are no clickable citation chips today.
+- Telegram `/ask` (`telegram/router.ts:240–255`) calls `askKnowledge` and formats each citation as
+  `sourceId · sourceVersion · passageID` itself.
+- External helpers get the tools through the per-run helper MCP bridge; helper input citations
+  (`runs/external-sources.ts:263–279`) read `vaultClassification` and `externalCitation` from the store.
+- Grants are `agent_knowledge_reads`; the chat Knowledge button follows `web_knowledge_settings.toolbox`.
 
 ### 4.2 After the move
 
-- **The app contributes the tools** through a new manifest component (installation contract):
+- **Static declaration** (installation contract), only allowed for `oep.kb-sources`:
 
   ```json
-  "agentTools": [ { "name": "oep_knowledge_ask", "input": "tools/ask.schema.json", "description": { "en": "…", "zh-TW": "…" },
-                    "guidance": "tools/knowledge-first.md", "grant": "knowledgeBases" },
-                  { "name": "oep_bi_query", "input": "tools/bi-query.schema.json", "description": { … },
-                    "guidance": "tools/bi-query.md", "grant": "knowledgeBases" } ]
+  "agentTools": [ { "name": "oep_knowledge_ask", "input": "tools/ask.schema.json", "result": "ask-result/v1",
+                    "description": { "en": "…", "zh-TW": "…" } },
+                  { "name": "oep_bi_query", "input": "tools/bi-query.schema.json", "result": "bi-query-result/v1",
+                    "description": { … } } ]
   ```
 
-  Names stay the same, so prompts, `permissions.ts`, the helper bridge, saved conversations and the prompt-budget
-  baseline keep matching. Only `oep.kb-sources` may declare these names (first-party, §2.6).
-- **Routing.** Core registers each declared tool on the broker MCP for agents with a grant. A call becomes
-  `tool.call { tool, args, context }` with `context = { agentId, origin (chat, Telegram, delegated, scheduled,
-  helper), grantedKnowledgeBases[], locale, conversationId }`. Core still decides whether the tool is offered on this
-  turn (existing per-origin rules); the app answers only for the granted knowledge bases.
-- **Result contract (versioned with the service API):**
-
-  ```json
-  { "status": "answered" | "no-evidence" | "unavailable",
-    "answer": "…",
-    "citations": [ { "knowledgeBase": "kb-src-example", "edition": "…", "label": "…", "source": "…",
-                     "locator": "p. 3", "quote": "…", "open": { "page": "oep.kb-sources.browse", "args": { … } } } ] }
-  ```
-
-  Core renders citations from this shape (the chip and its link are core chat UI); clicking opens the app's browse
-  page with `nav.open`. The verification (quotes match evidence) is the app's job, as it is the knowledge runtime's
-  today.
-- **Guidance text** is the declared `guidance` file, added to the system part only when the tool is offered. Prompt
-  budget: the same text moves, so the baseline does not change; the `prompt-budget` test reads it from the installed
-  app.
-- **Grants.** Agents keep their knowledge-base grants in `agent_knowledge_reads` (core). The Agents page lists
-  grantable knowledge bases from `grants.catalog`.
-- **Telegram and delegated turns** use the same tool route; the router stops calling `ask` directly.
-- **App missing or disabled.** The tools and guidance are not offered; an agent with grants shows "Knowledge-Base is
-  not enabled" in its settings. Workflow-card vaults depend on Q2.
+  Names stay, so prompts, `permissions.ts`, the helper bridge and saved conversations keep matching.
+- **Dynamic guidance and offering.** Before a turn of an agent with knowledge grants, core calls
+  `tool.guidance { agentId, origin, grantedKnowledgeBases[], webSearch, locale, confidential }`. The app answers
+  `{ guidance, offer: ["oep_knowledge_ask", "oep_bi_query"?] }`: it builds the granted-base list (title, kind, about,
+  local marker, revision) from its own data, writes the knowledge-first text including the web-search branch, adds
+  the BI query text, and offers `oep_bi_query` only when a BI base is granted, as `biBindings` decides today. Core
+  adds the returned text to the system part and offers only the listed tools, within the existing per-origin rules.
+  Core's own mentions in `tool-groups.ts:182` and `web-tools.ts:102` are removed; the same sentences come from the app
+  (it gets `webSearch`), so the prompt-budget baseline does not change. `tool.guidance` is a local pipe call; if the
+  service is not ready, the turn runs without knowledge tools and says so in the tool list.
+- **Calls.** `tool.call { tool, args, context }` with `context = { agentId, origin (chat, Telegram, delegated,
+  scheduled, helper), grantedKnowledgeBases[], model (the turn's alias), turn (token), locale, conversationId }`.
+  The app's `llm.complete { turn }` runs under that turn's alias, `ModelSeat` and `beforeRequest` metering, so
+  budgets and metering behave as today.
+- **Results keep today's shapes.** `ask-result/v1` and `bi-query-result/v1` are today's JSON, fixed as schemas in
+  `packages/app-api`; core passes the content to the model unchanged. A small envelope `meta: { vault, revision,
+  editionKind? }` gives core what it needs for the 「本機・未發布」 label (the edition registry moves to the app, so the
+  app sets `editionKind`). No new citation UI.
+- **Telegram `/ask`** calls `tool.call` (origin Telegram) and keeps formatting `sourceId · sourceVersion · passageID`
+  from `ask-result/v1`.
+- **External helper citations** use `provider.call { op: "citation" }` instead of the store.
+- **Grants** stay in `agent_knowledge_reads`; the Agents page lists grantable bases from `grants.catalog`; the app
+  grants and revokes through `agents.grants` (`.oepkb` import and removal).
+- **The Knowledge toolbox switch** (`web_knowledge_settings.toolbox`, the chat Knowledge button) decides whether core
+  offers contributed knowledge tools at all, so it stays core (Q12). `atlas_url` in the same settings is app data.
+- **App missing or disabled.** No guidance, no tools; an agent with grants shows "Knowledge-Base is not enabled".
 - **Skills.** `components.skills` is now installed: each Skill becomes an app-owned, read-only entry in the Skill
-  library, reusing the agent-plugin path (DECISIONS 2026-12-08, phase 3) and granted per agent as plugin Skills are.
-  The app's convert Skills stay payload files that only the app reads.
+  library, reusing the agent-plugin path (DECISIONS 2026-12-08, phase 3). The app's convert Skills stay payload files
+  that only the app reads.
 
 ### 4.3 Workflow cards (Q2)
 
 Workflows and the sales interview bot save cards into `knowledge.sqlite` as Workflow-card vaults (`sales-notes`,
-publisher `oep-workflow`), and agents can ask them through `oep_knowledge_ask`. They are not Knowledge-Base features.
+publisher `oep-workflow`) through `reviewStore.upsertWorkflowCard`, and mark their editions local with
+`LocalKnowledgeEditions.markLocal` (`runs/workflow-service.ts:121–146`). Agents can ask them through `oep_knowledge_ask`.
 
-- **S1 (recommended).** Core keeps Workflow cards: their tables stay in core's `knowledge.sqlite`, core keeps the
-  minimal store, ask and retrieval code for those vaults only (owned by Workflows), and `oep_knowledge_ask` routes by
-  vault: Workflow-card vaults to core, Knowledge-Base vaults to the app. The built-in sales interview bot keeps working
-  with no app installed. Cost: ~25 KB of ask/retrieval code exists in core and in the app and can drift; a contract
-  test runs the same questions through both.
-- **S2.** The app owns all vaults; Workflows save cards through an app-provided call. One store and one Q&A path, but
-  the built-in bot and Workflow saving stop working without the app, and core depends on the app.
+- **S1 (recommended).** Core keeps Workflow cards: their tables stay in core's `knowledge.sqlite`; core keeps the
+  minimal store, ask and retrieval code for those vaults and its own local-edition record for them (owned by
+  Workflows); `oep_knowledge_ask` routes by vault: Workflow-card vaults to core, Knowledge-Base vaults to the app, and
+  `tool.guidance` lists both. The built-in sales interview bot keeps working with no app installed. Cost: ~25 KB of
+  ask/retrieval code exists in core and in the app; a contract test runs the same questions through both.
+- **S2.** The app owns all vaults; Workflows save cards through an app call. One store, but the built-in bot and
+  Workflow saving stop working without the app, and core depends on the app.
 
 ### 4.4 Review and the other Knowledge pages
 
 The 審核 page (`review.js`, `card-review.js`, `bi-review-markdown.js`), the knowledge browser, Git, quality and export
 views and the 能力 → 知識 tab become **app pages** (`oep.kb-sources.review`, `.browse`, …), with the review store in the
-app. Core keeps the generic parts that already exist: the attention badge (`notify.post`), the Applications navigation
-that shows app pages, and the publish confirmation (`publish.consent`). Where the workbench links to these places today
-(chat citation, a Telegram notice, Jobs), it uses `nav.open` to the app page. **Owner** (Q4): the alternative is to keep a
-core review page that renders app-supplied review items; recommended against, because review and approval are where most
-Knowledge changes happen.
+app. The review page also shows the drafts other Applications create through the SDK (`drafts.create`,
+`reviews.propose`, Q10), as it does today. Core keeps the attention badge (`notify.post`), the Applications navigation
+and the publish confirmation (`publish.consent`). Workbench links to these places (chat, Telegram notices, Jobs, the
+Capabilities `.oepkb` and Git subscribe routes of `http/chat-proposal-plans.ts` and `chat-proposals.js`) become
+`nav.open` to the app page. **Owner** (Q4).
 
 ## 5. Data compatibility
 
 ### 5.1 What exists (knowledge bases built on OEP 1.0.61 to 1.0.65)
 
-| Data | Where (`<DATA>` = OEP data root) | Owner after the move |
+`<DATA>` is OEP's data root.
+
+| File | Knowledge tables and data (to the app) | Stays core |
 | --- | --- | --- |
-| Vaults, passages, publications (published versions), blobs, benchmark sets, classifications, published imports, conversion revisions, Git editions, live passage terms, source ownership | `knowledge.sqlite` (+ WAL) | App for Knowledge vaults; core for Workflow-card vaults (Q2 S1) |
-| Build runs, documents, originals, schemas, convert Skills and choices, authoring projects, benchmark reviews | `bi-documents.sqlite` (BI), `kb-sources-documents.sqlite` (Knowledge-Base) | App |
-| Attachments | `knowledge-attachments.sqlite` | App |
-| Local editions | `knowledge-local.json` | App |
-| Publish repositories, legacy subscriptions | `knowledge-git/pub/*`, `knowledge-git/subs/*` | App |
-| Stage settings, domains, question sets, assist audit, settings, viewer state, conversion originals | `plugin-data/<appId>/…` | App (already app-scoped) |
-| Source bindings, Git checkouts, knowledge-server connection and pinned certificates | `plugin-data/oep.kb-sources/sources/…` | App; credential values stay in the OS credential store (core) |
-| Inbox schedules and occurrences, spooled Telegram items | `telegram.sqlite` (`bi_schedules`, `bi_occurrences`, inbox rows) | App for schedules and Knowledge inbox state; the transport spool stays core |
-| Knowledge grants | `web.sqlite` `agent_knowledge_reads` | Core |
-| Working repositories and local folder sources | owner-chosen folders (`manifest.json`, `current.json`, `.oep-editions/`, `.oep-write`) | App (granted by ACL) |
-| Published versions on the knowledge server and in Git remotes | remote | unchanged |
-| Gateway audit | `knowledge-gateway.jsonl` | App writes its own from now on; the old file stays |
+| `knowledge.sqlite` (WAL) | Knowledge vaults and their passages, publications (published versions), referenced blobs; `benchmark_sets`, `vault_classifications`, `published_imports`, `bi_conversion_revisions`, `stale_bi_reviews`, `git_editions`, `live_passage_terms`; review tables (`ingest_jobs` Knowledge rows, `reviews*`, `review_card_decisions`, `knowledge_introductions`); `bi_job_ownership`, `review_provenance`, `bi_publication_ownership` | Workflow-card vaults and `workflow_source_blobs` (Q2 S1); `notification_intents` |
+| `bi-documents.sqlite`, `kb-sources-documents.sqlite` | whole file (build runs, documents, originals, schemas, convert Skills and choices, authoring projects, benchmark reviews) | — |
+| `knowledge-attachments.sqlite` | whole file | — |
+| `web.sqlite` | `kb_git_signer` (public key and the credential reference name; the private key stays in the OS store), `kb_git_publishers`, `kb_git_editions`, `kb_git_subscriptions` (migration `030_kb_git.sql`); `scheduled_bi_legacy`, `scheduled_bi_legacy_occurrences` (`runs/scheduled-task-store.ts`); `web_knowledge_settings.atlas_url` | `agent_knowledge_reads`, `web_knowledge_settings.toolbox`, everything else |
+| `telegram.sqlite` (WAL) | `bi_sources`, `bi_source_ownership`, `bi_config`, `bi_schedules`, `bi_occurrences` | the message spool, accounts, conversations |
+| `knowledge-local.json` | Knowledge editions | Workflow-card entries (Q2 S1) |
+| `knowledge-git/pub/*`, `knowledge-git/subs/*` | whole folders | — |
+| `plugin-data/<appId>/…` (stage settings, domains, question sets, assist audit, settings, viewer state, conversion originals, source bindings, Git checkouts, knowledge-server connections and pins) | already app-scoped, read in place | credential values (OS store) |
+| Owner-chosen folders (working repositories, local folder sources) | used in place, granted by ACL | — |
+| Knowledge server and Git remotes | unchanged | — |
+| `knowledge-gateway.jsonl` | the app writes its own from now on; the old file stays | old file |
 
-### 5.2 Adoption by copy (recommended)
+### 5.2 Adoption by core extraction (recommended)
 
-1. KB 1.3.0's `app.migrate { from: "1.2.x", to: "1.3.0" }` runs once. Core passes read-only handles to the legacy
-   files listed above (only those) and grants the ACLs for the bound folders found in the existing binding records.
-2. The service copies each SQLite file with the SQLite backup API into `plugin-data/oep.kb-sources/service/`
-   (knowledge.sqlite: only Knowledge vaults and the blobs they reference), copies the JSON and folder data, then checks
-   row counts and content digests table by table, and writes `adopted.json` (source file digests, counts, time).
-3. Core marks the Knowledge vaults in its own `knowledge.sqlite` as owned by the app (one row in a new
-   `vault_owner` table) and stops reading them. It deletes nothing.
-4. Before copying, the service checks free space (it needs about the size of the copied files) and stops with a clear
-   message if there is not enough. Nothing is half-adopted: the copy goes to a staging folder that is renamed into place
-   only after the checks.
-5. **Schema versions.** The store's existing schema upgrades (`verify*` functions and `ingest-migrations.ts`) move with
-   the store, so the app opens any schema written by 1.0.61–1.0.65. Test fixtures are produced by
-   `scripts/windows/data-snapshot.mjs` from synthetic knowledge bases at each of those tags (§8 S9).
-6. **Settings** (`plugin-data/<appId>/settings.json`, viewer state, stage settings) are already app-scoped and are read
-   in place. Browser `localStorage` keys were already moved to `viewer.*` in 1.0.60.
+The app never gets handles to core databases. Read-only handles from inside an AppContainer do not work on WAL
+databases (opening fails with `SQLITE_CANTOPEN` because the `-shm` file cannot be created, and `immutable=1` silently
+misses frames still in the WAL), the backup API copies whole databases and cannot filter, and a handle to `web.sqlite`
+or `telegram.sqlite` would show the app the main assistant's Telegram messages, MCP configurations and settings.
 
-Why copy and not move: a rollback to OEP 1.0.65 (with KB 1.2.x restored) finds the original files unchanged. What it
-does not find is work done after the upgrade; the release notes say so, and re-upgrading offers 「再次匯入舊資料」 in the
-app when the legacy files changed after `adopted.json` was written (app logic, not a core gate).
+1. **Core extracts.** On KB 1.3.0's first `app.migrate { from: "1.2.x" }`, core (with its normal rights, before the
+   service starts):
+   - checks free space for the extract and stops with a clear message if it is short;
+   - runs `PRAGMA wal_checkpoint(TRUNCATE)` on each source database through its own connection;
+   - in one read transaction per source (a consistent snapshot), copies only the tables and rows of §5.1 into new
+     SQLite files under `plugin-data/oep.kb-sources/adoption/<run id>/` with `ATTACH` and `INSERT … SELECT` (rows
+     filtered by Knowledge vault for `knowledge.sqlite` and `knowledge-local.json`);
+   - copies the three Knowledge-only database files whole with the backup API, and the `knowledge-git` folders;
+   - writes `adoption.json` (tables, row counts, SHA-256 of every staged file) and queues the ACL grants for the
+     folders in the existing binding records.
+2. **The app imports** from the staging folder into its own data folder, checks counts and digests, and writes
+   `adopted.json`. Core deletes the staging folder after the next successful start.
+3. **Core marks ownership** of the adopted Knowledge vaults (`vault_owner` table) and stops reading them. It deletes
+   nothing from its files.
+4. **Schema versions.** The store's schema upgrades (`verify*` functions, `ingest-migrations.ts`) move with the store,
+   so the app reads any schema written by 1.0.61–1.0.65. The extraction table list is tested against fixtures made
+   by `scripts/windows/data-snapshot.mjs` from synthetic knowledge bases at each of those releases (S9).
+   `scripts/windows/data-migrations.ts` keeps migrating core's `knowledge.sqlite` (Workflow cards and the untouched
+   legacy rows); the app's files get their own migration code inside the app.
+5. **Settings** under `plugin-data/<appId>/` are read in place; browser `localStorage` keys were already moved to
+   `viewer.*` in 1.0.60.
 
-Rejected: moving the files (breaks rollback), letting the service open core's `knowledge.sqlite` in place (two
-processes writing one file, and core keeps reading Knowledge rows), and leaving the data in core behind a data-access
-interface (every store call becomes IPC, and core would keep Knowledge data logic).
+**Why copy:** a rollback to OEP 1.0.65 with KB 1.2.x restored finds the original files unchanged (§7). It does not find
+work done after the upgrade; the release notes say so.
+
+**Re-import after rollback, edit and re-upgrade.** If the legacy data changed after `adopted.json` was written (the
+owner rolled back, worked on 1.0.65, then upgraded again), the app offers 「再次匯入舊資料」. Before anything is replaced
+it says which knowledge bases changed on each side, warns that edits made under 1.3.x to those bases will be replaced,
+and backs up its current data folder (`service/backup-<time>/`); the owner can also keep the current data. This is the
+app's own flow, not a core gate.
+
+Rejected: moving files (breaks rollback), handles to core databases (WAL and exposure above), leaving the data in core
+behind a data-access interface (every store call becomes IPC and core keeps Knowledge data logic).
 
 ## 6. Frozen BI Knowledge 1.9.8 (owner decision Q1)
 
-BI 1.9.8's page is frozen bytes. It calls bridge 1.0 `bi.*` engine methods, which after the move no longer exist in
-core. Its Python worker is its own frozen copy. Its knowledge bases sit in the same files (`bi-documents.sqlite`,
-non-`kb-src-` vaults in `knowledge.sqlite`, `plugin-data/oep.bi-knowledge/`).
+BI 1.9.8's page is frozen bytes. Besides the `bi.*` engine methods it calls `reviews.action`, `knowledge.cardpreview`,
+`knowledge.passage`, `sources.service`, `bi.originalpdf` (binary), and `nav.open` with targets `review` (listening for
+`nav.closed`), `knowledge`, `project`, `export` and the reader (`plugins/shared-ui/src/shims/api.js:27–31`,
+`host.js`, `main.js:30–44`, `apps/web/src/app-frame.js`). Its Python worker is its own frozen copy. Its data sits in
+the same files (`bi-documents.sqlite`, non-`kb-src-` vaults in `knowledge.sqlite`, `plugin-data/oep.bi-knowledge/`).
+None of this can change.
 
 | | A. Frozen compatibility layer in core for BI only | B. "Move to Knowledge-Base" now, remove BI | **C. BI page runs on the Knowledge-Base service** |
 | --- | --- | --- | --- |
-| What | keep today's `bi/*`, pk and `bi.*` dispatcher in core, frozen, used only by `oep.bi-knowledge` | KB 1.3.0 imports BI knowledge bases (vaults, build data, domain settings, schedules); BI leaves the release; the owner uninstalls BI | core relays BI's `bi.*` page calls to the KB service with `{ caller: "oep.bi-knowledge" }`; the service runs them in BI mode (`multiSource` false, the branches already exist); KB adopts BI's data too |
-| Core stays Knowledge-free | **No** (~650 KB of Knowledge code stays) | Yes | Yes (one relay rule keyed to the BI id) |
-| BI users | unchanged | must move; whether BI bases can be continued in KB is not verified (freeze decision 2026-12-15) | unchanged screens; need KB installed |
-| BI's worker | its own | gone | the service starts BI's frozen worker for BI calls (one cross-app `jobs.start` allowed only for this pair) |
-| Work | ~4 h to fence | ~8 h plus the verification the freeze asked for | ~5 h |
-| Risk | Knowledge code in core drifts from the app; two stores of the same data | data or feature loss for BI bases if the check fails | BI behaviour now depends on KB service code; BI tests must stay green on every KB release |
+| What | keep today's `bi/*`, pk and the builder dispatcher in core, frozen, used only by `oep.bi-knowledge` | KB 1.3.0 imports BI knowledge bases; BI leaves the release | core relays every method the BI page calls, except host methods, to the KB service with `{ caller: "oep.bi-knowledge" }`; the service runs them in BI mode (`multiSource` false, the branches already exist); KB adopts BI's data too |
+| Core stays Knowledge-free | **No** (~650 KB of Knowledge code stays) | Yes | Yes (one relay rule keyed to the BI id, plus the `nav.open` target mapping below) |
+| BI users | unchanged | must move; whether BI bases continue in KB is not verified (freeze decision 2026-12-15) | unchanged screens; need KB installed and enabled |
+| BI's worker | its own | gone | the service starts BI's frozen worker for BI calls (a cross-app `jobs.start` allowed only for this pair) |
+| Work | ~5 h | ~12 h plus the verification the freeze asked for | ~10 h |
+| Risk | Knowledge code in core drifts from the app; two stores of the same data | data or feature loss if the check fails | BI behaviour depends on KB service code; the BI suites become a KB release gate |
+
+**Option C details.**
+
+- **Relayed methods:** `bi.*`, `reviews.action`, `knowledge.cardpreview`, `knowledge.passage`, `sources.service`,
+  `bi.originalpdf` (served through `files.read`, which BI's frozen page does not know: core keeps the old binary
+  route for the BI grant and fills it from a `files.handle` the service returns).
+- **Navigation:** `nav.open { target: "review" }` from the BI page opens the KB app's review page with the same handle
+  semantics, and core still sends `nav.closed` when it closes; `knowledge` and `export` map to the KB app's pages;
+  `project` and the reader stay core.
+- **Intake precedence.** Both manifests declare the inbox with `default: true`. The 2026-12-16 rules stay and are
+  applied inside the KB service: a source or schedule with a target belongs to the builder that lists that knowledge
+  base (KB for its own, BI for every other); untargeted intake goes to Knowledge-Base when it is enabled. Core routes
+  every inbox item to the KB service; BI's own intake rule is inert while KB is enabled, and items for BI targets wait
+  (`pending_plugin`, as today) while KB is disabled.
+- **KB missing or disabled:** the BI page shows 「BI 知識庫需要啟用『知識庫（多來源）』才能繼續使用」 with an import button;
+  BI data is untouched.
 
 **Recommendation: C for OEP 1.0.66**, then B as its own task once the verification shows BI bases continue in KB; BI
-leaves releases only after that and the owner's OK (as recorded 2026-12-16). With C, BI installed but KB not installed
-or disabled shows 「BI 知識庫需要啟用『知識庫（多來源）』才能繼續使用」 with an import button; BI data is untouched.
+leaves releases only after that and the owner's OK (as recorded 2026-12-16).
 
 ## 7. Compatibility matrix
 
-| App | OEP ≤ 1.0.65 | OEP 1.0.66+ |
-| --- | --- | --- |
-| **KB 1.2.x** (no service, page uses `bi.*`) | works as today | **Defined refusal.** Registry marks it `needs-update: knowledge engine moved into the Application`; the page shows the existing 「需要更新應用程式」 with an import button; intake for its targets pauses with the existing paused notice (sources kept); its agent tools are not offered. Data untouched. OEP 1.0.66 offers the bundled KB 1.3.0 on first start (Q3) |
-| **KB 1.3.x** (`services` with `api: "^1.0"`, `oepCompatibility ">=1.0.66 <2.0.0"`) | **Refused at preview and install**: the strict parser refuses the unknown `services`/`agentTools`/`help` keys, and `oepCompatibility` says it needs OEP 1.0.66 (existing message) | works |
-| **KB 1.4+ needing service API 1.1** | refused | OEP 1.0.66 refuses at install by the `api` range ("needs a newer OEP"); feature-detected optional calls degrade inside the app |
-| **BI 1.9.8** (frozen) | works as today | Q1 = C: works while KB 1.3.x is enabled; otherwise the notice above. Q1 = A: works. Q1 = B: refused with "moved to Knowledge-Base" |
-| **OEP 1.0.66 → 1.0.65 rollback** with KB 1.3.x installed | KB 1.3.x shown as incompatible; the existing 「回退應用程式」 restores KB 1.2.x (the registry keeps the previous version), which reads the untouched legacy data (§5.2) | — |
-| **KB 1.3.0 → 1.3.1** (UI or logic fix) | — | import only; same permissions ⇒ in-place replace; service restarts with `app.migrate` |
+| Case | Result |
+| --- | --- |
+| **KB 1.2.x** (no service, page uses `bi.*`) on OEP 1.0.66 | Defined refusal through a **new** registry state `needs-update` (added in S2, with the new message 「需要更新應用程式」 and an import button on the page): no engine in core serves it. Intake for its targets pauses with the existing paused notice (sources kept); its agent tools are not offered; data untouched. OEP 1.0.66 offers the bundled KB 1.3.0 on first start (Q3) |
+| **KB 1.3.x** offered to OEP ≤ 1.0.65 (preview, import) | Refused: the strict parser refuses the unknown `services`/`agentTools`/`help` keys, and `oepCompatibility >=1.0.66` says it needs OEP 1.0.66 |
+| **KB 1.4+ needing service API 1.1** on OEP 1.0.66 | Refused at install by the `api` range ("needs a newer OEP"); optional calls are feature-detected inside the app |
+| **BI 1.9.8** on OEP 1.0.66 | Q1 = C: works while KB 1.3.x is enabled, otherwise the notice in §6. Q1 = A: works. Q1 = B: refused with "moved to Knowledge-Base" |
+| **OEP 1.0.66 → 1.0.65 with `Rollback-OEP.ps1`** | The script restores the data backup taken at the upgrade (`Restore-Upgrade`), so the registry comes back with KB 1.2.x enabled and all legacy data; work done on 1.0.66 is lost, as for any OEP rollback |
+| **OEP 1.0.66 → 1.0.65 by reinstalling 1.0.65 without the data restore** | 1.0.65's `recover()` reads KB 1.3.x strictly, fails on the unknown keys and marks it `integrity-failed` (not incompatible; `registry.ts:116–124`). If the registry still has KB 1.2.x as `previous_version`, 「回退應用程式」 restores it **disabled** (`registry.ts:310`), and the owner enables it. If the owner had already updated 1.3.0 → 1.3.1, `previous_version` is 1.3.0 and 1.2.x is gone: the owner imports the Knowledge-Base package that ships with the 1.0.65 release. In both cases the legacy data is untouched (§5.2). The 1.0.66 release notes and the rollback help page give these steps; 1.0.65 cannot be changed |
+| **KB 1.3.0 → 1.3.1** | import only; same permissions ⇒ in-place replace; the service restarts with `app.migrate { from: "1.3.0", to: "1.3.1" }` |
+| **KB 1.3.1 → 1.3.0** (「回退應用程式」) | `app.migrate { from: "1.3.1", to: "1.3.0" }` is a no-op that succeeds (additive schemas within 1.3, §2.4) |
 
 The `0.0.0 ||` prefix in today's `oepCompatibility` (for development cores, which report 0.0.0) stays in KB 1.3.x, so
 tests on a development core keep working.
@@ -577,51 +700,53 @@ tests on a development core keep working.
 
 ### 8.1 Steps
 
-Estimates are agent-hours of coding and testing at AI-agent speed, without buffers. The real bottlenecks are named
-instead: full suite runs (`npm test` is about 1,520 tests), the browser suites, and the owner's field test on a company
-test PC.
+Estimates are agent-hours of coding and testing at AI-agent speed, sized from the actual work, without buffer
+percentages. They grew from 94 to 162.5 hours after the review: the sandbox redesign, six more interface calls, the SDK
+knowledge methods, the dynamic assistant contract, core-side extraction and the test port were undersized or missing.
+The real bottlenecks are full suite runs (`npm test` is about 1,520 tests), the browser suites, and the owner's field
+test on a company test PC.
 
 | Step | Content | Code h | Test h | Tests that must stay green / are added |
 | --- | --- | --- | --- | --- |
-| S0 Spike | Node service under the worker wrapper: `node:sqlite` with WAL, stdio framing, ACL grant on a picked folder, local `git` inside the container, no network; record results in DECISIONS | 1.5 | 0.5 | new spike test in `tests/contract/app-service-isolation.test.ts` |
-| S1 Interface package | `packages/app-api`: schemas, error codes, versions; host dispatcher and SDK client generated from it | 3 | 1 | new: schema round-trip and fuzz tests (oversized, nested, `__proto__`) |
-| S2 Installation | manifest `services`, `agentTools`, `help`, installed `skills`; parser and SDK validator; service start/stop/migrate/crash restart; relay `service.call`; replace `biAccess`/`inboxApplications`/`builderPageVersions` hard-coding with declared components keyed to the first-party id | 6 | 2 | `test:plugins`, `application-*`, `frozen-applications`; new: lifecycle, crash restart, update with migrate, permission matrix (every call × with/without its permission) |
-| S3 Host calls | `llm.complete`, `helpers.list/run` (generalized from `biHelperRun`), `net.request` with endpoints, credentials, pins, streams and credential capture, `git.remote`, `folders.pick`, `schedule.*`, `channel.reply`, `notify`, `nav`, `publish.consent`, `agents.grants` | 7 | 3 | `external-helpers`, `plugin-runtime`, `knowledge-git*` and the knowledge-server client tests port; new: one contract test per call |
-| S4 Untangle Not-Knowledge code | core document reading gets its own worker copy (web read, rendered read, document recognition, Workflow authoring); `canonical`/`sha256`/`isLocalAbsoluteFolder`/`portableLimit` to a core utility module; `link-intake` into `plugins/network`; Workflow cards (Q2 S1); channel store for scheduled tasks; test fixture out of `main.ts` | 4 | 2 | web-read, document-recognition, Workflow and sales-interview suites, `workflow-knowledge-card` |
-| S5 Move the backend | `bi/*`, pk Knowledge parts, `knowledge-sources`, `knowledge-git`, `knowledge-attachments`, `knowledge-local`, share-platform knowledge, launcher knowledge runtime, inbox (`BiService`, dispatch, scheduler, progress texts), Knowledge routes → `plugins/kb-sources/service/src`; core imports → interface calls; esbuild bundle | 10 | 4 | `test:knowledge`, `bi-*` contract tests, `kb-table-rows`, `bi-repair-passages`, run against the service in-process and as a process |
-| S6 Move the UI | `plugins/shared-ui` stops importing `apps/web/src`; the bundled modules and the shell-only pages move into the app (build, review, browse, Git, quality, export, 知識 tab); ~1,400 keys per locale into app catalogs; shell keeps a few generic strings | 7 | 3 | `test:e2e:application-builders`, `application-ui`, `web-i18n`; new: static check that `apps/web/src` imports no Knowledge module |
-| S7 Help, Skills, prompts | 7 help pages into the app (`components.help`, served by the help system from the package); guidance texts as `agentTools.guidance`; convert Skills read only by the app; plugin-developer Skill text | 2 | 1 | help anchor check (`build:help`) extended to app help |
-| S8 Assistant integration | tool route, context, citation contract, Telegram router, helper MCP bridge, Agents grant list | 3.5 | 1.5 | `knowledge-use`, chat knowledge tests, prompt-budget; new: tool contract test with a fake app |
-| S9 Data adoption | `app.migrate` copy with checks, `vault_owner`, free-space check; fixtures from 1.0.61–1.0.65 | 3.5 | 2.5 | `test:upgrade`, `backup-restore`; new: adoption from each fixture, rollback to 1.0.65 sees the original data, re-adoption |
-| S10 BI (Q1 = C) | relay for `oep.bi-knowledge`, BI mode in the service, cross-app worker start for that pair, notice when KB is missing | 3 | 2 | `test:e2e:bi-plugin`, BI parts of `application-builders`, `test:bi-parity` |
+| S0 Spike | service mode of `plugin-job.py` (persistent profile, no `ActiveLimit`, writable temp); Node with `node:sqlite` WAL and `git.exe` inside it, LPAC versus regular AppContainer (Q11); async ACL grant on a 100,000-file synthetic tree; record results in DECISIONS | 4 | 2 | new `tests/contract/app-service-isolation.test.ts` |
+| S1 Interface package | `packages/app-api`: schemas of 19 host calls and 10 app calls, the tool result shapes, error codes, versions; host dispatcher and SDK client generated from it | 4 | 2 | new: schema round-trip and fuzz tests |
+| S2 Installation | manifest `services`, `agentTools`, `help`, installed `skills`; parser and SDK validator; service lifecycle, crash restart, update and rollback migrate rules; the grant ledger on the project-folder machinery; `needs-update` state and its page; relay `service.call`; replace `biAccess`/`inboxApplications`/`builderPageVersions` with declared components keyed to the first-party id | 10 | 5 | `test:plugins`, `application-*`, `frozen-applications`; new: lifecycle, crash, migrate both directions, ledger apply/revoke/orphan, permission matrix |
+| S3 Host calls | the 19 calls of §3.1 with typed failures (R1, R2), `net.request` endpoints (ports, sizes, streams, tickets, credential capture), `git.remote` with `credentialFrom`, `sign.ssh`, page push and binary handles, `agents.grants` write, `channel.notify` | 12 | 6 | `external-helpers`, `plugin-runtime`, `knowledge-git*`, knowledge-server client tests ported to the calls; new: one contract test per call |
+| S4 Untangle Not-Knowledge code | core document reading gets its own worker copy; the Git utilities in `knowledge-git/git.ts` (`findGit`, `classify`, `redact`, `remoteLocation`, `GitCredential`) move to a core module for `runs/{chat-proposals,git-references,project-panel-git,project-repository}.ts` and `agent-plugins/git.ts`; `canonical`/`sha256`/`isLocalAbsoluteFolder`/`portableLimit`; `link-intake` into `plugins/network`; Workflow cards and their local-edition record (Q2); channel store for scheduled tasks; `runs/external-sources.ts` citations to `provider.call`; `http/chat-proposal-plans.ts` and `chat-proposals.js` routes to `nav.open`; `runs/doctor.ts` checks, `http/pdf-assets.ts`, the 42 `bi-*`/`knowledge-*`/`review-*` codes in `http/messages.ts`; `scripts/windows/data-migrations.ts` scope; the test fixture out of `main.ts` | 7 | 4 | web read, document recognition, project Git, agent-plugin Git, Workflow and sales-interview suites, `workflow-knowledge-card`, doctor tests |
+| S5 Move the backend | `bi/*`, pk Knowledge parts, `knowledge-sources`, `knowledge-git`, `knowledge-attachments`, `knowledge-local`, share-platform knowledge, the launcher knowledge runtime, the inbox (`BiService`, dispatch, scheduler, progress texts), the Knowledge routes → `plugins/kb-sources/service/src`; core imports → interface calls; esbuild bundle. Split by module group across four agents | 16 | 6 | `test:knowledge`, `bi-*` contract tests, `kb-table-rows`, `bi-repair-passages`, run in process and as a process |
+| S6 Move the UI | `plugins/shared-ui` stops importing `apps/web/src`; the bundled modules and the shell-only pages (build, review incl. other Applications' drafts, browse, Git, quality, export, 知識 tab, share-platform Knowledge flows) move into the app; binary uploads and pushed events in the page; ~1,400 keys per locale into app catalogs | 12 | 6 | `test:e2e:application-builders`, `application-ui`, `web-i18n`; new: static check that `apps/web/src` imports no Knowledge module |
+| S7 Help, Skills, prompts | 7 help pages into the app (`components.help`); `scripts/help/build-help.mjs` validates `ui-paths`/anchors against the app's UI and catalogs as well as `apps/web`; guidance texts into the app; plugin-developer Skill text | 3 | 1.5 | `build:help` |
+| S8 Assistant integration | `tool.guidance`, offering, `tool.call` context with model and turn metering, result schemas and `meta`, Telegram `/ask`, helper bridge, `provider.call` for the SDK methods and citations, `events.publish`, the toolbox switch | 6 | 3 | `knowledge-use`, chat knowledge tests, prompt-budget, `plugin-knowledge`, `plugin-runtime`, `app-bridge*`, `app-sdk-page-ui`; new: tool and provider contract tests with a fake app |
+| S9 Data adoption | core extraction (§5.2) for five databases and two folders, staging, app import, `vault_owner`; synthetic fixtures for 1.0.61–1.0.65; both rollback paths; re-import with backup | 6 | 5 | `test:upgrade`, `backup-restore`; new: adoption from each fixture, rollback paths of §7, re-import |
+| S10 BI (Q1 = C) | relay of the methods in §6, BI mode, binary route, navigation mapping, intake precedence inside the service, cross-app worker start, notice without KB | 5 | 5 | `test:e2e:bi-plugin` (3,664 lines), BI parts of `application-builders`, `test:bi-parity`, `kb-inbox` |
 | S11 Remove from core | delete moved code; static boundary check: core imports nothing under `plugins/kb-sources`, the app imports only `packages/app-api` | 2 | 1 | `lint`, `typecheck`, full `npm test` |
-| S12 Test port | move Knowledge suites under `plugins/kb-sources/tests` with their own scripts; `kb-sources`, `kb-inbox`, `knowledge`, `bi-extraction`, `bi-ocr`, `bi-quality`, `kb-server` run against the packed app | 6 | 6 | everything above, plus the full browser chain |
-| S13 Release and review | release script takes the app's built package; release notes; independent review round and fixes; DECISIONS/TASKS/HANDOFF | 3 | 3 | all release gates (§8.3) |
-| **Total** | | **61.5** | **32.5** | **94 agent-hours** |
+| S12 Test port | Knowledge suites move under `plugins/kb-sources/tests` with their own scripts: 39 contract, 28 e2e, 5 integration and 1 quality file; 29 of them construct `KnowledgeStore` or `DocumentExtraction` directly and about 70 import the package, so each is rewired to the service or its modules; run against the packed app | 12 | 10 | everything above, plus the full browser chain |
+| S13 Release and review | release script takes the app's built package; release notes and rollback help; independent review round and fixes; DECISIONS/TASKS/HANDOFF | 3 | 4 | all release gates (§8.3) |
+| **Total** | | **102** | **60.5** | **162.5 agent-hours** |
 
-**Order and parallelism.** S0 → S1 → (S2 ∥ S3 ∥ S4) → S5 → (S6 ∥ S7 ∥ S8 ∥ S9 ∥ S10) → S11 → S12 → S13. With
-parallel agents the critical path is about 60 agent-hours. S5 is the largest single step and should be split by module
-group (build engine, sources and Git, inbox, Q&A) across agents after S1 fixes the interface.
+**Order and parallelism.** S0 → S1 → (S2 ∥ S3 ∥ S4) → S5 → (S6 ∥ S7 ∥ S8 ∥ S9 ∥ S10) → S11 → S12 → S13; S12 starts
+per module group as soon as S5 moves it. With parallel agents the critical path is about 95 agent-hours
+(S0 6 + S1 6 + S3 18 + S5 22 + S6 18 + S11 3 + the rest of S12 about 15 + S13 7).
 
 ### 8.2 Rollback plan
 
 - **During development**: every step lands on the integration branch behind a passing gate; nothing reaches main until
   S13.
-- **For users**: (1) OEP 1.0.66 → 1.0.65 with 「回退應用程式」 to KB 1.2.x; legacy data untouched (§5.2). (2) KB 1.3.1 →
-  1.3.0 by the same action; the app's migrate must keep its own data readable by the previous 1.3.x (a rule for app
-  releases, tested in S9).
+- **For users**: the OEP rollback paths and the KB 1.3.x patch rollback of §7; legacy data untouched (§5.2). App
+  releases within 1.3 keep additive schemas so 「回退應用程式」 between 1.3.x patches always works (tested in S9).
 - **If the move slips**: 1.0.66 does not ship half of it. The cut is all or nothing because the owner chose one move;
   the fallback is to release 1.0.66 without the move and keep KB 1.2.x rounds going on 1.0.65's core.
 
 ### 8.3 Release gates
 
-- `test:plugins` gains the service lifecycle, permission matrix and crash tests; it runs the packed KB 1.3.0 and a
+- `test:plugins` gains the service lifecycle, ledger, permission matrix and crash tests and keeps the SDK knowledge
+  methods (`plugin-knowledge`, `plugin-runtime`) green against the KB service; it runs the packed KB 1.3.0 and a
   synthetic minimal service app.
 - New `test:app-api` (contract tests of every call in both directions against a fake app and a fake host).
-- **Knowledge-server and Marketplace** checks (`kb-marketplace`, `kb-server`, the knowledge-server client tests, `kb-connection-errors`)
-  move with the app but stay in the OEP release gate, run against the packed app.
-- **Upgrade tests** (`test:upgrade`, `application-upgrade`): adoption from 1.0.61–1.0.65 fixtures, KB 1.2.x refusal on
-  1.0.66, KB 1.3.x refusal on 1.0.65, rollback both ways, BI per Q1.
+- **Knowledge-server and Marketplace** checks (`kb-marketplace`, `kb-server`, the knowledge-server client tests,
+  `kb-connection-errors`) move with the app but stay in the OEP release gate, run against the packed app.
+- **Upgrade tests** (`test:upgrade`, `application-upgrade`): adoption from 1.0.61–1.0.65 fixtures, KB 1.2.x
+  `needs-update` on 1.0.66, KB 1.3.x refused on 1.0.65, every row of §7, BI per Q1.
 - The import-only proof (`application-builders-browser`: a synthetic patch build of the app changes UI, flow **and a
   service method**, imported with no OEP rebuild or adapter restart) becomes the acceptance test of the owner's goal.
 - `npm run scan` 0 hits, `lint`, `typecheck` and the full `npm test` as today.
@@ -631,43 +756,79 @@ group (build engine, sources and Git, inbox, Q&A) across agents after S1 fixes t
 Each has a recommendation; all are open until the owner answers.
 
 1. **Q1 — Frozen BI 1.9.8.** A frozen core layer, B migrate and remove now, or C BI page on the KB service.
-   *Recommended: C* for 1.0.66, then B as a separate task after the verification and the owner's OK (§6).
-2. **Q2 — Workflow cards and the sales interview bot** use the knowledge store but are not Knowledge-Base.
-   *Recommended: S1*, core keeps Workflow-card vaults and their minimal Q&A; the tool routes by vault (§4.3).
-3. **Q3 — Upgrade users lose Knowledge until they import KB 1.3.0.** OEP has no automatic install of bundled
-   Applications. *Recommended:* on first start of 1.0.66, show the existing update preview for the bundled KB 1.3.0
-   (one click, same consent; not an automatic install, so no new gate).
-4. **Q4 — The review (審核) page** moves into the app or stays a core page fed by the app. *Recommended: into the app*;
-   core keeps the attention badge and the publish confirmation (§4.4).
-5. **Q5 — Knowledge server and Git credentials.** The client protocol, connect flow and pin trust UI move into the app;
-   the credential values, the authenticated request and Git network operations stay core (`net.request`, `git.remote`,
-   `captureCredential`). *Recommended: as described*; the alternative (the app holds its own credentials) would expose
-   secrets to app code.
+   *Recommended: C* for 1.0.66 (§6), then B as a separate task after the verification and the owner's OK.
+2. **Q2 — Workflow cards and the sales interview bot** use the knowledge store and the local-edition record but are
+   not Knowledge-Base. *Recommended: S1*, core keeps Workflow-card vaults, their local-edition record and their minimal
+   Q&A; the tool routes by vault (§4.3).
+3. **Q3 — Upgrade users lose Knowledge until they import KB 1.3.0.** *Recommended:* on first start of 1.0.66, show
+   the existing update preview for the bundled KB 1.3.0 (one click, same consent; not an automatic install).
+4. **Q4 — The review (審核) page**, including other Applications' drafts, moves into the app or stays a core page fed by
+   the app. *Recommended: into the app*; core keeps the attention badge and the publish confirmation (§4.4).
+5. **Q5 — Knowledge server, Git and signing credentials.** The client protocol, connect flow and pin trust UI move into
+   the app; credential values stay core: tokens by name or captured from a response (`captureCredential`), Marketplace
+   identity tickets minted by core (`marketplaceTicket`), short-lived Git credentials from author access used inside
+   core (`git.remote credentialFrom`), and the Knowledge Git signing key used inside core (`sign.ssh`).
+   *Recommended: as described.* The alternatives (the app holds its own credentials and key, or an explicit owner
+   exception for the signing key) would expose secrets to app code.
 6. **Q6 — The knowledge server program** (`apps/kb-server`). *Recommended:* move it under the app's source tree with its
    own build and release artifact; split `packages/contracts/src/kb-server.ts` into the Marketplace sign-in part (core)
    and the rest (app). Not shipped inside the `.oepapp`.
-7. **Q7 — Main assistant tool names.** *Recommended:* keep `oep_knowledge_ask` and `oep_bi_query`, declared by the app
-   and reserved for the first-party id (§4.2). Renaming them would change prompts, saved conversations and helper
-   bridges for no gain.
+7. **Q7 — Main assistant tool names.** *Recommended:* keep `oep_knowledge_ask` and `oep_bi_query`, declared by the app,
+   reserved for the first-party id, with today's result shapes as `ask-result/v1` and `bi-query-result/v1` (§4.2).
 8. **Q8 — Document reading used by core features** (web reader, rendered read, document recognition, Workflow
-   authoring) runs through BI's Python today. *Recommended:* core keeps its own copy of the reader it needs (Not
-   Knowledge); the app keeps its own. Accept that the two copies can diverge.
-9. **Q9 — The step-3 commits** (`f875e1e`, `16302f4`, `83bf261`) are on `t3/compact-kb-builder-header`, not on main.
-   *Recommended:* do not merge them into core; S3 and S5 rebuild them on the interface (§3.4) and must meet the Gemini
-   review requirements R1–R4 listed there. KB rounds on 1.0.65 keep
-   shipping from that branch until the move lands.
+   authoring) runs through BI's Python today. *Recommended:* core keeps its own copy of the reader it needs; the app
+   keeps its own. Accept that the two copies can diverge.
+9. **Q9 — The step-3 commits** (`f875e1e`, `16302f4`, `83bf261`). *Recommended:* do not merge them into core; S3 and S5
+   rebuild them on the interface (§3.4) and must meet the review requirements R1–R4 listed there. KB rounds on 1.0.65
+   keep shipping from that branch until the move lands.
+10. **Q10 — The App SDK's knowledge methods for other Applications** (`knowledge.editions.list`, `knowledge.cards.list`,
+    `drafts.create`, `reviews.propose` with edition and cards, `reviews.status`, `publish.request`, the event
+    `knowledge.edition.activated`). Options: (a) keep them unchanged in bridge 1.x and answer them through
+    `provider.call` to the KB service, so they work while KB is enabled and fail with `knowledge-unavailable`
+    otherwise; (b) deprecate them now and remove them in a bridge 2.0. *Recommended: (a)*; removing them inside bridge
+    1.x would break the published contract (`tests/fixtures/plugin-sdk/contract.json`) and `test:plugins`. The SDK
+    documentation marks them "provided by Knowledge-Base".
+11. **Q11 — Sandbox profile of the service.** Regular AppContainer (reads what Windows grants to all app packages, plus
+    an explicit read grant on OEP's install folder) or LPAC like the workers (needs explicit grants on the Node and Git
+    folders; Git under `Program Files` cannot be granted by a per-user OEP, so OEP would have to ship its own Git).
+    *Recommended:* regular AppContainer, confirmed by the S0 spike; LPAC only if S0 shows it works with the system Git.
+12. **Q12 — The Knowledge toolbox switch** (`web_knowledge_settings.toolbox`, the chat Knowledge button).
+    *Recommended:* stays core, because it decides whether core offers contributed knowledge tools at all; the
+    knowledge-server URL setting (`atlas_url`) moves to the app.
 
 **Risks.**
 
-- **Size of the move in one release** (~1.4 MB of code plus ~1,400 strings per locale): mitigated by the interface
-  first (S1), the in-process run of the service in tests before it runs as a process, and the all-or-nothing cut in §8.2.
-- **Node in an AppContainer** is not proven here (S0). If the spike fails, the fallback is a Job object with a
-  restricted token and a low integrity level, without AppContainer; weaker, and the owner decides.
-- **ACL grants on owner folders** can fail on network shares or folders the owner does not own; the app then shows
-  「無法授權此資料夾」 with the reason and the folder stays bound but read-only. Tested in S0 and S9.
+- **Size of the move in one release** (~1.4 MB of code, ~1,400 strings per locale, 73 test files): mitigated by the
+  interface first (S1), running the service in process in tests before it runs as a process, and the all-or-nothing cut
+  in §8.2.
+- **Node and Git in an AppContainer** are not proven (S0, Q11). If neither profile works, the fallback is a Job object
+  with a restricted token and low integrity level, without AppContainer; weaker, and the owner decides.
+- **ACL grants** on large trees are slow and can fail on folders the owner does not control; handled by the ledger and
+  `access-failed` (§2.6), tested in S0 and S9.
 - **Duplicate code by design** (Workflow cards, document reading, utilities): independence means copies. Contract tests
   keep the shared formats aligned.
-- **BI behaviour coupled to the KB service** (Q1 = C): BI's frozen page can be broken by a KB release; the BI suites
-  become part of every KB release gate.
-- **Performance**: page and agent calls cross one more process. Most are small JSON; documents go by handle. The S12
-  browser suites measure a full build run against today's timings and report the difference.
+- **BI behaviour coupled to the KB service** (Q1 = C): the BI suites become part of every KB release gate.
+- **Other Applications depend on the KB service** for the SDK knowledge methods (Q10 a).
+- **Performance**: page and agent calls cross one more process, and each turn with knowledge grants makes one
+  `tool.guidance` call. Most traffic is small JSON; documents go by handle. The S12 browser suites measure a full build
+  run and a knowledge question against today's timings and report the difference.
+
+## 10. Review record
+
+Gemini reviewed revision 1 of this design (`90d9762`): revise first, 5 blockers, 7 should-fix, nits. Every item was
+checked against the code at `21875fc` and resolved in this revision:
+
+- **B1** SDK knowledge methods: confirmed; §3.2 `provider.call`, §3.3, Q10.
+- **B2** wrapper: confirmed (`ActiveLimit = 1`, LPAC, disposable profile, `DENY_WRITE`); §2.4 service mode, §2.6 grant
+  ledger and `access-failed`, S0, Q11.
+- **B3** adoption: confirmed (WAL in `knowledge.sqlite` and `telegram.sqlite`; the missing tables); §5 core extraction.
+  `bi_source_ownership` exists in `telegram.sqlite` (`telegram/channel-migration.ts`), as the review said.
+- **B4** core callers: confirmed, plus one more the review did not list (`agent-plugins/git.ts` also imports
+  `knowledge-git/git.ts`); §4.1–4.4, S4.
+- **B5** assistant contract: confirmed; §4.1–4.2 rewritten. Revision 1's "clickable citation chips" did not exist and
+  are dropped; today's tool card and label stay.
+- **S1–S6**: confirmed; §3.1 rows 6–8, 12, 16–19, §3.3, §6, §7, §4.2, S4, S7, S9.
+- **S7** estimate: resized per step (94 → 162.5 hours). One correction to the review: 29 test files construct
+  `KnowledgeStore` or `DocumentExtraction` directly (about 70 import the package), not about 73.
+- **Nits**: `needs-update` and its message are new in S2 (§7); doctor, PDF assets and message codes in S4; re-import
+  backup (§5.2); writer lock and failure mapping (§3.1 row 4, §3.4).
