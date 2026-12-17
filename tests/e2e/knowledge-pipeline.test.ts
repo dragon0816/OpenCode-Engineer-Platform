@@ -88,6 +88,12 @@ function card(id: string, rawSha: string, topic = 'calibration', tags = `  produ
     '## Specifications\n| Property | Value |\n| --- | --- |\n| Calibration interval | 18 months |\n';
 }
 
+/** A card for a Skill that declares no tags, relations or sections. */
+function plainCard(id: string, rawSha: string) {
+  return `---\nformat: oep.card/1\nid: ${id}\ntitle: ${id.replace(/-/g, ' ')}\nraw:\n  - sha256: ${rawSha}\n    locator: p. 1\n---\n` +
+    '\n## Summary\nThe X100 is calibrated every 18 months.\n\n## Evidence\n> Calibration interval: 18 months. [raw 1, p. 1]\n';
+}
+
 /** A PDF with one text page and one image-only ("scanned") page (the app's tests build the same in fixtures.py). */
 function scannedPdf() {
   const objects = new Map<number, Buffer>();
@@ -130,7 +136,7 @@ function scannedPdf() {
 const MARK = '<<<CARD>>>';
 function gatewayStandIn() {
   const calls = { generate: 0, split: 0, vision: 0 };
-  const appModels = { generate: async (_system: string, user: string) => {
+  const appModels = { generate: async (system: string, user: string) => {
     calls.generate++;
     if (user.includes('Paragraph 01.') && user.includes('Paragraph 40.')) {
       calls.split++;
@@ -141,6 +147,8 @@ function gatewayStandIn() {
     const topic = /Interface:/.test(user) ? 'interface' : 'calibration';
     // The same text gives the same card id, as a Skill change expects of the model (it replaces the Skill's cards).
     const start = /Characters (\d+)/.exec(user)?.[1] ?? '0';
+    // A Skill without tags or sections (the runner says so in the prompt): a card with only Summary and Evidence.
+    if (system.includes('This Skill declares no tags')) return { content: `${MARK}\n${plainCard(`gen-${found[1].slice(0, 8)}-${start}`, found[1])}`, finish: 'stop' };
     return { content: `${MARK}\n${card(`gen-${found[1].slice(0, 8)}-${start}`, found[1], topic)}`, finish: 'stop' };
   } };
   const ocrVision = {
@@ -367,6 +375,98 @@ test('create with a Skill, path ① with a split and a scanned page, path ② wi
     assert.ok(again2.cards.length >= 1);
   } finally { await at.adapter.close(); }
 });
+
+// ---- 1b. The 1.0.1 stage jobs against real core ---------------------------------------------------------------------
+
+// What the page stages for each job (payload/ui/kb.js firstStage).
+const STAGE = {
+  store: ['kb.json', 'skill/'], generate: ['kb.json', 'skill/', 'selection.json', '.index/'],
+  index: ['kb.json', 'skill/', 'cards/', 'raw/', '.index/', 'selection.json'], browse: ['.index/'],
+  rawList: ['kb.json', 'selection.json', '.index/index.sqlite'], cardList: ['cards/', 'selection.json'],
+  verify: ['kb.json', 'skill/', 'cards/', '.index/index.sqlite'], select: ['selection.json'],
+};
+
+test('stage jobs on real core: a header-less Skill, store, raw-list, select, generate, card-list, verify, settings and raw-text',
+  { skip: !ready, timeout: 900_000 }, async () => {
+    const root = dataDirectory();
+    const at = await launch(root);
+    try {
+      const { core } = await knowledgePage(at);
+      const kb = 'stages-kb';
+      const job = async (input: Json, stage: string[]) => (await core.job({ input, repo: { id: kb, stage } })).result;
+      const now = async () => (await head(core, kb)).id as string;
+
+      // A Skill file without a header is never refused: it becomes the body of a conforming Skill (1.0.1, owner).
+      const skill = await pick(at, core, join(root, 'in', 'skill'), { 'notes.txt': 'Make one card per topic. Quote the manual word for word.\n' });
+      await core.call('repo.create', { id: kb, title: 'Stage notes', about: '' });
+      const created = await run(core, { kb, input: { op: 'run', kind: 'create', id: kb, title: 'Stage notes', about: '' }, picks: [skill],
+        processor: 'gateway' });
+      assert.deepEqual(created.skill, { name: 'Stage notes', tags: 0, builtin: false, adjusted: true });
+      const kbFolder = join(root, 'plugin-data', app, 'repos', kb);
+      assert.match(readFileSync(join(kbFolder, 'skill', 'SKILL.md'), 'utf8'), /^---\n[\s\S]*\n---\n[\s\S]*Make one card per topic/);
+
+      // ① store: the raw files are kept (and converted) without cards; an image format is refused with its reason.
+      const raw = await pick(at, core, join(root, 'in', 'raw'), { 'x100.txt': RAW_A, 'x200.txt': RAW_B,
+        'picture.gif': Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;', 'latin1') });
+      const stored = await run(core, { kb, input: { op: 'run', kind: 'store', expectedHead: created.commit }, picks: [raw], processor: 'gateway',
+        stage: STAGE.store });
+      assert.deepEqual(stored.stored.map((item: Json) => item.name).sort(), ['x100.txt', 'x200.txt']);
+      assert.deepEqual(stored.rejected.map((item: Json) => [item.name, item.code]), [['picture.gif', 'image-format']]);
+      assert.equal((await head(core, kb)).kind, 'import');
+      let rows = (await job({ op: 'raw-list' }, STAGE.rawList)).raw as Json[];
+      assert.deepEqual(rows.map(row => [row.name.replace(/^[0-9a-f]+-/, ''), row.converted, row.processed, row.used]).sort(),
+        [['x100.txt', true, false, true], ['x200.txt', true, false, true]]);
+
+      // 選用: x200 is left out, committed as a settings commit; the page then rebuilds the index.
+      const shaB = sha(RAW_B);
+      const selected = await job({ op: 'select', raw: { [shaB]: false }, expectedHead: await now() }, STAGE.select);
+      assert.equal(selected.changed, true);
+      assert.equal((await head(core, kb)).kind, 'settings');
+      await run(core, { kb, input: { op: 'index', expectedHead: await now() }, processor: 'gateway', stage: STAGE.index });
+
+      // ② generate: cards only for the used raw file without cards; the card has no tags (the Skill declares none).
+      const generated = await run(core, { kb, input: { op: 'run', kind: 'generate', expectedHead: await now() }, processor: 'gateway',
+        stage: STAGE.generate });
+      assert.equal(generated.accepted, 1, JSON.stringify(generated));
+      assert.match(generated.commit, /^[0-9a-f]{40}$/);
+      rows = (await job({ op: 'raw-list' }, STAGE.rawList)).raw as Json[];
+      assert.deepEqual(rows.map(row => [row.sha256 === SHA_A, row.processed, row.used]).sort(), [[false, false, false], [true, true, true]]);
+      const cards = (await job({ op: 'card-list' }, STAGE.cardList)).cards as Json[];
+      assert.equal(cards.length, 1);
+      assert.deepEqual([cards[0].used, Object.keys(cards[0].tags ?? {})], [true, []]);
+      // Nothing left: the next ② run ends at once without a commit.
+      const again = await run(core, { kb, input: { op: 'run', kind: 'generate', expectedHead: await now() }, processor: 'gateway',
+        stage: STAGE.generate });
+      assert.deepEqual([again.commit, again.pending], [null, 0]);
+      // A raw list that is not SHA-256 hashes never reaches the output folders.
+      await assert.rejects(core.job({ input: { op: 'run', kind: 'generate', processor: 'gateway', step: 'generate', raw: ['../escape'],
+        expectedHead: await now() }, repo: { id: kb, stage: STAGE.generate } }), { code: 'run-invalid' });
+
+      // ③ verify checks every card again; leaving the card out removes it from the index the agent tools read.
+      const verified = await job({ op: 'verify' }, STAGE.verify);
+      assert.deepEqual([verified.checked, verified.accepted, verified.rejected], [1, 1, []]);
+      assert.equal((await job({ op: 'select', cards: { [cards[0].id]: false }, expectedHead: await now() }, STAGE.select)).changed, true);
+      await run(core, { kb, input: { op: 'index', expectedHead: await now() }, processor: 'gateway', stage: STAGE.index });
+      const browsed = await job({ op: 'browse', head: await now() }, STAGE.browse);
+      assert.deepEqual([browsed.counts.cards, browsed.cards.length], [0, 0]);
+      assert.equal(((await job({ op: 'card-list' }, STAGE.cardList)).cards as Json[])[0].used, false);
+
+      // 設定: the name is committed to kb.json (Kind: settings), then core's record follows.
+      const renamed = await job({ op: 'settings', title: 'Stage notes v2', about: 'Synthetic', expectedHead: await now() }, ['kb.json']);
+      assert.equal(renamed.changed, true);
+      assert.equal((await head(core, kb)).kind, 'settings');
+      await core.call('repo.update', { id: kb, title: 'Stage notes v2', about: 'Synthetic' });
+      assert.equal(JSON.parse(readFileSync(join(kbFolder, 'kb.json'), 'utf8')).title, 'Stage notes v2');
+      assert.equal((await core.call('repo.list')).repos.find((repo: Json) => repo.id === kb).title, 'Stage notes v2');
+
+      // raw-text: overlapping quotes are marked once, so the page repeats no text.
+      const text = await job({ op: 'raw-text', sha256: SHA_A, quotes: ['Calibration interval: 18', 'interval: 18 months.'] },
+        [`.index/text/${SHA_A}.txt`]);
+      assert.equal(text.found, true);
+      assert.equal(text.marks.length, 1);
+      assert.equal(text.text.slice(text.marks[0][0], text.marks[0][1]), 'Calibration interval: 18 months.');
+    } finally { await at.adapter.close(); }
+  });
 
 // ---- 2. The real page in Chromium ------------------------------------------------------------------------------------
 
