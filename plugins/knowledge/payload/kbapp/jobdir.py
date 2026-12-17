@@ -35,13 +35,29 @@ def plain_path(path):
     return Path(text)
 
 
+def long_path(path):
+    """A Windows drive path with the ``\\\\?\\`` long-path prefix; other paths as they are.
+
+    Job folders nest deep (``input/outputs/<handle>/cards/<sha256>/<n>/<card>.md``) and pass 260 characters under a
+    normal data folder; without the prefix Windows cannot open such a path and the walk skipped the files. Only SQLite
+    gets the plain form (``plain_path``, kbapp/db.py).
+    """
+    text = str(path)
+    if os.name != "nt" or text.startswith("\\\\"):
+        return Path(text)
+    absolute = os.path.abspath(text)
+    if len(absolute) > 2 and absolute[1] == ":":
+        return Path("\\\\?\\" + absolute)
+    return Path(text)
+
+
 def default_root():
     """The job folder: ``OEP_APP_JOB`` when core sets it, else the stage's ``workspace`` folder."""
     configured = os.environ.get(JOB_ENV)
     if configured:
-        return plain_path(configured)
+        return long_path(configured)
     # kbapp/jobdir.py sits in <stage>/package/kbapp/.
-    return plain_path(Path(__file__).resolve().parent.parent.parent / "workspace")
+    return long_path(Path(__file__).resolve().parent.parent.parent / "workspace")
 
 
 def is_link(path):
@@ -79,7 +95,7 @@ class Job:
     """Paths of one job folder."""
 
     def __init__(self, root=None):
-        self.root = plain_path(root) if root is not None else default_root()
+        self.root = long_path(root) if root is not None else default_root()
         self.inputs = self.root / "input"
         self.repo = self.inputs / "repo"
         self.out = self.root / "output"
