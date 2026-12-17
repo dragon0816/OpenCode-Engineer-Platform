@@ -652,7 +652,12 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       if (key === 'projectFolder') next[key] = control.read(retryWrite);
       else if (key === 'helperModel') next[key] = control.read();
       else if (control.type === 'checkbox') next[key] = control.checked;
-      else if (Array.isArray(control)) next[key] = control.filter(({ checked }) => checked).map(({ value }) => value).sort();
+      else if (key === 'appReads') {
+        // Grants of a disabled Application are not listed; they stay as they are (design §6.2.2).
+        const listed = new Set((snapshot.appRepos ?? []).map(({ key: repo }) => repo));
+        next[key] = [...control.filter(({ checked }) => checked).map(({ value }) => value),
+          ...draft.appReads.filter((repo) => !listed.has(repo))].sort();
+      } else if (Array.isArray(control)) next[key] = control.filter(({ checked }) => checked).map(({ value }) => value).sort();
       else if (key === 'defaultModel') {
         const setting = snapshot.externalModels.find(({ provider }) => modelChoice(provider) === control.value);
         next.modelSource = setting?.provider ?? 'gateway';
@@ -863,7 +868,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     draft = { ...newAgentValues(), ...Object.fromEntries(detailFields.filter((key) => key in entry).map((key) => [key, entry[key]])) };
     draft.mcpGrants = draft.mcpGrants.filter((id) => snapshot.tools.some((tool) => tool.id === id)).sort();
     draft.knowledgeReads = draft.knowledgeReads.filter((id) => snapshot.vaults.some((vault) => vault.id === id)).sort();
-    draft.appReads = draft.appReads.filter((key) => snapshot.appRepos?.some((repo) => repo.key === key)).sort();
+    draft.appReads = [...draft.appReads].sort();
     original = { ...draft };
     render();
 
