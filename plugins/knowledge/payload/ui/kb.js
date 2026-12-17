@@ -808,7 +808,7 @@ function testTab(kb) {
   return testPanel({
     view, kb, busy, runButton, helperWarning, history: () => benchHistory(kb.id),
     runBlocked: () => {
-      if (view.questionsError) return t('test.loadFailed');
+      if (view.questionsError) return t('test.needReload');
       if (!view.questions) return t('page.loading');
       if (!view.questions.questions?.length) return t('test.noQuestions');
       const helper = helperState();

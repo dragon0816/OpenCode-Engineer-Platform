@@ -421,6 +421,8 @@ export default {
   'test.unknownCount': '{count} 題無法判斷',
   'test.loadFailed': '題庫沒有完整載入，所以現在不能新增、編輯、刪除或匯入題目，以免蓋掉題庫。',
   'test.reload': '重新載入題庫',
+  'test.needReload': '題庫沒有完整載入，請先重新載入題庫。',
+  'test.titlePlain': '題庫',
   'test.error.model': 'Gateway 模型沒有回應。',
   'test.error.cancelled': '已取消。',
   'test.error.timedOut': '處理太久而停止。',

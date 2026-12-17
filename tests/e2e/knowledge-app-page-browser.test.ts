@@ -893,7 +893,8 @@ test('stage 5 測試 (1.0.4): a large set loads in pages; a set that does not lo
   assert.doesNotMatch(await read('#questions-error'), /知識庫沒有改變/);
   for (const button of ['#question-new', '#questions-import']) assert.equal(await frame.dom(`document.querySelector(${q(button)}).disabled`), true, button);
   assert.equal(await frame.dom('document.querySelector("#run-test").disabled'), true);
-  assert.match(await read('#run-test-reason'), /^題庫沒有完整載入/);
+  assert.equal(await read('#run-test-reason'), '題庫沒有完整載入，請先重新載入題庫。');
+  assert.equal(await read('#questions-title'), '題庫', 'no count while the set is not loaded (「0 題」 would read as empty)');
   assert.equal(await frame.dom(`document.querySelectorAll('#question-list li').length`), 0);
   const commits = await fake<number>(`fake.repos.get('example-instruments').commits.length`);
   await screenshot('20-stage-test-load-error');

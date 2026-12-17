@@ -421,6 +421,8 @@ export default {
   'test.unknownCount': '{count} could not be judged',
   'test.loadFailed': 'The question set did not load completely, so questions cannot be added, edited, deleted or imported now; this keeps the set from being overwritten.',
   'test.reload': 'Load the question set again',
+  'test.needReload': 'The question set did not load completely. Load it again first.',
+  'test.titlePlain': 'Question set',
   'test.error.model': 'The Gateway model did not answer.',
   'test.error.cancelled': 'Cancelled.',
   'test.error.timedOut': 'It took too long and was stopped.',

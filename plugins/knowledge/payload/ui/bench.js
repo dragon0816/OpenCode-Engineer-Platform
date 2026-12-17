@@ -98,7 +98,8 @@ function questionsBlock(ctx) {
       h('button', { type: 'button', class: 'link', dataset: { delete: item.id }, disabled: ctx.busy(),
         'aria-label': t('test.deleteLabel', { question: item.query }), onclick: () => ctx.remove(item) }, t('test.delete'))))));
   return h('section', { class: 'step', id: 'questions', 'aria-labelledby': 'questions-title' },
-    h('h2', { id: 'questions-title' }, t('test.title', { count: items.length })),
+    // Without the full set the count is unknown: 「題庫（0 題）」 would read as an empty set.
+    h('h2', { id: 'questions-title' }, list ? t('test.title', { count: items.length }) : t('test.titlePlain')),
     h('p', { class: 'muted' }, t('test.setHint')),
     h('div', { class: 'actions' },
       h('button', { type: 'button', id: 'question-new', disabled: ctx.busy() || !list, onclick: () => ctx.edit(null) }, t('test.add')),
