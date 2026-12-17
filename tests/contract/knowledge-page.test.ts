@@ -198,3 +198,34 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   assert.match(newId('範例儀器', new Set()), /^kb-[0-9a-f]{6}$/);
   assert.match(newId('Example', new Set(['example'])), /^example-[0-9a-f]{6}$/);
 });
+
+test('1.0.3 stage 5 測試: the question set exports in the legacy format and as CSV, imports merge, results read plainly', async () => {
+  const page = (name: string) => import(new URL('../../plugins/knowledge/payload/ui/' + name, import.meta.url).href);
+  const { setLocale } = await page('i18n.js');
+  const { exportJson, exportCsv, mergeQuestions, scoreOf, checkLines, typeName } = await page('bench.js');
+  const { describe } = await page('errors.js');
+  setLocale('zh-TW');
+  const questions = [
+    { id: 'q-1', query: 'X100 的校正週期？', answer: '18 個月', class: 'answerable', evidence: ['x100-calibration-interval'] },
+    { id: 'q-2', query: 'Does the "X200" have, a panel?', answer: null, class: 'no-evidence', evidence: [] },
+  ];
+  // The earlier Knowledge page's export: a JSON array of { id, query, answer, class, evidence }.
+  assert.deepEqual(JSON.parse(exportJson(questions)), questions);
+  assert.equal(exportCsv(questions), '\ufeffquestion,answer,cards,type\r\nX100 的校正週期？,18 個月,x100-calibration-interval,answerable\r\n' +
+    '"Does the ""X200"" have, a panel?",,,no-evidence\r\n');
+  // An import adds new questions after the existing ones; the same text is not added twice and ids stay unique.
+  const merged = mergeQuestions(questions, [{ ...questions[0], id: 'other' }, { id: 'q-1', query: 'New?', answer: null, class: 'answerable', evidence: [] }]);
+  assert.deepEqual(merged.map((item: { query: string }) => item.query), ['X100 的校正週期？', 'Does the "X200" have, a panel?', 'New?']);
+  assert.equal(new Set(merged.map((item: { id: string }) => item.id)).size, 3);
+  assert.deepEqual(scoreOf([{ state: 'done', result: { match: true } }, { state: 'done', result: { match: false } }, { state: 'failed' }, { state: 'cancelled' }]),
+    { total: 4, matched: 1, failed: 1, done: 3 });
+  assert.equal(typeName('no-evidence'), '知識庫沒有答案');
+  assert.equal(typeName('made-up'), '可回答');
+  assert.deepEqual(checkLines({ checks: { cards: { ok: false, missing: ['a', 'b'] }, answer: { ok: true, reason: '都是 18 個月' } } }),
+    ['預期卡片：沒有引用 a, b', '答案判斷：一致 （都是 18 個月）']);
+  assert.deepEqual(checkLines({ checks: { refusal: { ok: true } } }), ['回答「知識庫沒有答案」：是']);
+  assert.deepEqual(checkLines({ found: true, checks: {} }), ['這題沒有預期答案或卡片：AI 有回答']);
+  assert.deepEqual(checkLines({ checks: { answer: { ok: null } } }), ['答案判斷：無法判斷是否一致']);
+  // An empty extraction (1.0.3, item B) reads in plain words.
+  assert.match(describe({ code: 'cards-none' }).text, /^AI 沒有從這些原始資料做出任何卡片/);
+});

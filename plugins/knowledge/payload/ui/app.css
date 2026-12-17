@@ -130,6 +130,25 @@ dialog.help { max-inline-size: min(760px, 94vw); }
 .markdown pre { white-space: pre-wrap; }
 .section-body.markdown { white-space: normal; }
 
+/* 1.0.3 stage 5 測試: the question set and the results (ported from the earlier quality screen's list and details). */
+.questions, .results { margin: 0; padding-inline-start: var(--space-4); }
+.question-row, .result-row { border-bottom: 1px solid var(--line); padding: var(--space-1) 0; }
+.question-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+.question-text { overflow-wrap: anywhere; }
+.question-actions { display: inline-flex; gap: var(--space-3); margin-inline-start: auto; }
+#question-editor { margin: var(--space-2) 0 var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-control); }
+#question-editor h3 { margin: 0; font-size: var(--text-base); }
+#question-editor textarea { inline-size: 100%; }
+.result-row summary { cursor: pointer; }
+.result-row details > :not(summary) { margin: var(--space-1) 0 var(--space-1) var(--space-4); }
+.result-state { font-weight: 600; white-space: nowrap; }
+.result-state[data-outcome="match"] { color: var(--addition-text, var(--text)); }
+.result-state[data-outcome="mismatch"], .result-state[data-outcome="failed"] { color: var(--error-text); }
+.result-state[data-outcome="queued"], .result-state[data-outcome="cancelled"], .result-state[data-outcome="running"] { color: var(--muted); }
+.result-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.test-summary { font-size: var(--text-lg); font-weight: 600; }
+.checks li { color: var(--muted); }
+
 @media (max-width: 640px) {
   .panel.wide { grid-template-columns: 1fr; }
   .kbs thead { display: none; }

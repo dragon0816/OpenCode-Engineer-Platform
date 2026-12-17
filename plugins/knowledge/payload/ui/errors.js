@@ -86,6 +86,7 @@ export function describe(error) {
     case 'identity-changed': return { text: t('error.service.changed') };
     case 'text-unavailable': return { text: t('card.rawMissing') };
     case 'cards-rejected': return { text: t('error.cardsRejected') };
+    case 'cards-none': return { text: t('error.cardsNone') };
     default: return { text: t('error.other', { code: shortCode(error?.code) }) };
   }
 }

@@ -1,10 +1,11 @@
 // Screen 2: one knowledge base (1.0.1 owner stage model). A stage row at the top is also the tab navigation:
-//   1 原始資料 → 2 擷取卡片 → 3 建立關聯資料庫 → 4 產出知識庫 → (測試, 1.0.2) → 推送 (only for a KB linked to the
-//   knowledge service), and a separate 設定 tab with every configuration control.
+//   1 原始資料 → 2 擷取卡片 → 3 建立關聯資料庫 → 4 產出知識庫 → 5 測試 (1.0.3, bench.js) → 6 推送 (only for a KB
+//   linked to the knowledge service), and a separate 設定 tab with every configuration control.
 // 「全部自動執行」 runs the stages in order without asking; each stage tab has its own 執行此階段. A failed stage is
 // marked and stops the automatic run; what earlier stages did stays. 選用 (per raw file and per card) is kept in the
 // repository (selection.json): unselected raw files are not made into cards, unselected cards are left out of the
 // index the agent tools read. There is no review step: a card that passes the check is accepted and committed.
+import { exportCsv, exportJson, mergeQuestions, newId, scoreOf, testPanel } from './bench.js';
 import { closeCard, openCard, rawTextView } from './card.js';
 import { confirm, dialog, downloadExampleSkill, pick, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
 import { $, bytes, fill, h, when } from './dom.js';
@@ -12,7 +13,7 @@ import { describe, helperReason, processorName, rejection } from './errors.js';
 import { openHelp } from './help.js';
 import { locale, t } from './i18n.js';
 import { run } from './runs.js';
-import { app, forgetLast, kbSettings, rememberLast, rememberSettings, rememberSummaries } from './state.js';
+import { app, benchHistory, forgetLast, kbSettings, rememberBench, rememberLast, rememberSettings, rememberSummaries } from './state.js';
 
 // What the first job of each run or page job gets staged from the repository (design §6.2 jobs.start repo.stage).
 // Later jobs of a run stage what the worker names in next.stage.
@@ -29,13 +30,15 @@ const firstStage = {
   cardList: ['cards/', 'selection.json'],
   verify: ['kb.json', 'skill/', 'cards/', '.index/index.sqlite'],
   select: ['selection.json'],
+  // Stage 5 測試: the question set, and one benchmark question (it reads the index as the agent tools do).
+  questions: ['questions.json'],
+  ask: ['.index/index.sqlite'],
 };
 const processors = ['gateway', 'claude-code', 'codex'];
 
-// The stages in order. 測試 (question sets, 1.0.2) goes between 'edition' and 'push': add its key here, its labels to
-// the maps below and its tab body to stagePanel.
-const stageKeys = ['raw', 'ingest', 'merge', 'edition', 'push'];
-const stageNames = { raw: 'stage.raw', ingest: 'stage.ingest', merge: 'stage.merge', edition: 'stage.edition', push: 'stage.push' };
+// The stages in order (1.0.3: 測試 between 產出知識庫 and 推送).
+const stageKeys = ['raw', 'ingest', 'merge', 'edition', 'test', 'push'];
+const stageNames = { raw: 'stage.raw', ingest: 'stage.ingest', merge: 'stage.merge', edition: 'stage.edition', test: 'stage.test', push: 'stage.push' };
 const stateNames = { current: 'stage.running', done: 'stage.done', skipped: 'stage.skipped', failed: 'stage.failed' };
 
 /** The open knowledge base's page state. Survives a language switch; reset when another knowledge base opens. */
@@ -68,8 +71,17 @@ function fresh(id) {
     generation: 0,
     settingsState: null,
     skillState: null,
+    /** 測試: the question set ({ questions, total, skipped }), the open editor, the last run (also kept per KB below). */
+    questions: null, questionsError: null, questionsNote: null, questionEdit: null,
+    testRun: testRuns.get(id) ?? null,
   };
 }
+
+/** Per knowledge base, the last 測試 run of this session: { at, processor, results, running, cancelled }. */
+const testRuns = new Map();
+/** What a new visit of the same knowledge base keeps from the visit before (everything else is loaded again). */
+const carried = ['tab', 'picks', 'processor', 'stages', 'storeResult', 'rawTexts', 'edits', 'verify', 'filters', 'showRejected',
+  'error', 'note', 'pushError', 'questionEdit'];
 
 const repo = () => app.repos.find(item => item.id === view?.id);
 // A stage, an index rebuild or a save of 名稱與說明 (app.busy) is going on for the open knowledge base.
@@ -83,12 +95,12 @@ const tabsOf = kb => [...stageKeys.filter(key => key !== 'push' || kb.remote), '
 
 export async function openKb(root, id) {
   closeCard();
-  if (view?.id !== id) view = fresh(id);
-  else {
-    // Back on a knowledge base opened before: its lists may have changed meanwhile (a run that ended after ←).
-    view.rawList = null;
-    view.cardList = null;
-  }
+  // Every visit gets its own state object, so work that started on an earlier visit (and is still awaiting) never
+  // draws on this one: still(v) is false for it. Back on the same knowledge base, the person's choices and the stage
+  // row are kept; its lists are loaded again (a run that ended after ← may have changed them).
+  const before = view?.id === id ? view : null;
+  view = fresh(id);
+  if (before) for (const key of carried) view[key] = before[key];
   view.root = root;
   const v = view;
   const preferred = kbSettings(id).processor;
@@ -135,6 +147,7 @@ function panel(kb) {
     case 'ingest': return ingestPanel();
     case 'merge': return mergePanel(kb);
     case 'edition': return editionPanel(kb);
+    case 'test': return testTab(kb);
     case 'push': return pushPanel(kb);
     default: return settingsPanel(kb);
   }
@@ -236,6 +249,8 @@ async function stageWork(key, label, work) {
     app.busy.delete(id);
     v.progress = null;
     v.controller = null;
+    // Work of an earlier visit of this knowledge base ended: the visit on screen may enable its buttons again.
+    if (!still(v) && view?.id === id && app.screen === 'kb') rerenderKb();
   }
 }
 
@@ -494,13 +509,24 @@ async function runIngestStage({ push = true } = {}) {
   const summary = await stageWork('ingest', t('run.generate'), (signal, kb) => runChain('generate', kb, signal, { processor, label: t('run.generate') }));
   if (!still(v)) return false;
   if (!summary) { await afterChange(); return false; }
-  if (!summary.commit && !summary.pending && !summary.accepted && !summary.rejected?.length) {
+  // Only the worker's own answer for "no raw file waits for cards" carries pending: 0.
+  if (summary.pending === 0) {
     setStage('ingest', 'done', t('stage.nothingPending'));
     v.note = t('ingest.nothing');
     rerenderKb();
     return true;
   }
   const made = Number(summary.accepted ?? 0) + Number(summary.updated ?? 0);
+  // Raw files were waiting but the model or helper wrote no card at all: a failed stage 2, and 全部自動執行 stops.
+  if (!summary.commit && !made && !Number(summary.rejectedTotal ?? summary.rejected?.length ?? 0)) {
+    setStage('ingest', 'failed', t('stage.cards', { count: 0 }));
+    // The place step marked stage 3 running; nothing reached it.
+    setStage('merge', 'idle');
+    v.error = { code: 'cards-none' };
+    await rememberLast(v.id, { ...summary, kind: 'generate', at: new Date().toISOString(), processor });
+    await afterChange();
+    return false;
+  }
   setStage('ingest', 'done', t('stage.cards', { count: made }));
   setStage('merge', summary.commit ? 'done' : 'failed', checkedText(summary));
   // Every card was refused: nothing was committed, so the knowledge base is unchanged and 全部自動執行 stops here.
@@ -772,6 +798,202 @@ function browseBlock() {
     view.next ? h('button', { type: 'button', id: 'cards-more', onclick: () => void loadBrowse() }, t('cards.more')) : null);
 }
 
+// ---- 5 測試 (question set and benchmark, bench.js) ----
+
+function testTab(kb) {
+  return testPanel({
+    view, kb, busy, runButton, helperWarning, history: () => benchHistory(kb.id),
+    runBlocked: () => {
+      if (!view.questions) return t('page.loading');
+      if (!view.questions.questions?.length) return t('test.noQuestions');
+      const helper = helperState();
+      return helper && !helper.ready ? t('raw.needHelper') : '';
+    },
+    run: () => runTestStage(),
+    settings: () => { view.tab = 'settings'; rerenderKb(); $('settings-processor')?.focus(); },
+    rerender: rerenderKb,
+    openCard: id => void openCard(view.id, id),
+    searchCards,
+    edit: item => {
+      view.questionEdit = item ? { ...item, evidence: [...item.evidence ?? []], answer: item.answer ?? '', search: '', matches: null }
+        : { id: null, query: '', answer: '', class: 'answerable', evidence: [], search: '', matches: null };
+      view.questionsNote = null;
+      rerenderKb();
+      $('question-query')?.focus();
+    },
+    remove: item => void saveQuestions((view.questions?.questions ?? []).filter(entry => entry.id !== item.id), t('test.deleted')),
+    saveEdit: edit => {
+      const question = { id: edit.id ?? newId(), query: edit.query.trim(), answer: edit.answer?.trim() || null, class: edit.class,
+        evidence: [...edit.evidence ?? []] };
+      const list = view.questions?.questions ?? [];
+      const next = edit.id ? list.map(entry => entry.id === edit.id ? question : entry) : [...list, question];
+      return saveQuestions(next, t('test.saved'), { closeEditor: true });
+    },
+    importQuestions: () => void importQuestions(),
+    exportQuestions: kind => void exportQuestions(kind),
+  });
+}
+
+async function loadQuestions() {
+  const kb = repo();
+  const v = view;
+  if (!kb) return;
+  try {
+    const { result } = await app.core.job({ input: { op: 'questions' }, repo: { id: kb.id, stage: firstStage.questions } });
+    v.questions = { questions: Array.isArray(result?.questions) ? result.questions : [], skipped: Number(result?.skipped ?? 0) };
+    v.questionsError = null;
+    if (v.stages.test.state === 'idle') v.stages.test.text = t('test.count', { count: v.questions.questions.length });
+  } catch (error) { v.questionsError = error; }
+  if (still(v)) rerenderKb();
+}
+
+/** Saves the question set (a settings commit of questions.json), then pushes like any other change. */
+async function saveQuestions(questions, note, { closeEditor = false } = {}) {
+  const v = view;
+  const before = { ...v.stages.test };
+  const result = await stageWork('test', t('run.questions'), async (signal, kb) => {
+    const { result: saved } = await app.core.job({ input: { op: 'questions-save', questions, expectedHead: kb.head?.id ?? null },
+      repo: { id: kb.id, stage: firstStage.questions } }, { signal });
+    return saved;
+  });
+  if (!still(v)) return false;
+  // Saving the questions is not a test run: the stage keeps what it showed.
+  v.stages.test = result ? { ...before, text: before.state === 'idle' ? t('test.count', { count: questions.length }) : before.text } : before;
+  if (!result) { rerenderKb(); return false; }
+  v.questions = { questions: Array.isArray(result.questions) ? result.questions : questions, skipped: 0 };
+  v.questionsNote = note;
+  if (closeEditor) v.questionEdit = null;
+  if (!await afterChange()) return false;
+  if (result.changed) await pushAfterRun();
+  if (still(v)) $('questions-note')?.focus();
+  return true;
+}
+
+/** 匯入…: legacy JSON, CSV or a text file with one question per line; nothing in the file is refused as a whole. */
+async function importQuestions() {
+  const v = view;
+  let picked;
+  try { picked = await pick('file'); }
+  catch (error) { v.questionsNote = describe(error).text; if (still(v)) rerenderKb(); return; }
+  if (!picked || !still(v)) return;
+  // Reading a file is not a test run: the stage keeps what it showed.
+  const before = { ...v.stages.test };
+  const read = await stageWork('test', t('run.importQuestions'), async signal => {
+    const { result } = await app.core.job({ input: { op: 'questions-import' }, picks: [picked.handle] }, { signal });
+    return result;
+  });
+  if (!still(v)) return;
+  v.stages.test = before;
+  if (!read) { rerenderKb(); return; }
+  const found = Array.isArray(read.questions) ? read.questions : [];
+  const skipped = Number(read.skipped ?? 0);
+  const existing = v.questions?.questions ?? [];
+  const merged = mergeQuestions(existing, found);
+  const added = merged.length - existing.length;
+  const note = [found.length ? t('test.imported', { count: added }) : t('test.importNone'), skipped ? t('test.importSkipped', { count: skipped }) : '']
+    .filter(Boolean).join(' ');
+  if (!added) { v.questionsNote = note; rerenderKb(); return; }
+  await saveQuestions(merged, note);
+}
+
+async function exportQuestions(kind) {
+  const v = view;
+  const questions = v.questions?.questions ?? [];
+  const text = kind === 'csv' ? exportCsv(questions) : exportJson(questions);
+  try {
+    const bytes = new TextEncoder().encode(text);
+    await app.core.call('ui.download', { name: `${v.id}-questions.${kind === 'csv' ? 'csv' : 'json'}`, bytes: bytes.buffer,
+      type: kind === 'csv' ? 'text/csv' : 'application/json' });
+    v.questionsNote = t('test.exported');
+  } catch (error) { v.questionsNote = describe(error).text; }
+  if (still(v)) rerenderKb();
+}
+
+/** The editor's card search: cards whose title has the words (the browse job, as stage 4's search). */
+async function searchCards(title) {
+  const kb = repo();
+  if (!kb) return [];
+  try {
+    const { result } = await app.core.job({ input: { op: 'browse', tags: {}, title, related: null, cursor: null, head: kb.head?.id ?? null },
+      repo: { id: kb.id, stage: firstStage.browse } });
+    return Array.isArray(result?.cards) ? result.cards : [];
+  } catch { return []; }
+}
+
+/**
+ * 5 測試 → 執行此階段 (and 全部自動執行 when the knowledge base has questions): every question in turn, each its own small
+ * worker run (runs.js) with the processor of 設定, so one failed question shows its reason and the others go on, and
+ * cancel keeps the finished ones. Resolves false only when the run was cancelled or the person left.
+ */
+async function runTestStage({ auto = false } = {}) {
+  const v = view;
+  if (!v.questions) await loadQuestions();
+  if (!still(v)) return false;
+  const questions = v.questions?.questions ?? [];
+  if (!questions.length) {
+    setStage('test', auto ? 'skipped' : 'idle', t('test.count', { count: 0 }));
+    if (!auto) rerenderKb();
+    return true;
+  }
+  const helper = helperState();
+  if (helper && !helper.ready) {
+    setStage('test', 'failed', '');
+    v.error = { code: 'helper-failed', params: { helper: v.processor, failure: helper.reason === 'missing' ? 'missing' : 'unavailable', reason: helper.reason } };
+    rerenderKb();
+    // Information only: 全部自動執行 goes on to 推送.
+    return auto;
+  }
+  // The questions are answered from the edition agents read: make sure the index reflects HEAD first.
+  const current = repo();
+  if (current?.head && v.browse?.builtFrom !== current.head.id) {
+    await loadBrowse({ reset: true });
+    if (!still(v)) return false;
+  }
+  const processor = v.processor;
+  const testRun = { at: new Date().toISOString(), processor, running: true, cancelled: false,
+    results: questions.map(question => ({ question, state: 'queued' })) };
+  v.testRun = testRun;
+  testRuns.set(v.id, testRun);
+  const total = questions.length;
+  const showResults = () => { if (still(v) && v.tab === 'test') rerenderKb(); };
+  await stageWork('test', t('run.test'), async (signal, kb) => {
+    for (const [index, entry] of testRun.results.entries()) {
+      if (signal.aborted) break;
+      entry.state = 'running';
+      const label = t('test.progress', { index: index + 1, total });
+      if (still(v)) { setProgress(label); showResults(); }
+      try {
+        entry.result = await run(app.core, { kb: kb.id, input: { op: 'ask', question: entry.question }, processor, stage: firstStage.ask },
+          { signal, onStep: step => { if (still(v) && step.phase !== 'next') setProgress(label, step); } });
+        entry.state = 'done';
+      } catch (error) {
+        if (signal.aborted) { entry.state = 'cancelled'; break; }
+        entry.state = 'failed';
+        entry.error = error;
+      }
+      if (still(v)) setStage('test', 'current', t('test.score', { matched: scoreOf(testRun.results).matched, total }));
+    }
+    return {};
+  });
+  testRun.running = false;
+  for (const entry of testRun.results) if (entry.state === 'queued' || entry.state === 'running') entry.state = 'cancelled';
+  testRun.cancelled = testRun.results.some(entry => entry.state === 'cancelled');
+  const score = scoreOf(testRun.results);
+  if (!testRun.cancelled) {
+    await rememberBench(v.id, { at: testRun.at, total: score.total, matched: score.matched, failed: score.failed, processor });
+  }
+  // The stage row is shared with a later visit of this knowledge base (carried in openKb), so it is set either way.
+  // A run that ended is done, whatever the score: the score is information only.
+  v.stages.test = { state: testRun.cancelled ? 'failed' : 'done', text: t('test.score', { matched: score.matched, total }) };
+  if (!still(v)) {
+    if (view?.id === v.id && app.screen === 'kb') rerenderKb();
+    return false;
+  }
+  v.error = testRun.cancelled ? { code: 'cancelled' } : null;
+  rerenderKb();
+  return !testRun.cancelled;
+}
+
 // ---- 推送 ----
 
 function pushPanel(kb) {
@@ -872,6 +1094,8 @@ async function runAll() {
     if (!still(v) || !await runIngestStage({ push: false })) return;
     if (!still(v) || !await runMergeStage()) return;
     if (!still(v) || !await runEditionStage()) return;
+    // 5 測試 only when the knowledge base has questions; a low score never stops the push (it is information only).
+    if (!still(v) || !await runTestStage({ auto: true })) return;
     const current = repo();
     if (still(v) && current?.remote) {
       if (kbSettings(current.id).autoPush === false) setStage('push', 'skipped');
@@ -911,6 +1135,7 @@ async function loadTab() {
   if (!still(v)) return;
   if (v.tab === 'raw' && !v.rawList) await loadRaw();
   if (v.tab === 'ingest' && !v.cardList) await loadCardList();
+  if (v.tab === 'test' && !v.questions) await loadQuestions();
 }
 
 async function loadRaw(more = false) {

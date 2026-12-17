@@ -312,8 +312,61 @@ export function createFake() {
         const marks = fake.rawMarks ?? (input.quotes ?? []).map(quote => [text.indexOf(quote), text.indexOf(quote) + quote.length]).filter(([start]) => start >= 0);
         return { sha256: input.sha256, text, offset: 0, length: text.length, marks, found: marks.length > 0 };
       }
+      // Stage 5 測試 (kbapp/bench.py): the question set in questions.json and one benchmark question per run.
+      case 'questions': return { questions: clone(kb.questions ?? []), total: (kb.questions ?? []).length, skipped: 0 };
+      case 'questions-save': {
+        if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
+        const questions = (input.questions ?? []).filter(item => String(item?.query ?? '').trim());
+        if (JSON.stringify(questions) === JSON.stringify(kb.questions ?? [])) return { changed: false, head: head(kb).id, questions };
+        kb.questions = clone(questions);
+        commit(kb, 'settings', new Map(head(kb).cards), new Map(head(kb).raw));
+        return { changed: true, head: head(kb).id, questions };
+      }
+      case 'questions-import': {
+        // Like the worker: lenient. A name with "broken" has two lines that cannot be read.
+        const names = pickNames(picks);
+        const questions = names.flatMap(name => [
+          { id: 'imp-' + slug(name) + '-1', query: 'What is the X100 calibration interval?', answer: '18 months', class: 'answerable', evidence: ['x100-calibration-interval'] },
+          { id: 'imp-' + slug(name) + '-2', query: 'Which product has a front panel overview?', answer: null, class: 'answerable', evidence: [] },
+          { id: 'imp-' + slug(name) + '-3', query: 'What is the X900 battery life?', answer: null, class: 'no-evidence', evidence: [] }]);
+        return { questions, skipped: names.filter(name => /broken/i.test(name)).length * 2, files: names.length };
+      }
+      case 'ask': return askStep(kb, input);
       default: throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
     }
+  }
+
+  // One benchmark question: retrieval by title words, then an answer (and a judgement when an answer is expected). A
+  // question with "fail" fails with a model error; one the cards do not cover gets "not in the knowledge base".
+  function askStep(kb, input) {
+    const question = input.question ?? {};
+    const text = String(question.query ?? '');
+    if (/fail/i.test(text)) return workerFailure('model-unavailable');
+    const cards = [...head(kb).cards.values()].filter(item => !kb.selection.cards.has(item.id));
+    const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length > 2 && !['what', 'which', 'the', 'has', 'does'].includes(word));
+    const found = cards.filter(item => words.some(word => item.title.toLowerCase().includes(word)));
+    if (input.processor !== 'gateway' && !input.step) {
+      return { next: { input: { ...input, step: 'answered' }, stage: ['.index/index.sqlite'], helperPrompt: 'Synthetic answer prompt',
+        helpers: [{ label: text.slice(0, 80), inputs: [{ output: '$self', path: 'question.md' }] }] } };
+    }
+    const cited = found.slice(0, 2).map(item => ({ id: item.id, title: item.title, known: true }));
+    const answered = cited.length > 0;
+    const checks = { refusal: null, cards: null, answer: null };
+    let match;
+    if (question.class === 'no-evidence') {
+      checks.refusal = { ok: !answered };
+      match = !answered;
+    } else {
+      if (question.evidence?.length) {
+        const missing = question.evidence.filter(id => !cited.some(card => card.id === id));
+        checks.cards = { ok: !missing.length, missing };
+      }
+      if (question.answer) checks.answer = answered ? { ok: /18/.test(question.answer), reason: 'Synthetic judgement.' } : { ok: false, reason: '' };
+      const applied = [checks.cards, checks.answer].filter(Boolean);
+      match = applied.length ? applied.every(check => check.ok === true) : answered;
+    }
+    return { summary: { id: question.id, found: answered, cited, retrieved: found.length, checks, match,
+      answer: answered ? `Synthetic answer from ${cited.map(card => card.title).join(' and ')}: every 18 months.` : 'The cards do not say.' } };
   }
 
   function runStep(kb, input, picks) {
@@ -392,6 +445,8 @@ export function createFake() {
     const summary = { kind: 'generate', accepted: 0, updated: 0, rejected: [], removed: [], ocr: 0 };
     for (const item of chosen) {
       kb.skillRaw.push(item.sha256);
+      // The model wrote no card for this file (nothing refused, nothing made).
+      if (/empty/i.test(item.name)) continue;
       if (/bad/i.test(item.name)) { summary.rejected.push({ name: slug(item.name) + '.md', code: 'tag-required', params: { tag: 'topic' } }); continue; }
       const id = slug(item.name);
       if (cards.has(id)) summary.updated++;

@@ -63,6 +63,27 @@ export async function rememberSettings(id, change) {
   await app.core.call('viewer.set', { key: 'settings', value: JSON.stringify(value) }).catch(() => {});
 }
 
+// Stage 5 測試: per knowledge base, the scores of the last runs ({ at, total, matched, failed, processor }), newest
+// first. One viewer value for every knowledge base ('bench'), cut to fit; the questions themselves are in the repository.
+const benchRuns = {};
+const benchKept = 10;
+
+export function benchHistory(id) {
+  return Array.isArray(benchRuns[id]) ? benchRuns[id] : [];
+}
+
+export async function rememberBench(id, entry) {
+  benchRuns[id] = [entry, ...benchHistory(id)].slice(0, benchKept);
+  for (const key of Object.keys(benchRuns)) if (app.repos.length && !app.repos.some(repo => repo.id === key)) delete benchRuns[key];
+  const value = { ...benchRuns };
+  while (size(value) > viewerLimit) {
+    const longest = Object.keys(value).sort((a, b) => value[b].length - value[a].length)[0];
+    if (!longest || value[longest].length <= 1) { delete value[Object.keys(value).find(key => key !== id) ?? longest]; continue; }
+    value[longest] = value[longest].slice(0, -1);
+  }
+  await app.core.call('viewer.set', { key: 'bench', value: JSON.stringify(value) }).catch(() => {});
+}
+
 export async function forgetLast(id) {
   app.lastRuns.delete(id);
   await app.core.call('viewer.delete', { key: 'last:' + id }).catch(() => {});
@@ -77,6 +98,7 @@ export async function recall() {
       if (key === 'summaries') for (const [id, summary] of Object.entries(value)) app.summaries.set(id, summary);
       else if (key.startsWith('last:')) app.lastRuns.set(key.slice(5), value);
       else if (key === 'settings') for (const [id, chosen] of Object.entries(value)) if (chosen && typeof chosen === 'object') settings[id] = chosen;
+      else if (key === 'bench') for (const [id, runs] of Object.entries(value)) if (Array.isArray(runs)) benchRuns[id] = runs.filter(run => run && typeof run === 'object');
     }
   } catch { /* A first visit has none. */ }
 }

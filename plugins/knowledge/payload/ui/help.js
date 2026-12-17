@@ -10,6 +10,7 @@ const sections = [
   ['scans', 'help.scans.title', 'help.scans.body'],
   ['cards', 'help.cards.title', 'help.cards.body'],
   ['results', 'help.results.title', 'help.results.body'],
+  ['test', 'help.test.title', 'help.test.body'],
   ['undo', 'help.undo.title', 'help.undo.body'],
   ['skill', 'help.skill.title', 'help.skill.body'],
   ['service', 'help.service.title', 'help.service.body'],

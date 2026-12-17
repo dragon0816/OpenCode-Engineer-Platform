@@ -183,7 +183,7 @@ test('a new knowledge base needs no Skill: the built-in Skill is used, and the e
   assert.equal(await read('#raw-empty'), '還沒有原始資料。');
   // A knowledge base only on this computer has no 推送 stage.
   assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#stages [role=tab]')].map(item => item.id)`),
-    ['tab-raw-button', 'tab-ingest-button', 'tab-merge-button', 'tab-edition-button', 'tab-settings-button']);
+    ['tab-raw-button', 'tab-ingest-button', 'tab-merge-button', 'tab-edition-button', 'tab-test-button', 'tab-settings-button']);
   await tab('merge');
   assert.equal(await read('#last-line'), '還沒有處理過資料。');
   assert.equal(await frame.dom('document.querySelector("#undo").disabled'), true);
@@ -296,7 +296,8 @@ test('全部自動執行 runs every stage in order; a failed stage keeps what th
   await ready(`document.querySelector('#tab-raw-button').dataset.state === 'done'`, 30_000);
   await fake(`fake.jobFailure = { op: 'generate', code: 'model-unavailable' }`);
   await click('#run-all');
-  await ready(`document.querySelector('#tab-ingest-button').dataset.state === 'failed'`, 30_000);
+  // This test starts more than 20 jobs in a minute: OEP's bridge makes the page wait (等候中) for a free slot.
+  await ready(`document.querySelector('#tab-ingest-button').dataset.state === 'failed'`, 90_000);
   assert.equal(await stageState('raw'), 'skipped');
   assert.equal(await stageState('merge'), 'idle');
   assert.match(await read('#tab-ingest-button'), /未完成/);
@@ -680,4 +681,228 @@ test('keyboard: the new-KB dialog, the stage row and help work without a mouse',
   assert.match(await read('#help-scans'), /請先把圖片轉成 PNG 或 JPEG/);
   assert.match(await read('#help-start'), /全部自動執行/);
   await screenshot('16-help');
+});
+
+// ---- Knowledge 1.0.3 ----
+
+test('stage 2: raw data the AI makes no card from is a failed stage that stops 全部自動執行 (1.0.3 item B)', async () => {
+  await open();
+  await openKb('Example instruments');
+  await fake(`fake.picks.push({ names: ['empty-notes.pdf'] })`);
+  await click('#raw-files');
+  await click('#run-all');
+  await ready(`document.querySelector('#tab-ingest-button').dataset.state === 'failed' && document.querySelector('#progress')?.hidden !== false`, 30_000);
+  assert.equal(await stageState('raw'), 'done');
+  assert.equal(await stageState('merge'), 'idle');
+  assert.equal(await stageState('edition'), 'idle');
+  assert.equal(await read('#kb-error'), 'AI 沒有從這些原始資料做出任何卡片，知識庫沒有改變。請檢查 Skill 或原始資料的內容，或換一種處理方式後再執行。');
+  assert.notEqual(await read('#kb-note'), '全部階段都完成了。');
+  assert.ok(!await fake(`fake.calls.some(call => call.method === 'jobs.start' && call.params.input.op === 'verify')`), 'stage 3 did not run');
+  // With nothing pending, stage 2 says so and is done.
+  await tab('ingest');
+  await click('#run-ingest');
+  await ready(`${text('#kb-note')} === '沒有新的原始資料需要擷取。'`, 30_000);
+  assert.equal(await stageState('ingest'), 'done');
+});
+
+// Synthetic question sets, put into the fake knowledge base directly so a test stays under OEP's 20 jobs a minute.
+const questionSet = [
+  { id: 'q-1', query: 'What is the X100 calibration interval?', answer: '18 months', class: 'answerable', evidence: ['x100-calibration-interval'] },
+  { id: 'q-2', query: 'Which product has a front panel overview?', answer: null, class: 'answerable', evidence: [] },
+  { id: 'q-3', query: 'What is the X900 battery life?', answer: null, class: 'no-evidence', evidence: [] },
+  { id: 'q-4', query: 'Please fail this question', answer: null, class: 'answerable', evidence: [] },
+];
+const seedQuestions = (questions: unknown[], kb = 'example-instruments') =>
+  fake(`fake.repos.get(${q(kb)}).questions = ${JSON.stringify(questions)}`);
+const outcomes = () => frame.dom<string[]>(`[...document.querySelectorAll('#test-result-list > li')].map(item => item.dataset.outcome)`);
+
+test('stage 5 測試: write, edit, delete, import and export a question set', async () => {
+  await open();
+  await openKb('Example instruments');
+  await tab('test');
+  await ready(`Boolean(document.querySelector('#questions-empty'))`);
+  assert.match(await read('#tab-test-button'), /^5測試0 題$/);
+  assert.equal(await frame.dom('document.querySelector("#run-test").disabled'), true);
+  assert.equal(await read('#run-test-reason'), '題庫是空的，請先新增或匯入題目。');
+
+  // A question with an expected answer and an expected card picked from a title search.
+  await click('#question-new');
+  await type('#question-query', 'What is the X100 calibration interval?');
+  await type('#question-answer', '18 months');
+  await type('#question-card-search', 'calibration');
+  await click('#question-card-find');
+  await click('[data-pick="x100-calibration-interval"]');
+  await ready(`${text('#question-cards')}.includes('x100-calibration-interval')`);
+  await click('#question-save');
+  await ready(`document.querySelectorAll('#question-list li').length === 1 && ${text('#questions-note')} === '題目已儲存。'`, 30_000);
+  await idle();
+  const stored = await fake<{ query: string; answer: string; class: string; evidence: string[] }[]>(`fake.repos.get('example-instruments').questions`);
+  assert.deepEqual(stored.map(({ query, answer, class: kind, evidence }) => ({ query, answer, kind, evidence })),
+    [{ query: 'What is the X100 calibration interval?', answer: '18 months', kind: 'answerable', evidence: ['x100-calibration-interval'] }]);
+  assert.equal(await fake(`fake.repos.get('example-instruments').commits.at(-1).kind`), 'settings', 'questions.json is committed with the knowledge base');
+  // An empty question is not saved; the editor says why.
+  await click('#question-new');
+  await click('#question-save');
+  await ready(`${text('#question-state')} === '請輸入問題。'`);
+  await click('#question-cancel');
+
+  // Import: lenient (unreadable lines are counted); a question already in the set is not added twice.
+  await fake(`fake.picks.push({ names: ['broken-set.csv'] })`);
+  await click('#questions-import');
+  await ready(`${text('#questions-note')}.startsWith('已加入 2 題。') && document.querySelectorAll('#question-list li').length === 3`, 30_000);
+  assert.match(await read('#questions-note'), /有 2 筆內容讀不出來，已略過。/);
+  await idle();
+  assert.deepEqual(await unlabelled(), []);
+  // Saving commits questions.json, so the index is rebuilt for the new HEAD; wait for it before the picture.
+  await ready(`Boolean(document.querySelector('#test-history-none')) && document.querySelector('#run-test')?.disabled === false`, 30_000);
+  await delay(500);
+  await idle();
+  await screenshot('17-stage-test-questions');
+
+  // Export in the legacy question-set format, and as CSV.
+  await click('#questions-export-json');
+  await ready(`true`);
+  const exported = await fake<{ name: string; text: string }>(`fake.downloads.at(-1)`);
+  assert.equal(exported.name, 'example-instruments-questions.json');
+  assert.deepEqual(Object.keys(JSON.parse(exported.text)[0]), ['id', 'query', 'answer', 'class', 'evidence']);
+  await click('#questions-export-csv');
+  await ready(`true`);
+  const csv = await fake<{ name: string; text: string; head: number[] }>(`fake.downloads.at(-1)`);
+  assert.equal(csv.name, 'example-instruments-questions.csv');
+  assert.deepEqual(csv.head, [0xef, 0xbb, 0xbf], 'a UTF-8 BOM, so Excel reads the Chinese text');
+  assert.match(csv.text, /^question,answer,cards,type\r\n/);
+
+  // Edit and delete.
+  await click('#question-list li:first-child [data-edit]');
+  await ready(`document.querySelector('#question-query')?.value === 'What is the X100 calibration interval?'`);
+  await choose('#question-type', 'conflict');
+  await click('#question-save');
+  await ready(`!document.querySelector('#question-editor') && ${text('#question-list li:first-child')}.includes('資料互相矛盾')`, 30_000);
+  await idle();
+  await click('#question-list li:last-child [data-delete]');
+  await ready(`document.querySelectorAll('#question-list li').length === 2 && ${text('#questions-note')} === '題目已刪除。'`, 30_000);
+});
+
+test('stage 5 測試: one button runs every question, a failed one does not stop the others, cited cards open, the history keeps the score', async () => {
+  await open();
+  await seedQuestions(questionSet);
+  await openKb('Example instruments');
+  await tab('test');
+  await ready(`document.querySelectorAll('#question-list li').length === 4`);
+  assert.equal(await read('#test-processor'), '回答與判斷：Gateway 模型 到設定更改');
+  await click('#run-test');
+  await ready(`document.querySelector('#tab-test-button').dataset.state === 'done' && document.querySelector('#progress')?.hidden !== false`, 60_000);
+  assert.equal(await read('#test-summary'), '4 題中 3 題符合 · 1 題無法完成');
+  assert.match(await read('#tab-test-button'), /完成 · 3\/4 符合/);
+  assert.deepEqual(await outcomes(), ['match', 'match', 'match', 'failed']);
+  const failed = await read('#test-result-list > li[data-outcome="failed"]');
+  assert.doesNotMatch(failed, /model-unavailable|\{|\}/);
+  const first = await read('#test-result-list > li:first-child');
+  assert.match(first, /預期卡片：都有引用/);
+  assert.match(first, /答案判斷：一致/);
+  assert.match(await read('#test-history-list li'), /4 題中 3 題符合/);
+  const asks = await fake<{ processor: string }[]>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'ask').map(call => call.params.input)`);
+  assert.equal(asks.length, 4);
+  assert.ok(asks.every(input => input.processor === 'gateway'));
+  // Cited cards open the card panel.
+  await frame.dom(`document.querySelector('#test-result-list > li:first-child details').open = true`);
+  await click('#test-result-list > li:first-child [data-card="x100-calibration-interval"]');
+  await ready(`${text('#card-panel-title')} === 'X100 calibration interval'`);
+  await screenshot('18-stage-test-results');
+  await frame.dom(`document.querySelector('#card-close').click()`);
+  assert.deepEqual(await unlabelled(), []);
+
+  // The same tab in English.
+  await browser.evaluate(`(() => { const select = document.querySelector('#locale'); select.value = 'en'; select.dispatchEvent(new Event('change')); })()`);
+  await ready(`${text('#test-title')} === 'Test' && ${text('#test-summary')} === '3 of 4 questions match · 1 not completed'`);
+  await screenshot('19-stage-test-en');
+});
+
+test('stage 5 測試 with Claude Code: answers and judgements are helper runs; cancel keeps the finished questions', async () => {
+  await open();
+  await seedQuestions(questionSet.slice(0, 3));
+  await openKb('Example instruments');
+  await tab('settings');
+  await choose('#settings-processor', 'claude-code');
+  await tab('test');
+  await ready(`document.querySelectorAll('#question-list li').length === 3`);
+  await click('#run-test');
+  await ready(`document.querySelector('#tab-test-button').dataset.state === 'done' && document.querySelector('#progress')?.hidden !== false`, 60_000);
+  assert.equal(await read('#test-summary'), '3 題中 3 題符合');
+  const helperRuns = await fake<{ helper: string; prompt: string }[]>(`fake.calls.filter(call => call.method === 'helpers.run').map(call => call.params)`);
+  assert.equal(helperRuns.length, 3);
+  assert.ok(helperRuns.every(item => item.helper === 'claude-code' && item.prompt === 'Synthetic answer prompt'));
+  assert.match(await read('#test-history-list li:first-child'), /3 題中 3 題符合 · Claude Code/);
+
+  // Cancel: the finished question stays, the rest are marked, and a cancelled run is not a score.
+  await fake(`fake.jobDelay = 300`);
+  await click('#run-test');
+  await ready(`${text('#progress-text')}.startsWith('測試第 2／3 題')`, 30_000);
+  await click('#run-cancel');
+  await ready(`document.querySelector('#tab-test-button').dataset.state === 'failed' && document.querySelector('#progress')?.hidden !== false`, 30_000);
+  await fake(`fake.jobDelay = 60`);
+  assert.match(await read('#test-summary'), /^已取消/);
+  assert.deepEqual(await outcomes(), ['match', 'cancelled', 'cancelled']);
+  assert.equal(await frame.dom(`document.querySelectorAll('#test-history-list li').length`), 1, 'a cancelled run is not a score');
+});
+
+test('全部自動執行 runs 測試 when there are questions and skips it when there are none; a low score never stops 推送', async () => {
+  await open();
+  await openKb('Example procedures');
+  await click('#run-all');
+  await ready(`document.querySelector('#tab-push-button').dataset.state === 'done' && document.querySelector('#progress')?.hidden !== false`, 60_000);
+  assert.equal(await stageState('test'), 'skipped');
+  assert.ok(!await fake(`fake.calls.some(call => call.method === 'jobs.start' && call.params.input.op === 'ask')`));
+
+  await open();
+  await seedQuestions([{ id: 'q-1', query: 'What is the X100 calibration interval?', answer: '12 months', class: 'answerable', evidence: [] }], 'example-procedures');
+  await openKb('Example procedures');
+  await click('#run-all');
+  await ready(`document.querySelector('#tab-push-button').dataset.state === 'done' && document.querySelector('#progress')?.hidden !== false`, 60_000);
+  assert.equal(await stageState('test'), 'done');
+  assert.match(await read('#tab-test-button'), /0\/1 符合/);
+  assert.ok(await fake(`fake.calls.some(call => call.method === 'repo.remote' && call.params.action === 'push')`), 'pushed after a low score');
+  assert.equal(await read('#kb-note'), '全部階段都完成了。');
+});
+
+test('a new visit of the same knowledge base is not drawn over by a run of the earlier visit (1.0.3 item C)', async () => {
+  await open();
+  await seedQuestions(questionSet.slice(0, 3));
+  await openKb('Example instruments');
+  await tab('test');
+  await ready(`document.querySelectorAll('#question-list li').length === 3`);
+  await fake(`fake.jobDelay = 400`);
+  await click('#run-test');
+  await ready(`${text('#progress-text')}.startsWith('測試第 1／3 題')`, 30_000);
+  // ← and straight back: the run is cancelled; the new visit shows the stage as not done, without progress.
+  await click('#back');
+  await openKb('Example instruments');
+  await fake(`fake.jobDelay = 60`);
+  await ready(`document.querySelector('#tab-test-button').dataset.state === 'failed'`, 30_000);
+  await delay(1500);
+  assert.equal(await fake<number>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'ask').length`), 1,
+    'no question started after the run was cancelled');
+  assert.ok(await frame.dom(`document.querySelector('#progress')?.hidden !== false`), 'no stale progress on the new visit');
+  assert.equal(await frame.dom(`document.querySelector('#tab-test-button').getAttribute('aria-selected')`), 'true', 'the tab is kept');
+  assert.match(await read('#test-summary'), /^已取消/);
+});
+
+test('a raw-file preview starts one raw-text job while it loads; the card panel names raw files without the hash prefix (1.0.3 item C)', async () => {
+  await open();
+  await openKb('Example instruments');
+  await ready(`Boolean(document.querySelector('#raw-list [data-preview]'))`);
+  await fake(`fake.jobDelay = 300`);
+  await frame.dom(`document.querySelector('#raw-list [data-preview]').click()`);
+  for (const locale of ['en', 'zh-TW']) {
+    await browser.evaluate(`(() => { const select = document.querySelector('#locale'); select.value = ${q(locale)}; select.dispatchEvent(new Event('change')); })()`);
+  }
+  await ready(`${text('#raw-preview pre')}.startsWith('Synthetic text rendition of')`, 30_000);
+  await fake(`fake.jobDelay = 60`);
+  assert.equal(await fake<number>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'raw-text').length`), 1);
+  await tab('ingest');
+  await ready(`Boolean(document.querySelector('#cards-list [data-card="x100-calibration-interval"]'))`);
+  await click('#cards-list [data-card="x100-calibration-interval"]');
+  await ready(`Boolean(document.querySelector('#card-raw'))`);
+  assert.match(await read('#card-raw li'), /x100-user-manual\.pdf/);
+  assert.doesNotMatch(await read('#card-raw li'), /raw\/[0-9a-f]{12}-/);
 });
