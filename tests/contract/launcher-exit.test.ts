@@ -7,7 +7,7 @@ import { test } from 'node:test';
 // After its stop flow the launcher gives leftover handles a short grace, then logs what was still open and exits, so
 // the upgrader never waits on a process whose work is done. A process that ends naturally is never cut short.
 const fixture = resolve('tests/fixtures/launcher-exit.ts');
-const taskkill = join(process.env.SystemRoot ?? 'C:\Windows', 'System32', 'taskkill.exe');
+const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
 const alive = (pid: number) => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
