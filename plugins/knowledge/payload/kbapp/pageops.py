@@ -72,6 +72,8 @@ def browse_job(job, host, request):
             args["title"] = request["title"]
         if request.get("cursor"):
             args["cursor"] = request["cursor"]
+        if isinstance(request.get("related"), dict):  # ④ 資料庫: the cards related to one card (relations filter)
+            args["related"] = {key: value for key, value in request["related"].items() if key in ("card", "type") and value}
         answer = find(index, args, None)
         db = index.db
         meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
@@ -89,6 +91,8 @@ def browse_job(job, host, request):
             "counts": {"cards": db.execute("SELECT COUNT(*) FROM cards").fetchone()[0],
                        "raw": db.execute("SELECT COUNT(*) FROM raw").fetchone()[0]},
             "vocabulary": vocabulary,
+            "relations": [row[0] for row in db.execute(
+                "SELECT name FROM vocabulary WHERE kind = 'relation' ORDER BY rowid")],
             "cards": [{"id": item["id"], "title": item["title"], "tags": item["tags"]} for item in answer["cards"]],
             "next": answer.get("next"),
         }

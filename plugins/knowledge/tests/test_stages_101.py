@@ -101,6 +101,22 @@ class StageTests(ChainCase):
         self.assertEqual(result["rejected"][0]["code"], "tag-value")
 
 
+class BrowseRelatedTests(ChainCase):
+    def test_browse_filters_by_a_related_card(self):
+        summary = self.page.run("cards", picks={"p1": {
+            "x100-calibration.md": support.card_text(card_id="x100-calibration"),
+            "x200-calibration.md": support.card_text(card_id="x200-calibration", title="X200 calibration",
+                                      relations="  - type: see-also\n    card: x100-calibration\n"),
+            "manual.txt": support.RAW_A}})["summary"]
+        self.assertEqual(summary["rejected"], [])
+        stage = [".index/"]
+        _, everything = self.page.job({"op": "browse"}, stage=stage)
+        self.assertEqual(len(everything["cards"]), 2)
+        self.assertIn("see-also", everything["relations"])
+        _, related = self.page.job({"op": "browse", "related": {"card": "x100-calibration", "type": ""}}, stage=stage)
+        self.assertEqual([item["id"] for item in related["cards"]], ["x200-calibration"])
+
+
 class SelectionFileTests(unittest.TestCase):
     def test_missing_or_bad_file_excludes_nothing(self):
         import tempfile
