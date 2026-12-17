@@ -4144,10 +4144,18 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   `npm run build:plugin:knowledge` gives `dist/plugins/Knowledge.oepapp`. Lint, typecheck and scan (0 hits) pass;
   full `npm test` 1,591: 1,583 pass, 5 skipped, 3 failed, of which two pass alone and one is the known `update-ref`
   KB server test. Against the fake core only: real core calls wait for core A/B (S14).
+- [x] Core B S5, S15, S4, S6, S8 (branch `t3/kb-pipeline-core-services`, core A and app A merged in): `models.generate`,
+  `documents.ocr` for every Application, `helpers.run`, the neutral knowledge-service connection with `repo.service`,
+  `repo.serviceList`, `repo.clone`, `repo.remote` and KB server `kind: "repo"` (`GET /v1/kbs?kind=repo`), and the
+  release bundling of `Knowledge.oepapp` with Knowledge-Base 1.2.21. Release determinism passes.
+- [ ] Core B follow-ups: a test that dashboard-read and tool jobs do not get `documents.ocr`; SDK preview
+  (`previewAllows`) does not know `helpers.*` or the repo service calls; app A's manifest declares `dataScope: none`
+  but `repo.*` needs `plugin-workspace` (S14); move `openlab-client.ts` out of `knowledge-sources/` before the legacy
+  app is removed.
 - [ ] S14: wire `payload/tools.json` into core A's agent-tool declaration; confirm the job-folder layout
   (`kbapp/jobdir.py`) and the contract questions in DECISIONS (app A S9–S12); page treats `{error}` results as job
   errors; move the `ui` block into `manifest.json` after the merge.
-- [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
+- [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is only the rebuilt release bundle, worker 1.7.6); removal later
   with the owner's OK.
 
 ## 2026-12-17 · Integration branch `t3/kb-pipeline` (from `main` `6d5cad5`)
@@ -4159,6 +4167,7 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   tests: 1,585 pass, 5 skipped, 1 fail. The failure is `tests/contract/kb-server.test.ts` "KB Git history retains and
   packs …" (`git update-ref --stdin` exits 128). It is intermittent: 15 of 17 reruns alone passed. `apps/kb-server` and
   the test are identical to main, so the merge did not cause it.
-- [ ] Decide the number of the bundled Knowledge-Base package (DECISIONS: rebuilt bundle differs in `payload/ui/main.js`).
+- [x] Decide the number of the bundled Knowledge-Base package: 1.2.21, worker 1.7.6 (worker files byte-identical;
+  DECISIONS 2026-12-17, core B S5/S15/S4/S6/S8).
 - [ ] Find the cause of the intermittent `update-ref` failure in the KB server history test.
 - [ ] S6: owner decision on knowledge bases whose push exceeds the service's 95 MB per-request limit (S0 finding).

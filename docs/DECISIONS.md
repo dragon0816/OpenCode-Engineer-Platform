@@ -8929,3 +8929,38 @@ Measured on the Windows 11 development PC (Python 3.12.7, Git 2.53, Node 24), sy
 - **One change asked of the page:** a worker cannot fail a job with a code today (an exception only gives
   `plugin-runtime-failed`), so failures come back as a result `{error, params, reason}`; the page's job helper should
   treat such a result as a job error with that code (`repo-changed`, `repo-dirty`, `index-unavailable`, …).
+
+## 2026-12-17 · Knowledge pipeline core B, S5/S15/S4/S6/S8: core services and release bundling (branch `t3/kb-pipeline-core-services`)
+
+- **S5 `models.generate` (`d52fc90`).** A worker-only call on an unscoped relay path: no `max_tokens`, no call count,
+  no prompt or size cap and no own timeout, as the design states. It returns `finish` (`stop` or `length`) and tells a
+  context-length refusal apart from other model failures. The relay reads an upstream 4xx body once and adds only a
+  fixed code. The frozen apps keep `models.complete` unchanged. Rejected: extending `models.complete`, which the frozen
+  apps depend on byte for byte.
+- **S15 `documents.ocr` (`4569ff5`).** The existing `documentOcr` recognizer is built lazily on a job's first OCR call
+  for the normal jobs of every Application; Windows OCR first, the Gateway image model only for an Application holding
+  `modelBroker`. The existing per-job bounds stay; `bi.ocr` stays the frozen apps' alias. Pages and dashboard-read jobs
+  do not get it (no test yet pins the exclusion for dashboard-read and tool jobs: a known gap).
+- **S4 `helpers.run` (`be1250d`, adapted in the merge `d9aca1d`).** Reuses the staged helper run behind the BI stages
+  (ten-minute cap, input limit, secret check). Inputs are repository paths and output handles only; the helper's
+  Markdown under `output/` comes back as a new output handle through core A's `JobOutputs`. After merging core A
+  (`b0121e0`), repository inputs are read through `AppRepositories` and the app-local `OutputStore` was removed.
+- **S6 neutral knowledge-service connection (`d9c47b2`).** OpenLab's connection code moved unchanged into
+  `apps/adapter/src/knowledge-service/connection.ts`, stored under `<data>/knowledge-service/openlab.json` (same file
+  format), adopted once from the legacy app's file when the neutral one is missing. The legacy Knowledge-Base app
+  receives the shared connection, so both apps see one sign-in; its own tests still create a private connection.
+  `ServiceRepositories` adds `repo.service`, `repo.serviceList`, `repo.clone` and `repo.remote` (create, push,
+  fast-forward-only pull with metadata sync). Rejected: keeping the connection inside the legacy app, which the
+  design wants removable.
+- **Contract change: `GET /v1/kbs` lists `kind: "repo"` KBs only with `?kind=repo`.** OEP 1.0.65's client throws on an
+  unknown kind, so a client-side filter would break existing installations' listings. Design §3.5 and §6.2 updated in
+  the same commit. Also new: `PluginError` carries `params` to the page (`detail.params`) and two codes,
+  `service-unavailable` (503) and `repo-invalid` (422).
+- **Push limit.** A 413 from the service maps to `service-refused {reason: 'too-large'}`; a secret-scan refusal to
+  `reason: 'secret'`. What to do with KBs above the 95 MB per-request limit stays an open owner question.
+- **S8 release (`4a6b7fa`).** `plugins/Knowledge.oepapp` (`oep.knowledge` 1.0.0, OEP `>=1.0.66`) ships beside the
+  frozen apps; the release scan reads it entry by entry and its Python tests are not shipped. No binary allowlist
+  change: the app carries no executables. The bundled legacy Knowledge-Base becomes **1.2.21**: a byte comparison of
+  all 21 tracked payload files (16 worker `.py`) against 1.2.20 (`65b81d2`) found them identical, so the worker stays
+  **1.7.6**; only the generated UI bundle differs. Rejected: re-shipping 1.2.20 with different bytes (versions are
+  never reused).
