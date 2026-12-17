@@ -26,7 +26,7 @@ import { agentTemplates, agentTemplateSettings, isAgentTemplate } from '../runs/
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
-const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'workflowsShown', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
+const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'avatar', 'knowledgeReads', 'appReads', 'mcpGrants', 'skills', 'workflows', 'workflowsShown', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
 type Input = Record<string, unknown>;
 
 function parseSettings(input: Input, redact: Runtime['redact'], requireName: boolean): AgentSettings {
@@ -64,7 +64,7 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
     if (typeof input[field] !== 'boolean') throw invalid();
     result[field] = input[field];
   }
-  for (const field of ['knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'workflowsShown', 'plugins'] as const) {
+  for (const field of ['knowledgeReads', 'appReads', 'mcpGrants', 'skills', 'workflows', 'workflowsShown', 'plugins'] as const) {
     const list = input[field];
     if (list === undefined) continue;
     if (!Array.isArray(list) || list.length > 1000 || new Set(list).size !== list.length ||
@@ -102,6 +102,8 @@ export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit; data
    * Plugins (外掛) for the agent-settings checklist (PROPOSAL_APPLICATIONS_AND_PLUGINS D.3), and the refresh after an agent's
    * plugins changed: it re-derives their MCP servers and answers true when only a runtime restart can apply them.
    */
+  /** Repositories of enabled Applications with agent tools, for the per-assistant read grants (Knowledge pipeline §6.3). */
+  appRepositories?: () => { plugin: string; app: string; id: string; title: string }[];
   plugins?: { choices(): { id: string; name: string; state: string; summary: { skills: number; mcp: number; commands: number; agents: number } }[];
     changed(names: readonly string[]): Promise<boolean> } };
 
@@ -246,12 +248,14 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       return workflow && workflowStore.approved(workflow) ? [{ id, name: title ?? id }] : [];
     });
     const plugins = options.plugins?.choices() ?? [];
-    const revision = sha256(JSON.stringify([selection, skills, workflows, plugins.map(({ id, state }) => [id, state]), externalModels.map(({ provider, revision }) => [provider, revision]),
+    const appRepos = (options.appRepositories?.() ?? []).map(({ plugin, app, id, title }) =>
+      ({ key: `${plugin}/${id}`, plugin, app: runtime.redact(app), id, title: runtime.redact(title) }));
+    const revision = sha256(JSON.stringify([selection, skills, workflows, appRepos.map(({ key }) => key), plugins.map(({ id, state }) => [id, state]), externalModels.map(({ provider, revision }) => [provider, revision]),
       vaults.map(({ id, revision }) => [id, revision]),
       definitions.map(({ id, updatedAt }) => [id, updatedAt]), store.agents().map(({ id, revision }) => [id, revision])]));
     const modelNotes = store.modelNotes(models);
     return { revision, models, ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
-      externalModels, appliedModels: runtime.aliases, vaults, tools, skills, workflows, plugins, hosts: projectHostChoices() };
+      externalModels, appliedModels: runtime.aliases, vaults, appRepos, tools, skills, workflows, plugins, hosts: projectHostChoices() };
   }
 
   function validate(settings: AgentSettings, available: ReturnType<typeof choices>, id?: string) {
@@ -272,6 +276,11 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     }
     if (settings.knowledgeReads?.some((read) => !available.vaults.some(({ id }) => id === read))) {
       throw new HttpError(400, 'agent-knowledge-invalid');
+    }
+    // A grant the assistant already holds may be kept while its Application is disabled; new grants need a listed repository.
+    if (settings.appReads) {
+      const prior = id ? store.agentBindings(id).appReads : [];
+      if (settings.appReads.some(key => !available.appRepos.some(repo => repo.key === key) && !prior.includes(key))) throw invalid();
     }
     for (const field of ['skills', 'workflows', 'plugins'] as const) {
       if (settings[field]?.some((id) => !available[field].some((item) => item.id === id))) throw invalid();

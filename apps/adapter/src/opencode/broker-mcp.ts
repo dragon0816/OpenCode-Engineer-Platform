@@ -61,6 +61,10 @@ export function rejectedToolResult(tool: string, rejected: RejectedCall, inputSc
 
 export { brokerToolBudget } from './tool-budget.ts';
 
+/** One Application agent tool as the broker lists it; name is the full oep_* tool name. */
+export type ApplicationToolDefinition = { name: string; description: string; inputSchema: Record<string, unknown>;
+  validate: (args: Record<string, unknown>) => boolean };
+
 export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBroker) {
   // Custom MCP tools can change while OEP runs (the owner adds or edits a server); OEP's own tools stay fixed.
   let remote = initial;
@@ -89,6 +93,11 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   // (web-browser e2e). In-chat sandbox calls are capped below it instead (sandboxChatSeconds).
   const customTools = () => remote.tools.map(({ name, description, inputSchema }) => ({
     name: localName(name), description, inputSchema: withMcpTicket(inputSchema),
+  }));
+  // Read-only Application tools (manifest agentTools of enabled apps); swapped when apps are enabled, disabled or removed.
+  let appTools: ApplicationToolDefinition[] = [];
+  const applicationTools = () => appTools.map(({ name, description, inputSchema }) => ({
+    name: localName(name), description, inputSchema: withMcpTicket(inputSchema), annotations: readOnly,
   }));
   const ownTools = [...helpTools.map(({ name, description, properties, required }) => ({
       name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
@@ -159,7 +168,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
     }))];
   const server = await startLoopbackMcp({ name: brokerMcpName, timeout: initial.timeout, maxInput: 448 * 1024,
     invalidArguments: 'Tool authorization unavailable', failed: 'Tool authorization unavailable',
-    tools: () => [...ownTools, ...customTools()],
+    tools: () => [...ownTools, ...customTools(), ...applicationTools()],
     async invoke(name, args, signal) {
       if (typeof name !== 'string' || signal.aborted) return;
       const tool = `${brokerMcpName}_${name}`;
@@ -167,7 +176,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       const turn = AbortSignal.any([signal, grant.signal]);
       turn.throwIfAborted();
       if (grant.rejected) {
-        const definition = [...ownTools, ...customTools()].find(item => item.name === name);
+        const definition = [...ownTools, ...customTools(), ...applicationTools()].find(item => item.name === name);
         return { content: [{ type: 'text', text: JSON.stringify(rejectedToolResult(tool, grant.rejected, definition?.inputSchema)) }],
           isError: true };
       }
@@ -207,6 +216,13 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
     replace(next: RemoteMcpBroker) {
       tickets.replaceCustom(remote.tools.map(({ name }) => name), next.tools);
       remote = next;
+    },
+    /** Serves the enabled Applications' agent tools from the next tools/list on; names OEP or a custom server already uses are skipped. */
+    setApplicationTools(next: readonly ApplicationToolDefinition[]) {
+      const previous = appTools.map(({ name }) => name);
+      tickets.replaceCustom(previous, []);
+      appTools = next.filter(({ name }, index) => next.findIndex(other => other.name === name) === index && !tickets.brokered(name));
+      tickets.replaceCustom([], appTools);
     },
   };
 }

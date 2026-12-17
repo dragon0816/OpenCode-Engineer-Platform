@@ -12,6 +12,7 @@ import { startKnowledgeRuntime } from './knowledge.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { defaultTurnConcurrency, ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
 import { startBrokerMcp } from '../../adapter/src/opencode/broker-mcp.ts';
+import type { ApplicationToolDefinition } from '../../adapter/src/opencode/broker-mcp.ts';
 import { discoverRemoteMcp } from '../../adapter/src/opencode/remote-mcp-broker.ts';
 import type { InitialMcpConnection, RemoteMcpBroker, RemoteMcpTransport } from '../../adapter/src/opencode/remote-mcp-broker.ts';
 import { ToolTickets } from '../../adapter/src/opencode/tool-tickets.ts';
@@ -152,6 +153,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   const toolTickets = profile ? new ToolTickets() : undefined;
   const mcpOAuth = profile ? new McpOAuth(dirname(profile), synthetic?.openMcpBrowser ?? openBrowser, synthetic?.mcpCredentials) : undefined;
   let broker: Awaited<ReturnType<typeof startBrokerMcp>> | undefined;
+  let applicationTools: readonly ApplicationToolDefinition[] = [];
   let remoteMcp: RemoteMcpBroker | undefined;
   let customDefinitions = customMcp;
   const discoverCustomMcp = (definitions: readonly CustomMcp[], initial?: InitialMcpConnection) => discoverRemoteMcp(definitions, relay.redact,
@@ -214,6 +216,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       startup.stage = 'broker';
       remoteMcp = await discoverCustomMcp(customMcp);
       broker = await startBrokerMcp(toolTickets, remoteMcp);
+      broker.setApplicationTools(applicationTools);
       startupReadiness.broker();
     }
     startup.stage = 'other';
@@ -377,6 +380,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       },
       endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact,
       addRedactionMarker: relay.addMarker, knowledge,
+      /** Serves the enabled Applications' read-only agent tools through the broker (kept for a broker that starts later). */
+      setApplicationTools(tools: readonly ApplicationToolDefinition[]) { applicationTools = tools; broker?.setApplicationTools(tools); },
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,

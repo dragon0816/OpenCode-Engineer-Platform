@@ -61,6 +61,8 @@ export class PluginRegistry {
   private readonly previews = new Map<string, Preview>();
   onDeactivate?: (id: string) => void;
   onActivate?: (id: string) => void;
+  /** After an uninstall: grants and job outputs of the Application go with it; its data folder stays (§6.4). */
+  onUninstall?: (id: string) => void;
 
   constructor(db: DatabaseSync, dataRoot: string, oepVersion: string) {
     this.db = db;
@@ -321,6 +323,7 @@ export class PluginRegistry {
       this.db.prepare('DELETE FROM plugin_installations WHERE plugin_id = ?').run(id);
     });
     this.onDeactivate?.(id);
+    try { this.onUninstall?.(id); } catch { /* The rows are filtered by installed Applications anyway. */ }
     try { this.cleanup({ operation_id: operationId, plugin_id: id, operation: 'uninstall', version: null }); }
     catch { return { cleanupPending: true }; }
     return { cleanupPending: false };

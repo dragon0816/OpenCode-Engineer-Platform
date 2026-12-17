@@ -51,7 +51,15 @@ type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolea
   outlook?: { read: boolean; calendar: boolean; send: boolean };
   /** The owner's Teams switch for this turn; given to exactly the turns that get the Outlook modes (DECISIONS 2026-12-11). */
   teams?: { read: boolean };
-  /** The sales-interview Skill is enabled for this assistant (owner request 2026-12-11). */ salesInterview?: boolean };
+  /** The sales-interview Skill is enabled for this assistant (owner request 2026-12-11). */ salesInterview?: boolean;
+  /** Agent tools of enabled Applications that granted this agent a repository (Knowledge pipeline design §5). */
+  applicationTools?: readonly string[] };
+
+/** The shape of an Application agent tool name; OEP's own broker tool names and prefixes are never one. */
+export function applicationToolName(name: string) {
+  return /^oep_[a-z\d]+(?:_[a-z\d]+){1,6}$/.test(name) && name.length <= 64 && !brokerToolNames.includes(name) &&
+    !/^oep_(?:custom|knowledge|help)(?:_|$)/.test(name);
+}
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -121,6 +129,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
     allow(delegateTool);
     allow(delegationResultTool);
   }
+  for (const name of scope.applicationTools ?? []) if (applicationToolName(name)) allow(name);
   for (const name of scope.custom ?? []) {
     if (/^oep_custom_[a-f0-9]{32}_[a-z0-9_]{1,120}$/.test(name)) allow(name);
   }

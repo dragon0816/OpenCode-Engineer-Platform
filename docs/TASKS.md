@@ -4140,6 +4140,13 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   converter (with OCR) and runner → S12 index and tools; app B S13 page; then S14 end to end, labels and review.
 - [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
   with the owner's OK.
+- [x] Core A S1–S3 and S7 (branch `t3/kb-pipeline-core-repo`, not merged; the orchestrator merges): generic `repo.*`,
+  `files.pick`, job staging and output handles, repo-file preview, new error codes; `components.agentTools`,
+  `agent_app_reads` grants (web schema 52), queued read-only tool jobs, Gateway broker tools and the Claude Code /
+  Codex help bridge; SDK contract 1.4.0. Contracts: design §6.2.1 and §6.2.2; decisions: DECISIONS 2026-12-17,
+  Knowledge pipeline core A.
+- [ ] S14: check the app tools in a real signed-in Claude Code and Codex helper turn (the bridge's `permissions.allow`
+  for Claude Code is covered by unit tests only).
 
 ## 2026-12-17 · Integration branch `t3/kb-pipeline` (from `main` `6d5cad5`)
 

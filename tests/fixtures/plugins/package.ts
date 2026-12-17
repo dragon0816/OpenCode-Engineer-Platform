@@ -15,7 +15,9 @@ export const samplePage = 'oep.synthetic.page';
 export function samplePlugin(options: { version?: string; range?: string; body?: string; dataRead?: boolean;
   runtime?: boolean; timeoutMs?: number; dependency?: string; namespace?: string; intake?: 'valid' | 'ungranted'; events?: unknown;
   permissions?: { operations?: string[]; knowledgeBases?: string[]; credentialNames?: string[]; outboundHosts?: string[] };
-  workerSource?: Buffer; settings?: true; format?: 'oep.app/v1' | 'oep.plugin/v1'; ui?: true | SampleUi } = {}) {
+  workerSource?: Buffer; settings?: true; format?: 'oep.app/v1' | 'oep.plugin/v1'; ui?: true | SampleUi;
+  /** components.agentTools (Knowledge pipeline design §5); needs format oep.app/v1. */
+  agentTools?: unknown[] } = {}) {
   if (options.ui) options = { range: '0.0.0 || >=1.0.60 <2.0.0', ...options, format: 'oep.app/v1' };
   const root = join(sampleDirectory, 'payload');
   const entries: Record<string, Buffer> = {};
@@ -100,6 +102,7 @@ export function samplePlugin(options: { version?: string; range?: string; body?:
     manifest.components.pages[0].ui = { entry: 'ui/index.html', bridge: ui.bridge ?? '^1.0',
       ...(ui.minHeight !== undefined && { minHeight: ui.minHeight }) };
   }
+  if (options.agentTools) manifest.components.agentTools = options.agentTools;
   manifest.files = Object.entries(entries).map(([path, bytes]) => ({ path: path.slice(8), size: bytes.length, sha256: sha256(bytes) }));
   entries['manifest.json'] = Buffer.from(JSON.stringify(manifest));
   return Buffer.from(zipSync(entries, { level: 0, mtime: new Date(2000, 0, 1) }));

@@ -8883,3 +8883,42 @@ Measured on the Windows 11 development PC (Python 3.12.7, Git 2.53, Node 24), sy
   Python stage between jobs to save about 0.55 s. It would change the sandbox's one-job-one-stage rule for a gain users
   hardly notice; revisit only if field use shows tool calls queueing.
 - **Go** for the parallel phase (core A, core B, app A, app B).
+
+## 2026-12-17 · Knowledge pipeline core A (S1, S2, S3, S7): generic calls, agent tools and grants (branch `t3/kb-pipeline-core-repo`)
+
+Contracts are in design §6.2.1 (calls) and §6.2.2 (agent tools). Decisions taken while building them:
+
+- **Error codes reach the page as `plugin-<code>`.** The new codes join the existing `pluginErrors` map
+  (`plugins/http.ts`) with their own HTTP status; the page reads `error.detail.code`. Rejected: a separate error field
+  for the new calls, which pages would have to handle twice.
+- **Existing permissions, no new ones.** `repo.*` need `dataScope: "plugin-workspace"` (the repositories are in the
+  app's data folder) and `files.pick` needs `sourceBroker: "approved-sources"`. Rejected: new `repo.*` or
+  `agentTools` operations, which the design rules out as new gates.
+- **Commit author = the app's English name and `<app id>@oep.invalid`.** Core never names a specific app; Git needs an
+  identity and the owner's own Git identity must not be read. Rejected: the owner's global Git config (isolated Git
+  config is the rule for OEP's Git use).
+- **Job output housekeeping after 7 days.** Outputs of runs that never commit (the page closed mid-run) are deleted at
+  OEP start when older than 7 days; this is cleanup, not a limit on any run. Rejected: deleting at job end, which would
+  break multi-job runs.
+- **`repo-file` preview through a session token.** `repo.preview` returns a same-origin link valid 10 minutes for the
+  workbench session, with `default-src 'none'; sandbox` for HTML and SVG and downloads for unknown types. Rejected:
+  `file://` links (they bypass the CSP) and serving from the page's own origin (the page could then script the file).
+- **Tool names are `oep_` + 2–7 words, not `oep_kb_*` only.** Core stays generic (owner 2026-12-17: Knowledge fully
+  independent of core); the prefix exclusions and the broker's refusal to replace an existing tool keep apps from
+  shadowing OEP's own tools.
+- **Tool job input uses `repository` / `repositories` and a `format` field** instead of §5's `kb` (contract change,
+  recorded in §6.2.2), because core must not use Knowledge words. Stage paths come from the manifest's `stage` list,
+  so the app, not core, decides that `.index/index.sqlite` or `.index/summary.json` is staged.
+- **Grants in a new table `agent_app_reads` (web schema 52).** As the design says; added to the upgrade allowlist as an
+  empty table (`webV52Empty`). A grant for a repository that no longer exists is ignored; repository deletion and
+  uninstall remove rows. Grants of a disabled app stay and are kept when the Agents page saves.
+- **Tool jobs queue for a slot within the caller's budget** (design §6.3). Gateway calls are bounded by the broker's
+  tool budget; helper calls through the help bridge get the same 79 s, and Codex's MCP `tool_timeout_sec` is raised to
+  match only when app tools are served (help-only runs are unchanged). Rejected: a separate queue limit.
+- **Claude Code allows the app tools through the bridge's settings file** (`permissions.allow`), because the command
+  line's `--allowedTools` list is fixed per provider in `external-cli.ts`. Not yet tried against a signed-in Claude Code
+  (tests use the bridge and the argument builder only); S14 checks it end to end.
+- **SDK contract 1.4.0, host compatibility unchanged (`>=1.0.60 <2.0.0`).** The change is additive (new calls, new
+  optional manifest key); the templates use none of it, and an app that does declares its own higher
+  `oepCompatibility` (the Knowledge app: 1.0.66). Rejected: raising the contract's host range, which would change the
+  template bytes for no benefit to existing apps.

@@ -11,7 +11,7 @@ import { jsonInput, send } from '../../../scripts/phase0/probe-http.ts';
 import { testCustomMcp } from '../../launcher/src/custom-mcp-probe.ts';
 import { atRepo } from '../../launcher/src/paths.ts';
 import { ProjectTerminals } from './http/project-terminal.ts';
-import { localHostId, projectHost } from './runs/project-host.ts';
+import { localHostId, localProjectHost, projectHost } from './runs/project-host.ts';
 import { projectPanelGit } from './runs/project-panel-git.ts';
 import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
@@ -137,6 +137,8 @@ import { applicationRoute, applicationsRoute, serveApplicationUi, servePlugins, 
 import { serveAgentPlugins } from './agent-plugins/http.ts';
 import { armBodyDeadline } from './http/body-deadline.ts';
 import { biPlugin, knowledgeInboxStatus, PluginRuntime } from './plugins/runtime.ts';
+import { AppRepositories } from './plugins/repositories.ts';
+import { JobOutputs } from './plugins/job-staging.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
 import { PluginKnowledge } from './plugins/knowledge.ts';
@@ -396,6 +398,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle;
     /** Tests only: the Git program for plugin (外掛) Git sources, and whether the daily update check starts. */
     agentPluginGit?: string; agentPluginDailyChecks?: boolean;
+    /** Tests only: the Git program of Application repositories (null: Git missing), and the Explorer opener. */
+    appRepositoryGit?: string | null; openAppFolder?: (path: string) => Promise<void>;
+    /** Tests only: a shorter worker start timer, to show that staging does not count against it. */
+    pluginStartTimeoutMs?: number;
     /** Tests only: shorter Marketplace upload and download retry and polling intervals (contract v2 §4.8). */
     shareTiming?: ShareTiming;
     /** Tests only: 「回報問題」 against a local GitHub stub with an in-memory sign-in and a synthetic client ID. */
@@ -755,6 +761,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     (id, directory, digest) => delegations.exportExternalChanges(id, directory, digest), runtime.redact);
   if (extraction) extraction.conversionAssistant = external.biConversion();
   if (sourceExtraction) sourceExtraction.conversionAssistant = external.biConversion();
+  // Generic Application repositories and job outputs (Knowledge pipeline design §6.2).
+  const appRepositories = new AppRepositories(pluginRoot, pluginOptions?.appRepositoryGit === undefined ? {} :
+    { executable: pluginOptions.appRepositoryGit });
+  const jobOutputs = new JobOutputs(pluginRoot);
+  jobOutputs.prune();
   pluginRuntime = new PluginRuntime(plugins, pluginRoot, runtime.knowledge, (sessionId, source, hash) => {
     const session = sessions.get(sessionId);
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
@@ -762,9 +773,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
     modelNotes: (aliases) => store.modelNotes(aliases) }, intake, mailbox,
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
-      markSecret, redact: runtime.redact },
+      markSecret, redact: runtime.redact, repositories: appRepositories, outputs: jobOutputs,
+      appGrants: (agent, plugin) => store.appReads().granted(agent, plugin),
+      picker: referencePicker ?? pickLocalReference, openFolder: pluginOptions?.openAppFolder ?? localProjectHost.openFolder },
     sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
       picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule, modelNotes: (aliases) => store.modelNotes(aliases) });
+  if (pluginOptions?.pluginStartTimeoutMs) pluginRuntime.startTimeoutMs = pluginOptions.pluginStartTimeoutMs;
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
   const deactivatePlugin = plugins.onDeactivate;
   plugins.onDeactivate = (id) => {
@@ -775,6 +789,31 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     intake.activated(id);
     mailbox.kick();
     if (id === kbSourcesPlugin) knowledgeSources?.openLab.start();
+    offerApplicationTools();
+  };
+  // Application agent tools (Knowledge pipeline design §5, §6.3): read-only tool jobs for the repositories an assistant
+  // was granted. Gateway turns reach them through the broker; the list follows enabled Applications.
+  const appRuntime = pluginRuntime;
+  const offerApplicationTools = () => {
+    if (!('setApplicationTools' in runtime) || !runtime.setApplicationTools) return;
+    runtime.setApplicationTools(appRuntime.agentTools().map(({ tool }) => ({ name: tool.name, description: tool.description,
+      inputSchema: tool.inputSchema, validate: () => true })));
+  };
+  offerApplicationTools();
+  const deactivateApplication = plugins.onDeactivate;
+  plugins.onDeactivate = (id) => {
+    deactivateApplication?.(id);
+    offerApplicationTools();
+  };
+  plugins.onUninstall = (id) => {
+    store.appReads().revoke(id);
+    jobOutputs.clear(id);
+  };
+  appRepositories.onDeleted = (plugin, id) => store.appReads().revoke(plugin, id);
+  chat.applicationTools = {
+    has: name => appRuntime.agentTools().some(tool => tool.name === name),
+    names: agent => appRuntime.agentToolsFor(agent).map(({ name }) => name),
+    run: (name, args, agent, signal) => appRuntime.runTool(name, args, agent, signal),
   };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
@@ -789,6 +828,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }));
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
     gitRemoteNames, localEdition, importedEdition: (vault, revision) => editionKind(vault, revision) === 'imported',
+    appRepositories: () => pluginRuntime?.grantableRepositories() ?? [],
     withStoppedAgentWork: (id, finish) => chat.withStoppedAgentWork(id, async () => {
       await telegram.stopAgentWork(id);
       await finish();
@@ -1069,6 +1109,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }));
   chat.useHelp(help);
   externalOptions?.executor?.useHelp(help);
+  // Claude Code and Codex helper turns get the assistant's Application tools through the help bridge (Knowledge pipeline S7).
+  externalOptions?.executor?.useApplicationTools(agent => {
+    const tools = pluginRuntime.agentToolsFor(agent);
+    return { tools: tools.map(({ tool }) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+      run: (name, args, signal) => pluginRuntime.runTool(name, args, agent, signal) };
+  });
   // A Claude Code helper turn loads its agent's enabled plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS C.4, phase 4).
   externalOptions?.executor?.usePlugins({ helperPlugins: agent => pluginBindings.helperPlugins(agent),
     readSecrets: names => pluginBindings.readSecrets(names), expand: (agent, text) => pluginBindings.expand(agent, text) });
@@ -4037,6 +4083,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     listener,
     checkGatewayNow() { wakeGatewayWatch(); watchGateway(); },
     desktopAttention: () => attention.desktop(),
+    /** The Application agent tools chat turns use (Knowledge pipeline §5); the same object, for in-process callers. */
+    applicationTools: chat.applicationTools,
     /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
     projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),
     async close(keepPairing = false) {

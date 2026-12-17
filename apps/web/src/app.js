@@ -1293,7 +1293,19 @@ async function rerouteMessage(context, id, to) {
 
 function renderPanel(context) {
   const { state, selected, path } = context;
-  find('panel-tools').hidden = !state.session.tools?.includes('oep_knowledge_ask');
+  // The session's tools: the knowledge query, and the read-only agent tools of Applications (Knowledge pipeline §5).
+  const sessionTools = state.session.tools ?? [];
+  const knowledgeTool = sessionTools.includes('oep_knowledge_ask');
+  const appTools = sessionTools.filter((name) => name !== 'oep_knowledge_ask');
+  find('panel-tool-knowledge').hidden = !knowledgeTool;
+  for (const item of find('panel-tool-list').querySelectorAll('[data-app-tool]')) item.remove();
+  for (const name of appTools) {
+    const item = document.createElement('li');
+    item.dataset.appTool = '';
+    item.textContent = name;
+    find('panel-tool-list').append(item);
+  }
+  find('panel-tools').hidden = !knowledgeTool && !appTools.length;
   updateAttachmentCount();
   const fileKey = JSON.stringify([state.attachments, state.runs, state.workspaceClassification, [...selected.keys()]]);
   if (context.fileKey === fileKey) return;

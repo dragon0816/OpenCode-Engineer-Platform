@@ -9,7 +9,7 @@ const methodPattern = /^[a-z]+\.[a-z]+(?:\.[a-z]+)?$/i;
 // Runtime methods the frame may never reach through the bridge: the host calls them itself (the Git token from OEP's
 // own secret entry) or they belong to workers.
 const reserved = new Set(['bi.gitcredential', 'network.request', 'event.post', 'progress.emit', 'models.complete',
-  'reviews.propose', 'drafts.create', 'sources.read']);
+  'reviews.propose', 'drafts.create', 'sources.read', 'repo.read', 'repo.apply']);
 
 // Per-method rate limits (§6.2 "Bridge abuse"): at most `count` calls in any `windowMs`, per frame. models.complete is
 // reserved (above), so a page cannot call it at all yet. secrets.request also runs one dialog at a time (exclusive).
