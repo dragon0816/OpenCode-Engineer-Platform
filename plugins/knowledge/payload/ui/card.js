@@ -138,38 +138,72 @@ function showSide(kb, item, quotes) {
 
 /**
  * The text rendition of one raw file (worker job `raw-text`), with the given quotes marked. Used by the card panel's
- * side view and by 1 原始資料 → 預覽. Falls back to opening the file when there is no rendition.
+ * side view and by 1 原始資料 → 預覽. Falls back to opening the file when there is no rendition. `cache` (a Map, by
+ * sha256) keeps a fetched rendition, so drawing the screen again starts no new job: OEP starts at most 20 jobs a minute
+ * for a page.
  */
-export function rawTextView(kb, item, quotes) {
+export function rawTextView(kb, item, quotes, cache = null) {
   const box = h('div', { class: 'raw-text', role: 'region', 'aria-live': 'polite' }, h('p', { class: 'muted', role: 'status' }, t('page.loading')));
+  const kept = cache?.get(item.sha256);
+  if (kept) {
+    showRawText(box, kb, item, quotes, kept);
+    return box;
+  }
   void (async () => {
-    let result;
+    let answer;
     try {
-      ({ result } = await app.core.job({ input: { op: 'raw-text', sha256: item.sha256, quotes },
-        repo: { id: kb, stage: [`.index/text/${item.sha256}.txt`] } }));
+      const { result } = await app.core.job({ input: { op: 'raw-text', sha256: item.sha256, quotes },
+        repo: { id: kb, stage: [`.index/text/${item.sha256}.txt`] } });
+      answer = { result };
     } catch (error) {
-      const missing = error?.code === 'text-unavailable';
-      fill(box, h('p', { class: missing ? 'muted' : 'error', role: missing ? 'status' : 'alert' }, missing ? t('card.rawMissing') : describe(error).text),
-        item.path ? h('button', { type: 'button', class: 'raw-open', onclick: () => void openRaw(kb, item.path, box) }, t('card.openFile')) : null);
-      return;
+      answer = { error };
     }
-    const text = String(result.text ?? '');
-    const pre = h('pre', { class: 'raw-body', tabindex: '0' });
-    let at = 0;
-    for (const [start, end] of (Array.isArray(result.marks) ? result.marks : []).filter(mark => mark[0] >= at)) {
-      pre.append(text.slice(at, start), h('mark', {}, text.slice(start, end)));
-      at = end;
-    }
-    pre.append(text.slice(at));
-    const offset = Number(result.offset ?? 0);
-    const total = Number(result.length ?? text.length);
-    fill(box,
-      quotes.length && !result.found ? h('p', { class: 'muted' }, t('card.rawNotFound')) : null,
-      offset > 0 || offset + text.length < total ? h('p', { class: 'muted' }, t('card.rawPart', { total, from: offset + 1, to: offset + text.length })) : null,
-      pre);
-    pre.querySelector('mark')?.scrollIntoView({ block: 'center' });
+    // A missing rendition stays missing until the raw file changes; other failures are tried again next time.
+    if (cache && (answer.result || answer.error?.code === 'text-unavailable')) cache.set(item.sha256, answer);
+    showRawText(box, kb, item, quotes, answer);
   })();
   return box;
+}
+
+/** The marks as sorted ranges inside the text that never overlap (the worker merges them; this keeps it safe). */
+export function clampMarks(marks, length) {
+  const ranges = (Array.isArray(marks) ? marks : [])
+    .filter(mark => Array.isArray(mark) && Number.isFinite(Number(mark[0])) && Number.isFinite(Number(mark[1])))
+    .map(mark => [Math.max(0, Math.min(length, Number(mark[0]))), Math.max(0, Math.min(length, Number(mark[1])))])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out = [];
+  let at = 0;
+  for (const [begin, end] of ranges) {
+    const start = Math.max(at, begin);
+    if (end <= start) continue;
+    out.push([start, end]);
+    at = end;
+  }
+  return out;
+}
+
+function showRawText(box, kb, item, quotes, { result, error }) {
+  if (error) {
+    const missing = error?.code === 'text-unavailable';
+    fill(box, h('p', { class: missing ? 'muted' : 'error', role: missing ? 'status' : 'alert' }, missing ? t('card.rawMissing') : describe(error).text),
+      item.path ? h('button', { type: 'button', class: 'raw-open', onclick: () => void openRaw(kb, item.path, box) }, t('card.openFile')) : null);
+    return;
+  }
+  const text = String(result.text ?? '');
+  const pre = h('pre', { class: 'raw-body', tabindex: '0' });
+  let at = 0;
+  for (const [start, end] of clampMarks(result.marks, text.length)) {
+    pre.append(text.slice(at, start), h('mark', {}, text.slice(start, end)));
+    at = end;
+  }
+  pre.append(text.slice(at));
+  const offset = Number(result.offset ?? 0);
+  const total = Number(result.length ?? text.length);
+  fill(box,
+    quotes.length && !result.found ? h('p', { class: 'muted' }, t('card.rawNotFound')) : null,
+    offset > 0 || offset + text.length < total ? h('p', { class: 'muted' }, t('card.rawPart', { total, from: offset + 1, to: offset + text.length })) : null,
+    pre);
+  pre.querySelector('mark')?.scrollIntoView({ block: 'center' });
 }
 
 async function openRaw(kb, path, where) {
