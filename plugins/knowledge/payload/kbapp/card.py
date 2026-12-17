@@ -13,7 +13,15 @@ from .text import norm, one_line
 
 FORMAT = "oep.card/1"
 ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-RESERVED_IDS = {"con", "prn", "aux", "nul"} | {f"com{n}" for n in range(1, 10)} | {f"lpt{n}" for n in range(1, 10)}
+# Windows device names, the same set as core's reservedDevice (apps/adapter/src/agent-plugins/files.ts); a contract
+# test keeps the two equal. Card ids are lowercase ASCII, so only con … lpt9 can occur, but one set serves every name.
+RESERVED_IDS = ({"con", "prn", "aux", "nul", "conin$", "conout$"}
+                | {prefix + digit for prefix in ("com", "lpt") for digit in "0123456789¹²³"})
+
+
+def reserved_name(name):
+    """Whether a file or folder name is a Windows device name, alone or with an extension (``con.md``, ``nul .txt``)."""
+    return name.split(".", 1)[0].rstrip(" ").lower() in RESERVED_IDS
 CARD_KEYS = ("format", "id", "title", "origin", "tags", "relations", "raw")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")

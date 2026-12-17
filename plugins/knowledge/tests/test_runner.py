@@ -54,6 +54,18 @@ class UnitTests(unittest.TestCase):
         self.assertEqual([name for name, _ in cards], ["a-1.md", "card-2.md"])
         self.assertTrue(cards[0][1].startswith("---\nid: \"a-1\""))
 
+    def test_parse_cards_reserved_id_falls_back(self):
+        # Regression: a card id such as con became the file con.md, which Windows opens as a device.
+        content = CARD_MARK + "NL---NLid: conNL---NLbodyNL" + CARD_MARK + "NL---NLid: lpt0NL---NL"
+        cards = parse_cards(content.replace("NL", "\n"))
+        self.assertEqual([name for name, _ in cards], ["card-1.md", "card-2.md"])
+        from kbapp.card import check_card
+        from kbapp.skill import parse_skill
+        card, reasons = check_card(support.card_text(card_id="con").encode("utf-8"), "card-1.md",
+                                   parse_skill(support.SKILL.encode("utf-8")), {support.SHA_A})
+        self.assertIsNone(card)
+        self.assertEqual(reasons[0]["code"], "card-id-reserved")
+
     def test_split_parts(self):
         text = "\n\n".join(("paragraph %d " % n) * 20 for n in range(10))
         parts = split_parts(text, 1024)

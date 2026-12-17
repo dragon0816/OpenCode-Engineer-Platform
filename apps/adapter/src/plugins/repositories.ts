@@ -5,12 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync,
   rmSync, unlinkSync, writeFileSync, copyFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { reservedDevice } from '../agent-plugins/files.ts';
 import { GitError, GitRunner, findGit } from '../knowledge-git/git.ts';
 import { checkDirectory } from '../runs/workspace.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
 export const repositoryIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const reservedName = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\.|$)/i;
+/** Windows device names, one set for every Application path (kbapp/card.py RESERVED_IDS mirrors it). */
+const reservedName = reservedDevice;
 /** Names Git reads as its own metadata or as instructions for the working tree. `.gitignore` stays allowed. */
 const gitName = /^(?:\.git|\.gitmodules|\.gitattributes|git~\d+)$/i;
 export const repositoryReadLimit = 128 * 1024;

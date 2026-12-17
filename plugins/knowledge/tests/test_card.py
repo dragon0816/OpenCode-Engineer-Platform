@@ -58,7 +58,7 @@ class CardTests(unittest.TestCase):
         long_id = "a" * 81
         self.assertRejects(support.card_text(card_id=long_id), "card-id", file_name=long_id + ".md")
         self.assertEqual(check(support.card_text(card_id="a" * 80), file_name="a" * 80 + ".md")[1], [])
-        for reserved in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"]:
+        for reserved in ["con", "prn", "aux", "nul", "com0", "com1", "com9", "lpt0", "lpt1", "lpt9"]:
             self.assertRejects(support.card_text(card_id=reserved), "card-id-reserved", file_name=reserved + ".md")
         self.assertEqual(check(support.card_text(card_id="com10"), file_name="com10.md")[1], [])
         self.assertRejects(support.card_text(), "card-id-file", file_name="other.md")
@@ -184,6 +184,24 @@ class CardTests(unittest.TestCase):
     def test_split_sections_closing_hashes(self):
         _, sections = split_sections("## Summary ##\nx\n")
         self.assertEqual(sections[0][0], "Summary")
+
+
+
+class ReservedNamesTests(unittest.TestCase):
+    """One set of Windows device names: the worker's RESERVED_IDS equals core's reservedDevice."""
+
+    def test_same_set_as_core(self):
+        import re
+        from pathlib import Path
+        from kbapp.card import RESERVED_IDS, reserved_name
+        source = (Path(__file__).resolve().parents[3] / "apps" / "adapter" / "src" / "agent-plugins" / "files.ts")
+        match = re.search(r"export const reservedDevice = /(.+)/i;", source.read_text(encoding="utf-8"))
+        self.assertIsNotNone(match, "core's reservedDevice is where the test expects it")
+        core = re.compile(match.group(1), re.I)
+        others = ["com10", "lpt", "conin", "console", "nul-1", "auxiliary", "x100", "com", "clock$"]
+        for name in sorted(RESERVED_IDS) + others:
+            for candidate in (name, name + ".md", name + " .md", name.upper() + ".tar.gz"):
+                self.assertEqual(reserved_name(candidate), bool(core.match(candidate)), candidate)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,7 @@ const gitText = (folder: string, ...args: string[]) =>
   execFileSync(git!, ['-C', folder, ...args], { encoding: 'utf8' }).trim();
 
 test('repository paths refuse escapes, device names and Git metadata at any depth', () => {
-  for (const bad of ['../x', 'a/../b', '/abs', 'a//b', 'C:/x', 'a\\b', 'con', 'cards/nul.md', 'x.', 'x ', '']) {
+  for (const bad of ['../x', 'a/../b', '/abs', 'a//b', 'C:/x', 'a\\b', 'con', 'cards/nul.md', 'cards/con .md', 'com0.md', 'lpt¹', 'CONOUT$', 'x.', 'x ', '']) {
     assert.throws(() => repositoryPath(bad), code('runtime-input'), bad);
   }
   for (const git of ['.git', '.git/config', 'cards/.git/HEAD', '.GIT/x', 'GIT~1/x', '.gitmodules', 'a/.gitattributes']) {

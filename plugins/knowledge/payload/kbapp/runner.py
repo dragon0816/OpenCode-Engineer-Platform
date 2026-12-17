@@ -17,7 +17,7 @@ import shutil
 import time
 from pathlib import Path
 
-from .card import valid_id
+from .card import reserved_name, valid_id
 from .db import connect_readonly
 from .host import HostError
 from .jobdir import walk_files
@@ -72,7 +72,9 @@ def parse_cards(content):
             continue
         match = ID_LINE.search(text.split("\n---", 1)[0])
         card_id = match.group(1).strip() if match else ""
-        cards.append(((card_id if valid_id(card_id) else f"card-{number}") + ".md", text + "\n"))
+        # A reserved id (con, nul …) cannot be a file name; the fallback name makes place refuse it as card-id-reserved.
+        usable = valid_id(card_id) and not reserved_name(card_id)
+        cards.append(((card_id if usable else f"card-{number}") + ".md", text + "\n"))
     return cards
 
 
