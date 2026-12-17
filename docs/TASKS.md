@@ -4149,18 +4149,18 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   `documents.ocr` for every Application, `helpers.run`, the neutral knowledge-service connection with `repo.service`,
   `repo.serviceList`, `repo.clone`, `repo.remote` and KB server `kind: "repo"` (`GET /v1/kbs?kind=repo`), and the
   release bundling of `Knowledge.oepapp` with Knowledge-Base 1.2.21. Release determinism passes.
-- [ ] **Blocking `npm test` (3 SDK contract tests):** the runtime now dispatches `models.generate`, `helpers.*`,
+- [x] (S14: contract.json, the preview and the SDK test list them; external SDK patch prepared, not pushed) **Blocking `npm test` (3 SDK contract tests):** the runtime now dispatches `models.generate`, `helpers.*`,
   `files.pick` and `repo.*` (core A and core B), but the OEP-plugin SDK contract (`tests/fixtures/plugin-sdk/contract.json`
   `rpcMethods`, `hostRules.sha256`, contract/SDK version) and the SDK preview (`apps/app-sdk/src/preview.ts`
   `previewPageMethods`, `previewAllows`) do not list them. Needs a coordinated SDK contract bump (external SDK
   repository) before merge; decision for the orchestrator or owner.
-- [ ] Page adopts core's names (S14, DECISIONS core B error codes): drop the `plugin-` prefix in `errors.js`, refusal
+- [x] (S14) Page adopts core's names (S14, DECISIONS core B error codes): drop the `plugin-` prefix in `errors.js`, refusal
   reasons `too-large` and `service-outdated`, `repo.service` status `{ connection }`, `connect` with `url`.
-- [ ] Core B follow-ups: a test that dashboard-read and tool jobs do not get `documents.ocr`; SDK preview
+- [ ] Core B follow-ups (S14 done: `previewAllows` knows the new calls; manifest `dataScope: plugin-workspace`). Still open: a test that dashboard-read and tool jobs do not get `documents.ocr`; SDK preview
   (`previewAllows`) does not know `helpers.*` or the repo service calls; app A's manifest declares `dataScope: none`
   but `repo.*` needs `plugin-workspace` (S14); move `openlab-client.ts` out of `knowledge-sources/` before the legacy
   app is removed.
-- [ ] S14: wire `payload/tools.json` into core A's agent-tool declaration; confirm the job-folder layout
+- [x] (S14: tools and `ui` are in `manifest.json`, job folders `input/`/`output/`, `{error}` results are job errors) S14: wire `payload/tools.json` into core A's agent-tool declaration; confirm the job-folder layout
   (`kbapp/jobdir.py`) and the contract questions in DECISIONS (app A S9–S12); page treats `{error}` results as job
   errors; move the `ui` block into `manifest.json` after the merge.
 - [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is only the rebuilt release bundle, worker 1.7.6); removal later
@@ -4170,7 +4170,7 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   `agent_app_reads` grants (web schema 52), queued read-only tool jobs, Gateway broker tools and the Claude Code /
   Codex help bridge; SDK contract 1.4.0. Contracts: design §6.2.1 and §6.2.2; decisions: DECISIONS 2026-12-17,
   Knowledge pipeline core A.
-- [ ] S14: check the app tools in a real signed-in Claude Code and Codex helper turn (the bridge's `permissions.allow`
+- [ ] Field test (no real accounts in S14): check the app tools in a real signed-in Claude Code and Codex helper turn (the bridge's `permissions.allow`
   for Claude Code is covered by unit tests only).
 
 ## 2026-12-17 · Integration branch `t3/kb-pipeline` (from `main` `6d5cad5`)
@@ -4199,6 +4199,6 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
 - [x] Contract notes and questions: `docs/design/KNOWLEDGE_PIPELINE_PAGE.md`.
 - [x] Tests: `npm run test:e2e:knowledge-page` (4 contract + 12 browser tests, fake core); the contract file also runs
   in `npm test`.
-- [ ] S14: run the page against app A's worker and the real core calls; settle the contract questions (page note §5).
-- [ ] S8/S14: the Application manifest (`components.pages[].ui`, `ui/` files in `manifest.files`) is app A's and the
+- [x] S14: run the page against app A's worker and the real core calls; settle the contract questions (page note §5).
+- [x] (S14) S8/S14: the Application manifest (`components.pages[].ui`, `ui/` files in `manifest.files`) is app A's and the
   release step's; the page assumes entry `ui/index.html` and worker `oep.knowledge.worker`.

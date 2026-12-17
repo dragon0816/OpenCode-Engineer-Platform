@@ -429,8 +429,10 @@ Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `setting
 - `helpers.list { recheck? }` returns `{ helpers: [{ id, label, provider, ready, reason? }] }`: the active Claude Code and
   Codex assistants. `reason` (R1) is `disabled`, `missing`, `signed-out`, `checking` (only while a check is queued or
   running), `probe-failed`, `probe-timeout` or `unavailable`. `recheck: true` probes every listed helper again.
-- `helpers.run { helper, prompt, inputs: { repo?: { id, paths }, outputs?: [handle] } }`. `helper` is an id from
-  `helpers.list`; `paths` are files or folders of that repository (walked without following links; `.git` refused).
+- `helpers.run { helper, prompt, inputs: { repo?: { id, paths }, outputs?: [handle | { handle, paths }] } }`. `helper`
+  is an id from `helpers.list`; `paths` are files or folders of that repository (walked without following links; `.git`
+  refused). An output given as `{ handle, paths }` stages only those files of it (at most 256, same path rules), so one
+  helper run gets one part of a rendition and stays under the helper input limit (S14).
   Inputs are staged read-only in the helper's `oep-inputs/` as `repo/<path>` and `outputs/<handle>/<path>`; a name
   segment's leading dot becomes `dot-` (`repo/.index/text/<sha>.txt` is `repo/dot-index/text/<sha>.txt`), because the
   helper copy takes no dot names. Core appends the staged names to the prompt and tells the helper to write each result
@@ -540,7 +542,9 @@ Exact shapes for the app agents. Where this differs from the table above, this s
     the worker entry: `in/picks/<handle>/` (picked files by their names; a picked folder's contents directly, walked
     without links or junctions), `in/outputs/<handle>/`, `in/repo/<path>` (the named paths; a path ending in `/` is a
     folder), and `in/staging.json` = `{ picks: { <handle>: { kind, files, skipped: [names] } }, outputs: [handle],
-    repo?: { id, head, skipped } }` (`head` is `null` before the first commit).
+    repo?: { id, head, skipped } }` (`head` is `null` before the first commit). Job folders nest deep
+    (`in/outputs/<handle>/cards/<sha256>/<n>/<card>.md`) and pass 260 characters under a normal data folder: the worker
+    keeps the `\?` long-path prefix of its runtime path for file access and gives SQLite the plain form (S14).
   - `out/` = `<runtime>/workspace/output/` (writable). After the job **succeeds**, `out/files/` becomes an output handle,
     reported as `output` in the job's status update. A staged output is released when a job that staged it commits
     (`repo.apply` with `committed: true`); outputs of runs that never finish are removed at OEP start after 7 days
@@ -620,7 +624,9 @@ serves whatever an enabled Application declares.
 ### 6.3 Long runs and concurrency (no new limits)
 
 - **Batching.** A worker job may run at most 600 s (`package.ts:323`) and make at most 512 calls to core
-  (`python.ts:105`; `progress.emit` counts). Helper runs are started by the page, outside worker jobs, so they never
+  (`python.ts:105`; `progress.emit` counts). `progress.emit { percent }` takes a whole percent from 0 to 99 that never
+  goes down within a job (`runtime-input` otherwise; core reports 100 when the job ends); the app sends only rising
+  values and never fails a run over progress (S14). Helper runs are started by the page, outside worker jobs, so they never
   count against a job. A worker job stops at a file boundary (or, in a long scan, an OCR page boundary, §6.2) when
   it nears either bound (the app counts its own calls and time), writes what it has to `out/files/`, and returns the
   files left; the page starts the next job with that output staged. Only the run's last job commits. Jobs last

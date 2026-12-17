@@ -103,3 +103,19 @@ they belong to), `last:<id>` (the last result, cut to fit). Nothing else is stor
 8. **`files.pick` cancel.** `{ cancelled: true }` (or no `handle`) when the person closes the dialog.
 9. **Create.** Core makes an empty repository with `repo.create`; the first commit (`kb.json`, `.gitignore`, the Skill)
    comes from the worker's `create` run through `repo.apply`. If that run fails, the page deletes the repository.
+
+### Answers (S14, 2026-12-17, checked against real core and the real worker in `tests/e2e/knowledge-pipeline.test.ts`)
+
+1. Yes: app A drives the `next`/`summary` chain; `$self` is the returning job's `output` handle.
+2. Yes: a succeeded job's status carries `output`, the handle of its `output/files/` (core's folder name for `out/`).
+3. Yes: `repo.list` gives `head { id, time, kind, undoable }`; `repo.clone` returns the same record shape.
+4. Kept: one `summary` job per knowledge base whose HEAD changed, staging `.index/summary.json`.
+5. Kept: `kb.json` and `skill/` for a run's first job, `.index/` for reads; the worker names later stages itself.
+6. `service-refused` with `params.reason` `too-large` (with `limit`), `non-fast-forward`, `secret` or
+   `service-outdated`; `service-signed-out` / `service-unreachable` / `service-unavailable` with `params.issue`. Codes
+   arrive as `plugin-<code>`; the page strips the prefix.
+7. As asked: thrown codes with `params { helper, failure, reason? }`.
+8. `{ cancelled: true }`; `files.pick` returns no `skipped` list (links skipped in picked folders are listed in the
+   job's `input/staging.json`, and the worker puts them in the run summary's `skipped`).
+9. As described; the create run's input also carries the KB `id`, and publishing (`repo.remote create`) names the HEAD
+   it expects, as every `repo.remote` action does.

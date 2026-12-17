@@ -9042,3 +9042,44 @@ Contracts are in design §6.2.1 (calls) and §6.2.2 (agent tools). Decisions tak
   4 KiB value limit). Rejected: `localStorage` (an opaque-origin frame has none).
 - No new permission, approval or classification gates and no new time, turn, count or rate limits. Open contract
   questions for S14 are listed in [KNOWLEDGE_PIPELINE_PAGE](design/KNOWLEDGE_PIPELINE_PAGE.md) §5.
+
+## 2026-12-17 · Knowledge pipeline S14: integration, contract alignment and end-to-end on real core (branch `t3/kb-pipeline`)
+
+- **Merged** core A, core B (app A came with it) and app B into `t3/kb-pipeline`; both sides of DECISIONS and TASKS
+  kept. Code conflicts followed the design and the later core B decisions above.
+- **The page adapts to core, core's names stay.** The page strips the `plugin-` prefix (`bareCode` in `ui/core.js`),
+  reads refusal reasons `too-large` (with `limit`) and `service-outdated`, reads `repo.service` as `{ connection }`, and
+  asks for the service address before `connect { url }`. A worker answer `{ error, params, reason }` in a succeeded job
+  is a job error on the page. Rejected: renaming core's codes to the page's first guesses (`size`, `outdated`, `state`),
+  which would have broken the legacy-compatible host names.
+- **Manifest carries the page and the tools.** `ui` and `components.agentTools` live in `manifest.json` (no
+  `payload/tools.json`, no build-time injection); `dataScope: plugin-workspace`; worker id `oep.knowledge.worker`.
+  Tool jobs get `{ format: 'oep.app.tool/v1', tool, args, repository, head }` or `repositories: [...]` and the
+  manifest's `stage` paths; the worker reads `input/`/`output/` (core's folder names) and lists skipped links from
+  `input/staging.json` in the run summary (`files.pick` itself reports none).
+- **`helpers.run` outputs may name files**: `outputs: [handle | { handle, paths }]`, so one helper run stages one part
+  of a rendition (≤ 256 paths, same path checks). Rejected: one helper output per part, which would multiply handles.
+- **Found by the real-core e2e and fixed here** (each would have broken a real install):
+  - the page's create run sent no KB id (the worker requires it);
+  - the page published (`repo.remote create`) without `expectedHead`, which core refuses;
+  - the worker sent `progress.emit` 100 and restarted from 0 between phases; core takes 0..99 rising only, so every
+    multi-file run failed. The app now sends rising values ≤ 99 and ignores a refused progress call;
+  - the worker dropped the `\?\` long-path prefix of its job folder, so generated cards deeper than 260 characters
+    were skipped and path ① committed nothing. File access keeps the prefix; only SQLite gets the plain path;
+  - the page route refused camelCase method names, so `repo.serviceList` never reached the service. It now matches
+    the frame bridge (`[a-z]+\.[a-z][a-zA-Z]*`);
+  - `ServiceRepositories.list` read `.repositories` from `repo.list` instead of `.repos`.
+  Each fix has a unit or contract test as well as the e2e; the dev fake core now enforces the same rules.
+- **Test seams, not real services**: model calls use the runtime's `appModels.generate` (Gateway stand-in); OCR uses
+  the real Windows OCR and, when it finds no text, a synthetic image model behind `runtime.knowledge.ocrVision`; the
+  knowledge service is the pinned Gitea test server with a synthetic Marketplace; `startAdapter` now returns
+  `knowledgeService` so in-process tests sign in with a synthetic ticket; every adapter in the e2e gets in-memory
+  credentials. Claude Code and Codex helpers: unit coverage only (no real accounts), a field-test item.
+- **Legacy labels**: Knowledge-Base 1.2.x joins BI Knowledge 1.9.8 as 「舊版」 in Applications, with one note for both
+  pointing to the Knowledge app.
+- **SDK contract 1.4.0** lists core B's page calls (`helpers.list`, `helpers.run`, `models.generate`, `repo.service`,
+  `repo.serviceList`, `repo.clone`, `repo.remote`); the external SDK repository change is prepared as a local patch,
+  not pushed.
+- **Known risk (not changed):** Git fails with `'$GIT_DIR' too big` when the OEP data folder path is very long (seen
+  with a 110-character test folder); normal install paths are far shorter. Field-test item.
+- No new permission, approval or classification gates and no new time, turn, count or rate limits.
