@@ -45,9 +45,14 @@ Rules:
 - Copy the candidate name from the excerpt. Use the same name for the same entity
   across excerpts. Propose at most six candidates. An excerpt may have none.
 - A segment whose text starts with "Table row" is one row of a Markdown table. Its first
-  line only says where the row is. The header cells name the row's cells: use them as the
-  field labels. Propose exactly one candidate for the row, named from the row's own cells.
-  Quote the row's line exactly as written. Never quote the first line or the header line.
+  line only says where the row is. When the row's first cell names its own subject, such as
+  a model, product or item, name the row's candidate with that cell. When it names only a
+  property (a parameter, setting or attribute) and the next line starts with "Card name: ",
+  name the candidate exactly with the text after "Card name: ": it carries the document and
+  headings above the table, so the same property of different subjects stays apart.
+  The header cells name the row's cells: use them as the field labels. Propose exactly one
+  candidate for the row. Quote the row's line exactly as written. Never quote the first
+  line, the "Card name" line or the header line.
   Leave a field empty when its cell is empty; never fill it from another row.
 - Answer with JSON only:
   {"candidates":[{"name":"exact name","fields":{"fieldName":{
@@ -292,6 +297,9 @@ def _tables(lines, state):
             # Headings with only blank lines between them stack into a path ("Title > Section").
             path = [] if state["text"] else [item for item in state["headings"] if item[0] < heading[0]]
             state["headings"] = path + [heading]
+            # The document's first top-level heading names its subject (a product, say) for the rows' card names.
+            if heading[0] == 1 and state.get("title") is None:
+                state["title"] = heading[1]
             state["text"] = False
             number += 1
             continue
@@ -300,7 +308,7 @@ def _tables(lines, state):
             last = number + 1
             while last + 1 < len(lines) and _row(lines, last + 1, listed):
                 last += 1
-            tables.append((number, number + 2, last, [text for _, text in state["headings"]]))
+            tables.append((number, number + 2, last, [text for _, text in state["headings"]], state.get("title")))
             state["text"] = True
             number = last + 1
             continue
@@ -328,14 +336,20 @@ def _table_parts(text, state, locator):
             parts.extend((piece, False) for piece in _parts(body))
 
     position = 0
-    for header, first, last, path in tables:
+    for header, first, last, path, title in tables:
         prose.extend(lines[position:header])
         flush(path)
         rows = [line for line in lines[first:last + 1] if not _separator(line) and any(_split(line)[0])]
         place = "; ".join(item for item in (path and "under " + " > ".join(path), locator) if item)
         for number, row in enumerate(rows, 1):
             context = f"Table row {number} of {len(rows)}" + (f" ({place})" if place else "")
-            part = "\n".join((context, lines[header].strip(), row.strip()))
+            # The row's card is named with the document title, the headings above the table and the row's first
+            # cell (TP401555 field test of KB 1.2.17: "Output power" alone named no product, so 問答 about the
+            # product found no row, and the same row of two products' tables would be one card).
+            label = next((cell.strip() for cell in _split(row)[0] if cell.strip()), "")
+            subject = ([title] if title else []) + [item for item in path if item != title]
+            named = ("Card name: " + " > ".join(subject) + " › " + label,) if subject and label else ()
+            part = "\n".join((context, *named, lines[header].strip(), row.strip()))
             if len(part.encode("utf-8")) > CHUNK_BYTES:
                 return None
             parts.append((part, True))

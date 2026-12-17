@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
@@ -648,15 +649,29 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   const folders = ['first', 'second'].map(name => join(root, name + '-folder'));
   for (const folder of folders) mkdirSync(folder, { recursive: true });
   const queue = [...folders];
-  const file = join(root, 'orbit-note.txt');
-  const fact = 'SYN-ORBIT calibration interval is 18 months.';
-  writeFileSync(file, 'Synthetic orbit note\n\n' + fact + '\n');
+  // A specification sheet: the model is named in the heading, each table row holds one value (TP401555 field test of
+  // KB 1.2.17: the row cards were published, but 問答 found nothing when asked about the model).
+  const file = join(root, 'orbit-spec.md');
+  const fact = '| Calibration interval | 18 months |';
+  writeFileSync(file, '# SYN-OX900 specifications\n\n| Parameter | Value |\n| --- | --- |\n' + fact + '\n');
+  const asked: { id: string; text: string }[][] = [];
   const model: typeof fetch = async (_target, init) => {
     const { messages } = JSON.parse(String(init?.body)) as { messages: { role: string; content: string }[] };
     const input = JSON.parse(messages.find(({ role }) => role === 'user')!.content);
-    const segment = (input.segments as { id: string; text: string }[] | undefined)?.find(({ text }) => text.includes(fact));
-    if (!segment) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
-    const content = JSON.stringify({ candidates: [{ name: 'SYN-ORBIT', fields: { content: { value: fact, quote: fact, segment: segment.id } } }] });
+    if (typeof input.question === 'string' && Array.isArray(input.evidence)) {
+      const evidence = input.evidence as { id: string; text: string }[];
+      asked.push(evidence);
+      const cited = evidence.find(({ text }) => text.includes('18 months'));
+      const content = JSON.stringify(cited ? { state: 'answer', citations: [{ passageID: cited.id, quote: '18 months' }] } : { state: 'abstain' });
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+    }
+    if (!Array.isArray(input.segments)) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
+    // The heading is sent on its own: no card there.
+    const segment = (input.segments as { id: string; text: string }[]).find(({ text }) => text.includes(fact));
+    if (!segment) return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates: [] }) } }] });
+    // A model follows the prompt: a property row is named with its "Card name" line.
+    const name = /^Card name: (.+)$/m.exec(segment.text)?.[1] ?? 'Calibration interval';
+    const content = JSON.stringify({ candidates: [{ name, fields: { content: { value: '18 months', quote: fact, segment: segment.id } } }] });
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   };
   const oep = await launch(join(root, 'oep'), folders[0], memoryCredentials(), { model, pick: () => queue.shift() ?? folders[1] });
@@ -790,6 +805,21 @@ test('in the Knowledge-Base frame the new knowledge base stays selected, an empt
   assert.deepEqual(await nextStep(), { progress: '已核准', link: '決定卡片並核准', primary: false, linkShown: false, publish: false,
     review: '已完成', stage: '可開始', reason: await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`) });
   assert.doesNotMatch(await frame.dom<string>(`document.querySelector('#bi-builder-publish-reason').textContent`), /還差最後一步|核准審核項目/);
+
+  // Published, 問答 answers a question that names the model from the heading, in both languages, with the row as evidence:
+  // the row's card is named "SYN-OX900 specifications › Calibration interval" (KB app) and 問答 finds a card by a model
+  // number in its name (OEP core), as it already did for knowledge bases kept in a repository.
+  await frameClick(frame, publish);
+  const vaultId = await until(async () => {
+    const { vaults } = await (await api.get('/api/knowledge/vaults')).json() as { vaults: { id: string; title?: string }[] };
+    return vaults.find(({ title }) => title === 'Synthetic second knowledge')?.id;
+  }, 60_000).catch(async error => { throw new Error('Published: ' + await frame.dom('document.querySelector("#bi-builder-status")?.textContent'), { cause: error }); });
+  for (const question of ['What is the calibration interval of SYN-OX900?', 'SYN-OX900 的校正週期是多久？']) {
+    const result = await (await api.post('/api/knowledge/ask', { vault: vaultId, question })).json() as
+      { state: string; reason?: string; answer?: string; citations?: { quote: string }[] };
+    assert.equal(result.state, 'verified', question + ' ' + JSON.stringify(result) + ' ' + JSON.stringify(asked));
+    assert.equal(result.answer, '18 months');
+  }
 });
 
 test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed files to 審核, and says why it stops otherwise', { timeout: 360_000 }, async context => {
