@@ -61,6 +61,8 @@ export function createFake() {
     picked: new Map(),
     /** A job op that fails next: { op, code }. */
     jobFailure: null,
+    /** raw-text marks to answer instead of the located quotes. */
+    rawMarks: null,
     jobDelay: 60,
     calls: [],
     opened: [],
@@ -306,7 +308,8 @@ export function createFake() {
         const item = head(kb).raw.get(input.sha256);
         if (!item || /blank/i.test(item.name)) return workerFailure('text-unavailable');
         const text = `Synthetic text rendition of ${item.name}.\n\nPage 1\nSynthetic quoted passage. More synthetic text follows here.\n`;
-        const marks = (input.quotes ?? []).map(quote => [text.indexOf(quote), text.indexOf(quote) + quote.length]).filter(([start]) => start >= 0);
+        // fake.rawMarks: marks as given (overlapping or out of range), to test that the page clamps them.
+        const marks = fake.rawMarks ?? (input.quotes ?? []).map(quote => [text.indexOf(quote), text.indexOf(quote) + quote.length]).filter(([start]) => start >= 0);
         return { sha256: input.sha256, text, offset: 0, length: text.length, marks, found: marks.length > 0 };
       }
       default: throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
@@ -343,7 +346,8 @@ export function createFake() {
   // ① 原始資料: convert and keep the picked files (no cards). Steps: start → convert → place, as kbapp/chain.py.
   function storeStep(kb, input, picks) {
     const names = pickNames(picks);
-    const usable = names.filter(name => !/\.(tiff?|bmp|gif|webp|heic)$/i.test(name));
+    // Like the worker's conversion: images must be PNG or JPEG, a scan without readable text is refused.
+    const usable = names.filter(name => !/\.(tiff?|bmp|gif|webp|heic)$/i.test(name) && !/blank/i.test(name));
     if (!input.step) return { next: { input: { ...input, step: 'convert' }, picks: true } };
     if (input.step === 'convert') {
       return { next: { input: { ...input, step: 'place' }, picks: true, counts: { files: names.length, converted: usable.length, rejected: names.length - usable.length } } };
@@ -357,14 +361,16 @@ export function createFake() {
       raw.set(source.sha256, source);
       stored.push(source);
     }
-    const rejected = names.filter(name => !usable.includes(name)).map(name => ({ name, code: 'image-format' }));
+    const rejected = names.filter(name => !usable.includes(name))
+      .map(name => /blank/i.test(name) ? { name, code: 'no-text', params: { warning: 'local-unavailable' } } : { name, code: 'image-format' });
     let committed = null;
     if (stored.length) {
       commit(kb, 'import', new Map(head(kb).cards), raw);
       kb.indexHead = head(kb).id;
       committed = head(kb).id;
     }
-    return { summary: { kind: 'store', commit: committed, accepted: 0, updated: 0, stored, existing, rejected, removed: [], ocr: 0 } };
+    const ocr = usable.filter(name => /scan/i.test(name)).length;
+    return { summary: { kind: 'store', commit: committed, accepted: 0, updated: 0, stored, existing, rejected, removed: [], ocr } };
   }
 
   // ② 擷取卡片: cards for the used raw files without cards yet. Steps: start → generate (or helpers) → place.

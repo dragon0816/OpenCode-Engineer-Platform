@@ -85,6 +85,7 @@ export function describe(error) {
     case 'context-too-long': case 'model-unavailable': return { text: t('error.model') };
     case 'identity-changed': return { text: t('error.service.changed') };
     case 'text-unavailable': return { text: t('card.rawMissing') };
+    case 'cards-rejected': return { text: t('error.cardsRejected') };
     default: return { text: t('error.other', { code: shortCode(error?.code) }) };
   }
 }

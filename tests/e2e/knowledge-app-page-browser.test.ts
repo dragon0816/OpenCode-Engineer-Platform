@@ -198,20 +198,35 @@ test('stage 1 keeps raw files with their conversion state and preview; stage 2 m
   assert.equal(await read('#raw-list-title'), '知識庫裡的原始資料（2）');
   assert.equal(await frame.dom('document.querySelector("#run-raw").disabled'), true);
   assert.equal(await read('#run-raw-reason'), '請先選擇檔案或資料夾。');
-  await fake(`fake.picks.push({ names: ['manual-a.pdf', 'photo.tiff', 'bad-c.pdf'] })`);
+  // A scan is read with OCR; a scan without readable text and a TIFF image are refused with their reasons.
+  await fake(`fake.picks.push({ names: ['manual-a.pdf', 'scan-b.pdf', 'photo.tiff', 'blank-scan.pdf', 'bad-c.pdf'] })`);
   await click('#raw-files');
-  await ready(`${text('#raw-picked')} === '3 個檔案'`);
+  await ready(`${text('#raw-picked')} === '5 個檔案'`);
   await click('#run-raw');
-  await ready(`${text('#kb-note')}.startsWith('已存入 2 個檔案（0 個原本就有，1 個無法使用）')`, 30_000);
+  await ready(`${text('#kb-note')}.startsWith('已存入 3 個檔案（0 個原本就有，2 個無法使用）')`, 30_000);
+  assert.match(await read('#kb-note'), /1 個掃描檔用文字辨識讀取。$/);
   assert.equal(await stageState('raw'), 'done');
-  assert.match(await read('#tab-raw-button'), /完成 · 2\/3 個檔案/);
-  assert.equal(await frame.dom(`[...document.querySelectorAll('#raw-rejected li')].map(item => item.textContent).join('|')`), '✗photo.tiff請先把圖片轉成 PNG 或 JPEG');
-  await ready(`${text('#raw-list-title')} === '知識庫裡的原始資料（4）'`);
+  assert.match(await read('#tab-raw-button'), /完成 · 3\/5 個檔案/);
+  assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#raw-rejected li')].map(item => item.textContent)`), [
+    '✗photo.tiff請先把圖片轉成 PNG 或 JPEG',
+    '✗blank-scan.pdf這個檔案沒有可讀的文字（這台電腦沒有安裝這種語言的 Windows 文字辨識）',
+  ]);
+  await ready(`${text('#raw-list-title')} === '知識庫裡的原始資料（5）'`);
   assert.match(await read('#raw-list'), /還沒做成卡片/);
   // 預覽轉檔文字 shows the text rendition inside the page.
   await frame.dom(`[...document.querySelectorAll('#raw-list [data-preview]')][0].click()`);
   await ready(`${text('#raw-preview pre')}.startsWith('Synthetic text rendition of')`);
   await screenshot('4-stage-raw');
+  // Drawing the screen again shows the same preview without a new raw-text job (OEP allows 20 jobs a minute).
+  const rawTextJobs = () => fake<number>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'raw-text').length`);
+  assert.equal(await rawTextJobs(), 1);
+  await fake(`fake.picks.push({ names: ['later.pdf'] })`);
+  await click('#raw-files');
+  await ready(`${text('#raw-picked')} === '1 個檔案'`);
+  await click('#raw-clear');
+  await ready(`${text('#raw-picked')} === '尚未選擇' || !document.querySelector('#raw-clear')`);
+  await ready(`${text('#raw-preview pre')}.startsWith('Synthetic text rendition of')`);
+  assert.equal(await rawTextJobs(), 1);
 
   // Stage 2 with Claude Code: one helper run per pending raw file; the cards are checked and merged in the same run.
   await tab('settings');
@@ -221,28 +236,32 @@ test('stage 1 keeps raw files with their conversion state and preview; stage 2 m
   await click('#run-ingest');
   await ready(`document.querySelector('#tab-merge-button').dataset.state === 'done'`, 30_000);
   assert.equal(await stageState('ingest'), 'done');
-  assert.match(await read('#tab-ingest-button'), /1 張卡片/);
-  assert.match(await read('#tab-merge-button'), /1 接受 · 1 退回/);
+  assert.match(await read('#tab-ingest-button'), /2 張卡片/);
+  assert.match(await read('#tab-merge-button'), /2 接受 · 1 退回/);
   type Inputs = { repo?: { id: string; paths: string[] }; outputs?: ({ handle: string; paths: string[] } | string)[] };
   const runs = await fake<{ helper: string; prompt: string; inputs: Inputs }[]>(`fake.calls.filter(call => call.method === 'helpers.run').map(call => call.params)`);
-  assert.equal(runs.length, 2);
+  assert.equal(runs.length, 3);
   for (const run of runs) {
     assert.equal(run.helper, 'claude-code');
     assert.equal(run.prompt, 'Synthetic runner prompt', 'a task without its own prompt uses next.helperPrompt');
     assert.deepEqual(run.inputs.repo?.paths, ['skill/SKILL.md']);
     assert.ok(run.inputs.outputs?.some(item => typeof item === 'object' && item.handle.startsWith('out-job-') && item.paths.length === 1), JSON.stringify(run.inputs));
   }
-  await ready(`${text('#cards-list-title')} === '卡片（4）'`);
+  await ready(`${text('#cards-list-title')} === '卡片（5）'`);
   await screenshot('5-stage-ingest');
+  // Stage 1 is listed again after stage 2: every raw file is now made into cards (no stale 還沒做成卡片).
+  await tab('raw');
+  await ready(`Boolean(document.querySelector('#raw-list')) && !${text('#raw-list')}.includes('還沒做成卡片')`);
+  assert.match(await read('#raw-list'), /已做成卡片/);
 
   // Stage 3 shows the check results and 撤銷上一次 (asks first, then reverts HEAD; after that it says why not).
   await tab('merge');
-  await ready(`${text('#last-line')}.startsWith('上一次：1 張接受，1 張退回')`);
+  await ready(`${text('#last-line')}.startsWith('上一次：2 張接受，1 張退回')`);
   assert.equal(await frame.dom('document.querySelector("#rejected").hidden'), false);
   assert.equal(await frame.dom(`[...document.querySelectorAll('#rejected li')].map(item => item.textContent).join('|')`), '✗bad-c.md缺少必填標籤 topic');
   await click('#undo');
   await ready(`document.querySelector('#undo-confirm')?.open`);
-  assert.equal(await read('#undo-confirm p'), '上一次加入的 1 張卡片和它們的原始資料會移除。');
+  assert.equal(await read('#undo-confirm p'), '上一次加入的 2 張卡片和它們的原始資料會移除。');
   await click('#undo-confirm-yes');
   await ready(`${text('#last-line')} === '已撤銷上一次匯入。'`);
   await idle();
@@ -280,6 +299,43 @@ test('全部自動執行 runs every stage in order; a failed stage keeps what th
   assert.match(await read('#tab-ingest-button'), /未完成/);
   assert.ok((await read('#kb-error')).length > 0);
   assert.doesNotMatch(await read('#kb-error'), /model-unavailable|\{/);
+});
+
+test('全部自動執行 stops at stage 3 when every new card is refused, and says why in plain words', async () => {
+  await open();
+  await openKb('Example instruments');
+  await fake(`fake.picks.push({ names: ['bad-x.pdf'] })`);
+  await click('#raw-files');
+  await click('#run-all');
+  await ready(`document.querySelector('#tab-merge-button').dataset.state === 'failed' && document.querySelector('#progress')?.hidden !== false`, 30_000);
+  assert.equal(await stageState('raw'), 'done');
+  assert.equal(await stageState('ingest'), 'done');
+  assert.equal(await stageState('edition'), 'idle');
+  assert.match(await read('#tab-merge-button'), /未完成 · 0 接受 · 1 退回/);
+  assert.equal(await read('#kb-error'), '這次做出的卡片都沒有通過檢查，知識庫沒有改變。請到「建立關聯資料庫」看退回原因，修改 Skill 或原始資料後再執行。');
+  assert.notEqual(await read('#kb-note'), '全部階段都完成了。');
+  assert.ok(!await fake(`fake.calls.some(call => call.method === 'jobs.start' && call.params.input.op === 'verify')`), 'stage 3 did not run');
+  await tab('merge');
+  assert.equal(await frame.dom(`[...document.querySelectorAll('#rejected li')].map(item => item.textContent).join('|')`), '✗bad-x.md缺少必填標籤 topic');
+});
+
+test('← 知識庫 during a run: the list stays on screen when the run ends', async () => {
+  await open();
+  await openKb('Example instruments');
+  await fake(`fake.jobDelay = 400`);
+  await fake(`fake.picks.push({ names: ['manual-r.pdf'] })`);
+  await click('#raw-files');
+  await click('#run-raw');
+  await ready(`document.querySelector('#progress')?.hidden === false`);
+  await click('#back');
+  await ready(`[...document.querySelectorAll('#kb-rows tr')].length === 2`);
+  await fake(`fake.jobDelay = 60`);
+  // Give the cancelled run, its follow-up loads and any late answer time to arrive.
+  await delay(2500);
+  assert.ok(await frame.dom(`Boolean(document.querySelector('#kb-rows')) && !document.querySelector('#kb-title')`), 'the list is still shown');
+  // The knowledge base opens again with fresh lists.
+  await openKb('Example instruments');
+  await ready(`Boolean(document.querySelector('#raw-list'))`);
 });
 
 test('選用: an unticked raw file is not made into cards; an unticked card leaves the knowledge base agents read', async () => {
@@ -381,6 +437,21 @@ test('stage 3 imports ready cards (stages 1 and 2 show 略過) and checks every 
   await ready(`${text('#verify-line')}.includes('檢查 4 張：4 張通過，0 張不通過。')`, 30_000);
   assert.ok(await fake(`fake.calls.some(call => call.method === 'jobs.start' && call.params.input.op === 'index')`));
   await screenshot('10-stage-merge-import');
+  // A rebuild that fails shows why and reads no index afterwards.
+  await idle();
+  const browses = () => fake<number>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'browse').length`);
+  const before = await browses();
+  await fake(`fake.jobFailure = { op: 'index', code: 'model-unavailable' }`);
+  await click('#run-merge');
+  await ready(`document.querySelector('#tab-merge-button').dataset.state === 'failed'`, 30_000);
+  await idle();
+  assert.equal(await read('#kb-error'), 'Gateway 模型沒有回應。知識庫沒有改變。');
+  assert.equal(await browses(), before);
+  // ④ 執行此階段 starts without the earlier message.
+  await tab('edition');
+  await click('#run-edition');
+  await ready(`document.querySelector('#tab-edition-button').dataset.state === 'done'`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#kb-error').hidden`), true);
 });
 
 test('更換 Skill (設定) redoes the cards in one run, lists removed imported cards and then disables undo', async () => {
@@ -416,6 +487,8 @@ test('設定 keeps every configuration: name and about (給 AI), processor per k
   await type('#settings-title', 'Example instruments v2');
   await type('#settings-about', 'Synthetic specifications');
   await click('#settings-save');
+  // While the names are saved nothing else may start (busy covers the save).
+  assert.equal(await frame.dom(`document.querySelector('#run-all').disabled && document.querySelector('#settings-save').disabled`), true);
   await ready(`${text('#settings-state')} === '已儲存。' && ${text('#kb-title')} === 'Example instruments v2'`, 30_000);
   assert.deepEqual(await fake(`fake.calls.filter(call => call.method === 'repo.update').at(-1).params`),
     { id: 'example-instruments', title: 'Example instruments v2', about: 'Synthetic specifications' });
@@ -456,6 +529,14 @@ test('the card panel: Markdown sections, tag and relation chips, the raw text si
   await screenshot('13-card-side-by-side');
   const quotes = await fake<{ quotes: string[] }>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'raw-text').at(-1).params.input`);
   assert.deepEqual(quotes.quotes, ['Synthetic quoted passage.']);
+  // Overlapping, nested or out-of-range marks never repeat or lose text.
+  await click('#card-side-close');
+  await fake(`fake.rawMarks = [[0, 10], [5, 20], [8, 9], [200, 999]]`);
+  await click('#card-raw [data-side]');
+  await ready(`document.querySelectorAll('#card-side mark').length === 2`);
+  assert.equal(await read('#card-side pre'), 'Synthetic text rendition of x100-user-manual.pdf.\n\nPage 1\nSynthetic quoted passage. More synthetic text follows here.\n');
+  assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#card-side mark')].map(item => item.textContent)`), ['Synthetic ', 'text rendi']);
+  await fake(`fake.rawMarks = null`);
   await click('#card-raw [data-path]');
   const opened = await fake<{ target: string; id: string; path: string }>(`fake.opened.at(-1)`);
   assert.equal(opened.target, 'repo-file');
@@ -499,7 +580,8 @@ test('推送: refusals in plain words with 重試推送, auto-push after a stage
   assert.match(await read('#push-last'), /成功/);
 
   // After a stage that commits, a linked knowledge base pushes by itself; a failed push keeps the local result.
-  await fake(`fake.remoteRefusal = { code: 'service-signed-out', params: { issue: 'service-auth' } }`);
+  // Signed out: 連線 asks for the service address, signs in and pushes.
+  await fake(`fake.service.state = 'signed-out'`);
   await fake(`fake.picks.push({ names: ['manual-p.pdf'] })`);
   await tab('raw');
   await click('#raw-files');
@@ -507,8 +589,14 @@ test('推送: refusals in plain words with 重試推送, auto-push after a stage
   await ready(`${text('#push-error')}.startsWith('結果已存在這台電腦，但沒有推送到知識服務：尚未連上知識服務。')`, 30_000);
   assert.equal(await stageState('raw'), 'done');
   assert.equal(await fake(`fake.head('example-procedures').kind`), 'import');
-  await click('#push-retry');
-  await ready(`${text('#kb-note')}.startsWith('已推送到知識服務')`);
+  assert.ok(await frame.dom(`Boolean(document.querySelector('#push-retry'))`));
+  await click('#push-connect');
+  await ready(`Boolean(document.querySelector('#connect-dialog #service-url'))`);
+  await frame.dom(`document.querySelector('#service-url').value = 'https://knowledge.example.com'`);
+  await click('#service-connect');
+  await ready(`${text('#kb-note')}.startsWith('已推送到知識服務') && document.querySelector('#push-error').hidden`, 30_000);
+  assert.ok(await fake(`fake.calls.some(call => call.method === 'repo.service' && call.params.action === 'connect' && call.params.url === 'https://knowledge.example.com')`));
+  assert.equal(await stageState('push'), 'done');
   // 跑完自動推送 off: no push after a stage.
   await tab('settings');
   await frame.dom(`document.querySelector('#settings-autopush').click()`);
@@ -521,8 +609,13 @@ test('推送: refusals in plain words with 重試推送, auto-push after a stage
   assert.equal(await fake(`fake.calls.filter(call => call.method === 'repo.remote' && call.params.action === 'push').length`), pushes);
   await tab('push');
   assert.equal(await read('#push-mode'), '「跑完自動推送」已關閉：請按「執行此階段」推送。');
-  await click('#pull');
+  // The service has changes this computer lacks: 取得更新 next to 重試推送.
+  await fake(`fake.remoteRefusal = { code: 'service-refused', params: { reason: 'non-fast-forward' } }`);
+  await click('#run-push');
+  await ready(`${text('#push-error')}.includes('知識服務上有這台電腦還沒有的變更。')`, 30_000);
+  await click('#push-pull');
   await ready(`${text('#kb-note')} === '已從知識服務取得更新。'`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#push-error').hidden`), true);
   await idle();
   await tab('merge');
   assert.equal(await read('#undo-reason'), '取得更新之後不能撤銷。');

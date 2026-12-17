@@ -57,6 +57,8 @@ function fresh(id) {
     note: null,
     pushError: null,
     rawList: null, rawError: null, rawPreview: null, storeResult: null,
+    /** Fetched text renditions by sha256 (預覽), so drawing the screen again starts no new raw-text job. */
+    rawTexts: new Map(),
     cardList: null, cardError: null,
     edits: { raw: {}, cards: {} },
     verify: null,
@@ -70,28 +72,43 @@ function fresh(id) {
 }
 
 const repo = () => app.repos.find(item => item.id === view?.id);
-const busy = () => Boolean(view?.progress || view?.auto);
+// A stage, an index rebuild or a save of 名稱與說明 (app.busy) is going on for the open knowledge base.
+const busy = () => Boolean(view?.progress || view?.auto || (view && app.busy.has(view.id)));
+/**
+ * True while the person still looks at the knowledge base whose state `v` is. Every handler checks it after each
+ * await: ← 知識庫 or another knowledge base must never be drawn over by a run that ends later.
+ */
+const still = v => Boolean(v) && view === v && app.screen === 'kb';
 const tabsOf = kb => [...stageKeys.filter(key => key !== 'push' || kb.remote), 'settings'];
 
 export async function openKb(root, id) {
   closeCard();
   if (view?.id !== id) view = fresh(id);
+  else {
+    // Back on a knowledge base opened before: its lists may have changed meanwhile (a run that ended after ←).
+    view.rawList = null;
+    view.cardList = null;
+  }
   view.root = root;
+  const v = view;
   const preferred = kbSettings(id).processor;
   if (processors.includes(preferred)) view.processor = preferred;
   else {
     try {
       // Before 1.0.1 the page kept one processor for every knowledge base.
       const { value } = await app.core.call('viewer.get', { key: 'processor' });
-      if (processors.includes(value)) view.processor = value;
+      if (processors.includes(value)) v.processor = value;
     } catch { /* The default stays. */ }
   }
+  if (!still(v)) return;
   rerenderKb();
   await Promise.all([loadHelpers(), loadBrowse({ reset: true }).then(() => loadTab())]);
 }
 
 /** Draws the whole screen from the state (after opening, a language switch or a stage). */
 export function rerenderKb() {
+  // Only the knowledge base screen is drawn here; the list (←) is never overwritten.
+  if (app.screen !== 'kb') return;
   const kb = repo();
   if (!view || !kb) { void app.showList(); return; }
   if (!tabsOf(kb).includes(view.tab)) view.tab = 'raw';
@@ -202,23 +219,23 @@ async function stageWork(key, label, work) {
   const kb = repo();
   if (!kb || view.progress) return null;
   const id = kb.id;
-  view.error = null;
-  if (!view.auto) view.note = null;
-  view.controller = new AbortController();
+  const v = view;
+  v.error = null;
+  if (!v.auto) v.note = null;
+  v.controller = new AbortController();
   app.busy.set(id, 'run');
   setStage(key, 'current');
   setProgress(label);
   try {
-    return await work(view.controller.signal, kb) ?? {};
+    return await work(v.controller.signal, kb) ?? {};
   } catch (error) {
-    if (view?.id === id) {
-      setStage(key, 'failed', '');
-      view.error = error?.name === 'AbortError' ? { code: 'cancelled' } : error;
-    }
+    v.stages[key] = { state: 'failed', text: '' };
+    v.error = error?.name === 'AbortError' ? { code: 'cancelled' } : error;
     return null;
   } finally {
     app.busy.delete(id);
-    if (view?.id === id) { view.progress = null; view.controller = null; }
+    v.progress = null;
+    v.controller = null;
   }
 }
 
@@ -268,12 +285,14 @@ function pickSummary(list) {
 
 function pickButtons(slotName) {
   const add = kind => async () => {
+    const v = view;
     try {
       const picked = await pick(kind);
       if (!picked) return;
-      view.picks[slotName].push({ ...picked, kind });
-      view.error = null;
-    } catch (error) { view.error = error; }
+      v.picks[slotName].push({ ...picked, kind });
+      v.error = null;
+    } catch (error) { v.error = error; }
+    if (!still(v)) return;
     rerenderKb();
     $(`run-${slotName === 'raw' ? 'raw' : 'import'}`)?.focus();
   };
@@ -304,7 +323,9 @@ function rawPanel() {
 async function runRawStage({ push = true } = {}) {
   const handles = view.picks.raw.map(item => item.handle);
   if (!handles.length) return false;
+  const v = view;
   const summary = await stageWork('raw', t('run.raw'), (signal, kb) => runChain('store', kb, signal, { picks: handles, label: t('run.raw') }));
+  if (!still(v)) return false;
   if (!summary) { await afterChange(); return false; }
   const stored = summary.stored?.length ?? 0;
   const existing = summary.existing?.length ?? 0;
@@ -313,11 +334,11 @@ async function runRawStage({ push = true } = {}) {
   view.storeResult = summary;
   view.picks.raw = [];
   view.rawList = null;
-  if (summary.commit) await rememberLast(view.id, { ...summary, kind: 'store', at: new Date().toISOString() });
-  view.note = t('raw.stored', { stored, existing, rejected });
-  await afterChange();
+  if (summary.commit) await rememberLast(v.id, { ...summary, kind: 'store', at: new Date().toISOString() });
+  v.note = t('raw.stored', { stored, existing, rejected }) + (summary.ocr ? ' ' + t('last.ocr', { count: summary.ocr }) : '');
+  if (!await afterChange()) return false;
   if (push && summary.commit) await pushAfterRun();
-  return true;
+  return still(v);
 }
 
 function rawPreview() {
@@ -326,7 +347,7 @@ function rawPreview() {
     h('div', { class: 'panel-head' }, h('h2', { id: 'raw-preview-title' }, t('raw.previewTitle', { name: preview.name })),
       h('button', { type: 'button', id: 'raw-preview-close', class: 'close', 'aria-label': t('card.rawClose'),
         onclick: () => { view.rawPreview = null; rerenderKb(); } }, '✕')),
-    rawTextView(view.id, { sha256: preview.sha, path: preview.path, name: preview.name }, []));
+    rawTextView(view.id, { sha256: preview.sha, path: preview.path, name: preview.name }, [], view.rawTexts));
 }
 
 // ---- 選用 lists (raw files in 1, cards in 2) ----
@@ -393,18 +414,20 @@ async function saveSelection(kind) {
   const edits = view.edits[kind];
   if (!Object.keys(edits).length) return;
   const key = kind === 'raw' ? 'raw' : 'merge';
+  const v = view;
   const result = await stageWork(key, t('run.select'), async (signal, kb) => {
     const { result: saved } = await app.core.job({ input: { op: 'select', [kind]: { ...edits }, expectedHead: kb.head?.id ?? null },
       repo: { id: kb.id, stage: firstStage.select } }, { signal });
     return saved;
   });
+  if (!still(v)) return;
   if (!result) { await afterChange(); return; }
-  view.edits[kind] = {};
-  setStage(key, 'done', view.stages[key].text);
-  view.note = t('select.done');
-  view.rawList = null;
-  view.cardList = null;
-  await afterChange({ reindex: Boolean(result.changed) });
+  v.edits[kind] = {};
+  setStage(key, 'done', v.stages[key].text);
+  v.note = t('select.done');
+  v.rawList = null;
+  v.cardList = null;
+  if (!await afterChange({ reindex: Boolean(result.changed) })) return;
   if (result.changed) await pushAfterRun();
 }
 
@@ -420,13 +443,14 @@ function helperState() {
 }
 
 async function loadHelpers(recheck = false) {
+  const v = view;
   try {
     const listed = await app.core.call('helpers.list', recheck ? { recheck: true } : {});
-    view.helpers = Array.isArray(listed?.helpers) ? listed.helpers : [];
+    v.helpers = Array.isArray(listed?.helpers) ? listed.helpers : [];
   } catch {
-    view.helpers = [];
+    v.helpers = [];
   }
-  if (app.screen === 'kb') rerenderKb();
+  if (still(v)) rerenderKb();
 }
 
 function helperWarning() {
@@ -466,24 +490,31 @@ async function runIngestStage({ push = true } = {}) {
     return false;
   }
   const processor = view.processor;
+  const v = view;
   const summary = await stageWork('ingest', t('run.generate'), (signal, kb) => runChain('generate', kb, signal, { processor, label: t('run.generate') }));
+  if (!still(v)) return false;
   if (!summary) { await afterChange(); return false; }
   if (!summary.commit && !summary.pending && !summary.accepted && !summary.rejected?.length) {
     setStage('ingest', 'done', t('stage.nothingPending'));
-    view.note = t('ingest.nothing');
+    v.note = t('ingest.nothing');
     rerenderKb();
     return true;
   }
   const made = Number(summary.accepted ?? 0) + Number(summary.updated ?? 0);
   setStage('ingest', 'done', t('stage.cards', { count: made }));
   setStage('merge', summary.commit ? 'done' : 'failed', checkedText(summary));
-  await rememberLast(view.id, { ...summary, kind: 'generate', at: new Date().toISOString(), processor });
-  view.showRejected = Boolean(summary.rejected?.length);
-  view.cardList = null;
-  await afterChange();
-  if (summary.commit) setStage('edition', 'done', editionText());
-  if (push && summary.commit) await pushAfterRun();
-  return true;
+  // Every card was refused: nothing was committed, so the knowledge base is unchanged and 全部自動執行 stops here.
+  if (!summary.commit) v.error = { code: 'cards-rejected' };
+  await rememberLast(v.id, { ...summary, kind: 'generate', at: new Date().toISOString(), processor });
+  v.showRejected = Boolean(summary.rejected?.length);
+  // The raw files are marked processed (stage 1 shows it) and the cards changed (stage 2).
+  v.cardList = null;
+  v.rawList = null;
+  if (!await afterChange()) return false;
+  if (!summary.commit) return false;
+  setStage('edition', 'done', editionText());
+  if (push) await pushAfterRun();
+  return still(v);
 }
 
 const checkedText = summary => t('stage.checked', {
@@ -512,17 +543,20 @@ function mergePanel(kb) {
 
 /** ③ 執行此階段: check every card again against the Skill, then rebuild the database from the repository. */
 async function runMergeStage() {
+  const v = view;
   const result = await stageWork('merge', t('run.verify'), async (signal, kb) => {
     const { result: checked } = await app.core.job({ input: { op: 'verify' }, repo: { id: kb.id, stage: firstStage.verify } }, { signal });
     return checked;
   });
+  if (!still(v)) return false;
   if (!result) { rerenderKb(); return false; }
-  view.verify = { ...result, at: new Date().toISOString() };
-  view.showRejected = Boolean(result.rejected?.length);
+  v.verify = { ...result, at: new Date().toISOString() };
+  v.showRejected = Boolean(result.rejected?.length);
   setStage('merge', 'current', checkedText(result));
   // 全部自動執行 right after a ② run: placement has just written the database, so it is not built twice.
   const current = repo();
-  if (!(view.auto && view.browse && current?.head && view.browse.builtFrom === current.head.id) && !await rebuild({ stage: 'merge' })) return false;
+  if (!(v.auto && v.browse && current?.head && v.browse.builtFrom === current.head.id) && !await rebuild({ stage: 'merge' })) return false;
+  if (!still(v)) return false;
   setStage('merge', 'done', checkedText(result));
   rerenderKb();
   return true;
@@ -550,18 +584,21 @@ async function runImport({ push = true } = {}) {
   if (!handles.length) return false;
   setStage('raw', 'skipped');
   setStage('ingest', 'skipped');
+  const v = view;
   const summary = await stageWork('merge', t('run.cards'), (signal, kb) => runChain('cards', kb, signal, { picks: handles, label: t('run.cards') }));
+  if (!still(v)) return false;
   if (!summary) { await afterChange(); return false; }
   setStage('merge', summary.commit ? 'done' : 'failed', checkedText(summary));
-  await rememberLast(view.id, { ...summary, kind: 'cards', at: new Date().toISOString() });
-  view.picks.cards = [];
-  view.showRejected = Boolean(summary.rejected?.length);
-  view.cardList = null;
-  view.rawList = null;
-  await afterChange();
-  if (summary.commit) setStage('edition', 'done', editionText());
-  if (push && summary.commit) await pushAfterRun();
-  return true;
+  await rememberLast(v.id, { ...summary, kind: 'cards', at: new Date().toISOString() });
+  v.picks.cards = [];
+  v.showRejected = Boolean(summary.rejected?.length);
+  v.cardList = null;
+  v.rawList = null;
+  if (!await afterChange()) return false;
+  if (!summary.commit) return false;
+  setStage('edition', 'done', editionText());
+  if (push) await pushAfterRun();
+  return still(v);
 }
 
 /** Why 撤銷上一次 cannot be used now, or '' when it can (design §3.3: only when HEAD is an import commit). */
@@ -632,14 +669,17 @@ async function undoLast() {
     text: last?.kind !== 'undo' && last?.accepted ? t('undo.confirmCount', { count: last.accepted }) : t('undo.confirm'),
     confirmLabel: t('undo.button') });
   if (!ok) { $('undo')?.focus(); return; }
+  const v = view;
+  if (!still(v)) return;
   const done = await stageWork('merge', t('run.undo'), async (signal, current) => {
     await app.core.call('repo.revert', { id: current.id, expectedHead: current.head?.id ?? null });
     await rememberLast(current.id, { kind: 'undo', at: new Date().toISOString() });
     return {};
   });
+  v.rawList = null;
+  v.cardList = null;
+  if (!still(v)) return;
   if (done) setStage('merge', 'done', t('last.undo'));
-  view.rawList = null;
-  view.cardList = null;
   await afterChange({ reindex: Boolean(done) });
 }
 
@@ -668,11 +708,15 @@ function editionPanel(kb) {
 
 /** ④ 執行此階段: make the edition agents read match the latest commit (the index is rebuilt only when it is older). */
 async function runEditionStage() {
+  const v = view;
+  // A message left by an earlier stage would otherwise stay and hide why this one failed.
+  v.error = null;
   setStage('edition', 'current');
   await loadBrowse({ reset: true });
-  if (view.browseError || !view.browse) {
+  if (!still(v)) return false;
+  if (v.browseError || !v.browse) {
     setStage('edition', 'failed', '');
-    view.error ??= view.browseError;
+    v.error ??= v.browseError ?? { code: 'index-unavailable' };
     rerenderKb();
     return false;
   }
@@ -753,33 +797,42 @@ async function pushAfterRun() {
  */
 async function pushNow({ automatic = false } = {}) {
   const kb = repo();
-  if (!kb?.remote || view.progress) return false;
-  view.pushError = null;
+  const v = view;
+  if (!kb?.remote || v.progress) return false;
+  v.pushError = null;
   const done = await stageWork('push', t('run.push'), async (signal, current) => {
     await app.core.call('repo.remote', { id: current.id, action: 'push', expectedHead: current.head?.id ?? null });
     return {};
   });
   const at = new Date().toISOString();
   if (done) {
-    setStage('push', 'done', when(at, locale()));
-    view.note = automatic ? t('push.done') : t('service.pushed', { time: when(at, locale()) });
-  } else if (view?.id === kb.id) {
+    v.stages.push = { state: 'done', text: when(at, locale()) };
+    v.note = automatic ? t('push.done') : t('service.pushed', { time: when(at, locale()) });
+  } else {
     // The run's result stays in this computer: say so next to 重試推送 instead of the generic error line.
-    view.pushError = view.error;
-    view.error = null;
+    v.pushError = v.error;
+    v.error = null;
   }
   await rememberSettings(kb.id, { lastPush: { at, ok: Boolean(done) } });
-  if (view?.id === kb.id && app.screen === 'kb') rerenderKb();
+  if (still(v)) rerenderKb();
   return Boolean(done);
 }
 
+/**
+ * 結果已存在這台電腦，但沒有推送…: 重試推送, and the step that fixes the cause first when there is one — 連線 when
+ * signed out of the knowledge service (then it pushes), 取得更新 when the service has changes this computer lacks.
+ */
 function pushErrorBlock() {
   if (!view.pushError) return h('p', { id: 'push-error', hidden: true });
-  return h('p', { class: 'error', role: 'alert', id: 'push-error' }, t('push.failed', { reason: describe(view.pushError).text }), ' ',
+  const { text, action } = describe(view.pushError);
+  return h('p', { class: 'error', role: 'alert', id: 'push-error' }, t('push.failed', { reason: text }), ' ',
+    action === 'connect' ? [h('button', { type: 'button', id: 'push-connect', disabled: busy(), onclick: () => void connectService({ push: true }) }, t('service.connect')), ' '] : null,
+    action === 'pull' ? [h('button', { type: 'button', id: 'push-pull', disabled: busy(), onclick: () => void pull() }, t('menu.pull')), ' '] : null,
     h('button', { type: 'button', id: 'push-retry', disabled: busy(), onclick: () => void pushNow() }, t('push.retry')));
 }
 
 async function pull() {
+  const v = view;
   let changed = false;
   const done = await stageWork('push', t('run.pull'), async (signal, kb) => {
     const result = await app.core.call('repo.remote', { id: kb.id, action: 'pull', expectedHead: kb.head?.id ?? null });
@@ -788,12 +841,15 @@ async function pull() {
     await rememberLast(kb.id, { kind: 'pull', changed, at: new Date().toISOString() });
     return {};
   });
+  v.rawList = null;
+  v.cardList = null;
+  if (!still(v)) return;
   if (done) {
     setStage('push', 'idle');
-    view.note = changed ? t('last.pull') : t('last.pullNone');
+    v.note = changed ? t('last.pull') : t('last.pullNone');
+    // The service's changes are here now; the push that was refused for them can be tried again.
+    if (describe(v.pushError).action === 'pull') v.pushError = null;
   }
-  view.rawList = null;
-  view.cardList = null;
   await afterChange({ reindex: changed });
 }
 
@@ -803,73 +859,86 @@ async function pull() {
 async function runAll() {
   const kb = repo();
   if (!kb || busy()) return;
-  view.auto = true;
-  view.error = null;
-  view.note = null;
-  view.pushError = null;
-  for (const key of stageKeys) view.stages[key] = { state: 'idle', text: '' };
+  const v = view;
+  v.auto = true;
+  v.error = null;
+  v.note = null;
+  v.pushError = null;
+  for (const key of stageKeys) v.stages[key] = { state: 'idle', text: '' };
   rerenderKb();
   try {
-    if (view.picks.raw.length) { if (!await runRawStage({ push: false })) return; }
+    if (v.picks.raw.length) { if (!await runRawStage({ push: false })) return; }
     else setStage('raw', 'skipped');
-    if (!await runIngestStage({ push: false })) return;
-    if (!await runMergeStage()) return;
-    if (!await runEditionStage()) return;
+    if (!still(v) || !await runIngestStage({ push: false })) return;
+    if (!still(v) || !await runMergeStage()) return;
+    if (!still(v) || !await runEditionStage()) return;
     const current = repo();
-    if (current?.remote) {
+    if (still(v) && current?.remote) {
       if (kbSettings(current.id).autoPush === false) setStage('push', 'skipped');
       else await pushNow({ automatic: true });
     }
-    if (!view.error && !view.pushError) view.note = t('stage.allDone');
+    if (still(v) && !v.error && !v.pushError) v.note = t('stage.allDone');
   } finally {
-    view.auto = false;
-    if (view && app.screen === 'kb') rerenderKb();
+    v.auto = false;
+    if (still(v)) rerenderKb();
   }
 }
 
 // ---- loading ----
 
-/** After a commit, undo, pull or failed stage: new HEAD, fresh counts, the open tab's list again. */
+/**
+ * After a commit, undo, pull or failed stage: new HEAD, fresh counts, the open tab's list again. Resolves false when
+ * the person left this knowledge base meanwhile (nothing more is drawn then).
+ */
 async function afterChange({ reindex = false } = {}) {
-  try { await app.refreshRepos(); } catch (error) { view.error ??= error; }
-  if (!repo()) { await app.showList(); return; }
+  const v = view;
+  if (!still(v)) return false;
+  try { await app.refreshRepos(); } catch (error) { v.error ??= error; }
+  if (!still(v)) return false;
+  if (!repo()) { await app.showList(); return false; }
   if (reindex) await rebuild({ quiet: true });
+  if (!still(v)) return false;
   rerenderKb();
   await loadBrowse({ reset: true });
+  if (!still(v)) return false;
   await loadTab();
+  return still(v);
 }
 
 /** Loads what the open tab lists, when it is not loaded yet. */
 async function loadTab() {
-  if (!view) return;
-  if (view.tab === 'raw' && !view.rawList) await loadRaw();
-  if (view.tab === 'ingest' && !view.cardList) await loadCardList();
+  const v = view;
+  if (!still(v)) return;
+  if (v.tab === 'raw' && !v.rawList) await loadRaw();
+  if (v.tab === 'ingest' && !v.cardList) await loadCardList();
 }
 
 async function loadRaw(more = false) {
   const kb = repo();
+  const v = view;
   if (!kb) return;
   try {
-    const { result } = await app.core.job({ input: { op: 'raw-list', cursor: more ? view.rawList?.next : null },
+    const { result } = await app.core.job({ input: { op: 'raw-list', cursor: more ? v.rawList?.next : null },
       repo: { id: kb.id, stage: firstStage.rawList } });
-    view.rawList = more && view.rawList ? { ...result, raw: [...view.rawList.raw, ...result.raw ?? []] } : result;
-    view.rawError = null;
-    if (view.stages.raw.state === 'idle') view.stages.raw.text = t('stage.rawCount', { count: result.total ?? 0 });
-  } catch (error) { view.rawError = error; }
-  if (app.screen === 'kb' && view.id === kb.id) rerenderKb();
+    v.rawList = more && v.rawList ? { ...result, raw: [...v.rawList.raw, ...result.raw ?? []] } : result;
+    v.rawError = null;
+    if (v.stages.raw.state === 'idle') v.stages.raw.text = t('stage.rawCount', { count: result.total ?? 0 });
+  } catch (error) { v.rawError = error; }
+  if (still(v)) rerenderKb();
 }
 
 async function loadCardList(more = false) {
   const kb = repo();
+  const v = view;
   if (!kb) return;
   try {
-    const { result } = await app.core.job({ input: { op: 'card-list', cursor: more ? view.cardList?.next : null },
+    const { result } = await app.core.job({ input: { op: 'card-list', cursor: more ? v.cardList?.next : null },
       repo: { id: kb.id, stage: firstStage.cardList } });
-    view.cardList = more && view.cardList ? { ...result, cards: [...view.cardList.cards, ...result.cards ?? []] } : result;
-    view.cardError = null;
-    if (view.stages.ingest.state === 'idle') view.stages.ingest.text = t('stage.cards', { count: result.total ?? 0 });
-  } catch (error) { view.cardError = error; }
-  if (app.screen === 'kb' && view.id === kb.id) rerenderKb();
+    v.cardList = more && v.cardList ? { ...result, cards: [...v.cardList.cards, ...result.cards ?? []] } : result;
+    v.cardError = null;
+    if (v.stages.ingest.state === 'idle') v.stages.ingest.text = t('stage.cards', { count: result.total ?? 0 });
+  } catch (error) { v.cardError = error; }
+  if (still(v)) rerenderKb();
 }
 
 /** Rebuilds the index (④, ③, or by itself when it is missing or older than HEAD, design §4). */
@@ -877,9 +946,10 @@ async function rebuild({ quiet = false, stage = null } = {}) {
   const kb = repo();
   if (!kb || app.busy.get(kb.id) === 'index') return false;
   const id = kb.id;
+  const v = view;
   app.busy.set(id, 'index');
-  if (!quiet) { view.error = null; }
-  const previous = view.progress;
+  if (!quiet) { v.error = null; }
+  const previous = v.progress;
   setProgress(t('run.index'));
   let ok = true;
   try {
@@ -887,56 +957,58 @@ async function rebuild({ quiet = false, stage = null } = {}) {
     await run(app.core, { kb: id, input: { op: 'index', expectedHead: kb.head?.id ?? null }, processor: 'gateway', stage: firstStage.index });
   } catch (error) {
     ok = false;
-    view.error = error;
-    if (stage) setStage(stage, 'failed', '');
+    v.error = error;
+    if (stage) v.stages[stage] = { state: 'failed', text: '' };
   } finally {
     app.busy.delete(id);
-    if (view?.id === id) view.progress = previous;
+    v.progress = previous;
   }
-  if (view?.id === id && app.screen === 'kb') {
+  if (still(v)) {
     rerenderKb();
-    if (!quiet) await loadBrowse({ reset: true, rebuilt: true });
+    // A failed rebuild leaves the error on screen; browsing the old index would only add a second message.
+    if (!quiet && ok) await loadBrowse({ reset: true, rebuilt: true });
   }
   return ok;
 }
 
 async function loadBrowse({ reset = false, rebuilt = false } = {}) {
   const kb = repo();
+  const v = view;
   if (!kb) return;
-  const generation = ++view.generation;
-  if (reset) { view.cards = []; view.next = null; }
-  const tags = Object.fromEntries(Object.entries(view.filters.tags).filter(([, value]) => value).map(([name, value]) => [name, [value]]));
-  const related = view.filters.related ? { card: view.filters.related.card, type: view.filters.relation || '' } : null;
+  const generation = ++v.generation;
+  if (reset) { v.cards = []; v.next = null; }
+  const tags = Object.fromEntries(Object.entries(v.filters.tags).filter(([, value]) => value).map(([name, value]) => [name, [value]]));
+  const related = v.filters.related ? { card: v.filters.related.card, type: v.filters.relation || '' } : null;
   try {
     const { result } = await app.core.job({
-      input: { op: 'browse', tags, title: view.filters.title, related, cursor: reset ? null : view.next, head: kb.head?.id ?? null },
+      input: { op: 'browse', tags, title: v.filters.title, related, cursor: reset ? null : v.next, head: kb.head?.id ?? null },
       repo: { id: kb.id, stage: firstStage.browse },
     });
-    if (generation !== view.generation) return;
+    if (generation !== v.generation || !still(v)) return;
     if (!rebuilt && kb.head && result.builtFrom !== kb.head.id) {
       // The index reflects an older commit (a crash between commit and index write, a clone or a pull): rebuild it.
       if (await rebuild({ quiet: true })) await loadBrowse({ reset: true, rebuilt: true });
-      else rerenderKb();
+      else if (still(v)) rerenderKb();
       return;
     }
-    view.browse = result;
-    view.browseError = null;
-    view.cards = reset ? result.cards ?? [] : [...view.cards, ...result.cards ?? []];
-    view.next = result.next ?? null;
-    if (view.stages.edition.state === 'idle') view.stages.edition.text = editionText();
+    v.browse = result;
+    v.browseError = null;
+    v.cards = reset ? result.cards ?? [] : [...v.cards, ...result.cards ?? []];
+    v.next = result.next ?? null;
+    if (v.stages.edition.state === 'idle') v.stages.edition.text = editionText();
     app.summaries.set(kb.id, { head: kb.head?.id ?? null, cards: Number(result.counts?.cards ?? view.cards.length),
       raw: Number(result.counts?.raw ?? 0), builtFrom: result.builtFrom ?? null });
     void rememberSummaries();
   } catch (error) {
-    if (generation !== view.generation) return;
+    if (generation !== v.generation || !still(v)) return;
     if (error.code === 'index-unavailable' && !rebuilt && kb.head) {
       if (await rebuild({ quiet: true })) await loadBrowse({ reset: true, rebuilt: true });
-      else rerenderKb();
+      else if (still(v)) rerenderKb();
       return;
     }
-    view.browseError = error;
+    v.browseError = error;
   }
-  if (app.screen === 'kb' && view.id === kb.id) rerenderKb();
+  if (still(v)) rerenderKb();
 }
 
 /** The Skill's name as the person reads it (the built-in Skill by its translated name). */
@@ -976,27 +1048,35 @@ function fail(error) {
 async function discard() {
   const ok = await confirm({ id: 'discard-confirm', title: t('error.discard'), text: t('error.discardConfirm'),
     confirmLabel: t('error.discard'), danger: true });
-  if (!ok) return;
+  const v = view;
+  if (!ok || !still(v)) return;
   try {
-    await app.core.call('repo.discard', { id: view.id });
-    view.error = null;
-    view.note = t('error.discarded');
-  } catch (error) { view.error = error; }
+    await app.core.call('repo.discard', { id: v.id });
+    v.error = null;
+    v.note = t('error.discarded');
+  } catch (error) { v.error = error; }
   await afterChange();
 }
 
-async function connectService() {
+/** 連線: sign in to the knowledge service; from a failed push (`push`), push again once connected. */
+async function connectService({ push = false } = {}) {
+  const v = view;
   // Sign-in needs the service address, so it opens the same box the create dialog uses (design §3.5).
   const body = h('div', { id: 'connect-body' });
   const box = dialog('connect-dialog', t('service.connect'), [body],
     [h('button', { type: 'button', value: 'cancel', id: 'connect-cancel' }, t('action.close'))]);
   box.open();
-  await serviceBox(body, async () => {
+  const connected = async () => {
     box.close();
-    view.error = null;
-    view.note = t('service.connected');
+    if (!still(v)) return;
+    v.error = null;
+    v.note = t('service.connected');
+    if (push) v.pushError = null;
     rerenderKb();
-  });
+    if (push) await pushNow();
+  };
+  // Already connected (signed in elsewhere meanwhile): nothing to type, go on at once.
+  if (await serviceBox(body, connected)) await connected();
 }
 
 // ---- 設定 (every configuration control of the knowledge base) ----
@@ -1090,14 +1170,18 @@ async function changeSkill() {
 /** 更換 Skill: every raw file again with the new Skill (a ② run that also passes through ③). */
 async function runSkill(handle) {
   const processor = view.processor;
+  const v = view;
   const summary = await stageWork('ingest', t('run.skill'), (signal, kb) => runChain('skill', kb, signal, { picks: [handle], processor, label: t('run.skill') }));
+  if (!still(v)) return;
   if (!summary) { await afterChange(); return; }
   setStage('ingest', 'done', t('stage.cards', { count: Number(summary.accepted ?? 0) + Number(summary.updated ?? 0) }));
-  setStage('merge', 'done', checkedText(summary));
-  await rememberLast(view.id, { ...summary, kind: 'skill', at: new Date().toISOString(), processor });
-  view.showRejected = Boolean(summary.rejected?.length || summary.removed?.length);
-  view.cardList = null;
-  await afterChange();
+  setStage('merge', summary.commit ? 'done' : 'failed', checkedText(summary));
+  await rememberLast(v.id, { ...summary, kind: 'skill', at: new Date().toISOString(), processor });
+  v.showRejected = Boolean(summary.rejected?.length || summary.removed?.length);
+  // Every raw file was redone: stage 1's counts of cards per raw file and stage 2's cards changed.
+  v.cardList = null;
+  v.rawList = null;
+  if (!await afterChange()) return;
   if (summary.commit) await pushAfterRun();
 }
 
@@ -1108,7 +1192,9 @@ async function saveNames(titleValue, aboutValue) {
   const about = aboutValue.trim();
   if (!kb || busy()) return;
   if (!title) { view.settingsState = { text: t('settings.nameRequired'), error: true }; rerenderKb(); $('settings-title')?.focus(); return; }
-  view.settingsState = { text: t('settings.saving') };
+  const v = view;
+  v.settingsState = { text: t('settings.saving') };
+  // busy() sees this, so 全部自動執行 and the stage buttons wait until the names are saved.
   app.busy.set(kb.id, 'run');
   rerenderKb();
   let changed = false;
@@ -1117,24 +1203,26 @@ async function saveNames(titleValue, aboutValue) {
       repo: { id: kb.id, stage: ['kb.json'] } });
     changed = Boolean(result?.changed);
     if (changed) await app.core.call('repo.update', { id: kb.id, title, about });
-    view.settingsState = { text: t('settings.saved') };
+    v.settingsState = { text: t('settings.saved') };
   } catch (error) {
-    view.settingsState = { text: describe(error).text, error: true };
+    v.settingsState = { text: describe(error).text, error: true };
   } finally {
     app.busy.delete(kb.id);
   }
-  await afterChange({ reindex: changed });
+  if (!await afterChange({ reindex: changed })) return;
   if (changed) await pushAfterRun();
-  $('settings-state')?.focus();
+  if (still(v)) $('settings-state')?.focus();
 }
 
 async function publish() {
+  const v = view;
   const done = await stageWork('push', t('run.publish'), async (signal, kb) => {
     if (!await serviceConnected()) throw Object.assign(new Error('signed out'), { code: 'service-signed-out' });
     await app.core.call('repo.remote', { id: kb.id, action: 'create', expectedHead: kb.head?.id ?? null });
     return {};
   });
-  if (done) view.note = t('service.published');
+  if (!still(v)) return;
+  if (done) v.note = t('service.published');
   await afterChange();
 }
 

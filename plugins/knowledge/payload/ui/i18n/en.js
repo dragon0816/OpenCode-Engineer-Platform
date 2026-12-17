@@ -201,6 +201,7 @@ export default {
   'error.indexUnavailable': 'The index is not built yet. Go to Knowledge base and press Run this stage.',
   'error.model': 'The Gateway model did not answer. Nothing changed.',
   'error.cancelled': 'Cancelled; nothing changed.',
+  'error.cardsRejected': 'None of the cards made this time passed the check, so the knowledge base did not change. See the reasons under Build the relational database, then change the Skill or the raw data and run again.',
   'error.timedOut': 'It took too long and was stopped; nothing changed.',
   'error.busy': 'OEP is busy with other work. Try again in a moment.',
   'error.closed': 'This page was closed. Open it again.',

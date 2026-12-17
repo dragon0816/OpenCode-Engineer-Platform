@@ -201,6 +201,7 @@ export default {
   'error.indexUnavailable': '索引還沒建好。請到「產出知識庫」按「執行此階段」。',
   'error.model': 'Gateway 模型沒有回應。知識庫沒有改變。',
   'error.cancelled': '已取消，知識庫沒有改變。',
+  'error.cardsRejected': '這次做出的卡片都沒有通過檢查，知識庫沒有改變。請到「建立關聯資料庫」看退回原因，修改 Skill 或原始資料後再執行。',
   'error.timedOut': '處理太久而停止，知識庫沒有改變。',
   'error.busy': 'OEP 正在執行其他工作，請稍後再試。',
   'error.closed': '這個頁面已關閉，請重新開啟。',
