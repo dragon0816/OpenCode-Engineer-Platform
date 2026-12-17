@@ -244,6 +244,7 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
         "updated": sum(1 for item in result["accepted"] if item["status"] == "updated"),
         "ocr": ocr, "rejected": rejected, "removed": removed,
         "stored": result["raw"]["stored"], "unused": result["raw"]["unused"], "index": result.get("index"),
-        # Links and junctions in picked folders that core did not follow (input/staging.json, design §6.2).
-        "skipped": job.skipped_links(),
+        # Links and junctions not followed: those core skipped in picked folders (input/staging.json, design §6.2)
+        # and those the worker skipped in staged outputs. One shape everywhere: the names.
+        "skipped": sorted(set(job.skipped_links()) | set(result.get("skipped") or [])),
     }}

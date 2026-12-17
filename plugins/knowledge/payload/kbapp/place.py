@@ -246,7 +246,7 @@ def place(job, host, request):
         "kept": sorted(keep_import),
         "raw": {"stored": [{key: item[key] for key in ("sha256", "name", "path")} for item in stored],
                 "unused": unused},
-        "skipped": [reason("raw-skipped-link", name=name) for name in skipped],
+        "skipped": sorted(set(skipped)),  # names of links not followed (plain strings, as in the run summary)
         "committed": False, "head": request.get("head"),
     }
     if kind == "import" and not accepted:

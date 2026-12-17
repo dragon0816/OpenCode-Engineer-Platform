@@ -23,7 +23,7 @@ from .host import HostError
 from .jobdir import walk_files
 from .place import looks_like_card
 from .rawname import sha256_file
-from .reasons import Refusal, reason
+from .reasons import Refusal
 
 STATE = "convert.json"
 
@@ -138,6 +138,6 @@ def run_convert(job, host, request):
         "existing": sorted(sha for sha, entry in entries.items() if entry["status"] == "existing"),
         "remaining": remaining,
         "ocrPagesThisJob": ocr.used,
-        "skipped": [reason("raw-skipped-link", name=name) for name in skipped],
+        "skipped": sorted(set(skipped)),  # names of links not followed (plain strings, as in the run summary)
         "head": applied.get("head") if isinstance(applied, dict) else request.get("head"),
     }

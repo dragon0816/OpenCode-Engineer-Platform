@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import unittest
@@ -223,6 +224,28 @@ class RunTests(ChainCase):
         self.assertEqual([(item["id"], item["title"]) for item in summary["removed"]], [("x100-safety", "X100 safety notes")])
         self.assertFalse((self.core.repo / "cards" / ("gen-" + support.SHA_A[:8] + ".md")).exists(),
                          "the replaced Skill card is still removed in the commit")
+
+    @unittest.skipUnless(os.name == "nt", "a junction needs Windows")
+    def test_skipped_links_are_names_in_one_list(self):
+        # Regression: place and convert listed skipped links as reason dicts while the summary listed names, and the
+        # links the worker skipped in helper outputs never reached the summary.
+        import _winapi
+        from unittest import mock
+        target = self.tmp / "elsewhere"
+        target.mkdir()
+        original = self.core.job
+
+        def job_with_link(*args, **kwargs):  # a link inside a staged helper output of the place job
+            job = original(*args, **kwargs)
+            helpers = [path for path in (job.inputs / "outputs").glob("helper-*")]
+            if helpers:
+                _winapi.CreateJunction(str(target), str(helpers[0] / "linked"))
+            return job
+        self.core.job = job_with_link
+        with mock.patch("kbapp.jobdir.Job.skipped_links", return_value=["picked link"]):
+            summary = self.page.run("raw", picks={"p1": {"a.txt": support.RAW_A}}, processor="codex")["summary"]
+        self.assertEqual(summary["accepted"], 1)
+        self.assertEqual(summary["skipped"], ["linked", "picked link"])
 
     def test_changed_head_fails_the_run(self):
         head = self.core.head()
