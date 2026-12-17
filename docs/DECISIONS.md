@@ -7813,6 +7813,39 @@ obvious from the code:
 - **Versions.** Knowledge-Base 1.2.4 and BI Knowledge 1.9.4 (1.2.3 / 1.9.3 shipped with 1.0.63); the UI-only import
   check in the builder test moves to 1.2.5.
 
+## 2026-12-15 · Setup's Gateway page ignores input queued while it starts the preflight worker (branch `t3/fix-gateway-page-autoadvance`)
+
+Field report: the 1.0.63 → 1.0.64 company upgrade on the test PC went from the Gateway page to "Installing" about two
+seconds after the page appeared, with nobody touching it (the same was seen on the 1.0.63 upgrade). Not by design: the
+2026-12-03 entry requires interactive setup to wait until the person activates **Install**.
+
+- **Root cause.** `StartGatewayPreflight` runs on the wizard's only thread (from the first `PollGatewayPreflight`
+  tick). Extracting the worker scripts from the 450 MB setup took 2,016 ms on that PC, so the page was frozen while
+  already shown. `ClickGatewayInstall` accepted any `BN_CLICKED` that arrived afterwards, including one produced by input
+  queued during the freeze (its only check was Return without focus on Install). The field log matches exactly: worker
+  launched at 2,047 ms, then `gateway preflight wizard: 1938 ms (cancelled, last phase: worker-startup)` — `cancelled`
+  with setup continuing can only come from `ClickGatewayInstall` (a confirmed Cancel ends setup), and `Section -Install`
+  fails interactive setup unless `InstallConfirmed` is 1. Posting one click to Install during a two-second freeze
+  reproduces the same log and the installation. Not causes: the welcome and components pages are never skipped, an
+  embedded company config or a saved choice only preselects a radio button, the preflight timer never posts Next, and
+  `IsSilent` cannot be true with the wizard shown. Which input reached the frozen page on the company PC is not known.
+- **Fix.** The page records when it starts to accept input (`$GatewayInputReady`: just before `nsDialogs::Show`, and
+  again after the worker has been started). `ClickGatewayInstall` compares it with `GetMessageTime()`, the time of the
+  input behind the click, and ignores older input. The person then activates Install again. Silent setup does not show
+  the page and is unchanged.
+- **Log.** `gateway setup page: ignored an Install activation queued N ms before the page accepted input`,
+  `left by Install (Return)` / `left by Install (click or Space)`, and `left by Back`. Cancel keeps its
+  `(cancelled, …)` line.
+- **Test.** `desktop-installer.test.ts` compiles the real script with NSIS 3.11 from the release cache (skipped when
+  the archive is not cached), with a two-second pause standing in for the slow extraction and with the install section
+  replaced by a marker. A click queued during the pause leaves the page in place and logs the ignored activation; a
+  later click leaves by Install. On the previous script the test fails with the field's `cancelled, last phase:
+  worker-startup` line.
+- **Rejected.** A fixed grace period after the page appears (it would also drop a deliberate click on a fast PC and
+  still accept input queued during a longer freeze); disabling Install during the freeze (queued input is still
+  delivered when the page resumes, and the button would be enabled by then); moving the extraction to another thread
+  (NSIS `File` runs on the installer thread; a larger change, kept as a follow-up to shorten the 2-second freeze).
+
 ## 2026-12-15 · Collapsed builder header is the stage row alone (owner feedback 2026-12-15, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.5, BI Knowledge 1.9.5)
 
 Owner feedback on 建立知識庫: 「收合」 was useless because it barely freed space. Collapsing only swapped the three
@@ -7952,6 +7985,173 @@ of the page but is rarely changed.
 - **Import test.** The UI-only import check in `application-builders-browser.test.ts` reads Knowledge-Base's version
   from its manifest and builds the fix as the current patch plus 1000 (today 1.2.1008), so it never collides with a
   real round's version.
+
+## 2026-12-16 · OEP's GitHub OAuth App client ID is set in the repo config
+
+The owner registered OEP's GitHub **OAuth App** (not a GitHub App) with **Enable Device Flow**. No client secret was generated. Its public client ID now fills both `config/connectors.json` (`github.clientId`, Capabilities → Connectors) and `config/issue-report.json` (report an issue). Before it was written, GitHub's device-code endpoint accepted the ID.
+
+- Builds from 1.0.65 show the GitHub connector as **Not connected** instead of **Not set up**. A company config can still override the ID.
+- `tests/contract/issue-report.test.ts` now asserts the following:
+  - the shipped config is configured, with a well-formed ID;
+  - a placeholder file still means not configured. This was an explicit check for the case the old shipped file used to cover.
+- `tests/e2e/connectors.ts` expects GitHub to be `not-connected` before any company config is applied.
+
+**Rejected:**
+- A GitHub App. Its form requires a webhook URL and per-permission setup, and its user tokens expire. OEP's device-flow code targets OAuth Apps.
+- Keeping the placeholder and setting the ID only in the company config. The ID is public, and the same app serves the public issue report.
+
+Google (Gmail, Calendar) still needs the company's Google Cloud OAuth client (see `docs/help/usage/connectors-admin.md`).
+
+## 2026-12-16 · A missing or broken version folder is reinstalled, and an elevated setup warns first (1.0.65)
+
+**Field report.** A colleague installed 1.0.62 with **Run as administrator**, and the desktop shortcut then did not open OEP. They deleted `%LOCALAPPDATA%\Programs\OEP\1.0.62` by hand and ran the same installer again. Setup reported success, but it installed nothing and created no shortcut.
+
+**Cause of the silent "success".** Setup decided "already installed" from `current.json` alone (version, manifest SHA-256 and journal state). `Install-OEP.ps1` had the same early return. It never checked that the version folder still existed.
+
+**Decision, missing or broken folder.**
+- New `Get-InstalledStateOEP` in `OEP-Maintenance.ps1` checks the version folder that `current.json` names. It returns `intact`, `missing`, `manifest` (absent, or a different release) or `files` (inventory or size mismatch). It uses the same metadata check as the upgrade and ignores bytecode in `__pycache__`.
+- Setup (`Install-OEPDesktop.ps1`) is "already installed" only when that folder is intact. When the folder is broken and the journal is settled (`committed` or `rolledBack`, or there is no journal), setup runs `Install-OEP.ps1` as a first installation. This applies to the same version, an older version, and `/REPAIR`. The run writes `current.json`, recreates the Start menu shortcut and passes the wizard's desktop-shortcut choice. The log records `current.json names <v> but its folder is missing; reinstalling`. A newer broken version still refuses a downgrade (exit 3).
+- An unsettled journal (`prepared` or `restoring`) still goes to `Upgrade-OEP.ps1`, which recovers from the journal.
+- `Install-OEP.ps1` reinstalls in the same situation. It replaces only the broken folder of the version that `current.json` names; another folder of the same version must still match. It keeps a desktop shortcut and a logon task that already exist.
+- `Upgrade-OEP.ps1` run directly refuses a broken current version and says to reinstall: backup, migration and rollback need the installed version. The one exception is a same-version `-Repair` with altered files.
+- `%LOCALAPPDATA%\OEP` is never touched. The rollback and journal guarantees are unchanged.
+- The reinstall does not run the offline migration. Stores migrate when OEP opens them (`data-migrations.ts` just opens each store), as after Uninstall (keep data) followed by Install.
+
+**Elevated setup: what goes wrong (inferred, not reproduced).** A non-interactive agent session cannot elevate, so this was reasoned from the code.
+- Same account (an administrator who accepts the UAC prompt): files and the data folder are owned by Administrators. Their ACLs are still inherited from the profile, which gives the user full control. OEP checks no ownership, and DPAPI and HKCU belong to the same user. Setup opens OEP through Explorer, so OEP itself runs non-elevated. However, the built-in gateway that setup starts keeps running elevated, and a non-elevated OEP cannot stop or restart it.
+- Another account (a standard user who types an administrator's credentials): `%LOCALAPPDATA%`, the Start menu, the desktop and HKCU belong to the administrator. OEP is installed in that profile, and Explorer then opens OEP as the signed-in user, who cannot read that profile. This matches "the shortcut does not open OEP".
+- Making the elevated install harmless was rejected. Installing into the invoking user's profile from another account would need that user's registry hive, shortcuts and scheduled task. Starting the gateway de-elevated is not a small change. Fixing ownership alone would not fix either failure.
+
+**Decision, warning.**
+- The NSIS wizard checks `TokenElevation` in `.onInit`. When setup is elevated, it shows the owner's message (zh-TW and en) with OK and Cancel, and Cancel is the default. Cancel ends setup with exit code 2.
+- Silent installs only log a warning. `Install-OEPDesktop.ps1` also logs whether the elevated account is the desktop's account or another one, without naming either.
+- `Install-OEP.ps1` run directly (the portable ZIP's `Install OEP.cmd`) prints the same warning. On a console it asks for `Y`, and Enter cancels. No other approval gate was added.
+- Tests stub the check with `OEP_TEST_ELEVATED` (`same` or `other`), honored only when `OEP_MAINTENANCE_TEST=1`.
+
+**Rejected.**
+- Checking only that the folder exists: an emptied or altered folder would still count as installed.
+- Hashing every file on each setup start: the metadata check is the one upgrades already trust. The full hash runs during installation.
+- Turning a broken older version into an upgrade: there is no previous version to back up against or roll back to.
+- Requiring elevation to be absent: the owner asked for a warning with a choice, not a block.
+
+**Review follow-up (same day).**
+- `Upgrade-OEP.ps1` refuses with the reinstall message only when there is no installed release to verify (`missing` or `manifest`). For altered files (`files`), the existing verification runs and names the exact file, including the security-software hint, as before.
+- A `current.json` without a valid version (for example `{}`) now counts as broken in both setup and `Install-OEP.ps1`. Both reinstall cleanly and keep the data; the log says `current.json names no valid version; reinstalling`. Only a known newer version blocks a downgrade.
+
+## 2026-12-16 · SDE weekly mail: per-member split chart beside the instrument pie (owner-approved for 1.0.65, branch `t3/weekly-member-chart`)
+
+The owner asked for AEP's weekly mail layout (`weekly_report/{chart,mail,effort}.py` in the AEP repository): a "Tickets per team member" line, the instrument pie on the left and a horizontal stacked bar chart, "Split per team member", on the right.
+
+- **Counting matches AEP `effort.py`.** Only tickets counted this week (a marked comment in the window) feed the charts. A ticket counts once under each distinct instrument it names, and a ticket naming none counts under the instrument `Unassigned`. A ticket with no assignee belongs to the member `Unassigned`. Order is AEP `_ordered`: larger count first, then name by code point (not locale), `Unassigned` last. `prepareWeekly` adds `split` (`{member: {instrument: count}}`) and `tickets` (counted tickets) to the mail review; the pie title reads "Tickets by instrument (N instrument-tickets from M tickets)", and a note explains N > M when a ticket names several instruments.
+- **Behaviour change in the instrument pie:** tickets without an instrument were left out of it before; they are now counted as `Unassigned` (AEP does this). The instrument pie no longer folds instruments past the eighth into "Other" (AEP `slices_for` keeps every name, after the owner rejected that loss on AEP in 2026-10). The eight existing colours are kept; colour 9 onwards is a lighter tint of the same palette, and `Unassigned` is grey `#898781`, so the bars and the pie share one colour per instrument. The Assignee and Account pies are unchanged (still eight slices with "Other").
+- **Rendering stays pure TypeScript** (`company-weekly-chart.ts`): the same hand-written PNG encoder as the pie, plus a 5×7 bitmap font drawn for OEP (printable ASCII) at 2× for member names, counts, totals, axis ticks and the `instrument-tickets` axis label. Titles and the instrument legend are HTML text next to the images, so they survive blocked images and any script. A member name the font cannot draw (non-ASCII, e.g. CJK) is labelled `#<position>` in the picture and spelled out under it; names over 18 characters are shortened in the picture only. The bar chart is a second inline CID image, `oep-weekly-members`; the pie keeps `oep-weekly-byinstrument` and grows to 200 px with 3×3 supersampling. No new limit for real weeks: a 15-member × 12-instrument chart is 504×512 px with 8-character names and 540×512 px with names up to 11 characters, about 13 KB (the test bounds it at 760×560 px and 64 KB). Width grows with the longest drawn name (at most 18 characters, 624 px).
+- **v2 is unchanged:** the read-only v2 report (XLSX + Markdown) has no mail and no pie. A v1 run paused before this change (no `split` in its mail review) still renders the pie without the bar chart.
+- **Review fixes (same day, before merge):**
+  - Names are normalised before counting. An assignee is trimmed with inner whitespace collapsed, so `Member A ` and `Member A` are one member; blank is `Unassigned`.
+  - Instruments are normalised the same way and also deduplicated case-insensitively, both per ticket and across the week. The first spelling seen that week is the one shown.
+  - `unassigned` in any letter case, as an assignee or an instrument, is the grey `Unassigned` bucket that sorts last.
+  - The chart's tick step returns 1 for non-finite or non-positive input instead of looping. The chart refuses more than 200 bars or more than 2,000 segments in one bar. The weekly plan reads at most 100 tickets of at most 15 instruments, so a real week never reaches either bound. Counts that are not positive safe integers are ignored.
+  - Every segment advances at least one pixel, so a very small segment never paints over its neighbour. The white edge between segments is drawn only where a segment is 3 px or wider.
+  - Tick labels are thinned to every n-th tick when the widest label would not fit, and the last label always stays.
+  - A bar carries an explicit `renamed` flag, so a long ASCII name starting with `#` is not listed as renamed. `split: null` is treated like a missing split, so no bar chart is drawn.
+  - Second round: names are NFC-normalised. Instruments are deduplicated by an NFKC + lower-case key, so NFD spellings and full-width letters (`ＳＸ－１００`) join `SX-100`. The display spelling is the first one counted this week; a workbook row without comments this week no longer sets it. A mail review over the chart bounds keeps the pie and text and drops only the bar chart, instead of failing the draft. The x-axis baseline runs under the widest bar.
+- **Not ported:** AEP splits a free-text Production field on `, ， ; / & +` and maps aliases. OEP keeps the connector's instrument list as it arrives (GitHub splits on `, ; newline`; Jira returns a list).
+- **Rejected:** Matplotlib or a canvas/font package (new dependency, and the pie is already dependency-free); an SVG image (Outlook desktop does not render SVG); bars as HTML table cells only (AEP's fallback; the owner asked for an image like AEP's); drawing names with a system font (not available to the adapter without a native dependency).
+
+## 2026-12-16 · GitHub Copilot as an external helper (owner request, branch `t3/copilot-provider`, target 1.0.65)
+
+- **Decision (owner).** Add GitHub Copilot as an AI provider with the same sign-in experience as Codex and Claude Code. This supersedes 「Copilot 暫緩」 in the 2026-11-22 Phase 3 owner decision above and in `docs/PHASE3_REQUIREMENTS.md` D2.
+- **How.** Copilot is the sixth helper (`copilot_cli`, label 「Copilot」) and uses the existing path: install, sign-in, status, recheck, enable/disable (default off), run records, cards, helper turns, the assistant model source and the project orchestrator choice. Web migration 051 rebuilds the CHECK-constrained helper tables, the same way 042 did for Antigravity. The full design, sources and test plan are in `docs/design/PROPOSAL_COPILOT_HELPER.md`.
+  - OEP installs the official CLI `@github/copilot`, pinned at **1.0.119**, through npm. It turns off Copilot's self-update and prefers the native `copilot.exe`.
+  - Sign-in uses Copilot's own `login --web-flow`, `login --device-code` or `login --with-token` (fine-grained token). OEP's existing relay shows only the GitHub link and code.
+  - Copilot has no status or sign-out command. Status is read from the profile's `config.json`, with no model call. Sign-out retires the OEP Copilot profile, as for Antigravity. The token stays in Windows Credential Manager, where Copilot keeps it; OEP never reads or deletes it.
+  - Each data folder has its own Copilot profile (`COPILOT_HOME`, cache, an empty `GH_CONFIG_DIR`). The owner's `COPILOT_*`, `GITHUB_COPILOT_*`, GitHub token and host variables are removed, and `COPILOT_ALLOW_PROCESS_SPAWN=0` is set for checks and turns.
+  - Each turn gets only the file tools, and denies shell, url, memory and the secret file names. Plain turns write only in the working copy. Project and allowed-folder turns read in place with `--add-dir` and `--deny-tool=write`.
+  - A new failure code `external-cli-copilot-access` explains, in both languages, that the GitHub account has no Copilot entitlement or an organization policy blocks the CLI.
+  - GitHub fine-grained tokens (`github_pat_…`) are now masked like classic tokens in run records, delegation summaries and helper input checks. A Copilot error could print one.
+- **Kept unavailable**, because Copilot cannot enforce what Codex and Claude Code enforce:
+  - web fetch and search: there is no private-network or redirect blocking;
+  - edits on project and allowed-folder turns: `--add-dir` is writable, and a Windows-path write deny could not be verified live;
+  - opening allowed single files: they are named in the prompt only;
+  - plugins and subagents, as for Gemini CLI, Cursor and Antigravity;
+  - BI conversion, which is frozen;
+  - session resume.
+- **Reason.** Owner request. Copilot fits the existing helper guarantees. Where a guarantee could not be enforced, the capability was left off rather than weakened (precedent: Antigravity, 2026-12-07).
+- **Rejected alternatives:**
+  - The GitHub Copilot language server or the Copilot SDK. These are not the official CLI, and they offer no device or web sign-in that OEP's flow can relay.
+  - Running Copilot with the owner's `~/.copilot`. Its hooks, MCP servers, custom instructions and trusted folders would apply to OEP turns.
+  - `--allow-all-tools` or `--allow-all-paths` to match Claude Code's edits on project turns, which would weaken the write restriction.
+  - Listing real model names by starting a signed-in session for each check, which costs a model session; the model choice is **Auto**.
+  - Deleting the Credential Manager entry on sign-out. OEP never touches real credential entries, and GitHub revocation is the reliable way.
+
+## 2026-12-16 · Copilot helper review fixes (branch `t3/copilot-provider`)
+
+A review of the Copilot helper found that Copilot 1.0.119 loads more configuration from a folder than the first design assumed. The CLI's own help says that `--add-dir` loads that folder's `.github/skills` and `.github/agents` as trusted configuration. It also finds skills in `.github/skills`, `.agents/skills` and `.claude/skills`, and `-p` runs skip only workspace MCP servers and repository hooks.
+
+- **Decision.** OEP refuses a Copilot project or allowed-folder turn when the folder has `.github/skills`, `.github/agents`, `.agents`, `.claude/skills`, `.claude/agents`, `.claude/commands` or `.copilot`. The new failure code `external-copilot-project-config` says so in both languages. Other helpers are unchanged.
+- **Copy filters.** The working copy now also drops `.agents`, `.github/extensions` and `.github/mcp.json` for Copilot. `.mcp.json` is now dropped for every helper; before, the filter matched `mcp.json` only.
+- **Read denies.** Copilot's read denies now use Claude Code's full blocked list (including `.oep`, `AGENTS.md` and `CLAUDE.md`), plus `.copilot` and `.github/mcp.json`. `.copilot` is also a blocked name for external sources.
+- **Token store (not changed, owner decision needed).** With a fresh `COPILOT_HOME`, Copilot still keeps its token in the Windows user's credential store, which the person's own terminal Copilot also uses. Copilot 1.0.119 has a `storeTokenPlaintext` setting that writes the token into the profile's `config.json`. That would separate OEP's sign-in, but it stores the token in plain text in the data folder, and whether Copilot then skips the shared lookup is not verified. OEP keeps the shared store for now and documents it; the options are in `docs/design/PROPOSAL_COPILOT_HELPER.md` §7. Tests never read, write or delete real credential entries.
+- **Reason.** A bound project's skills and agent definitions would otherwise reach the model as trusted instructions. Refusing is the only option that keeps the guarantee without weakening other features.
+- **Rejected alternatives:**
+  - Copying the whole project into a filtered working copy for every turn. Projects can be large, and reads would no longer be of the live folder.
+  - Copilot's `ignoredSkillsLocations` setting. Its format is not documented for this version, and it does not cover agent definitions.
+  - Relying on `--available-tools` to make loaded skills harmless. Skills and agents still change the prompt.
+
+## 2026-12-16 · Copilot keeps the shared Windows credential store (owner decision)
+
+- **Decision (owner).** 「維持共用，說明清楚」: OEP's Copilot sign-in keeps using the Windows Credential Manager entry that Copilot shares with the person's own terminal Copilot. OEP does not enable `storeTokenPlaintext`. The design note (§2, §7) and the help page explain the sharing, and that OEP's Sign out does not remove the token.
+- **Reason.** The token stays encrypted under the Windows user's key. Plaintext storage was never verified to actually separate the token lookup.
+- **Rejected alternative.** `storeTokenPlaintext` in OEP's Copilot profile. It would store a GitHub token unencrypted in the data folder, and it would still need a live check with a real account.
+
+## 2026-12-16 · Copilot skips Skill folders on every drive; sign-in help names the shared token (branch `t3/copilot-provider`)
+
+- **Decision.** OEP's Copilot home gets a `settings.json` with `ignoredSkillsLocations` set to every drive root (`A:\` to `Z:\`). OEP writes it again when it is missing or changed. Copilot looks for Skills in the working folder and every parent up to a repository root. OEP's working copies sit under the user's profile with no repository root above them, so without this setting Copilot would read the Skills in the user's own folders and put their names and descriptions into the turn.
+- **How it was checked.** Pinned 1.0.119, synthetic Skills in a fake home and its parents, `copilot skill list`. With the setting, only Copilot's three built-in Skills are listed. A parent folder in the list also covers the folders below it. The same field reaches the `-p` session in the program, but it was not checked in a signed-in turn.
+- **Sign-in help.** The Copilot sign-in help in both languages now says the Windows Credential Manager sign-in is shared with Copilot in the person's own terminal, and that OEP's Sign out does not delete it (owner decision above: 「維持共用，說明清楚」).
+- **Rejected alternatives:**
+  - An empty `.git` folder in the working copy to stop the search. It works in `copilot skill list`, but it changes the edit area that OEP collects, and a repository root may change what else Copilot does.
+  - Listing only the drive of the working copy. Every drive root costs nothing and also covers a data folder moved to another drive.
+
+## 2026-12-16 · Agent terminal: subfolders, 300 s commands and an approval card for cmd lines past a set scope (owner decision, branch `t3/terminal-npm`)
+
+Field test on 1.0.64: asked to create projects with npm, the agent could not run in a subfolder and used
+`cmd /c "cd /d web && npm install && npm run build"` instead (so `del /f` and `rmdir /s /q` ran as well, although the tool
+said "no shell"); a cold-cache `npm install` (~85 s) was ended at 75 s; and the timeout came back empty with no guidance.
+Owner decisions of 2026-12-16, in the owner's words for the shell: 「承認 agent 可用的 cmd 指令，如果有超過定義的權限，需經跳出卡片要求使用者的同意」.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **Subfolder.** `cwd: "folder"` takes `subfolder` (relative). Refused before use: `..`, `.`, drives (also `C:x`), roots,
+  UNC and device paths, `:` (streams), device names, wildcards, control/bidi characters, trailing dot or space. At use the
+  real folder must exist, be a folder, and lie inside the real bound folder after links and junctions.
+- **300 s.** `timeoutSeconds` 5–300 for folder commands, default 75; the sandbox copy keeps 75. The broker's 80 s MCP
+  deadline stays (raising it broke delegation turns); a folder command runs on the turn's signal and a call answers
+  `running` with the output so far before the broker's deadline; the same call again re-attaches (the
+  `oep_request_secret` pattern). Commands still running when their turn ends are stopped. The empty field result was the
+  broker's own timeout (75 s plus overhead > 79 s), not the command's.
+- **Timeout and failure.** The output so far (redacted, capped) comes back with a short note: may have partly changed
+  files, check the folder, rerunning once is usually fine (npm cache), do not combine deleting with installing.
+- **cmd scope.** Runs without a card only when every part is cd/chdir/pushd/popd or mkdir inside the project, echo, dir,
+  type, where, set (read), or npm/npx/pnpm/yarn/node/corepack/git/python/py/pip/dotnet/oep-app with no argument outside
+  the project, joined by `&&`, `||`, `&`, with only `>nul`/`2>nul`/`2>&1` redirections. Everything else (delete, move,
+  rename, `>` to a file, pipes, `%…%`/`!…!`, `^`, `start`, `call`, `for`, `if`, other shells inside the line, outside
+  paths, unparseable text, cmd options other than `/d /s /q`) asks. Elevation and download-and-run stay refused before the
+  scope, card or not. Delegated, sub-agent, scheduled and agent-task turns have no folder command and no card.
+- **Card.** Reuses the outside-path consent card: `commandRequest` on the turn, `grantCommand`/`denyCommand` answer
+  turns saved with the decision in one transaction (409 on a second answer), attention entry `agent-command-request`.
+  Allow once runs exactly that program, arguments and subfolder once in the answer turn; Deny is told to the model and the
+  same command is not asked again in the conversation. No "always allow". **Telegram:** the reply carries Allow once /
+  Deny buttons (`oepcmd:`), as for outside paths; Telegram conversations are not visible on the desktop.
+- **This overrides** the 2026-12-10 note "`oep_terminal` does not ask" for cmd lines only, at the owner's request. No
+  other gate, permission, time or turn limit was added.
+- **Behaviour change.** Lines that worked before now ask, e.g. `echo x> file.txt`, `rmdir /s /q node_modules`. The
+  main-terminal e2e wrote its file with `echo … >`; it now writes it with `node -e` inside the scope.
+- **Not changed / open for the owner.** A program run directly (`program: "powershell"`, `"node"`, …) is outside the
+  cmd scope and runs as before; the Outlook fallback Skill depends on direct PowerShell. So the scope is a consent
+  boundary for shell lines, not a sandbox. Owner to confirm whether direct PowerShell should also ask. Chat terminal
+  cards (the owner's 「執行」) keep their 75 s default.
+- **Rejected.** Raising the broker/OpenCode deadline; a terminal-only MCP server; a `wait` argument or status tool; a card
+  for every cmd line; allowing every program inside cmd lines; "always allow".
 
 ## 2026-12-16 · Round 5: open an existing server knowledge base, and five 1.2.8 field findings (owner feedback 2026-12-16, branch `t3/compact-kb-builder-header`, Knowledge-Base 1.2.10)
 
@@ -8220,6 +8420,143 @@ of the page but is rarely changed.
   table ends a stray closing fence. Not changed: a lazy line right after `- item` (no blank line) stays in the item,
   as CommonMark says, so later four-space lines there are still the item's table. (5) The failed-files notice uses the
   locale's list separator and the singular for one file. Each has a test that fails without it.
+
+## 2026-12-16 · BI Knowledge 1.9.8 vendored, hidden from new installs; knowledge inbox moves to Knowledge-Base 1.2.9 (owner decisions 2026-12-15/16, branch `t3/bi-freeze-kb-inbox`)
+
+- **Frozen bytes (research option A).** `plugins/frozen/BI-Knowledge-1.9.8.oepapp.gz` holds the 1.9.8 release
+  (3,568,219 bytes, SHA-256 `ba3d28a7…4fd8e`; `npm run build:plugin:bi` at `6312ae6` reproduced it exactly, built from
+  `da73dcd`). `BI-Knowledge-1.9.8.json` records size, digest and the digests of the two pdf.js entries.
+  `packBiPlugin()` (scripts/plugins/bi.mjs) returns the verified frozen package; only the test-only `--legacy` variant is
+  still built from `plugins/bi-knowledge/`. Releases, `build:plugin:bi` and the BI tests ship these bytes.
+- **Why gzip.** The commit hook scans files as text, and pdf.js inside the package contains an identifier (`t2` dot `local`) that matches
+  the internal-hostname rule; the hook runs a snapshot of the scanner, so a scanner change would not reach it. The
+  compressed file has no hits. `tests/contract/frozen-applications.test.ts` scans every entry with the public-repo rules
+  (pdf.js only with the upstream policy, by its recorded digest), and the release scan reads the frozen pdf.js entries by
+  the same record, so a later pdfjs-dist update does not change how the frozen copy is scanned. Rejected: committing the
+  plain `.oepapp` (blocked by the hook; `--no-verify` is not allowed), Git LFS (not set up for this repo), and rebuilding
+  1.9.8 from a pinned commit at release time (needs the old tree and toolchain on every build).
+- **Test replaced, not weakened.** `kb-sources.test.ts` "byte-identical Python payloads in both packages" becomes
+  "BI Knowledge is the frozen 1.9.8 package" (digest check). The old check kept the two packages in lockstep; with BI
+  frozen it would block every Knowledge-Base worker change. BI's workers are now pinned more strictly (by digest).
+- **Hidden from new installs.** OEP has no automatic install or catalog of the bundled Applications; new users are sent
+  to them by the Quick Start and the colleague guide. Both now install Knowledge-Base; the Applications list and
+  navigation show a localized 「舊版」/"Legacy" label and note on BI Knowledge (`legacyApplications` in
+  apps/web/src/plugins.js). The release keeps `plugins/BI-Knowledge.oepapp` for existing installs and manual reinstall.
+  Rejected: moving it to `plugins/legacy/` in the release (changes the path existing guides, CI and the desktop test
+  use, for no protection beyond the docs) and removing it from the release (an existing user could not reinstall).
+- **Knowledge inbox in Knowledge-Base (OEP core, ships with OEP 1.0.65; Knowledge-Base 1.2.9).** The inbox stays an
+  OEP service (`bi_sources`, `bi_schedules`, the 「BI」 Telegram bot, delegation to the `bi` assistant); only the
+  Application that builds is chosen per target. Knowledge-Base 1.2.9 declares the same intake as BI (Telegram, web,
+  schedule, delegation; pipeline `bi`); `inboxApplications` in package.ts lets exactly the two first-party builders
+  declare it. Precedence:
+  - a source or schedule with a target belongs to the builder that lists that knowledge base — Knowledge-Base for its
+    own, BI Knowledge for every other (its own and earlier BI ones);
+  - intake without a target goes to Knowledge-Base when it is enabled and declares the inbox, else BI Knowledge;
+  - inbox status (missing/disabled/enabled) is per target, so Telegram stops saying 「BI 知識庫應用程式未安裝」 when
+    Knowledge-Base can process it, and a BI-owned target still reports BI as missing (its sources stay saved);
+  - the one inbox schedule can be replaced or paused only from its owner's page while the owner is enabled; the other
+    page shows who holds it. Disabling or removing the owner lets the other Application take it over.
+  No migration: schedule and source rows are unchanged, ownership is derived from the target. Nothing is moved, so
+  nothing is lost or duplicated; sources saved for a BI target wait for BI.
+  Rejected: copying BI's schedules and sources into a Knowledge-Base store (two copies to reconcile, and BI keeps
+  running them while installed), two independent schedules (two bots' worth of intake competing for one `bi` assistant),
+  and "last saved wins" for the schedule (one page could silently replace the other Application's schedule).
+- **Messages.** Telegram, Schedules & Jobs and server texts say 「知識庫應用程式」/"knowledge base Application" instead
+  of BI Knowledge. No new permission, approval or classification gates and no new time or turn limits: Knowledge-Base's
+  added `intakeSources` permission is shown in the existing update preview like any permission change.
+
+## 2026-12-16 · Knowledge inbox review fixes: per-target replies and paused counts, named Application, frozen-page refusal
+
+Follow-up to the entry above after a review of `t3/bi-freeze-kb-inbox`.
+
+- **Per-target status everywhere.** Telegram replies (new files, `/supplement`, `/status`) use the status of the
+  source's own target, else the configured target, else the schedule's (`BiService.inboxAvailability`). The paused
+  notice and the Jobs notice count every waiting Telegram source (`scheduled` and `pending_plugin`) whose target's
+  Application cannot run, per target (`BiService.pausedInbox`), not only the schedule's target. Before, with
+  Knowledge-Base enabled, a BI-owned source with BI disabled got 「可在…繼續處理」, and BI sources stayed stuck without a
+  notice once Knowledge-Base took the schedule. Rejected: keeping one schedule-wide status (it is wrong whenever the two
+  Applications own different targets).
+- **Name the Application when both are installed.** When the other inbox Application is installed, the generic
+  「知識庫應用程式」 does not say which one to install or enable, so Telegram and Jobs name the owner (BI 知識庫 /
+  知識庫（多來源）; `PluginRuntime.inboxNamedOwner`). Untargeted intake keeps the generic text: either Application
+  can take it. Rejected: always naming BI Knowledge for BI-owned targets (a new user with neither installed should
+  install Knowledge-Base).
+- **Frozen BI page refusal.** BI 1.9.8 keeps 儲存排程/暫停排程 enabled while Knowledge-Base holds the schedule and
+  its code cannot change. The host now refuses with `plugin-inbox-owned` (403) and a localized message instead of the
+  generic `plugin-runtime-forbidden`. The 1.9.8 page shows a host message only when it contains Chinese and the page
+  is in Traditional Chinese, so in English it still shows its own generic failure text. Rejected: letting BI replace
+  the schedule (it would silently take over Knowledge-Base's) and an English message with Chinese text embedded.
+- **Worker isolation in e2e.** `test:e2e:kb-inbox` first starts one isolated worker (`tests/e2e/worker-isolation.ts`)
+  and fails at once with `isolation-unavailable` where Windows AppContainer and Job isolation cannot be created,
+  instead of timing out after 120 s (docs/OPERATIONS.md, 測試資料隔離).
+
+## 2026-12-17 · Agent terminal: PowerShell always asks except the Outlook helper, and review fixes to the cmd scope (owner decision, branch `t3/terminal-npm`)
+
+Owner decision of 2026-12-17 on the open question of the 2026-12-16 entry, in the owner's words:
+「PowerShell 一律跳卡片，Outlook 技能例外」. Together with fixes from an independent review of the branch.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **Direct shells ask.** A folder command whose program is PowerShell (`powershell`, `pwsh`) or another shell or script
+  host (`bash`, `sh`, `wsl`, `cscript`, `wscript`, `mshta`, `rundll32`, `regsvr32`, `forfiles`, …) always waits for
+  Allow once on the same card (reason `shell`). Program names are compared as Windows runs them: the last part of a path,
+  lower case, without `.exe`/`.com`/`.bat`/`.cmd`, so `CMD.EXE` and `cmd.com` are read by the cmd scope and `PowerShell.EXE`
+  asks. The refusals (elevation, download-and-run, encoded PowerShell) use the same names and stay before the card.
+- **The one exception** is the Outlook Skill's helper, matched exactly: Main's own work folder (no subfolder),
+  `powershell -NoProfile -ExecutionPolicy Bypass -File oep-outlook-draft.ps1` followed only by the helper's own
+  parameters (`-Keyword -To -Cc -Subject -Body -Folders -Days -MaxThreads` with a value not starting with `-`, the switches
+  `-List` and `-LoadOnly`, each once; never `-OutDir`), and the file at that name must be a plain file at its own real path
+  with exactly the bytes OEP ships (the assistant can write to that folder). Any other `-File`, `-Command` or script asks.
+- **cmd scope fixes.** A `cd`/`pushd` that fails leaves cmd.exe in the earlier folder and `&`/`||` still run the next
+  command there, so after the first `&` or `||` a path must stay inside the project from every folder the line reached
+  (with only `&&` the folder is known exactly). Unquoted `,` `;` `=` (and other blank separators) in the arguments of
+  cd/pushd/popd/mkdir/dir/type/where ask, since cmd.exe splits there. Program arguments are checked on the real folder (a
+  junction inside the project that leads out asks) and option values written together with their option are read
+  (`-CC:\x`, `-C..\..`, `--prefix:C:\x`). Device names with any extension (`CON.tar.gz`) are refused.
+- **Card and answer.** An answer binds also to the bound folder, so an Allow never applies after a rebind. The Telegram
+  question shows a long command's start and end and always keeps the folder and the reason within 4,096 characters.
+- **Long commands.** The output kept for a `running` answer is redacted again as one text before the assistant sees it (a
+  secret split over two chunks was missed), and stays well-formed after it is cut. At the end of a turn OEP waits (up to
+  15 s) until its stopped commands have ended, since Main's work folder has no folder lock.
+- **Start.** The subfolder is checked again right before the program starts and the program starts in the real folder that
+  check found. Without a Job wrapper, cmd.exe and batch files get the command line OEP built as it is.
+- **Rejected.** Exempting any `-File` script (the assistant writes scripts into the folder); matching the helper by name
+  only (it can be overwritten); a separate card kind for shells (the same card and reason list serve).
+
+## 2026-12-17 · Agent terminal: second review of the cmd scope and the PowerShell exception (branch `t3/terminal-npm`)
+
+Fixes from a second independent review of the branch; the owner decisions of 2026-12-16 and 2026-12-17 are unchanged.
+Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- **No program from the current folder.** Every terminal command gets `NoDefaultCurrentDirectoryInExePath=1`. Without
+  it cmd.exe ran a `npm.cmd` or `node.exe` placed in its current folder before PATH, so a repository file could run for a
+  card-free `cd web && npm install`. OEP's own program lookup already took only absolute PATH entries.
+- **The Outlook exception starts the shipped helper.** When the helper call matches, `-File` is replaced by the real path
+  of the helper in OEP's installed release; the copy in Main's work folder is never run, because another command of the
+  same turn could change it between the check and the start. The match no longer looks at that copy.
+- **More arguments read as paths:** response files (`@C:\x.rsp`), `key:path` values (`OutDir:C:\x`, `-f:link`), every
+  value attached to a short option on the real folder (`-qtlink`), and `file://` URLs (always ask). npm's `file:<path>`
+  is checked as its path.
+- **More programs always ask (reason `shell`):** `cmstp`, `installutil`, `ftp`, `bitsadmin`, `schtasks`, `explorer`,
+  `syncappvpublishingserver`, `pcalua`, `wmic`, `hh`, `msbuild`, `msiexec`, `odbcconf`, `regasm`, `regsvcs`, `msxsl`,
+  `scriptrunner`, `at`. Nothing in OEP runs msbuild directly; `dotnet` covers builds.
+- **Refusals:** en dash, em dash and horizontal bar count as `-` (`–ec`, `–Verb RunAs`); programs inside a cmd line are
+  matched by the name Windows runs (`runas.com`).
+- **Fewer needless cards.** OEP starts cmd.exe with `/v:off` (unless the line has its own `/v`, which asks), so `^` and `!`
+  inside double quotes are plain text and run without a card (`npx jest -t "^Login"`, `node -e "if (!ok) …"`);
+  `/name:value` switches such as `dotnet build /p:Configuration=Release` run, with their values checked. Still asking on
+  purpose: `%` anywhere, `^`/`!` outside quotes, and root paths such as `--base=/app/` (a root of the drive on Windows;
+  OEP cannot tell what the tool means by it).
+
+## 2026-12-17 · Agent terminal: third review (branch `t3/terminal-npm`)
+
+Small fixes from a third independent review; no decision changed. Design: `docs/design/PROPOSAL_TERMINAL_SHELL.md`.
+
+- A `file://` URL under a compound scheme (`git+file:///C:/repo`, `hg+file://server/share`) asks like `file://`;
+  `git+https://` and `git+ssh://` stay remote URLs.
+- Terminal commands get PATH with absolute folders only: cmd.exe searched a `.` or relative entry against its current
+  folder even with NoDefaultCurrentDirectoryInExePath.
+- cmd.exe always starts with `/d`, so no AutoRun command from the registry runs before the line.
+- Follow-up recorded in TASKS, not fixed here: `scripts/phase0/fetch-pins.ps1` needs PowerShell 7 (`-AsHashtable`).
 
 ## 2026-12-17 · Knowledge-Base 1.2.17: Gemini review of 1.2.16 (branch `t3/compact-kb-builder-header`)
 

@@ -16,7 +16,7 @@ import { bundleLlmGateway } from './llm-gateway.mjs';
 import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from './release-scan.mjs';
-import { biArtifact, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
+import { biArtifact, frozenBi, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 import { pdfVendorFiles } from '../plugins/application-ui.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
@@ -136,7 +136,11 @@ function vendoredSkillComponents(files, skillRoot) {
   });
 }
 
-function scan(files, pdfDigests) {
+// The frozen BI Knowledge package carries the pdf.js it was built with; its record names those entries' digests, so a
+// later pdfjs-dist update does not change how the frozen copy is scanned (DECISIONS 2026-12-16).
+const frozenPdfDigests = Object.fromEntries(Object.entries(frozenBi.upstreamEntries).map(([path, digest]) => [path.split('/').at(-1), digest]));
+
+function scan(files, currentPdfDigests) {
   const names = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY', 'OEP_LITELLM_TEST_API_KEY',
     'OEP_TELEGRAM_MAIN_BOT_TOKEN', 'OEP_TELEGRAM_BI_BOT_TOKEN', 'OEP_TELEGRAM_ALLOWED_USER_ID'];
   const known = new Set();
@@ -150,6 +154,7 @@ function scan(files, pdfDigests) {
   }
   const secrets = [...known];
   for (const [path, bytes] of Object.entries(files)) {
+    const pdfDigests = path === biArtifact || path.startsWith('plugins/bi-knowledge/') ? frozenPdfDigests : currentPdfDigests;
     if (path === ptyBinary || /\.(exe|dll|pyd|cat|zip|pak|bin|dat|whl)$/i.test(path) && (path.startsWith('vendor/') || electronFile(path))) {
       // Pinned binary payloads are checked for exact local secret bytes.
       if (secrets.some((secret) => ['utf8', 'utf16le'].some((encoding) =>

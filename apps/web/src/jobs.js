@@ -374,8 +374,13 @@ export function bindJobs(openPreview, openConversation, openWorkflow) {
     }
     panel.replaceChildren(toolbar);
     if (status.pausedBiInbox) {
-      const { plugin, count } = status.pausedBiInbox;
-      const notice = node('p', plugin === 'disabled' ? message('jobs.bi-inbox-disabled', { count }) : message('jobs.bi-inbox-missing', { count }));
+      const { plugin, count, application } = status.pausedBiInbox;
+      // Name the Application when both inbox Applications are installed (DECISIONS 2026-12-16).
+      const app = application === 'oep.bi-knowledge' ? message('jobs.inbox-application-bi') :
+        application === 'oep.kb-sources' ? message('jobs.inbox-application-kb') : '';
+      const notice = node('p', app ? (plugin === 'disabled' ? message('jobs.named-inbox-disabled', { app, count }) :
+        message('jobs.named-inbox-missing', { app, count })) :
+        plugin === 'disabled' ? message('jobs.bi-inbox-disabled', { count }) : message('jobs.bi-inbox-missing', { count }));
       notice.setAttribute('role', 'status');
       notice.id = 'jobs-bi-inbox-notice';
       panel.append(notice);

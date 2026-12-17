@@ -21,7 +21,7 @@ export function dispatchBi(dispatcher: Dispatcher, bi: BiService, store?: Knowle
     finish(id: number, destination: Destination, state: 'blocked' | 'awaiting_review' | 'interrupted'): void;
   }) {
   dispatcher.register('bi-inbox', {
-    available: () => Boolean(pipeline?.available()),
+    available: item => Boolean(pipeline?.available(String(item.payload.target ?? '') || undefined)),
     async execute(item, start, signal) {
       start();
       const open = new Map<number, Destination>();

@@ -1037,11 +1037,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setText(resumeFeedback, message('biBuilder.savedInboxQueued'));
   }, { status: resumeFeedback }));
   const savedInbox = element('p', undefined, 'inbox-saved');
+  // The one inbox schedule belongs to the Application that owns its knowledge base (DECISIONS 2026-12-16).
+  const inboxOwner = element('p', undefined, 'inbox-owner');
+  inboxOwner.hidden = true;
   const resumeFeedback = element('p', undefined, 'inbox-resume-feedback');
   resumeFeedback.setAttribute('role', 'status');
   inbox.append(element('summary', message('biBuilder.inboxSchedule')), element('p', message('biBuilder.inboxHint')), field(message('biBuilder.inboxTime'), inboxTime),
-    field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus, savedInbox, resumeInbox, resumeFeedback);
-  inbox.hidden = multiSource;
+    field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus, inboxOwner, savedInbox, resumeInbox, resumeFeedback);
   const runSummary = button(message('biBuilder.runSummary'), 'run-summary', event => {
     runPanel = openPanel('bi-build-summary', message('biBuilder.runSummary'), event.currentTarget);
     runPanel.body.classList.add('bi-builder-details');
@@ -1648,7 +1650,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let settingsSchema;
   let choices = [];
   let choosing = false;
-  let inboxSchedule, resumableIntakes = [];
+  let inboxSchedule, inboxElsewhere = false, resumableIntakes = [];
   let startedAt;
   let createdNoticeShown = false;
   // 自動執行's own span, from its start to its end, shown instead of the last stage's (Knowledge-Base).
@@ -1965,8 +1967,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function drawInbox(state) {
-    const { schedule: value, resumable } = state ?? {};
+    const { schedule: value, resumable, owner } = state ?? {};
     inboxSchedule = value;
+    inboxElsewhere = Boolean(value && owner && owner !== (multiSource ? 'oep.kb-sources' : 'oep.bi-knowledge'));
+    inboxOwner.hidden = !inboxElsewhere;
+    setText(inboxOwner, !inboxElsewhere ? '' : owner === 'oep.bi-knowledge' ? message('biBuilder.inboxOwnedByBi') : message('biBuilder.inboxOwnedByKb'));
     resumableIntakes = resumable ?? [];
     if (value) {
       inboxTime.value = value.time;
@@ -2501,8 +2506,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     nextTesting.disabled = nextReview.disabled = retryStage.disabled = busy;
     nextTesting.hidden = !selectedTarget()?.cardCount || current?.state === 'ingested';
     nextReview.hidden = current?.state !== 'validated' || Boolean(current?.reviewId) || current?.scheduled;
-    saveInbox.disabled = busy || !selectedTarget() || selectedTarget().vault.startsWith('bi-document-');
-    pauseInbox.disabled = busy;
+    saveInbox.disabled = busy || inboxElsewhere || !selectedTarget() || selectedTarget().vault.startsWith('bi-document-');
+    pauseInbox.disabled = busy || inboxElsewhere;
     pauseInbox.hidden = !inboxSchedule;
     const vault = selectedTarget()?.vault;
     const savedCount = resumableIntakes.reduce((total, { target, count }) => total + (!target || target === vault ? count : 0), 0);

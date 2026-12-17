@@ -1,0 +1,12 @@
+{
+  "id": "oep.bi-knowledge",
+  "version": "1.9.8",
+  "file": "BI-Knowledge-1.9.8.oepapp.gz",
+  "size": 3568219,
+  "sha256": "ba3d28a739c129377bfdd9cd5a70a872f7f87a5d4f41900c8857610b4944fd8e",
+  "builtFrom": "da73dcd",
+  "upstreamEntries": {
+    "payload/ui/vendor/pdf.mjs": "3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440",
+    "payload/ui/vendor/pdf-worker.js": "f030e27b611dd672a08fdf966ec117ccb24446aa3b8b983017200e025ca347fc"
+  }
+}

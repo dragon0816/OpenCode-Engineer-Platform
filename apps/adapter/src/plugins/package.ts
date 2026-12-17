@@ -123,6 +123,14 @@ type Localized = Record<Locale, string>;
 export const intakeSources = ['telegram', 'web', 'schedule', 'delegation'] as const;
 export const intakeKinds = ['url', 'file', 'text'] as const;
 export const intakeByteLimit = 8 * 1024 * 1024;
+/**
+ * The first-party knowledge builders that may run OEP's knowledge inbox (the `bi` Telegram assistant, its schedule and
+ * delegation intake, handler pipeline `bi`), each with its document worker. BI Knowledge had it first; Knowledge-Base
+ * takes it over from 1.2.9 (DECISIONS 2026-12-16).
+ */
+export const inboxApplications: Readonly<Record<string, string>> = {
+  'oep.bi-knowledge': 'oep.bi-knowledge.document', 'oep.kb-sources': 'oep.kb-sources.document',
+};
 export type IntakeSource = typeof intakeSources[number];
 export type IntakeKind = typeof intakeKinds[number];
 type IntakeSelector = { type: 'telegram' | 'delegation'; assistant: string; account?: string } |
@@ -340,7 +348,7 @@ export function parseManifest(raw: Buffer) {
         if (type === 'schedule') { object(value, ['type']); return { type }; }
         object(value, ['type', 'assistant'], type === 'telegram' ? ['account'] : []);
         const assistant = string(selector.assistant, 80);
-        requirePlugin(/^[a-z][a-z\d-]*$/.test(assistant) && (assistant !== 'bi' || id === 'oep.bi-knowledge'));
+        requirePlugin(/^[a-z][a-z\d-]*$/.test(assistant) && (assistant !== 'bi' || Object.hasOwn(inboxApplications, id)));
         const account = selector.account === undefined ? undefined : string(selector.account, 100);
         requirePlugin(account === undefined || /^telegram-[a-z\d-]+$/.test(account));
         return { type, assistant, ...(account && { account }) };
@@ -365,8 +373,8 @@ export function parseManifest(raw: Buffer) {
       const handler = object(rule.handler, ['worker'], ['pipeline']);
       const worker = componentID(handler.worker);
       const pipeline = handler.pipeline === undefined ? undefined : choice(handler.pipeline, ['bi'] as const);
-      requirePlugin(permissions.workers.includes(worker) && (!pipeline || id === 'oep.bi-knowledge' &&
-        worker === 'oep.bi-knowledge.document'));
+      requirePlugin(permissions.workers.includes(worker) && (!pipeline || Object.hasOwn(inboxApplications, id) &&
+        worker === inboxApplications[id]));
       const settings = array(rule.settings === undefined ? [] : rule.settings, value => {
         const setting = object(value, ['key', 'label', 'required'], ['default']);
         requirePlugin(typeof setting.required === 'boolean');
