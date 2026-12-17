@@ -77,14 +77,18 @@ def _place_raw(job, host, request, run, head, marked):
     if result.get("error"):
         return failure(result["error"])
     rejected = []
+    ocr = 0
     latest_convert = _latest(marked, "convert")
     if latest_convert:
         state = json.loads((job.output(latest_convert) / CONVERT_STATE).read_text(encoding="utf-8"))
+        entries = list(state.get("entries", {}).values())
         rejected = [dict(name=entry["name"], **page_reason(entry["reason"]))
-                    for entry in state.get("entries", {}).values() if entry.get("status") == "rejected"]
+                    for entry in entries if entry.get("status") == "rejected"]
+        # Scanned files read with OCR, so the page can say so (1.0.1 always answered 0 here).
+        ocr = sum(1 for entry in entries if entry.get("status") != "rejected" and entry.get("ocrPages"))
     return {"summary": {"kind": "store", "commit": result["head"] if result["committed"] else None,
                         "accepted": 0, "updated": 0, "stored": result["stored"], "existing": result["existing"],
-                        "rejected": rejected, "removed": [], "ocr": 0, "index": result.get("index"),
+                        "rejected": rejected, "removed": [], "ocr": ocr, "index": result.get("index"),
                         "skipped": sorted(set(job.skipped_links()))}}
 
 

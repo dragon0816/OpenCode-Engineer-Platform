@@ -6,6 +6,7 @@ import re
 import unittest
 from pathlib import Path
 
+import fixtures
 import support
 from kbapp import selection
 from kbapp.commit import kind_of
@@ -39,6 +40,13 @@ class StageTests(ChainCase):
         head = self.core.head()
         self.assertEqual(self.store({"a.txt": support.RAW_A})["commit"], None)
         self.assertEqual(self.core.head(), head)
+
+    def test_store_counts_scanned_files_read_with_ocr(self):
+        self.core.ocr = fixtures.default_ocr
+        scan = fixtures.pdf([("image", None)] * 2)
+        summary = self.store({"scan-b.pdf": scan, "a.txt": support.RAW_A})
+        self.assertEqual(summary["ocr"], 1)
+        self.assertEqual(sorted(item["name"] for item in summary["stored"]), ["a.txt", "scan-b.pdf"])
 
     def test_generate_makes_cards_for_pending_used_raw_files_only(self):
         self.store({"a.txt": support.RAW_A, "b.txt": support.RAW_B})
