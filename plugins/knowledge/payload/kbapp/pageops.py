@@ -4,9 +4,11 @@ They answer the shapes the page codes against; failures are ``{error, params, re
 """
 
 import json
+import uuid
 
 from .card import valid_id
-from .chain import failure
+from .chain import _latest, _mark, _marked, failure
+from .commit import valid_run
 from .header import parse_document
 from .reasons import Refusal
 from .tools import Index, find
@@ -20,12 +22,24 @@ def _refused(refusal):
 
 def index_job(job, host, request, rebuild):
     """Rebuild the index. The page stages kb.json, skill/, cards/ and .index/text/; the raw/ inventory is needed too,
-    so a first job without raw/ hands over to one job with everything staged."""
+    so a first job without raw/ hands over to one job with everything staged. When converting missing renditions
+    reaches a job's bound (OCR pages or time, e.g. a KB with many scanned pages after a clone), the job answers
+    ``next`` and the following job continues from this one's conversion output, like a run."""
+    run = request.get("run") or "i" + uuid.uuid4().hex[:20]
+    if not valid_run(run):
+        return failure("run-invalid", detail="run")
     if not request.get("step") and not (job.repo / "raw").is_dir():
-        return {"next": {"input": dict(request, step="build"), "stage": INDEX_STAGE}}
-    result = rebuild(job, host, {"head": request.get("expectedHead"), "run": "index"})
+        return {"next": {"input": dict(request, step="build", run=run), "stage": INDEX_STAGE}}
+    seq = int(request.get("seq") or 0)
+    marked, _ = _marked(job, run)
+    _mark(job, run, "convert", seq)
+    result = rebuild(job, host, {"head": request.get("expectedHead"), "run": run,
+                                 "previous": _latest(marked, "convert")})
     if result.get("error"):
         return failure(result["error"])
+    if not result.get("done", True):
+        following = dict(request, step="build", run=run, seq=seq + 1, expectedHead=result.get("head"))
+        return {"next": {"input": following, "stage": INDEX_STAGE}}
     built = result.get("index") or {}
     if not built.get("ok"):
         return failure(built.get("error") or "index-unavailable")

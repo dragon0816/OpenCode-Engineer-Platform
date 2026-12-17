@@ -1,9 +1,12 @@
 """The page's run chain (KNOWLEDGE_PIPELINE_PAGE.md §3), driven the way ui/runs.js drives it."""
 
+import hashlib
 import json
 import re
+import shutil
 import unittest
 
+import fixtures
 import support
 from fakecore import FakeCore
 from kbapp import dispatch
@@ -59,6 +62,9 @@ class Page:
 
     def run(self, kind, picks=None, processor="gateway", stage=("kb.json", "skill/"), **extra):
         input = dict({"op": "run", "kind": kind, "expectedHead": self.core.head(), "processor": processor}, **extra)
+        return self.follow(input, picks, stage, processor)
+
+    def follow(self, input, picks=None, stage=(), processor="gateway"):
         outputs = {}
         spec = {"input": input, "picks": True, "stage": stage}
         for number in range(1, 40):
@@ -253,6 +259,26 @@ class PageOpsTests(ChainCase):
         _, result = self.page.job(following["input"], stage=following["stage"])
         self.assertEqual(result["summary"]["builtFrom"], self.core.head())
         self.assertEqual(result["summary"]["cards"], 2)
+
+    def test_index_continues_when_ocr_reaches_the_job_bound(self):
+        # Regression: after a clone (no .index/), a KB with more scanned pages than one job may OCR failed with
+        # index-unavailable. The index job now answers next and the following job continues the conversion.
+        self.core.ocr = fixtures.default_ocr
+        scan = fixtures.pdf([("image", None)] * 125)
+        sha = hashlib.sha256(scan).hexdigest()
+        card = support.card_text(card_id="x100-scan", sha=sha)
+        summary = self.page.run("cards", picks={"p1": {"x100-scan.md": card, "scan.pdf": scan}})["summary"]
+        self.assertEqual(summary["accepted"], 1)
+        shutil.rmtree(self.core.repo / ".index")  # as after a clone: .index/ is not in Git
+        self.page.jobs.clear()
+        self.core.ocr_last_page = 0
+        result = self.page.follow({"op": "index", "expectedHead": self.core.head()},
+                                  stage=["kb.json", "skill/", "cards/", ".index/text/"])
+        self.assertIn("summary", result, result)
+        self.assertEqual(result["summary"]["builtFrom"], self.core.head())
+        self.assertGreaterEqual(len(self.page.jobs), 3)  # hand-over for raw/, then two conversion jobs
+        text = (self.core.repo / ".index" / "text" / (sha + ".txt")).read_text(encoding="utf-8")
+        self.assertEqual(text.count("[OCR:"), 125)
 
     def test_summary(self):
         _, result = self.page.job({"op": "summary"}, stage=[".index/summary.json"])
