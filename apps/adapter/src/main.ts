@@ -1109,6 +1109,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }));
   chat.useHelp(help);
   externalOptions?.executor?.useHelp(help);
+  // Claude Code and Codex helper turns get the assistant's Application tools through the help bridge (Knowledge pipeline S7).
+  externalOptions?.executor?.useApplicationTools(agent => {
+    const tools = pluginRuntime.agentToolsFor(agent);
+    return { tools: tools.map(({ tool }) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+      run: (name, args, signal) => pluginRuntime.runTool(name, args, agent, signal) };
+  });
   // A Claude Code helper turn loads its agent's enabled plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS C.4, phase 4).
   externalOptions?.executor?.usePlugins({ helperPlugins: agent => pluginBindings.helperPlugins(agent),
     readSecrets: names => pluginBindings.readSecrets(names), expand: (agent, text) => pluginBindings.expand(agent, text) });

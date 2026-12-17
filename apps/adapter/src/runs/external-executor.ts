@@ -14,7 +14,7 @@ import type { StagedHelperFile } from './external-copy.ts';
 import type { ExternalTiming } from './external-timing.ts';
 import { subagentAccessRules, type WorkingCopy } from './external-turn-copy.ts';
 import type { WriterJob } from './project-writer-jobs.ts';
-import { claudeHelpArgs, codexHelpArgs, startHelperHelp } from '../help/helper-mcp.ts';
+import { claudeHelpArgs, codexHelpArgs, startHelperHelp, type HelperApps } from '../help/helper-mcp.ts';
 import type { OepHelp } from '../help/tools.ts';
 import { createHelperHelpDirectory } from '../help/helper-directories.ts';
 import { mappedPluginPrompt, stageClaudePlugins, type HelperPlugin, type PausedServer } from '../agent-plugins/claude-helper.ts';
@@ -142,6 +142,7 @@ export class ExternalExecutor {
   #geminiGoogleSignInDiscontinued = false;
   #help?: OepHelp;
   #plugins?: HelperPluginSource;
+  #apps?: (agent: string) => HelperApps | undefined;
   // Finished argument checks by helper, version and program, and the ones that are running.
   readonly #arguments = new Map<string, ArgumentStatus>();
   readonly #argumentChecks = new Map<string, Promise<void>>();
@@ -166,6 +167,17 @@ export class ExternalExecutor {
   useHelp(help: OepHelp) { this.#help = help; }
 
   usePlugins(source: HelperPluginSource) { this.#plugins = source; }
+
+  /** The read-only Application tools a helper turn of this assistant gets through the help bridge (Knowledge pipeline S7). */
+  useApplicationTools(source: (agent: string) => HelperApps | undefined) { this.#apps = source; }
+
+  #appTools(agent: string | undefined) {
+    if (!agent || !this.#apps) return;
+    try {
+      const apps = this.#apps(agent);
+      return apps?.tools.length ? apps : undefined;
+    } catch { return; }
+  }
 
   /**
    * The plugin profile of a Claude Code run for an agent with enabled plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS C.4). A
@@ -545,8 +557,9 @@ export class ExternalExecutor {
       if (copyResult.status === 'rejected') throw copyResult.reason;
       const copy = copyResult.value;
       const cli = cliResult.value;
-      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal, copy.work.root,
-        Buffer.from(snapshot.content).toString('utf8'));
+      const apps = this.#appTools(agent);
+      help = this.#help || apps ? await startHelperHelp(this.#help, provider, this.#root, signal, copy.work.root,
+        Buffer.from(snapshot.content).toString('utf8'), apps) : undefined;
       const version = this.status(provider).version!;
       const geminiPolicy = provider === 'gemini_cli' ? await timing.measure('preflightMs', () => this.#geminiPolicy(cli, version)) : undefined;
       signal.throwIfAborted();
@@ -658,8 +671,10 @@ export class ExternalExecutor {
       const { work, inputs, scratch, prompt } = copy.staged;
       check();
       // A BI conversion runs with the helper's sandbox on and its search off, and gets no MCP server of any kind.
-      help = this.#help && limits.purpose !== 'bi-conversion'
-        ? await startHelperHelp(this.#help, provider, this.#root, signal, work.root, Buffer.from(snapshot.content).toString('utf8')) : undefined;
+      const apps = limits.purpose === 'bi-conversion' ? undefined : this.#appTools(limits.agent);
+      help = (this.#help || apps) && limits.purpose !== 'bi-conversion'
+        ? await startHelperHelp(this.#help, provider, this.#root, signal, work.root, Buffer.from(snapshot.content).toString('utf8'), apps)
+        : undefined;
       const version = this.status(provider).version!;
       const geminiPolicy = provider === 'gemini_cli' ? await this.#geminiPolicy(candidate, version) : undefined;
       check();
