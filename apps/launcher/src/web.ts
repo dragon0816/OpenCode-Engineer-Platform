@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { startAdapter, workbenchListener } from '../../adapter/src/main.ts';
 import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
@@ -8,6 +8,8 @@ import { externalHelperInstaller } from '../../adapter/src/runs/external-install
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { adoptUntrustedLocalMcp } from '../../adapter/src/runs/mcp-trust.ts';
 import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/runs/workspace.ts';
+import { closeWorkspaceWorkers } from '../../adapter/src/runs/workspace-task.ts';
+import { fileWorkerPool } from '../../adapter/src/runs/project-file-worker.ts';
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
 import { desktopChannel, type DesktopChannel } from './desktop-channel.ts';
 import { repo } from './paths.ts';
@@ -215,8 +217,24 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     if (listener?.server.listening) await new Promise<void>(resolve => listener!.server.close(() => resolve()));
     process.removeListener('SIGINT', requestStop);
     process.removeListener('SIGTERM', requestStop);
-    await release();
+    // Project folder browsing keeps Python file workers in the workspace threads. They end with the service.
+    try { await closeWorkspaceWorkers(); }
+    finally {
+      fileWorkerPool.close();
+      await release();
+    }
   }
+}
+
+// Once the service has stopped, the launcher must exit so maintenance can replace its files. Anything still open at
+// that point (a child process, a socket, a timer) is a leak: name its kind in the service log and exit anyway.
+export function exitWhenStopped(delay = 2_000) {
+  setTimeout(() => {
+    const open = process.getActiveResourcesInfo().filter(kind => kind !== 'Timeout' && kind !== 'TTYWrap');
+    // Written synchronously: process.exit() does not wait for a piped stderr to drain.
+    writeSync(2, `OEP service still had open resources after stopping: ${open.join(', ') || 'none'}\n`);
+    process.exit();
+  }, delay).unref();
 }
 
 export function startupFailure(error: unknown) {
@@ -240,5 +258,8 @@ if (import.meta.main) {
     const { stage, executionPolicyBlocked, reason } = failure.report;
     await desktop?.failed(message, { stage, executionPolicyBlocked, reason });
     process.exitCode = 1;
-  } finally { desktop?.close(); }
+  } finally {
+    desktop?.close();
+    exitWhenStopped();
+  }
 }

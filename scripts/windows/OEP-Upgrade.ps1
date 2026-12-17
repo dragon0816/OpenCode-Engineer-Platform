@@ -10,7 +10,7 @@ function Clear-InstalledPythonCache($InstallRoot, $Target, $Files) {
     $items = @($roots | ForEach-Object { Tree-OEP $_ $Target -IncludeDirectories })
     $removed = 0
     foreach ($item in $items) {
-        if ($item.PSIsContainer) {
+        if ($item -is [IO.DirectoryInfo]) {
             if ($item.Name -ne '__pycache__' -or @(Get-ChildItem -LiteralPath $item.FullName -Force).Count) { continue }
             Check-OEP '無法移除空的 Python 快取目錄。' $item.FullName
             [IO.Directory]::Delete($item.FullName)
@@ -313,13 +313,134 @@ function Stop-UpgradeLauncher($InstallRoot, $Pointer) {
             Check-OEP '寫入 OEP 停止要求失敗。' $request
             [IO.File]::WriteAllText($request, '')
             Check-OEP '等候 OEP 停止失敗。' $request
-            if (!$launcherProcess.WaitForExit(30000)) { Fail-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' $request }
+            if (!$launcherProcess.WaitForExit((Get-LauncherStopWaitOEP)) -and
+                !(Stop-LingeringLauncherOEP $InstallRoot $DataRoot $launchers[0] $launcherProcess $request)) {
+                Fail-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' $request
+            }
         } finally { Clear-OEPArtifact $request; $launcherProcess.Dispose() }
         if ($SetupProgress) { [Console]::WriteLine('OEP-RESTART') }
     }
     Wait-DesktopShellOEP $target
     Stop-OEPLeftovers $InstallRoot $DataRoot
     Stopped-OEP $InstallRoot
+}
+function Get-LauncherStopWaitOEP {
+    # Tests shorten the wait; installations always wait 30 seconds.
+    if ($env:OEP_MAINTENANCE_TEST -eq '1' -and $env:OEP_TEST_LAUNCHER_STOP_MS -match '^\d{1,6}$') { return [int]$env:OEP_TEST_LAUNCHER_STOP_MS }
+    30000
+}
+function Write-UpgradeNoteOEP([string]$Line) {
+    if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog $Line } else { [Console]::Out.WriteLine($Line) }
+}
+# The runtime records of the launcher's last start: <data root>\web\launch-*\lifecycle.jsonl ends with a clean stop
+# event, and every OpenCode server in it exited on request without orphans. Only folders created after the launcher
+# started count, so records of an earlier launcher (or of a reused process ID) never do.
+function Test-LauncherStoppedOEP($DataRoot, [DateTime]$Started) {
+    $web = Join-Path $DataRoot 'web'
+    if (![IO.Directory]::Exists($web)) { return $false }
+    $launch = Get-ChildItem -LiteralPath $web -Directory -Force -Filter 'launch-*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.CreationTimeUtc -ge $Started -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+        Sort-Object CreationTimeUtc | Select-Object -Last 1
+    if (!$launch) { return $false }
+    try {
+        $lifecycle = Join-Path $launch.FullName 'lifecycle.jsonl'
+        $last = @([IO.File]::ReadAllLines($lifecycle) | Where-Object { $_.Trim() }) | Select-Object -Last 1
+        $stop = ConvertFrom-Json -InputObject $last
+        if ($stop.event -cne 'stop' -or $stop.supervisorExit -ne 0 -or $stop.childExit -ne 0 -or $stop.orphans -ne 0) { return $false }
+        $servers = @(Get-ChildItem -LiteralPath $launch.FullName -Directory -Force -Filter 'server-*')
+        if (!$servers.Count) { return $false }
+        foreach ($server in $servers) {
+            $exit = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $server.FullName 'exit.json')))
+            $stopped = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $server.FullName 'stopped.json')))
+            if ($exit.requested -ne $true -or $stopped.orphans -ne 0) { return $false }
+        }
+        $true
+    } catch { $false }
+}
+# OEP 1.0.64 and 1.0.65 honour the stop request, stop OpenCode and close their web server, but the launcher process can
+# stay alive with its project file workers. When the launcher recorded a clean stop and listens on nothing, end
+# exactly that launcher and the processes it started, after checking that the process ID still names it. Returns
+# $false (the caller keeps its failure) for anything less certain.
+# The built-in gateway always runs as `<python> ... oep_gateway_run.py ...` (workers/python/oep_gateway/control.py,
+# BOOTSTRAP). Only that script name as its own argument counts, never the installation path.
+function Test-GatewayProcessOEP($Process) {
+    "$($Process.CommandLine)" -match '(?i)(?:^|[\\/"\s])oep_gateway_run\.py(?:"|\s|$)'
+}
+function Stop-LingeringLauncherOEP($InstallRoot, $DataRoot, $Recorded, $Process, $Request) {
+    $failure = $script:failure
+    # Anything unexpected below fails with the usual stop message about this request.
+    Check-OEP 'OEP 未在 30 秒內停止。請從網頁停止服務後重試。' $Request
+    $stuck = $script:failure
+    $id = [int]$Recorded.ProcessId
+    $refuse = {
+        param($Reason)
+        Log-OEP $InstallRoot "LAUNCHER $id STILL RUNNING; NOT ENDED ($Reason)"
+        $script:failure = $failure
+        $false
+    }
+    $current = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue
+    if (!$current) {
+        if ($Process.WaitForExit(0)) { $script:failure = $failure; return $true }
+        return (& $refuse 'process unreadable')
+    }
+    # Identity: the same executable inside this installation, started at the same moment as the launcher found earlier.
+    if (!$current.ExecutablePath -or !(Within-OEP $current.ExecutablePath $InstallRoot) -or !$current.CreationDate -or
+        !$Recorded.CreationDate -or $current.ExecutablePath -ne $Recorded.ExecutablePath -or
+        $current.CreationDate -ne $Recorded.CreationDate) {
+        return (& $refuse 'identity')
+    }
+    if (!(Test-LauncherStoppedOEP $DataRoot $current.CreationDate.ToUniversalTime())) { return (& $refuse 'no clean stop recorded') }
+    $script:failure = $stuck
+    try { $listening = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.OwningProcess -eq $id }) }
+    catch { return (& $refuse 'listeners unknown') }
+    if ($listening.Count) { return (& $refuse 'still listening') }
+
+    # Its own descendants: a child must have started after its parent, so a reused parent ID never adopts an older
+    # process. The built-in gateway runs on its own and is never ended, nor anything it started.
+    $all = @(Get-CimInstance Win32_Process)
+    $children = @{}
+    foreach ($entry in $all) {
+        $parent = [int]$entry.ParentProcessId
+        if (!$children.ContainsKey($parent)) { $children[$parent] = [Collections.Generic.List[object]]::new() }
+        $children[$parent].Add($entry)
+    }
+    $tree = [Collections.Generic.List[object]]::new()
+    $visited = [Collections.Generic.HashSet[int]]::new()
+    [void]$visited.Add($id)
+    $queue = [Collections.Generic.Queue[object]]::new()
+    $queue.Enqueue(@($current, 0))
+    while ($queue.Count) {
+        $parent, $depth = $queue.Dequeue()
+        foreach ($child in @($children[[int]$parent.ProcessId])) {
+            if (!$child -or !$child.CreationDate -or $child.ProcessId -eq $PID -or $child.CreationDate -lt $parent.CreationDate -or
+                (Test-GatewayProcessOEP $child) -or !$visited.Add([int]$child.ProcessId)) { continue }
+            $tree.Add([pscustomobject]@{ Process = $child; Depth = $depth + 1 })
+            $queue.Enqueue(@($child, $depth + 1))
+        }
+    }
+    $script:failure = $stuck
+    $ended = [Collections.Generic.List[string]]::new()
+    foreach ($item in @($tree | Sort-Object Depth -Descending) + [pscustomobject]@{ Process = $current; Depth = 0 }) {
+        $member = $item.Process
+        # Check the identity again right before ending it.
+        $now = Get-CimInstance Win32_Process -Filter "ProcessId = $($member.ProcessId)" -ErrorAction SilentlyContinue
+        if (!$now -or $now.CreationDate -ne $member.CreationDate) { continue }
+        Stop-Process -Id $member.ProcessId -Force -ErrorAction SilentlyContinue
+        $ended.Add("$($member.Name) $($member.ProcessId)")
+    }
+    if (!$Process.WaitForExit(10000)) { throw 'Maintenance failed' }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (@($tree | Where-Object {
+            $left = Get-CimInstance Win32_Process -Filter "ProcessId = $($_.Process.ProcessId)" -ErrorAction SilentlyContinue
+            $left -and $left.CreationDate -eq $_.Process.CreationDate }).Count) {
+        if ($watch.ElapsedMilliseconds -ge 10000) { throw 'Maintenance failed' }
+        Start-Sleep -Milliseconds 250
+    }
+    $line = "ENDED LINGERING OEP LAUNCHER $id AFTER ITS CLEAN STOP: $($ended -join ', ')"
+    Log-OEP $InstallRoot $line
+    Write-UpgradeNoteOEP $line
+    $script:failure = $failure
+    $true
 }
 function Wait-DesktopShellOEP($Target) {
     Check-OEP 'OEP 桌面視窗未在 15 秒內結束。請在系統匣的 OEP 圖示上按右鍵，選「停止服務並結束」後重試。' 'OEP.exe'

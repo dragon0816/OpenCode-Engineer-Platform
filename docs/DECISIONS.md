@@ -9083,3 +9083,130 @@ Contracts are in design §6.2.1 (calls) and §6.2.2 (agent tools). Decisions tak
 - **Known risk (not changed):** Git fails with `'$GIT_DIR' too big` when the OEP data folder path is very long (seen
   with a 110-character test folder); normal install paths are far shorter. Field-test item.
 - No new permission, approval or classification gates and no new time, turn, count or rate limits.
+
+## 2026-12-17 · Upgrade stop and installed-check speed: field fixes after 1.0.64 → 1.0.65 (branch `t3/upgrade-stop-fix`)
+
+**Field report 1.** On the company test PC the upgrade from 1.0.64 failed with 「OEP 未在 30 秒內停止」. The launcher
+saw `stop-<pid>.request` and stopped its runtime within about 2 s (`exit.json` `{"code":0,"requested":true}`,
+`stopped.json` `{"members":3,"orphans":0}`, lifecycle `stop` with `supervisorExit` 0), but its process never exited.
+It still had three Python file workers (`workers/files/windows_project.py`, modes `navigation` ×2 and `memory` ×1),
+which belong to the idle workspace threads (`workspace-task.ts` keeps up to two, each with its own
+`ProjectFileWorkerPool`). `fileWorkerPool.close()` had no caller.
+
+**Root cause: confirmed only in part.**
+- Confirmed: nothing closed the file worker pools, so those Python processes lived as long as the launcher.
+- Not reproduced: idle threads with live file workers did not keep a stopped launcher alive here. With the real
+  launcher (`web.ts`, browser bridge) on Node 24.14, on the 1.0.64 `OEP.exe` run as Node, and in desktop mode (IPC
+  stop), each with three workspace threads and their Python workers started, the process exited 0.1–2 s after the
+  stop. The threads are unref'd, so Node does not wait for them. What kept the field launcher alive is still unknown.
+  A handle left open on the main thread does reproduce the hang, so the launcher now handles that case as well.
+
+**Decision, launcher (fix for new versions).**
+- `closeWorkspaceWorkers()` (`workspace-task.ts`): each idle workspace thread closes its file worker pool on request
+  (`{ close: true }`, `workspace-task-worker.ts`) and is then terminated. Threads that finish a task afterwards are
+  terminated instead of kept. `launch()` calls it, and the main thread's `fileWorkerPool.close()`, in its final cleanup
+  after a maintenance stop, a normal stop or a failed start.
+- `exitWhenStopped()` (`web.ts`): once `launch()` has returned, an unref'd 2 s timer logs the kinds of resources still
+  open (`process.getActiveResourcesInfo()`) to the service log and calls `process.exit()` with the exit code already
+  set. A clean stop exits before the timer fires. Verified: a child process leaked on the main thread on purpose kept
+  the old launcher alive; the new one exits after 2.1 s and logs `PipeWrap, PipeWrap, PipeWrap, ProcessWrap`.
+- Rejected: forcing `process.exit()` right after `launch()`, which would cut short a clean exit and hide no leak.
+
+**Decision, upgrader (works against 1.0.64 and 1.0.65, which keep the bug).** After the existing 30 s wait,
+`Stop-LingeringLauncherOEP` (`OEP-Upgrade.ps1`) ends the launcher only when all of these hold. Otherwise the upgrade
+keeps today's failure and `maintenance.log` records `LAUNCHER <pid> STILL RUNNING; NOT ENDED (<reason>)`.
+- Identity: the process ID still names the launcher found earlier, with the same executable (inside the installation
+  root) and the same start time.
+- Clean stop: the newest `<data root>\web\launch-*` folder created after that start time ends its `lifecycle.jsonl`
+  with `stop`, `supervisorExit` 0, `childExit` 0 and `orphans` 0. Every `server-*` in it has `exit.json`
+  `requested: true` and `stopped.json` `orphans: 0`. Records of an earlier launcher, or of a reused process ID, never
+  count.
+- No TCP listener owned by the process (`Get-NetTCPConnection`); if that cannot be read, nothing is ended.
+
+What it ends, and how:
+- Only that process and its own descendants, deepest first, each re-checked by start time just before it is ended.
+- A child must have started after its parent, so a reused parent ID never adopts an older process.
+- Never ended: anything whose command line or path names `oep_gateway` / `oep-gateway` (the built-in gateway), the
+  desktop shell (the launcher's parent, not a descendant), or the maintenance process itself.
+- Then it waits up to 10 s for the ended processes to be gone, the same bound as `Stop-OEPLeftovers`. This bound applies
+  only after processes were ended. The 30 s wait for a voluntary stop is unchanged.
+- Logs `ENDED LINGERING OEP LAUNCHER <pid> AFTER ITS CLEAN STOP: <name> <pid>, …` to `maintenance.log` and to the setup
+  log.
+
+Tests shorten the 30 s wait with `OEP_TEST_LAUNCHER_STOP_MS`, honoured only when `OEP_MAINTENANCE_TEST=1`.
+- Rejected: ending every `python.exe` under the install root, or every `OEP.exe` (would reach the gateway and the shell).
+- Rejected: a longer wait (does not help: the process never exits on its own).
+
+**Field report 2.** setup's installed-check (`Get-InstalledStateOEP` → `Verify-OEP -MetadataOnly -PreviewPythonCache`)
+took 183 s under Windows PowerShell 5.1 for 8,245 files. The same check took 29 s under PowerShell 7, and a plain
+listing 4.6 s.
+- Cause (inferred, not reproducible here): `Tree-OEP` read `LinkType` for every file. Windows PowerShell 5.1 computes it
+  by opening the file for reading, so on a PC whose security software scans on open, every release file was scanned.
+  On this development PC the same tree took 3.4–6.2 s with no such scanning.
+- `Tree-OEP` now walks the tree with a compiled helper (`OEP.FileTree`, `Add-TypeOEP`, the same System.dll workaround as
+  the ZIP extractor):
+  - one `EnumerateFileSystemInfos()` per folder;
+  - reparse points from the listing's attributes;
+  - hard links from `GetFileInformationByHandle` on a handle opened for attributes only (`FILE_READ_ATTRIBUTES`), so
+    there is no content to scan.
+- Results are the same as the provider walk:
+  - folders before files, in the file system's order, depth first, a folder after its children;
+  - the same link and listing failures, with the same path;
+  - a file that cannot be opened counts as a single link, as `LinkType` does.
+- The provider walk stays as `Tree-ProviderOEP`, used when compilation is blocked.
+- `Verify-OEP` checks manifest paths inline with the `Assert-EntryOEP` rules compiled once (two function calls per
+  entry were most of the remaining 5.1 time).
+- Hashes are unchanged wherever they were required.
+- Measured on this PC, real 1.0.64 desktop tree (8,245 files), full `Get-InstalledStateOEP` including manifest parsing
+  and hashing, 3 runs each:
+  - Windows PowerShell 5.1: before 6.2 / 3.9 / 3.4 s, after 1.3 / 1.2 / 1.1 s;
+  - PowerShell 7: before 7.4 / 6.0 / 5.3 s, after 3.1 / 2.7 / 2.6 s.
+- The same `Tree-OEP` serves the release inventory and copy checks (`Read-ReleaseOEP`, `Copy-ReleaseOEP`), the backup
+  check and the cache cleanup, so those get faster too. The field PC's 183 s could not be re-measured from here.
+- Difference: under PowerShell 7 the provider sorts folders itself (`_x` before `b`). The helper keeps the file
+  system's order, as 5.1 (setup's shell) does. Only which error is reported first can differ, and only when a tree has
+  several.
+- Rejected: `Get-ChildItem -Recurse -File` (it still reads `LinkType` per file to detect hard links); dropping the
+  hard-link check.
+
+**Tests.** All fail on the old code.
+- `tests/contract/upgrade-launcher-stop.test.ts`, under 5.1 and pwsh: a stand-in launcher that records a clean stop and
+  lingers is ended with exactly its tree, while an unrelated process and a gateway-like child survive. It is refused,
+  and kept, when the stop was not clean, when the clean records predate the process, or when its executable is
+  outside the installation.
+- `tests/contract/workspace-workers-close.test.ts`: real workspace threads with Python file workers are closed, the
+  workers end and the process exits.
+- `tests/contract/maintenance-tree.test.ts`, under 5.1 and pwsh: the compiled walk and the provider walk give the same
+  items and the same verification result for nine cases plus a hard link and a junction.
+- No timing assertion, because timing is not stable across machines.
+
+## 2026-12-17 · Upgrade stop fix: review follow-up (branch `t3/upgrade-stop-fix`)
+
+Follow-up to "Upgrade stop and installed-check speed: field fixes after 1.0.64 → 1.0.65", after a Gemini review
+(verdict: fix first). The earlier entry stays as written; this entry records what changed.
+
+**Owner approval (2026-12-17).** The owner approved keeping the 2 s `exitWhenStopped()` force-exit. The diagnostic is
+now written with `fs.writeSync(2, …)` before `process.exit()`, so a piped service log does not lose it.
+
+**Upgrader (`Stop-LingeringLauncherOEP`, `OEP-Upgrade.ps1`).**
+- It sets the `Check-OEP` context (today's 「OEP 未在 30 秒內停止」 message with the `stop-<pid>.request` context) before
+  any call that can throw, so every failure path, including the wait after ending processes, reports that context.
+- If the process can no longer be read (`Get-CimInstance` returns nothing) and it has not exited, the refusal is logged
+  (`process unreadable`) instead of failing silently.
+- Gateway exclusion is now the runner's identity: a command line that runs `oep_gateway_run.py` (the only way the
+  gateway CLI starts it). The broader `oep_gateway` / `oep-gateway` match is gone; it would have spared any process whose
+  path merely contained the folder name.
+- The descendant walk requires a non-null `CreationDate` (launcher, recorded launcher and every child) and keeps a set
+  of visited process IDs, so a cycle in reused parent IDs cannot loop.
+
+**Launcher.** A workspace thread that is terminated after closing (`closed`) gets `{ close: true }` first, so its file
+worker pool is closed rather than cut off.
+
+**Tests.**
+- `upgrade-launcher-stop` (18 cases, 5.1 and pwsh) adds: refusal while the launcher still listens; refusal for missing
+  server records, `orphans` > 0 and `requested: false`; a stand-in desktop shell (`OEP.exe`) above the service that is
+  not ended and quits by itself once its service is gone. Cleanup waits for every stand-in to be gone before removing
+  the folder (the EPERM flake), with up to 20 retries; failures still fail the test.
+- New `launcher-exit` (2): with a leaked child process the guard exits after the grace with the original exit code
+  and logs `ProcessWrap`; a process that ends by itself is never cut short and logs nothing.
+- `workspace-workers-close` waits for the Python workers to be gone before asserting it.

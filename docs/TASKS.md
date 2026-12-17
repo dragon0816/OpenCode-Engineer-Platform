@@ -4227,3 +4227,36 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
 - [ ] Field test: Claude Code and Codex helper runs and the app tools in a real signed-in helper turn (unit coverage only).
 - [ ] Field test: Git with a very long OEP data folder path (`'$GIT_DIR' too big` seen with a 110-character test path).
 - [ ] Owner: review, then merge `t3/kb-pipeline` into main and apply the external SDK patches.
+
+## 2026-12-17 · Upgrade stop and installed-check speed (branch `t3/upgrade-stop-fix`, from `main` `6d5cad5`, next OEP release)
+
+Field report from the 1.0.64 → 1.0.65 upgrade on the company test PC. DECISIONS "Upgrade stop and installed-check
+speed: field fixes after 1.0.64 → 1.0.65".
+- [x] Launcher: closes the workspace threads' Python file workers on every stop. If anything else is still open, it
+  logs the resource kinds and exits after 2 s.
+- [x] Upgrader: after the 30 s wait it ends a launcher that recorded a clean stop and listens on nothing. It ends only
+  that process and its descendants, after an identity check; it never ends the gateway or the shell. In every other
+  case today's failure stays.
+- [x] Installed-check: one compiled tree walk with attribute-only link checks. On this PC, under Windows PowerShell
+  5.1, it went from 3.4–6.2 s to 1.1–1.3 s for the real 8,245-file tree.
+- [x] Tests: `upgrade-launcher-stop` (8, 5.1 and pwsh), `workspace-workers-close` (1), `maintenance-tree` (2, 5.1 and
+  pwsh).
+- [x] Gates (fresh `OEP_DATA_DIR` per suite):
+  - lint (1372 files), typecheck, scan 0 hits;
+  - full `npm test` 1598 (1593 pass, 0 fail, 5 skipped);
+  - `test:desktop` 78 (76 pass, 2 skipped);
+  - `test:install` 2/2 and `test:upgrade` 9/9 against a local `npm run build:release` ZIP (`OEP-0.0.0`, test-only).
+- [ ] Root cause of the lingering field launcher not reproduced here (idle file workers alone did not keep it alive).
+  Next field upgrade: read `maintenance.log` (`ENDED LINGERING OEP LAUNCHER …`) and the service log
+  (`OEP service still had open resources after stopping: …`) to name the open handle.
+- [ ] Re-measure the installed-check on the company test PC (183 s before) with the next release's setup.
+- [x] Review follow-up (Gemini, fix first; DECISIONS "Upgrade stop fix: review follow-up"). The owner approved the
+  2 s force-exit (2026-12-17). Gateway matched by `oep_gateway_run.py`, `$Request` context on every failure, logged
+  `process unreadable` refusal, visited set and non-null start times in the walk, cleanup flake fixed.
+  - Tests: `upgrade-launcher-stop` 18 (5.1 and pwsh: adds still listening, missing records, orphans, not requested,
+    desktop shell kept), new `launcher-exit` 2, `workspace-workers-close` 1. Affected files 3 sequential runs 21/21
+    each, 2 parallel runs 58 (56 pass, 2 skipped).
+  - Gates (fresh `OEP_DATA_DIR`): lint (1372 files), typecheck, scan 0 hits; full `npm test` 1610 (1604 pass, 1 fail,
+    5 skipped). The failure is the known kb-server "KB Git history retains and packs only old tips…" test
+    (`git update-ref --stdin`); it also fails alone and on `main` `6d5cad5` on this PC, so it is unrelated to this branch.
+- [ ] Not pushed, not merged.

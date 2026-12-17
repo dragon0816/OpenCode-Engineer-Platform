@@ -6,6 +6,7 @@ import type { WorkspaceRequest, WorkspaceTask, WorkspaceTaskReply } from './work
 
 const workspaceWorkers = new ModelSeat(8);
 const idle: Worker[] = [];
+let closed = false;
 const reuse = new Set<keyof WorkspaceTask>(['helperDrafts', 'stageHelperTurn', 'collectHelperTurn', 'projectMemoryFile', 'projectMemoryGit',
   'prepareSession', 'checkProjectPreview', 'exploreProjectFolder']);
 export class UnverifiedWorkspaceCleanup extends Error {}
@@ -66,9 +67,27 @@ async function executeWorkspaceTask<K extends keyof WorkspaceTask>(operation: K,
     throw new Error('Workspace operation failed');
   } finally {
     signal.removeEventListener('abort', cancel);
-    if (received && reusable && idle.length < 2) {
+    if (received && reusable && !closed && idle.length < 2) {
       idle.push(activeWorker);
       activeWorker.unref();
-    } else await activeWorker.terminate();
+    } else if (received && reusable) await closeWorker(activeWorker);
+    else await activeWorker.terminate();
   }
+}
+
+// A reusable thread that answered its last task is idle: it ends its project file worker processes (Python) before
+// it is terminated, because they are the service's own children and must not outlive it.
+async function closeWorker(worker: Worker) {
+  await new Promise<void>(resolve => {
+    const done = () => { worker.off('message', done).off('error', done).off('exit', done); resolve(); };
+    worker.once('message', done).once('error', done).once('exit', done);
+    worker.postMessage({ close: true });
+  });
+  await worker.terminate();
+}
+
+// Called when the service stops. Threads that finish a task afterwards are closed instead of kept.
+export async function closeWorkspaceWorkers() {
+  closed = true;
+  await Promise.all(idle.splice(0).map(closeWorker));
 }

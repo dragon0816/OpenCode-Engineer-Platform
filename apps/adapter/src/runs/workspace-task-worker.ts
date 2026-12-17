@@ -13,6 +13,7 @@ import { UnverifiedWorkspaceCleanup } from './workspace-task.ts';
 import { projectSkills } from './capability-library.ts';
 import { checkDirectory, inspectWorkerDirectory, scopedPath } from './workspace.ts';
 import { projectMemoryFile, projectMemoryGit } from './project-memory-worker.ts';
+import { fileWorkerPool } from './project-file-worker.ts';
 
 type Staged = ReturnType<ExternalCopy['stage']>;
 type WithoutCheck<T extends unknown[]> = T extends [...infer Args, unknown] ? Args : never;
@@ -105,4 +106,9 @@ async function execute(request: WorkspaceRequest): Promise<WorkspaceTaskReply> {
 
 const reply = async (request: WorkspaceRequest) => parentPort!.postMessage(await execute(request));
 if (workerData) void reply(workerData);
-else parentPort!.on('message', reply);
+else parentPort!.on('message', (message: WorkspaceRequest | { close: true }) => {
+  if (!('close' in message)) { void reply(message); return; }
+  // The service is stopping: end this thread's file worker processes, then confirm.
+  fileWorkerPool.close();
+  parentPort!.postMessage({ closed: true });
+});
