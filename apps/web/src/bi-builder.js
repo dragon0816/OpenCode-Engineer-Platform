@@ -1655,6 +1655,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let createdNoticeShown = false;
   // 自動執行's own span, from its start to its end, shown instead of the last stage's (Knowledge-Base).
   let automaticSpan;
+  // 自動執行's closing 「已送審…」 message and its notes, replaced by the next step once every card is decided.
+  let autoSubmitted;
   let progressTimer;
   let reviewOpener;
   let reviewProgress;
@@ -1749,6 +1751,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     if (approve && [states.pending, states['awaiting-review']].some(text => feedback.textContent === resolveText(text))) {
       setText(feedback, message('kbSources.review-decided', cards));
+    } else if (approve && autoSubmitted && feedback.textContent === autoSubmitted.text) {
+      // 自動執行's 「已送審…」 gives way to the next step too, keeping its held-card and failed-file notes.
+      setText(feedback, joinText([message('kbSources.review-decided', cards), ...autoSubmitted.notes].filter(Boolean), ' '));
+      autoSubmitted = undefined;
     }
     // The way on is the one highlighted action: 「開啟審核並核准」 once every card is decided, 「開啟審核」 before
     // (field test of KB 1.2.17: both were highlighted).
@@ -3512,7 +3518,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function drawElapsed() {
     let [start, end] = stageSpan(current);
     if (!working.has(current?.state) && !current?.events?.length) end = undefined;
-    if (automaticSpan && (!automaticSpan.end || automaticSpan.run === current?.id)) {
+    if (automaticSpan && (!automaticSpan.end || automaticSpan.run && automaticSpan.run === current?.id)) {
       [start, end] = [automaticSpan.start, automaticSpan.end ?? Date.now()];
     }
     const text = start && end ? message('biBuilder.elapsed', { seconds: Math.max(0, Math.floor((end - start) / 1000)) }) : '';
@@ -3626,14 +3632,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     setText(elapsed, '');
     try {
       await runBatch(mode);
-    } finally {
-      // 自動執行 shows its whole time when it ends, not the last stage's (field test of KB 1.2.17: 「27 秒」
-      // for a run of 51 seconds).
-      if (automaticSpan && !automaticSpan.end) {
-        Object.assign(automaticSpan, { end: Date.now(), run: current?.id });
-        drawElapsed();
-      }
-    }
+    } finally { endAutomaticSpan(); }
+  }
+
+  // 自動執行 shows its whole time when it ends, not the last stage's (field test of KB 1.2.17: 「27 秒」 for a run of
+  // 51 seconds), on the run it ended on; one that ended without a run shows no time (Gemini review of KB 1.2.19).
+  function endAutomaticSpan() {
+    if (!automaticSpan || automaticSpan.end) return;
+    Object.assign(automaticSpan, { end: Date.now(), run: current?.id });
+    drawElapsed();
   }
 
   async function runBatch(mode) {
@@ -3680,11 +3687,18 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const failedParams = { count: failed.length, names: () => resolveText(names) + (failed.length > 5 ? '…' : '') };
     const failedNote = !failed.length ? '' : failed.length === 1 ? message('kbSources.auto-failed-file', failedParams) :
       message('kbSources.auto-failed-files', failedParams);
-    const say = (...parts) => setText(feedback, joinText(parts.filter(Boolean), ' '));
-    if (!status.total) return say(message('kbSources.auto-no-files'));
+    if (!status.total) return setText(feedback, message('kbSources.auto-no-files'));
     if (!status.build || !current || current.id !== status.build) {
-      return say(message('kbSources.auto-none-converted', counts), failedNote);
+      return setText(feedback, joinText([message('kbSources.auto-none-converted', counts), failedNote].filter(Boolean), ' '));
     }
+    await finishAutomatic(counts, failedNote);
+  }
+
+  // The closing message of 自動執行 (several files, a folder, one file or a URL): the stages after conversion run as
+  // their buttons would, then it says whether the cards went to the review, how many were held back and which files failed.
+  async function finishAutomatic(counts, failedNote = '') {
+    const say = (...parts) => setText(feedback, joinText(parts.filter(Boolean), ' '));
+    autoSubmitted = undefined;
     try {
       await continueAutomatic();
     } catch (error) {
@@ -3694,13 +3708,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     if (current?.reviewId) {
       // Cards that need attention were held back from the review: say how many and where to fix them (field
-      // test of KB 1.2.17: the overview card 「需處理」 went unmentioned).
-      const held = current.candidates.filter(item => item.state === 'needs-attention').length;
+      // test of KB 1.2.17: the overview card 「需處理」 went unmentioned). Only the cards of this scope count.
+      const held = scopedCandidates(current).filter(item => item.state === 'needs-attention').length;
       const heldParams = { count: held, stage: steps[2] };
       const heldNote = !held ? '' : held === 1 ? message('kbSources.auto-held-card', heldParams) :
         message('kbSources.auto-held-cards', heldParams);
-      return say(status.converted === 1 ? message('kbSources.auto-submitted-one', counts) : message('kbSources.auto-submitted', counts),
+      say(counts.converted === 1 ? message('kbSources.auto-submitted-one', counts) : message('kbSources.auto-submitted', counts),
         heldNote, failedNote);
+      // Once every card is decided, the review progress replaces this message with the next step (核准).
+      autoSubmitted = { text: feedback.textContent, notes: [heldNote, failedNote] };
+      drawReviewProgress();
+      return;
     }
     say(message('kbSources.auto-stopped', { stage: resolveText(steps[runStage(current)]) }), failedNote);
   }
@@ -3737,16 +3755,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     selectStep(1);
     setText(feedback, states.converting);
     // Not the previous run's time while this one starts (field test of KB 1.2.17: 「27 秒」 for two seconds).
-    automaticSpan = undefined;
+    // Knowledge-Base: 自動執行 on one file or a URL goes on to 送審 and stops at 審核, as it does for several files
+    // (Gemini review of KB 1.2.19: the run stopped at the benchmark).
+    const automatic = multiSource && mode === 'automatic';
+    automaticSpan = automatic ? { start: Date.now() } : undefined;
     setText(elapsed, '');
     progress.removeAttribute('value');
-    const source = selected ? (await api.source(selected)).id : undefined;
-    const params = { schema: schema.value, mode, allowModel: consent.checked,
-      domain, packDomain: domain, choices: sourceConversionOverride(),
-      title: selectedWorkspace() ? undefined : title.value.trim() || undefined,
-      ...(source ? { source } : { url: link }) };
-    const result = await api.call('bi.start', params);
-    await watch(result);
+    try {
+      const source = selected ? (await api.source(selected)).id : undefined;
+      const params = { schema: schema.value, mode, allowModel: consent.checked,
+        domain, packDomain: domain, choices: sourceConversionOverride(),
+        title: selectedWorkspace() ? undefined : title.value.trim() || undefined,
+        ...(source ? { source } : { url: link }) };
+      const result = await watch(await api.call('bi.start', params));
+      // A failed conversion keeps its own reason; a run that stopped earlier says where.
+      if (automatic && current?.id === result.id && result.state !== 'failed') await finishAutomatic({ converted: 1, skipped: 0, failed: 0 });
+    } finally { endAutomaticSpan(); }
   }
 
   async function perform(action, { status = feedback, pending = message('biBuilder.working'), fallback, announce = true } = {}) {

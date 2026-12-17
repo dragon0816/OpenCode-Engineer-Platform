@@ -864,6 +864,7 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   const mixed = folder('mixed-folder', { 'alpha-note.txt': 'Alpha note\n\n' + facts[0] + '\n',
     'beta-note.md': '# Beta note\n\n' + facts[1] + '\n\n' + overview + '\n', ...bad });
   const gamma = 'SYN-GAMMA torque limit is 4 newton metres.';
+  const epsilon = 'SYN-EPSILON drift is 3 parts per million.';
   const stale = folder('stale-folder', { 'gamma-note.txt': 'Gamma note\n\n' + gamma + '\n', 'broken.pdf': bad['broken.pdf'] });
   // Runs once, while the benchmark asks its question (Gemini review of KB 1.2.15, finding 1).
   let duringBenchmark: (() => Promise<void>) | undefined;
@@ -878,7 +879,7 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
     }
     const segments = (input.segments as { id: string; text: string }[] | undefined) ?? [];
     if (!segments.length) throw new Error('Unexpected model call: ' + Object.keys(input).join(','));
-    const candidates = segments.flatMap(segment => [...facts, gamma, overview].filter(fact => segment.text.includes(fact)).map(fact =>
+    const candidates = segments.flatMap(segment => [...facts, gamma, epsilon, overview].filter(fact => segment.text.includes(fact)).map(fact =>
       ({ name: fact.split(' ')[0], fields: { content: { value: fact === overview ? '42 units' : fact, quote: fact, segment: segment.id } } })));
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ candidates }) } }] });
   };
@@ -948,6 +949,9 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   assert.match(none, /broken\.pdf/);
   assert.equal(await frame.dom('document.querySelectorAll("#bi-builder-batch-results [data-batch-state=failed]").length'), 2);
   assert.equal((await (await api.get('/api/knowledge/reviews')).json() as { reviews: unknown[] }).reviews.length, 0);
+  // No run came of it, so no time is shown for one (Gemini review of KB 1.2.19: an ended 自動執行 without a run matched
+  // 「no current run」 and kept showing its time).
+  assert.equal(await frame.dom<string>('document.querySelector("#bi-builder-elapsed").textContent'), '');
 
   // Gemini review of KB 1.2.15, finding 1: the benchmark settings change while the benchmark runs, so 送審 would refuse
   // the run. 自動執行 stops at that stage the way 送審 would (hidden), and keeps the failed-file notice; in English the
@@ -1009,6 +1013,36 @@ test('in the Knowledge-Base frame 自動執行 on a folder goes on past failed f
   const { candidate } = await (await api.post('/api/knowledge/reviews', { action: 'compare', id: reviews[0].id })).json() as
     { candidate: { cards: { fields: Record<string, string> }[] } };
   assert.deepEqual(candidate.cards.map(card => card.fields.content).sort(), [...facts].sort());
+
+  // Gemini review of KB 1.2.19: 自動執行 on one file (as on one URL, the same path) went only as far as the benchmark.
+  // It now goes on to 送審 and stops at 審核, with the whole time and the card held back, as for several files.
+  const single = join(root, 'epsilon-note.md');
+  writeFileSync(single, '# Epsilon note\n\n' + epsilon + '\n\n' + overview + '\n');
+  await frameClick(frame, '#bi-builder-step-convert');
+  await frame.command('DOM.setFileInputFiles', { nodeId: (await frame.command<{ nodeId: number }>('DOM.querySelector',
+    { nodeId: (await frame.command<{ root: { nodeId: number } }>('DOM.getDocument')).root.nodeId, selector: '#bi-builder-file' })).nodeId, files: [single] });
+  started.at = Date.now();
+  await frameClick(frame, '#bi-builder-auto');
+  await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.includes('自動執行完成') && !document.querySelector('#bi-builder-auto').disabled`, 180_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  const one = await feedback();
+  const singleTook = (Date.now() - started.at) / 1000;
+  assert.match(one, /已轉檔 1 個檔案、擷取入庫並送審/);
+  assert.match(one, /1 張卡片需處理，未送審：請到「擷取入庫」查看原因並修正。/);
+  assert.ok(await seconds() >= Math.floor(singleTook) - 1 && await seconds() <= Math.ceil(singleTook), JSON.stringify([await seconds(), singleTook]));
+  assert.equal(await frame.dom('document.querySelector("#bi-builder-step-review").getAttribute("aria-current")'), 'step');
+  const after = (await (await api.get('/api/knowledge/reviews')).json() as { reviews: { id: string }[] }).reviews;
+  assert.equal(after.length, 2);
+  // Once every card is decided, 自動執行's 「已送審」 message gives way to the next step and keeps its held-card note
+  // (Gemini review of KB 1.2.19).
+  await frameClick(frame, '#bi-builder-review');
+  await browser.ready('document.querySelector("#review-cards-select-all")?.checkVisibility()', 30_000);
+  await browser.evaluate('document.querySelector("#review-cards-select-all").click()');
+  await browser.ready('document.querySelector("#review-cards-apply-selected")?.disabled === false');
+  await browser.evaluate('document.querySelector("#review-cards-apply-selected").click()');
+  await frame.ready(`document.querySelector("#bi-builder-status")?.textContent.startsWith('已決定全部 1 張卡片。下一步：開啟審核，按最下方的「核准」。')`, 30_000)
+    .catch(async error => { throw new Error(await feedback(), { cause: error }); });
+  assert.match(await feedback(), /1 張卡片需處理，未送審/);
 });
 
 test('in the Knowledge-Base frame 擷取方法 lists the external helpers, names where the text goes, and flags a helper that cannot run', { timeout: 360_000 }, async context => {
