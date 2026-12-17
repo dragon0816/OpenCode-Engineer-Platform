@@ -8573,3 +8573,12 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
 - **extract.py.** A heading or fence indented less than a list item's content ends the item without a blank line.
 - **Version.** Knowledge-Base 1.2.17, worker 1.7.4. 1.2.16 was packed and reviewed but not distributed; its number is
   not reused.
+
+## 2026-12-17 · Knowledge-Base 1.2.18 for OEP 1.0.65 (branch `t3/release-1.0.65`)
+
+- **Version.** The integrated Knowledge-Base package adds the knowledge inbox intake (Telegram, web, schedule,
+  delegation) to the 1.2.17 content. 1.2.17 was already distributed for field testing without it, and versions are
+  never reused, so the package bundled with OEP 1.0.65 is 1.2.18.
+- **Worker stays 1.7.4.** `plugins/kb-sources/payload/` and the build script's worker inputs are byte-identical to the
+  1.2.17 round (`git diff 10308ad HEAD -- plugins/kb-sources/payload` is empty); only the manifest changed. Rejected:
+  bumping the worker number without a payload change, which would make an unchanged worker look new.
