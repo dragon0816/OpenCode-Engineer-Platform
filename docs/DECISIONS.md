@@ -8750,3 +8750,36 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
   when every card passes (recommended), Q8 tools for Gateway conversations only in 1.0.66 (recommended) or also the
   helper MCP bridge.
 - No new permission, approval or classification gates and no new time, turn, count or rate limits.
+
+## 2026-12-17 · Knowledge pipeline: owner answers Q5–Q8 and revision 3, the final design round (design, branch `t3/kb-independence-design`)
+
+- **Owner answers (2026-12-17).**
+  - Q5: the knowledge-service reading is confirmed: create on, clone from, manual push and fast-forward pull; no merge,
+    no automatic sync.
+  - Q6: Git is **required, not bundled** (differs from the recommendation). When Git is missing the app shows one
+    install message; no other gate.
+  - Q7: 更換 Skill **accepts the new Skill and redoes all cards** from the raw data (differs from the recommendation),
+    as one run and one commit; undo is not allowed across a Skill change. Imported (path ②) cards: proposed to keep
+    those that pass and remove and list those that fail (confirmation item C1).
+  - Q8: the tools go to Gateway conversations **and** to Claude Code and Codex through the helper MCP bridge; Gemini CLI
+    and Antigravity get none.
+- **Re-check findings accepted (verified in code at `21875fc`).** App grants get their own table `agent_app_reads`,
+  because `verifyAgentLedger` stops OEP on any `agent_knowledge_reads` id unknown to legacy `knowledge.sqlite`; grants
+  are filtered by enabled apps. The KB server gets an additive `kind: "repo"` that creates an empty repository (today
+  `auto_init` plus a legacy `manifest.json` commit would reject the local root commit); listings filter by kind; clone
+  checks `kb.json`. The service connection moves from the frozen app to a neutral core module. New `PluginError` codes
+  reach the page. `models.generate` uses an unscoped relay path, returns `finish`, and classifies context-length errors
+  (the relay drops upstream 4xx bodies today). Worker-only methods join the bridge's `reserved` set. Tool jobs queue
+  per plugin and globally. The start timer begins after staging. Jobs end before 512 calls or 600 s. Undo is derived
+  from Git (only when HEAD is an import commit), with `revert --abort`. Picks are namespaced and walked without
+  following reparse points; `repo.apply` is scoped, refuses `.git/`, and rolls back on a failed commit; previews use a
+  dedicated endpoint with CSP. The app ships its own converter (the legacy one calls `bi.ocr`, forbidden in normal
+  jobs); scanned PDFs and images are out of scope for 1.0.0 (confirmation item C2). The tools badge recognises
+  `oep_kb_*`.
+- **Re-check points answered differently.**
+  - No numeric minimum chunk size or split depth: the app halves only at paragraph boundaries and rejects a file whose
+    single paragraph is still too long, so retries are bounded by the text and no limit is added.
+  - No `serviceId` on clone: OEP has one knowledge-service connection, so `repositoryId` is enough.
+- **Estimate.** 49 → 65.5 agent-hours, including Q8 and without Git bundling; four agents after the S0 spike; critical
+  path about 27 hours.
+- No new permission, approval or classification gates and no new time, turn, count or rate limits.
