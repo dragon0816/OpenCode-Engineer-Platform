@@ -4265,3 +4265,27 @@ speed: field fixes after 1.0.64 → 1.0.65".
     5 skipped). The failure is the known kb-server "KB Git history retains and packs only old tips…" test
     (`git update-ref --stdin`); it also fails alone and on `main` `6d5cad5` on this PC, so it is unrelated to this branch.
 - [ ] Not pushed, not merged.
+
+## 2026-12-17 · Knowledge pipeline: review fixes (branch `t3/kb-pipeline-review-fixes` from `t3/kb-pipeline` `cd155e5`, not pushed)
+
+DECISIONS 2026-12-17 「Knowledge pipeline: review fixes」. `t3/kb-pipeline` itself is checked out in another worktree,
+so the fixes are on this branch.
+- [x] 1 worker reason dicts shown in the page's language; 2 large results keep `summary`/`next`, lists cut with
+  totals, one shared helper prompt; 3 helper output names follow repository path rules, case collisions renamed,
+  refused names are `helper-failed`/`output-invalid`; 4 only removed imports listed, with titles; 5 one Windows
+  device-name set (TS and Python, compared by a test), reserved card ids refused; 6 damaged PDF page rejects the file
+  only (Office bounded read: not exploitable before, kept as a pin); 7 index rebuild continues past the OCR bound;
+  8 `plainPath` rethrows non-ENOENT errors; 9 `documents.ocr` in the SDK contract (`OEP-ops/sdk-patches/1.4.0/NOTES.md`);
+  10 `skipped` as names everywhere, `--` before the clone remote. Each with a regression test.
+- [x] Merged `t3/upgrade-stop-fix` (`c11a5ab`) and `t3/kb-server-update-ref-fix` (`492ebba`), both sides of DECISIONS
+  and TASKS kept.
+- [x] Gates, each with a fresh short `OEP_DATA_DIR` under `%TEMP%` and `OEP_PYTHON` with `tests/oracles/requirements.txt`:
+  lint (1,470 files), typecheck, scan 0 hits; `test:app:knowledge` 175/175; `test:e2e:knowledge-page` 16/16;
+  `test:e2e:knowledge-pipeline` 4/4; `npm test` 1,651 (1,646 pass, 5 skipped, 0 fail); `build:release` (release scan
+  passed); `test:install` 2/2; `test:upgrade` 9/9 with `OEP_TEST_RELEASE` set to the local zip. Earlier attempts
+  failed only for outside reasons, written down here: knowledge-pipeline with a 132-character data path (`git-failed`
+  at clone, the known long-path item); `test:upgrade` while another session ran OEP 1.0.64 on this PC (「偵測到正在
+  執行的 OEP」, 「另一項 OEP 維護作業正在執行」); it passed once that OEP had closed.
+- [ ] Owner decision: the shared helper working copy accepts only `[a-z0-9._-]` names (all external helpers, chat
+  included); a helper file such as `筆記.md` fails the run as `stop-unverified`. Not changed here.
+- [ ] Not pushed, not merged.

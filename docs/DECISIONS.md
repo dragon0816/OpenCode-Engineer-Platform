@@ -9230,3 +9230,48 @@ worker pool is closed rather than cut off.
   fails without the fix and passes with it. The test's own setup Git calls also enable long paths, so only the server
   code is under test. Rejected: retries (the failure is deterministic), setting `core.longpaths` in the global config
   (must not depend on the machine), and only shortening the test path (would hide the product limit).
+
+## 2026-12-17 · Knowledge pipeline: review fixes (branch `t3/kb-pipeline-review-fixes`, from `t3/kb-pipeline` `cd155e5`)
+
+A Gemini review of `t3/kb-pipeline` listed 10 findings. Each was checked first; each fix has a regression test that
+fails without it (exceptions noted). No new permission, approval or classification gates; no new time, turn, count or
+rate limits.
+
+- **Worker reasons on the page.** A worker `reason` is a dict `{code, params, en, 'zh-TW'}`; an unmapped code now shows
+  `reason[locale] ?? reason.en` (was 「[object Object]」 in the run's rejection list and the Skill check).
+- **Large results keep their envelope.** A page result above the 192 KiB worker frame keeps `summary` / `next` and
+  cuts only the summary's `rejected`, `removed`, `skipped` lists (with `rejectedTotal`, `removedTotal`,
+  `skippedTotal`, which the page already read); the full result stays in `out/files/result.json`. Helper tasks share
+  one prompt, `next.helperPrompt` (a task's own `prompt` still wins): the ~3 KB prompt repeated per task pushed ~60
+  files over the frame. Rejected: raising the frame (core's limit is 256 KiB for every worker).
+- **Helper output names** follow the repository path rules (`repositoryPath`: spaces and any language allowed;
+  `.`/`..`, Windows-invalid and device names, Git metadata names refused). Names that differ only in case get `-2`,
+  `-3` before the extension. A refused name is `helper-failed` with `failure: 'output-invalid'`, not the page's input
+  error. **Not changed (pre-existing, shared core):** the helper working copy (`runs/workspace.ts` `relativeName`,
+  used by every external-helper run, chat included) accepts only `[a-z0-9._-]` names, so a helper file such as
+  `筆記.md` is refused before `writeTree`, and the copy's cleanup then reports `stop-unverified`. The Knowledge prompt
+  asks for `<id>.md` names (lowercase ASCII), so the app is not affected in practice. Widening it touches chat
+  helpers; left for an owner decision.
+- **Removed cards after a Skill change**: the summary lists `origin: import` cards only (owner C1); cards the Skill
+  made and this run replaced are still removed in the commit but not reported as "removed imports". Removed cards
+  carry their header title.
+- **One set of Windows device names**: core's `reservedDevice` (`con`, `prn`, `aux`, `nul`, `com0-9¹²³`, `lpt0-9¹²³`,
+  `conin$`, `conout$`, also before spaces and an extension) for repository paths, and the same names in the worker's
+  `RESERVED_IDS`; a Python test compares the two. A generated card with a reserved id gets a fallback file name, so
+  place refuses it as `card-id-reserved` instead of writing `con.md`.
+- **Converters**: a damaged PDF page raises `raw-unreadable` (that file is rejected; the job goes on). Office parts are
+  read through a bounded stream; checked: CPython's `zipfile` already stops at the header's size and then fails the
+  CRC, so a lying header was not exploitable before (the new test passes on the old code too; kept as a pin).
+- **Index after clone or pull**: when converting missing renditions reaches the job bound (120 OCR pages or time),
+  the index job answers `next` and the following job resumes from the marked conversion output, as runs do.
+- **Small core fixes**: `plainPath` ends its link check only on `ENOENT`/`ENOTDIR` and rethrows other errors;
+  `repo.clone` passes the service remote after `--`.
+- **One `skipped` shape**: names (strings) in place, convert and the run summary; the summary merges core's skipped
+  links (`input/staging.json`) and the worker's.
+- **SDK contract**: `documents.ocr` joins `rpcMethods` (answered before `call()`, so the test now reads
+  `genericOcr` too). The prepared external SDK patches are unchanged; `OEP-ops/sdk-patches/1.4.0/NOTES.md` says what
+  to add when applying them.
+- **Gate note**: the knowledge-service e2e failed with `service-unavailable` / `git-failed` at `repo.clone` with a
+  132-character data path and passed with a 51-character one. This matches the known S14 field-test item (Git and a
+  very long OEP data folder, `'$GIT_DIR' too big`); the log did not carry Git's message, so that cause is inferred.
+  Gates here use short fresh folders under `%TEMP%`.
