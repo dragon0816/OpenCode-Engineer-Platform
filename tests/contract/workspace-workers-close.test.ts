@@ -26,6 +26,11 @@ const fileWorkers = (pid: number) => {
 const alive = (pid: number) => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
+const until = async (check: () => boolean, ms: number) => {
+  for (const started = Date.now(); !check() && Date.now() - started < ms;) await new Promise(done => setTimeout(done, 100));
+  return check();
+};
+const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
 
 test('stopping the workspace threads ends their project file workers and lets the process exit', {
   skip: process.platform !== 'win32', timeout: 120_000,
@@ -43,12 +48,14 @@ test('stopping the workspace threads ends their project file workers and lets th
     assert.ok(workers.length >= 1, 'project file workers are running');
     child.stdin.write('close\n');
     assert.equal((await lines.next()).value, 'closed');
+    // Closing waits for each pool to end its worker; allow the OS a moment to retire the process.
+    await until(() => !workers.some(alive), 5_000);
     for (const pid of workers) assert.equal(alive(pid), false, `file worker ${pid} ended`);
     child.stdin.end();
     const [code] = await Promise.race([exited, new Promise<never>((_, fail) => setTimeout(() => fail(new Error('Process did not exit')), 10_000))]);
     assert.equal(code, 0);
   } finally {
-    if (child.exitCode === null) spawnSync(join(process.env.SystemRoot ?? 'C:\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/t', '/f']);
+    if (child.exitCode === null) spawnSync(taskkill, ['/pid', String(child.pid), '/t', '/f']);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

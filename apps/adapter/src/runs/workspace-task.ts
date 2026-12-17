@@ -70,21 +70,24 @@ async function executeWorkspaceTask<K extends keyof WorkspaceTask>(operation: K,
     if (received && reusable && !closed && idle.length < 2) {
       idle.push(activeWorker);
       activeWorker.unref();
-    } else await activeWorker.terminate();
+    } else if (received && reusable) await closeWorker(activeWorker);
+    else await activeWorker.terminate();
   }
 }
 
-// Called when the service stops. Each idle thread ends its project file worker processes (Python) before it is
-// terminated: they are the service's own children and must not outlive it. Threads that finish a task afterwards
-// are terminated instead of kept.
+// A reusable thread that answered its last task is idle: it ends its project file worker processes (Python) before
+// it is terminated, because they are the service's own children and must not outlive it.
+async function closeWorker(worker: Worker) {
+  await new Promise<void>(resolve => {
+    const done = () => { worker.off('message', done).off('error', done).off('exit', done); resolve(); };
+    worker.once('message', done).once('error', done).once('exit', done);
+    worker.postMessage({ close: true });
+  });
+  await worker.terminate();
+}
+
+// Called when the service stops. Threads that finish a task afterwards are closed instead of kept.
 export async function closeWorkspaceWorkers() {
   closed = true;
-  await Promise.all(idle.splice(0).map(async worker => {
-    await new Promise<void>(resolve => {
-      const done = () => { worker.off('message', done).off('error', done).off('exit', done); resolve(); };
-      worker.once('message', done).once('error', done).once('exit', done);
-      worker.postMessage({ close: true });
-    });
-    await worker.terminate();
-  }));
+  await Promise.all(idle.splice(0).map(closeWorker));
 }

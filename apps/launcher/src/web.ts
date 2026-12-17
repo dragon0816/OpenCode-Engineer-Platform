@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { startAdapter, workbenchListener } from '../../adapter/src/main.ts';
 import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
@@ -231,7 +231,8 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
 export function exitWhenStopped(delay = 2_000) {
   setTimeout(() => {
     const open = process.getActiveResourcesInfo().filter(kind => kind !== 'Timeout' && kind !== 'TTYWrap');
-    console.error(`OEP service still had open resources after stopping: ${open.join(', ') || 'none'}`);
+    // Written synchronously: process.exit() does not wait for a piped stderr to drain.
+    writeSync(2, `OEP service still had open resources after stopping: ${open.join(', ') || 'none'}\n`);
     process.exit();
   }, delay).unref();
 }
