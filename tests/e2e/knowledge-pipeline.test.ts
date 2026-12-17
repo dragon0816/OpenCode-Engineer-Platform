@@ -699,7 +699,7 @@ test('Knowledge 1.0.0 beside the legacy Knowledge-Base 1.2.21 and BI Knowledge 1
   const { core } = await knowledgePage(at);
   const installed = await at.json(await at.request('/api/applications')) as Json[];
   assert.deepEqual(installed.map(plugin => [plugin.id, plugin.version, plugin.status]).sort(),
-    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.3', 'enabled']]);
+    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.4', 'enabled']]);
   // Each opens its own page; Knowledge works with its own repositories while the legacy apps are installed.
   for (const [id, page, digest] of [['oep.kb-sources', 'oep.kb-sources.build', verifyPackage(kb.bytes).digest],
     ['oep.bi-knowledge', 'oep.bi-knowledge.build', verifyPackage(bi).digest]]) {
