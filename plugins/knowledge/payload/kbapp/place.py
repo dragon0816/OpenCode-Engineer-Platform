@@ -82,7 +82,7 @@ def raw_inventory(job):
 
 
 def existing_cards(job):
-    """id -> {text, origin} of the cards in the KB."""
+    """id -> {data, origin, title} of the cards in the KB (title is None when the header has none)."""
     cards = {}
     files, _ = walk_files(job.repo / "cards")
     for relative, path in files:
@@ -92,9 +92,11 @@ def existing_cards(job):
         try:
             header, _, _ = parse_document(data)
             origin = header.get("origin")
+            title = header.get("title")
         except Refusal:
-            origin = None
-        cards[relative[:-3]] = {"data": data, "origin": origin if origin in KIND_ORIGIN else "import"}
+            origin = title = None
+        cards[relative[:-3]] = {"data": data, "origin": origin if origin in KIND_ORIGIN else "import",
+                                "title": title if isinstance(title, str) and title.strip() else None}
     return cards
 
 
@@ -189,7 +191,7 @@ def place(job, host, request):
                 continue
             card, reasons = check_card(existing["data"], card_id + ".md", skill, set(inventory))
             if card is None:
-                removed.append({"id": card_id, "origin": "import", "reasons": reasons})
+                removed.append({"id": card_id, "origin": "import", "title": existing["title"], "reasons": reasons})
             else:
                 keep_import[card_id] = existing
                 blocked.add(card_id)
@@ -226,7 +228,7 @@ def place(job, host, request):
         for card_id, existing in current.items():
             if existing["origin"] == "skill" and card_id not in written:
                 removals.append(card_id)
-                removed.append({"id": card_id, "origin": "skill", "reasons": []})
+                removed.append({"id": card_id, "origin": "skill", "title": existing["title"], "reasons": []})
 
     kb_changed = False
     if path == "skill" and kind == "import":

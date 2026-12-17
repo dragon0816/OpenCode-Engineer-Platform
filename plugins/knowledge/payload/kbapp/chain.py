@@ -231,7 +231,11 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
         first = entry["reasons"][0] if entry["reasons"] else reason("run-invalid", detail="card")
         rejected.append(dict(name=entry["file"], **page_reason(first), reasons=entry["reasons"]))
     removed = []
+    # The page lists imported cards the new Skill no longer accepts (owner C1). Cards the Skill made are replaced by
+    # this run's cards; they are removed in the commit but are not "removed imports".
     for entry in result["removed"]:
+        if entry.get("origin") != "import":
+            continue
         first = entry["reasons"][0] if entry["reasons"] else reason("card-skill-failed", detail="")
         removed.append(dict(id=entry["id"], title=entry.get("title") or entry["id"], **page_reason(first)))
     return {"summary": {

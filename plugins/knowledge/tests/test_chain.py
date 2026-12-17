@@ -201,6 +201,23 @@ class RunTests(ChainCase):
         self.assertEqual(steps, ["start", "generate", "place"])
         self.assertEqual(self.page.jobs[1][1], ["kb.json", "skill/", ".index/"])
 
+    def test_skill_change_lists_only_removed_imports_with_their_titles(self):
+        # Regression: replaced cards the Skill made were listed as "imported cards removed", and titles were ids.
+        self.page.run("raw", picks={"p1": {"a.txt": support.RAW_A}})
+        safety = support.card_text(card_id="x100-safety", title="X100 safety notes",
+                                   tags="  product: [X100]\n  topic: [safety]\n")
+        self.page.run("cards", picks={"p1": {"x100-safety.md": safety}})
+
+        def renamed(system, user):
+            sha = SHA_LINE.search(user).group(1)
+            return {"content": CARD_MARK + "\n" + support.card_text(card_id="renamed-" + sha[:8], sha=sha),
+                    "finish": "stop"}
+        self.core.generate = renamed
+        summary = self.page.run("skill", picks={"new-skill": {"SKILL.md": NEW_SKILL}})["summary"]
+        self.assertEqual([(item["id"], item["title"]) for item in summary["removed"]], [("x100-safety", "X100 safety notes")])
+        self.assertFalse((self.core.repo / "cards" / ("gen-" + support.SHA_A[:8] + ".md")).exists(),
+                         "the replaced Skill card is still removed in the commit")
+
     def test_changed_head_fails_the_run(self):
         head = self.core.head()
         result = self.page.run("cards", picks={"p1": {"c.md": support.card_text(card_id="c"), "a.txt": support.RAW_A}},

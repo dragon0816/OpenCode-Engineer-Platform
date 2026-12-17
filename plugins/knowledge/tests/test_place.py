@@ -276,6 +276,9 @@ class SkillRedoTests(PlaceTests.__base__):
         self.assertEqual(removed["import-bad"]["origin"], "import")
         self.assertIn("card-tag-closed", [r["code"] for r in removed["import-bad"]["reasons"]])
         self.assertEqual(removed["skill-b"]["origin"], "skill")
+        # The title comes from the card's header, so the page can name what was removed.
+        self.assertTrue(removed["import-bad"]["title"])
+        self.assertNotEqual(removed["import-bad"]["title"], "import-bad")
         self.assertEqual(result["kept"], ["import-ok"])
         self.assertIn("- import-bad", self.core.head_message())
         self.assertIn("example-specs-v2", (self.core.repo / "skill" / "SKILL.md").read_text(encoding="utf-8"))
