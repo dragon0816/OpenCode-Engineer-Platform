@@ -478,7 +478,8 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
       const deadline = Date.now() + 15_000;
       const step = () => {
         if (tab.signal.aborted || Date.now() > deadline) return;
-        const approve = [...document.querySelectorAll('[data-review-approve]')].find(button => !button.disabled && button.checkVisibility());
+        // Only this review's own button: another review tab may have one too (Gemini review of KB 1.2.19).
+        const approve = [...tab.body.querySelectorAll('[data-review-approve]')].find(button => !button.disabled && button.checkVisibility());
         if (approve) {
           approve.scrollIntoView({ block: 'center' });
           approve.focus();
