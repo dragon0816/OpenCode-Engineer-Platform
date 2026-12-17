@@ -227,8 +227,9 @@ export class ServiceRepositories {
   }
 
   private async push(directory: string, url: string, { credential }: Access, signal: AbortSignal) {
-    // No force: the service takes only a fast-forward; its secret scan and size limit apply as for every push.
-    await this.run(directory, ['push', '--no-verify', url, 'refs/heads/' + branch + ':refs/heads/' + branch],
+    // No force: the service takes only a fast-forward; its secret scan and size limit apply as for every push. The
+    // service's remote comes after --, so it can never be read as a Git option.
+    await this.run(directory, ['push', '--no-verify', '--', url, 'refs/heads/' + branch + ':refs/heads/' + branch],
       { credential, signal });
   }
 
@@ -245,8 +246,8 @@ export class ServiceRepositories {
       }
       const remote: ServiceRemote = { serviceId: access.connection.serviceId, repositoryId: repo.id, kbId: repo.kbId };
       this.#repositories.writeRecord(plugin, { ...record, remote, updated: new Date().toISOString() });
-      await this.run(directory, ['remote', 'add', 'origin', repo.remote], { signal }).catch(() =>
-        this.run(directory, ['remote', 'set-url', 'origin', repo.remote], { signal }));
+      await this.run(directory, ['remote', 'add', '--', 'origin', repo.remote], { signal }).catch(() =>
+        this.run(directory, ['remote', 'set-url', '--', 'origin', repo.remote], { signal }));
       await this.push(directory, repo.remote, access, signal);
       return { head: current, remote: { repositoryId: repo.id, kbId: repo.kbId }, pushed: true };
     });
@@ -266,7 +267,7 @@ export class ServiceRepositories {
     signal: AbortSignal) {
     const fetched = await this.withService(signal, async access => {
       const repo = await this.serviceRepository(access, remote, signal);
-      await this.run(directory, ['fetch', '-q', '--no-tags', repo.remote, '+refs/heads/' + branch + ':refs/remotes/origin/' + branch],
+      await this.run(directory, ['fetch', '-q', '--no-tags', '--', repo.remote, '+refs/heads/' + branch + ':refs/remotes/origin/' + branch],
         { credential: access.credential, signal });
       return this.text(directory, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/' + branch + '^{commit}'], signal);
     });

@@ -140,3 +140,48 @@ test('repo.clone passes the service remote after -- so it can never be read as a
   assert.ok(clone, JSON.stringify(calls));
   assert.equal(clone[clone.indexOf('--upload-pack=synthetic') - 1], '--');
 });
+
+test('repo.remote passes the service remote after -- to remote add, set-url, push and fetch', async () => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-service-dashdash-'));
+  const repositories = new AppRepositories(root);
+  const plugin = 'example.knowledge';
+  await repositories.create(plugin, { id: 'alpha-kb', title: 'Alpha' });
+  const directory = repositories.directory(plugin, 'alpha-kb');
+  writeFileSync(join(directory, 'kb.json'), '{}\n');
+  await repositories.run(directory, ['add', '-A']);
+  await repositories.run(directory, ['-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@oep.invalid', 'commit', '-q', '-m', 'Root']);
+  const head = await repositories.head(directory);
+  const hostile = '--upload-pack=synthetic';
+  const kbId = randomUUID();
+  const repo = { id: 'synthetic-kb', kbId, remote: hostile };
+  const access = { connection: { serviceId }, credential: { username: 'synthetic', token: 'b'.repeat(40) },
+    client: { createRepoKind: async () => repo, getRepoKind: async () => repo } };
+  const fake = {
+    withAccess: (_id: unknown, _signal: AbortSignal, work: (value: unknown) => Promise<unknown>) => work(access),
+    checkService: async () => ({}),
+  } as unknown as ServiceConnection;
+  const service = new ServiceRepositories(fake, repositories, join(root, 'knowledge-service'), sourceFailure);
+  const calls: string[][] = [];
+  const run = GitRunner.prototype.run;
+  // remote add fails (as for an existing origin) so set-url runs too; push succeeds; fetch stops the pull.
+  GitRunner.prototype.run = function (this: GitRunner, args: readonly string[], ...rest: unknown[]) {
+    const command = args.find(arg => ['remote', 'push', 'fetch'].includes(arg));
+    if (!command) return (run as (...values: unknown[]) => Promise<Buffer>).call(this, args, ...rest);
+    calls.push([...args]);
+    if (command === 'remote' && args.includes('add')) return Promise.reject(new GitError('failed'));
+    if (command === 'fetch') return Promise.reject(new GitError('offline'));
+    return Promise.resolve(Buffer.alloc(0));
+  } as typeof run;
+  try {
+    await service.remote(plugin, { id: 'alpha-kb', action: 'create', expectedHead: head }, AbortSignal.timeout(30_000));
+    await assert.rejects(service.remote(plugin, { id: 'alpha-kb', action: 'pull', expectedHead: head }, AbortSignal.timeout(30_000)),
+      refused('service-unreachable', { issue: 'git-offline' }));
+  } finally { GitRunner.prototype.run = run; }
+  const named = (...words: string[]) => calls.find(args => words.every(word => args.includes(word)));
+  for (const [args, before] of [[named('remote', 'add'), 'origin'], [named('remote', 'set-url'), 'origin'], [named('push'), hostile],
+    [named('fetch'), hostile]] as const) {
+    assert.ok(args, JSON.stringify(calls));
+    assert.equal(args[args.indexOf(before) - 1], '--', JSON.stringify(args));
+    assert.ok(args.indexOf('--') < args.indexOf(hostile), JSON.stringify(args));
+  }
+});
