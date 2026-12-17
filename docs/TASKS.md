@@ -4148,6 +4148,13 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   `documents.ocr` for every Application, `helpers.run`, the neutral knowledge-service connection with `repo.service`,
   `repo.serviceList`, `repo.clone`, `repo.remote` and KB server `kind: "repo"` (`GET /v1/kbs?kind=repo`), and the
   release bundling of `Knowledge.oepapp` with Knowledge-Base 1.2.21. Release determinism passes.
+- [ ] **Blocking `npm test` (3 SDK contract tests):** the runtime now dispatches `models.generate`, `helpers.*`,
+  `files.pick` and `repo.*` (core A and core B), but the OEP-plugin SDK contract (`tests/fixtures/plugin-sdk/contract.json`
+  `rpcMethods`, `hostRules.sha256`, contract/SDK version) and the SDK preview (`apps/app-sdk/src/preview.ts`
+  `previewPageMethods`, `previewAllows`) do not list them. Needs a coordinated SDK contract bump (external SDK
+  repository) before merge; decision for the orchestrator or owner.
+- [ ] Page adopts core's names (S14, DECISIONS core B error codes): drop the `plugin-` prefix in `errors.js`, refusal
+  reasons `too-large` and `service-outdated`, `repo.service` status `{ connection }`, `connect` with `url`.
 - [ ] Core B follow-ups: a test that dashboard-read and tool jobs do not get `documents.ocr`; SDK preview
   (`previewAllows`) does not know `helpers.*` or the repo service calls; app A's manifest declares `dataScope: none`
   but `repo.*` needs `plugin-workspace` (S14); move `openlab-client.ts` out of `knowledge-sources/` before the legacy
