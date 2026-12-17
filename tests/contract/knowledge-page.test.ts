@@ -69,8 +69,10 @@ test('the page catalogues have the same keys and placeholders in zh-TW and en, a
 
 test('the page calls only the bridge methods of design §6.2 and never a worker-only one', () => {
   const allowed = new Set(['host.info', 'ui.ready', 'ui.title', 'ui.key', 'ui.focusExit', 'viewer.get', 'viewer.set', 'viewer.delete',
-    'viewer.list', 'jobs.start', 'jobs.watch', 'jobs.unwatch', 'jobs.cancel', 'files.pick', 'repo.list', 'repo.create', 'repo.delete',
-    'repo.revert', 'repo.discard', 'repo.service', 'repo.serviceList', 'repo.clone', 'repo.remote', 'nav.open', 'helpers.list', 'helpers.run']);
+    'viewer.list', 'jobs.start', 'jobs.watch', 'jobs.unwatch', 'jobs.cancel', 'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete',
+    'repo.revert', 'repo.discard', 'repo.service', 'repo.serviceList', 'repo.clone', 'repo.remote', 'nav.open', 'helpers.list', 'helpers.run',
+    // 1.0.1: 名稱與說明 updates core's record; 下載範例 Skill saves a file through OEP.
+    'ui.download']);
   const called = new Set<string>();
   for (const name of [...scripts, 'app-bridge.js']) {
     const visit = (node: ts.Node) => {
@@ -131,6 +133,7 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   assert.equal(undoBlocked(head('pull'), false), '取得更新之後不能撤銷。');
   assert.equal(undoBlocked(head('create'), false), '還沒有可以撤銷的匯入。');
   assert.equal(undoBlocked({ id: 'x', head: null }, false), '還沒有可以撤銷的匯入。');
+  assert.equal(undoBlocked(head('settings'), false), '改過設定或「選用」之後，不能撤銷之前的匯入。');
 
   assert.equal(rejection({ code: 'image-format' }), '請先把圖片轉成 PNG 或 JPEG');
   assert.equal(rejection({ code: 'no-text', params: { warning: 'local-unavailable' } }), '這個檔案沒有可讀的文字（這台電腦沒有安裝這種語言的 Windows 文字辨識）');
@@ -141,19 +144,26 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   const workerReason = { code: 'card-id-reserved', params: { id: 'con' }, en: 'id con is a reserved Windows name.', 'zh-TW': 'id con 是 Windows 保留名稱。' };
   assert.equal(rejection({ code: 'card-id-reserved', params: { id: 'con' }, reason: workerReason }), 'id con 是 Windows 保留名稱。');
   assert.equal(rejection({ code: 'other', reason: { code: 'other', en: 'Only English.' } }), 'Only English.');
-  assert.equal(rejection({ ok: false, code: 'run-invalid', params: {}, reason: { code: 'run-invalid', params: {} } }), 'run-invalid');
+  // A reason without text never shows its code (1.0.1, item E).
+  assert.equal(rejection({ ok: false, code: 'run-invalid', params: {}, reason: { code: 'run-invalid', params: {} } }), '這個項目無法使用');
 
   const refused = (code: string, params = {}) => describe({ code, params });
   assert.equal(refused('service-refused', { reason: 'too-large', limit: 99614720 }).text,
     '這次推送超過知識服務一次能接收的大小（95 MB）。請改成每次匯入後就推送，或請管理員調高上限。');
   assert.deepEqual(refused('service-refused', { reason: 'non-fast-forward' }).action, 'pull');
-  assert.equal(refused('service-refused', { reason: 'service-outdated' }).text, '知識服務版本太舊，請管理員更新。');
+  // An outdated company service (1.0.1, item D): the owner's sentence, and local knowledge bases are not affected.
+  const outdated = '公司知識服務的版本較舊，需要管理員更新後才能使用這個功能。存在『這台電腦』的知識庫不受影響。';
+  assert.equal(refused('service-refused', { reason: 'service-outdated' }).text, outdated);
+  assert.equal(refused('service-unavailable', { issue: 'service-protocol' }).text, outdated);
+  assert.match(refused('service-unreachable').text, /存在『這台電腦』的知識庫不受影響/);
+  assert.match(refused('service-signed-out').text, /存在『這台電腦』的知識庫不受影響/);
+  assert.doesNotMatch(refused('service-unavailable', { issue: 'something-new' }).text, /something-new/);
   assert.equal(refused('repo-dirty').action, 'discard');
   // Core's codes reach the page as plugin-<code> (design §6.2.1); the page reads the bare name.
   const { asCoreError } = await page('core.js');
   const bridged = asCoreError(Object.assign(new Error('x'), { code: 'plugin-repo-dirty', detail: { code: 'plugin-repo-dirty', params: { issue: 'a' } } }));
   assert.deepEqual([bridged.code, bridged.params], ['repo-dirty', { issue: 'a' }]);
-  assert.equal(refused('service-unavailable', { issue: 'service-pin-changed' }).text, '知識服務目前無法使用（service-pin-changed）。請稍後再試，或請管理員協助。');
+  assert.equal(refused('service-unavailable', { issue: 'service-pin-changed' }).text, '知識服務的安全憑證無法驗證，請管理員協助。存在『這台電腦』的知識庫不受影響。');
   assert.equal(refused('repo-changed').action, 'reload');
   assert.equal(refused('git-missing').action, 'git');
   assert.equal(refused('helper-failed', { helper: 'codex', failure: 'unavailable', reason: 'probe-timeout' }).text, 'Codex 還不能用：檢查逾時。知識庫沒有改變。');
@@ -163,6 +173,20 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   assert.equal(helperReason('probe-failed'), '檢查失敗');
   assert.equal(helperReason('probe-timeout'), '檢查逾時');
   assert.equal(helperReason('something-new'), '目前無法使用');
+
+  // The stage row (1.0.1): a ② run passes through ③ at placement; a card import is a ③ run; ① stores raw files.
+  const { stageOf, lastLine } = await page('kb.js');
+  assert.equal(stageOf('generate', { phase: 'job', step: 'start' }), 'ingest');
+  assert.equal(stageOf('generate', { phase: 'helper', index: 1, total: 2 }), 'ingest');
+  assert.equal(stageOf('generate', { phase: 'job', step: 'place', percent: 60 }), 'merge');
+  assert.equal(stageOf('cards', { phase: 'job', step: 'convert' }), 'merge');
+  assert.equal(stageOf('store', { phase: 'job', step: 'place' }), 'raw');
+  assert.equal(lastLine({ kind: 'store', stored: [{}, {}], rejected: [{}] }), '上一次：存入 2 個原始資料，1 個無法使用。');
+  // The card panel marks the Evidence quotes in the raw text by raw-file number.
+  const { evidenceQuotes } = await page('card.js');
+  assert.deepEqual(evidenceQuotes([{ name: 'Evidence', body: '> First quote. [raw 1, p. 2]\n\n> Second\n> quote. [raw 2]' }]),
+    { 1: ['First quote.'], 2: ['Second\nquote.'] });
+  assert.deepEqual(evidenceQuotes([{ name: 'Summary', body: 'x' }]), {});
 
   setLocale('en');
   assert.equal(rejection({ code: 'image-format' }), 'Convert the image to PNG or JPEG first');

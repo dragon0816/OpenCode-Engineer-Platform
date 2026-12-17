@@ -47,6 +47,22 @@ export async function rememberLast(id, summary) {
   await app.core.call('viewer.set', { key: 'last:' + id, value: JSON.stringify(fitted) }).catch(() => {});
 }
 
+// Per knowledge base, what the person chose for it on this computer (1.0.1): { processor, autoPush, lastPush }. One
+// viewer value for every knowledge base ('settings'), so 64 values are never used up by many knowledge bases.
+const settings = {};
+
+export function kbSettings(id) {
+  return settings[id] ?? {};
+}
+
+export async function rememberSettings(id, change) {
+  settings[id] = { ...settings[id], ...change };
+  for (const key of Object.keys(settings)) if (app.repos.length && !app.repos.some(repo => repo.id === key)) delete settings[key];
+  const value = { ...settings };
+  while (size(value) > viewerLimit && Object.keys(value).length > 1) delete value[Object.keys(value).find(key => key !== id)];
+  await app.core.call('viewer.set', { key: 'settings', value: JSON.stringify(value) }).catch(() => {});
+}
+
 export async function forgetLast(id) {
   app.lastRuns.delete(id);
   await app.core.call('viewer.delete', { key: 'last:' + id }).catch(() => {});
@@ -60,6 +76,7 @@ export async function recall() {
       if (!value || typeof value !== 'object') continue;
       if (key === 'summaries') for (const [id, summary] of Object.entries(value)) app.summaries.set(id, summary);
       else if (key.startsWith('last:')) app.lastRuns.set(key.slice(5), value);
+      else if (key === 'settings') for (const [id, chosen] of Object.entries(value)) if (chosen && typeof chosen === 'object') settings[id] = chosen;
     }
   } catch { /* A first visit has none. */ }
 }

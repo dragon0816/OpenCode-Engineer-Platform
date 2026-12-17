@@ -64,6 +64,7 @@ export function createFake() {
     jobDelay: 60,
     calls: [],
     opened: [],
+    downloads: [],
     emit: () => {},
     jobs: new Map(),
   };
@@ -71,7 +72,7 @@ export function createFake() {
   // ---- seed data ----
   function addRepo({ id, title, about = '', remote = null, cards = [], raw = [], kind = 'import', undoable }) {
     const kb = { id, title, about, created: '2026-12-01T09:00:00Z', remote, skill: clone(exampleSkill), commits: [], dirty: false, indexHead: null,
-      skillRaw: raw.map(item => item.sha256) };
+      skillRaw: raw.map(item => item.sha256), selection: { raw: new Set(), cards: new Set() } };
     commit(kb, kind, new Map(cards.map(item => [item.id, item])), new Map(raw.map(item => [item.sha256, item])), undoable);
     kb.indexHead = kb.commits.at(-1).id;
     fake.repos.set(id, kb);
@@ -116,8 +117,16 @@ export function createFake() {
     'repo.create': ({ id, title, about }) => {
       if (fake.git === 'missing') throw refusal('git-missing');
       if (fake.repos.has(id)) throw refusal('repo-exists');
-      const kb = { id, title, about, created: new Date().toISOString(), remote: null, skill: null, commits: [], dirty: false, indexHead: null, skillRaw: [] };
+      const kb = { id, title, about, created: new Date().toISOString(), remote: null, skill: null, commits: [], dirty: false, indexHead: null, skillRaw: [],
+        selection: { raw: new Set(), cards: new Set() } };
       fake.repos.set(id, kb);
+      return listRepo(kb);
+    },
+    // Core's record of a knowledge base (title, about); the worker's settings job commits kb.json.
+    'repo.update': ({ id, title, about }) => {
+      const kb = need(id);
+      if (typeof title === 'string') kb.title = title;
+      if (typeof about === 'string') kb.about = about;
       return listRepo(kb);
     },
     'repo.delete': ({ id }) => { need(id); fake.repos.delete(id); return { deleted: id }; },
@@ -255,7 +264,50 @@ export function createFake() {
       case 'card': {
         const found = head(kb).cards.get(input.id);
         if (!found) return workerFailure('card-not-found');
-        return clone(found);
+        return { ...clone(found), ...(kb.selection.cards.has(input.id) && { used: false }) };
+      }
+      case 'raw-list': {
+        const rows = [...head(kb).raw.values()].sort((a, b) => a.path.localeCompare(b.path)).map(item => ({
+          sha256: item.sha256, path: item.path, name: item.path.replace(/^raw\//, ''), bytes: 2048 + item.name.length * 100,
+          converted: !/blank/i.test(item.name), chars: 1200, processed: kb.skillRaw.includes(item.sha256),
+          cards: [...head(kb).cards.values()].filter(entry => entry.raw?.some(source => source.sha256 === item.sha256)).length,
+          used: !kb.selection.raw.has(item.sha256) }));
+        return { raw: rows, total: rows.length, next: null };
+      }
+      case 'card-list': {
+        const rows = [...head(kb).cards.values()].sort((a, b) => a.id.localeCompare(b.id))
+          .map(({ id, title, tags, origin }) => ({ id, title, tags, origin, used: !kb.selection.cards.has(id) }));
+        return { cards: rows, total: rows.length, next: null };
+      }
+      case 'verify': {
+        const all = [...head(kb).cards.values()];
+        const rejected = all.filter(item => /legacy/.test(item.id)).map(item => ({ name: item.id + '.md', code: 'tag-value', params: { tag: 'topic', value: 'legacy' } }));
+        return { checked: all.length, accepted: all.length - rejected.length, rejected, rejectedTotal: rejected.length };
+      }
+      case 'select': {
+        if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
+        let changed = false;
+        for (const [key, set] of [['raw', kb.selection.raw], ['cards', kb.selection.cards]]) {
+          for (const [item, used] of Object.entries(input[key] ?? {})) {
+            if (used && set.delete(item)) changed = true;
+            if (!used && !set.has(item)) { set.add(item); changed = true; }
+          }
+        }
+        if (!changed) return { changed: false, head: head(kb).id };
+        commit(kb, 'settings', new Map(head(kb).cards), new Map(head(kb).raw));
+        return { changed: true, head: head(kb).id };
+      }
+      case 'settings': {
+        if (input.title === kb.title && (input.about ?? '') === (kb.about ?? '')) return { changed: false, head: head(kb).id };
+        commit(kb, 'settings', new Map(head(kb).cards), new Map(head(kb).raw));
+        return { changed: true, head: head(kb).id, title: input.title, about: input.about ?? '' };
+      }
+      case 'raw-text': {
+        const item = head(kb).raw.get(input.sha256);
+        if (!item || /blank/i.test(item.name)) return workerFailure('text-unavailable');
+        const text = `Synthetic text rendition of ${item.name}.\n\nPage 1\nSynthetic quoted passage. More synthetic text follows here.\n`;
+        const marks = (input.quotes ?? []).map(quote => [text.indexOf(quote), text.indexOf(quote) + quote.length]).filter(([start]) => start >= 0);
+        return { sha256: input.sha256, text, offset: 0, length: text.length, marks, found: marks.length > 0 };
       }
       default: throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
     }
@@ -269,11 +321,15 @@ export function createFake() {
       kb.skill.name = slug(pickNames(picks)[0] ?? 'skill');
       commit(kb, 'create', new Map(), new Map());
       kb.indexHead = head(kb).id;
-      return { summary: { kind: 'create', commit: head(kb).id } };
+      const builtin = !pickNames(picks).length;
+      if (builtin) { kb.skill.name = 'General (built-in)'; kb.skill.tags = {}; }
+      return { summary: { kind: 'create', commit: head(kb).id, skill: { name: kb.skill.name, tags: Object.keys(kb.skill.tags).length, builtin, adjusted: false } } };
     }
     if (kb.dirty) return workerFailure('repo-dirty');
     if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
     if (input.kind === 'cards') return place(kb, { ...input, op: 'place' }, picks);
+    if (input.kind === 'store') return storeStep(kb, input, picks);
+    if (input.kind === 'generate') return generateStep(kb, input);
     // ① and 更換 Skill: convert first, then the processor, then placement (design §2.4).
     const names = input.kind === 'skill' ? kb.skillRaw.map(item => head(kb).raw.get(item)?.name ?? item) : pickNames(picks);
     const readable = names.filter(name => !/\.(tiff?|bmp|gif|webp|heic)$/i.test(name) && !/blank/i.test(name));
@@ -282,6 +338,66 @@ export function createFake() {
     // The worker sends the prompt once for all tasks (next.helperPrompt), as kbapp/chain.py does.
     return { next: { input: placeInput, picks: true, stage: ['cards/', 'skill/'], helperPrompt: 'Synthetic runner prompt',
       helpers: readable.map(name => ({ label: name, inputs: [{ repo: 'skill/SKILL.md' }, { output: '$self', path: `text/${slug(name)}.txt` }] })) } };
+  }
+
+  // ① 原始資料: convert and keep the picked files (no cards). Steps: start → convert → place, as kbapp/chain.py.
+  function storeStep(kb, input, picks) {
+    const names = pickNames(picks);
+    const usable = names.filter(name => !/\.(tiff?|bmp|gif|webp|heic)$/i.test(name));
+    if (!input.step) return { next: { input: { ...input, step: 'convert' }, picks: true } };
+    if (input.step === 'convert') {
+      return { next: { input: { ...input, step: 'place' }, picks: true, counts: { files: names.length, converted: usable.length, rejected: names.length - usable.length } } };
+    }
+    const raw = new Map(head(kb).raw);
+    const stored = [];
+    const existing = [];
+    for (const name of usable) {
+      const source = { sha256: sha(name), path: `raw/${sha(name).slice(0, 12)}-${slug(name)}${name.match(/\.[^.]+$/)?.[0] ?? ''}`, name };
+      if (raw.has(source.sha256)) { existing.push(source); continue; }
+      raw.set(source.sha256, source);
+      stored.push(source);
+    }
+    const rejected = names.filter(name => !usable.includes(name)).map(name => ({ name, code: 'image-format' }));
+    let committed = null;
+    if (stored.length) {
+      commit(kb, 'import', new Map(head(kb).cards), raw);
+      kb.indexHead = head(kb).id;
+      committed = head(kb).id;
+    }
+    return { summary: { kind: 'store', commit: committed, accepted: 0, updated: 0, stored, existing, rejected, removed: [], ocr: 0 } };
+  }
+
+  // ② 擷取卡片: cards for the used raw files without cards yet. Steps: start → generate (or helpers) → place.
+  function generateStep(kb, input) {
+    const pending = [...head(kb).raw.values()].filter(item => !kb.skillRaw.includes(item.sha256) && !kb.selection.raw.has(item.sha256) && !/blank/i.test(item.name));
+    if (!input.step) {
+      if (!pending.length) return { summary: { kind: 'generate', commit: null, accepted: 0, updated: 0, rejected: [], removed: [], ocr: 0, pending: 0 } };
+      const step = input.processor === 'gateway' ? 'generate' : 'prepare';
+      return { next: { input: { ...input, step, raw: pending.map(item => item.sha256) }, counts: { files: pending.length } } };
+    }
+    const chosen = pending.filter(item => (input.raw ?? []).includes(item.sha256));
+    if (input.step === 'generate') return { next: { input: { ...input, step: 'place' }, counts: { processed: chosen.length, cards: chosen.length } } };
+    if (input.step === 'prepare') {
+      return { next: { input: { ...input, step: 'place' }, stage: ['cards/', 'skill/'], helperPrompt: 'Synthetic runner prompt',
+        helpers: chosen.map(item => ({ label: item.name, inputs: [{ repo: 'skill/SKILL.md' }, { output: '$self', path: `text/${slug(item.name)}.txt` }] })) } };
+    }
+    if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
+    const cards = new Map(head(kb).cards);
+    const summary = { kind: 'generate', accepted: 0, updated: 0, rejected: [], removed: [], ocr: 0 };
+    for (const item of chosen) {
+      kb.skillRaw.push(item.sha256);
+      if (/bad/i.test(item.name)) { summary.rejected.push({ name: slug(item.name) + '.md', code: 'tag-required', params: { tag: 'topic' } }); continue; }
+      const id = slug(item.name);
+      if (cards.has(id)) summary.updated++;
+      else summary.accepted++;
+      cards.set(id, card(id, stem(item.name).replace(/[-_]/g, ' '), { product: ['X100'], topic: ['specifications'] }, 'skill', [{ n: 1, ...item, locator: 'p. 1' }]));
+    }
+    if (summary.accepted || summary.updated) {
+      commit(kb, 'import', cards, new Map(head(kb).raw));
+      kb.indexHead = head(kb).id;
+      summary.commit = head(kb).id;
+    } else summary.commit = null;
+    return { summary };
   }
 
   function place(kb, input, picks) {
@@ -327,11 +443,15 @@ export function createFake() {
   function browse(kb, input) {
     if (!kb.indexHead) return workerFailure('index-unavailable');
     const state = kb.commits.find(item => item.id === kb.indexHead);
-    const all = [...state.cards.values()].sort((a, b) => a.title.localeCompare(b.title));
+    // Cards left out with 選用 are not in the index the agent tools read.
+    const all = [...state.cards.values()].filter(item => !kb.selection.cards.has(item.id)).sort((a, b) => a.title.localeCompare(b.title));
+    const related = input.related?.card;
+    const linked = item => !related || item.relations?.some(relation => relation.card === related && (!input.related.type || relation.type === input.related.type))
+      || state.cards.get(related)?.relations?.some(relation => relation.card === item.id && (!input.related.type || relation.type === input.related.type));
     const wanted = Object.entries(input.tags ?? {});
     const words = String(input.title ?? '').toLowerCase().split(/\s+/).filter(Boolean);
     const matched = all.filter(item => wanted.every(([name, values]) => values.some(value => item.tags[name]?.includes(value)))
-      && words.every(word => item.title.toLowerCase().includes(word)));
+      && words.every(word => item.title.toLowerCase().includes(word)) && linked(item));
     const start = Number(input.cursor ?? 0);
     const page = 20;
     const vocabulary = Object.entries(kb.skill?.tags ?? {}).map(([name, rule]) => {
@@ -339,7 +459,8 @@ export function createFake() {
       for (const item of all) for (const value of item.tags[name] ?? []) counts.set(value, (counts.get(value) ?? 0) + 1);
       return { name, values: [...counts].map(([value, count]) => ({ value, count })) };
     });
-    return { builtFrom: kb.indexHead, skill: { name: kb.skill?.name ?? '' }, counts: { cards: state.cards.size, raw: state.raw.size }, vocabulary,
+    return { builtFrom: kb.indexHead, skill: { name: kb.skill?.name ?? '' }, counts: { cards: all.length, raw: state.raw.size }, vocabulary,
+      relations: ['part-of', 'see-also'],
       cards: matched.slice(start, start + page).map(({ id, title, tags }) => ({ id, title, tags })),
       next: start + page < matched.length ? String(start + page) : null };
   }

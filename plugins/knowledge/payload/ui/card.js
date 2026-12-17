@@ -1,8 +1,11 @@
-// The read-only card panel (design §1): header (id, title, tags, relations), sections, and the raw-data references,
-// each opening the raw file in OEP's document preview (nav.open target 'repo-file', design §6.2).
+// The read-only card panel (design §1, 1.0.1 item J): the card's title, its tags and relations as chips (a relation
+// opens the related card), its sections as safe Markdown (markdown.js builds DOM nodes, never HTML), and its raw
+// files. 並排查看原文 shows the raw file's text rendition next to the card with the card's Evidence quotes marked;
+// when there is no rendition the raw file opens in OEP's document preview (nav.open target 'repo-file').
 import { fill, h } from './dom.js';
 import { describe } from './errors.js';
 import { t } from './i18n.js';
+import { appendMarkdown } from './markdown.js';
 import { app } from './state.js';
 
 let returnFocus = null;
@@ -33,13 +36,15 @@ const close = () => h('button', { type: 'button', id: 'card-close', class: 'clos
 export async function openCard(kb, id) {
   if (!returnFocus || !returnFocus.isConnected) returnFocus = document.activeElement;
   const element = panel();
+  element.classList.remove('wide');
   shown = id;
   fill(element, h('div', { class: 'panel-head' }, h('h2', { id: 'card-panel-title' }, id), close()),
     h('p', { class: 'muted', role: 'status' }, t('page.loading')));
   element.focus();
   let card;
   try {
-    ({ result: card } = await app.core.job({ input: { op: 'card', id }, repo: { id: kb, stage: ['.index/'] } }));
+    // cards/<id>.md: a card left out of the index (選用) is read from its file.
+    ({ result: card } = await app.core.job({ input: { op: 'card', id }, repo: { id: kb, stage: ['.index/', `cards/${id}.md`] } }));
   } catch (error) {
     if (shown !== id) return;
     fill(element, h('div', { class: 'panel-head' }, h('h2', { id: 'card-panel-title' }, id), close()),
@@ -47,41 +52,129 @@ export async function openCard(kb, id) {
     return;
   }
   if (shown !== id) return;
-  fill(element, ...cardView(kb, card));
+  fill(element, h('div', { class: 'card-view', id: 'card-view' }, ...cardView(kb, card)));
   element.focus();
 }
+
+/** The Evidence quotes of a card by raw-file number: `> quote … [raw 2, p. 4]` → { 2: ['quote …'] }. */
+export function evidenceQuotes(sections) {
+  const evidence = (Array.isArray(sections) ? sections : []).find(section => section.name === 'Evidence');
+  const quotes = {};
+  if (!evidence) return quotes;
+  for (const block of String(evidence.body ?? '').split(/\n\s*\n/)) {
+    const lines = block.split('\n').filter(line => line.startsWith('>')).map(line => line.replace(/^>\s?/, ''));
+    if (!lines.length) continue;
+    const text = lines.join('\n');
+    const cite = /\[raw (\d+)[^\]]*\]\s*$/.exec(text);
+    if (!cite) continue;
+    const quote = text.slice(0, cite.index).trim();
+    if (quote) (quotes[cite[1]] ??= []).push(quote);
+  }
+  return quotes;
+}
+
+function sectionTitle(name) {
+  if (name === 'Summary') return t('card.summary');
+  if (name === 'Evidence') return t('card.evidence');
+  return name;
+}
+
+const smallButton = (label, action) => h('button', { type: 'button', class: 'link', onclick: action }, label);
 
 function cardView(kb, card) {
   const tags = Object.entries(card.tags ?? {});
   const relations = Array.isArray(card.relations) ? card.relations : [];
   const raw = Array.isArray(card.raw) ? card.raw : [];
+  const quotes = evidenceQuotes(card.sections);
   return [
     h('div', { class: 'panel-head' }, h('h2', { id: 'card-panel-title' }, card.title ?? card.id), close()),
+    card.used === false ? h('p', { class: 'warning', id: 'card-unused' }, t('card.unused')) : null,
     h('dl', { class: 'facts' },
       h('dt', {}, t('card.id')), h('dd', {}, h('code', {}, card.id)),
       card.origin ? [h('dt', {}, t('card.origin')), h('dd', {}, card.origin === 'import' ? t('card.originImport') : t('card.originSkill'))] : null,
-      tags.length ? [h('dt', {}, t('card.tags')), h('dd', {}, h('ul', { class: 'chips' },
-        tags.flatMap(([name, values]) => [values].flat().map(value => h('li', {}, `${name}: ${value}`)))))] : null,
-      relations.length ? [h('dt', {}, t('card.relations')), h('dd', {}, h('ul', { class: 'plain', id: 'card-relations' },
-        relations.map(relation => h('li', {},
-          relation.direction === 'in' ? t('card.relationIn', { type: relation.type }) : t('card.relationOut', { type: relation.type }), ' ',
-          relation.resolved === false ? h('span', { class: 'muted' }, t('card.unresolved', { id: relation.card }))
-            : h('button', { type: 'button', class: 'link', onclick: () => void openCard(kb, relation.card) }, relation.title || relation.card)))))] : null),
-    ...(Array.isArray(card.sections) ? card.sections : []).map(section => h('section', { class: 'card-section' },
-      h('h3', {}, section.name === 'Summary' ? t('card.summary') : section.name === 'Evidence' ? t('card.evidence') : section.name),
-      h('div', { class: 'section-body' }, String(section.body ?? '')))),
+      tags.length ? [h('dt', {}, t('card.tags')), h('dd', {}, h('ul', { class: 'chips', id: 'card-tags' },
+        tags.flatMap(([name, values]) => [values].flat().map(value => h('li', { class: 'chip' }, `${name}: ${value}`)))))] : null,
+      relations.length ? [h('dt', {}, t('card.relations')), h('dd', {}, h('ul', { class: 'chips', id: 'card-relations' },
+        relations.map(relation => {
+          const type = relation.direction === 'in' ? t('card.relationIn', { type: relation.type }) : t('card.relationOut', { type: relation.type });
+          return h('li', { class: 'chip' }, type, ' ',
+            relation.resolved === false ? h('span', { class: 'muted' }, t('card.unresolved', { id: relation.card }))
+              : h('button', { type: 'button', class: 'link', dataset: { card: relation.card }, onclick: () => void openCard(kb, relation.card) },
+                relation.title || relation.card));
+        })))] : null),
+    ...(Array.isArray(card.sections) ? card.sections : []).map(section => {
+      const body = h('div', { class: 'section-body markdown' });
+      appendMarkdown(body, String(section.body ?? ''), (label, action) => smallButton(label, action));
+      return h('section', { class: 'card-section' }, h('h3', {}, sectionTitle(section.name)), body);
+    }),
     raw.length ? h('section', { class: 'card-section', id: 'card-raw' }, h('h3', {}, t('card.raw')),
-      h('ol', {}, raw.map(item => h('li', {},
-        h('button', { type: 'button', class: 'link', dataset: { path: item.path }, onclick: () => void openRaw(kb, item.path) },
-          item.name || String(item.path ?? '').replace(/^raw\//, '')),
-        item.locator ? h('span', { class: 'muted' }, ' · ' + item.locator) : null,
+      h('ol', {}, raw.map((item, index) => h('li', {},
+        h('span', {}, t('card.cite', { n: item.n ?? index + 1 }), ' · ', item.name || String(item.path ?? '').replace(/^raw\//, '')),
+        item.locator ? h('span', { class: 'muted' }, ' · ' + item.locator) : null, ' ',
+        h('button', { type: 'button', class: 'link', dataset: { side: item.sha256 }, onclick: () => showSide(kb, item, quotes[String(item.n ?? index + 1)] ?? []) },
+          t('card.viewRaw')), ' ',
+        h('button', { type: 'button', class: 'link', dataset: { path: item.path }, onclick: () => void openRaw(kb, item.path) }, t('card.openFile')),
         h('span', { class: 'muted sha' }, ' · SHA-256 ' + String(item.sha256 ?? '').slice(0, 12) + '…'))))) : null,
   ];
 }
 
-async function openRaw(kb, path) {
+/** Opens the side view: the panel widens to two columns, the card on the left and the raw text on the right. */
+function showSide(kb, item, quotes) {
+  const element = document.getElementById('card-panel');
+  if (!element) return;
+  element.classList.add('wide');
+  document.getElementById('card-side')?.remove();
+  const side = h('section', { id: 'card-side', class: 'card-side', 'aria-labelledby': 'card-side-title' },
+    h('div', { class: 'panel-head' }, h('h2', { id: 'card-side-title' }, t('card.rawTitle', { name: item.name || item.path })),
+      h('button', { type: 'button', id: 'card-side-close', class: 'close', 'aria-label': t('card.rawClose'), onclick: () => {
+        side.remove();
+        element.classList.remove('wide');
+        element.focus();
+      } }, '✕')),
+    rawTextView(kb, item, quotes));
+  element.append(side);
+  side.querySelector('button')?.focus();
+}
+
+/**
+ * The text rendition of one raw file (worker job `raw-text`), with the given quotes marked. Used by the card panel's
+ * side view and by 1 原始資料 → 預覽. Falls back to opening the file when there is no rendition.
+ */
+export function rawTextView(kb, item, quotes) {
+  const box = h('div', { class: 'raw-text', role: 'region', 'aria-live': 'polite' }, h('p', { class: 'muted', role: 'status' }, t('page.loading')));
+  void (async () => {
+    let result;
+    try {
+      ({ result } = await app.core.job({ input: { op: 'raw-text', sha256: item.sha256, quotes },
+        repo: { id: kb, stage: [`.index/text/${item.sha256}.txt`] } }));
+    } catch (error) {
+      const missing = error?.code === 'text-unavailable';
+      fill(box, h('p', { class: missing ? 'muted' : 'error', role: missing ? 'status' : 'alert' }, missing ? t('card.rawMissing') : describe(error).text),
+        item.path ? h('button', { type: 'button', class: 'raw-open', onclick: () => void openRaw(kb, item.path, box) }, t('card.openFile')) : null);
+      return;
+    }
+    const text = String(result.text ?? '');
+    const pre = h('pre', { class: 'raw-body', tabindex: '0' });
+    let at = 0;
+    for (const [start, end] of (Array.isArray(result.marks) ? result.marks : []).filter(mark => mark[0] >= at)) {
+      pre.append(text.slice(at, start), h('mark', {}, text.slice(start, end)));
+      at = end;
+    }
+    pre.append(text.slice(at));
+    const offset = Number(result.offset ?? 0);
+    const total = Number(result.length ?? text.length);
+    fill(box,
+      quotes.length && !result.found ? h('p', { class: 'muted' }, t('card.rawNotFound')) : null,
+      offset > 0 || offset + text.length < total ? h('p', { class: 'muted' }, t('card.rawPart', { total, from: offset + 1, to: offset + text.length })) : null,
+      pre);
+    pre.querySelector('mark')?.scrollIntoView({ block: 'center' });
+  })();
+  return box;
+}
+
+async function openRaw(kb, path, where) {
   try { await app.core.call('nav.open', { target: 'repo-file', id: kb, path }); }
   catch (error) {
-    document.getElementById('card-raw')?.append(h('p', { class: 'error', role: 'alert' }, describe(error).text));
+    (where ?? document.getElementById('card-raw'))?.append(h('p', { class: 'error', role: 'alert' }, describe(error).text));
   }
 }

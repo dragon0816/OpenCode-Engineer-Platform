@@ -1,6 +1,8 @@
-// Dialogs and the small shared pieces of both screens: choosing a Skill and the knowledge-service sign-in line.
+// Dialogs and the small shared pieces of both screens: choosing a Skill, the example Skill and the knowledge-service
+// sign-in line.
 import { fill, h } from './dom.js';
-import { describe, rejection } from './errors.js';
+import { describe } from './errors.js';
+import { exampleSkill, exampleSkillName } from './example-skill.js';
 import { t } from './i18n.js';
 import { app } from './state.js';
 
@@ -47,33 +49,26 @@ export async function pick(kind) {
 }
 
 /**
- * Lets the person choose a SKILL.md and checks it (design §2.3: 「✓ 2 種標籤、2 個段落」 or the reason it cannot be
- * used). Writes the outcome into `stateElement`. Resolves { ok: true, handle, name, tags, sections } or null.
+ * Lets the person choose a Skill file. Any file is accepted as it is (owner, 2026-12-18): the worker reads it
+ * leniently, so nothing is checked here. Writes 「已選擇：…」 into `stateElement`. Resolves { handle, name } or null.
  */
 export async function pickSkill(stateElement) {
   let picked;
   try { picked = await pick('file'); }
   catch (error) { show(stateElement, 'error', describe(error).text); return null; }
   if (!picked) return null;
-  if (picked.count !== 1 || !/\.md$/i.test(picked.names[0] ?? '')) {
-    show(stateElement, 'error', t('skill.oneFile'));
-    return null;
-  }
-  show(stateElement, 'muted', t('skill.checking'));
+  const name = picked.names.find(item => /skill\.md$/i.test(item)) ?? picked.names.find(item => /\.md$/i.test(item)) ?? picked.names[0] ?? '';
+  show(stateElement, 'ok', t('skill.picked', { name }));
+  return { handle: picked.handle, name };
+}
+
+/** 下載範例 Skill (item C): saves the commented example SKILL.md through the host (ui.download). */
+export async function downloadExampleSkill(stateElement) {
   try {
-    const { result } = await app.core.job({ input: { op: 'skill-check' }, picks: [picked.handle] });
-    if (!result?.ok) {
-      show(stateElement, 'error', t('skill.bad', { reason: rejection(result) }));
-      return null;
-    }
-    const tags = Number(result.tags ?? 0);
-    const sections = Number(result.sections ?? 0);
-    show(stateElement, 'ok', t('skill.ok', { tags, sections }));
-    return { ok: true, handle: picked.handle, name: String(result.name ?? picked.names[0]), tags, sections };
-  } catch (error) {
-    show(stateElement, 'error', describe(error).text);
-    return null;
-  }
+    const bytes = new TextEncoder().encode(exampleSkill);
+    await app.core.call('ui.download', { name: exampleSkillName, bytes: bytes.buffer, type: 'text/markdown' });
+    show(stateElement, 'ok', t('skill.exampleSaved'));
+  } catch (error) { show(stateElement, 'error', describe(error).text); }
 }
 
 function show(element, kind, text) {
@@ -119,7 +114,7 @@ export async function serviceBox(container, after) {
         return;
       }
       // { connection: null, issue }: the sign-in did not finish (the person closed the trust dialog, or a refusal).
-      message.textContent = done?.issue ? t('error.service.unavailable', { issue: String(done.issue) }) : t('service.notConnected');
+      message.textContent = done?.issue ? describe({ code: 'service-unavailable', params: { issue: String(done.issue) } }).text : t('service.notConnected');
     } catch (error) {
       message.textContent = describe(error).text;
     }

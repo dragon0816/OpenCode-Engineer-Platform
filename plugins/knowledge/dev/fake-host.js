@@ -15,13 +15,13 @@ document.body.dataset.theme = $('theme').value;
 
 const viewer = new Map();
 const theme = () => ({ scheme: $('theme').value, density: 'comfortable', tokens: {} });
-const runtimeMethods = ['repo.list', 'repo.create', 'repo.delete', 'repo.revert', 'repo.discard', 'repo.service', 'repo.serviceList',
+const runtimeMethods = ['repo.list', 'repo.create', 'repo.update', 'repo.delete', 'repo.revert', 'repo.discard', 'repo.service', 'repo.serviceList',
   'repo.clone', 'repo.remote', 'files.pick', 'helpers.list', 'helpers.run', 'jobs.start', 'jobs.cancel', 'jobs.status'];
 let bridge;
 
 const handlers = {
   'host.info': () => ({ bridge: bridgeVersion, locale: $('locale').value, theme: theme(),
-    application: { id: 'oep.knowledge', version: '1.0.0' }, page: { id: 'oep.knowledge.page', title: 'Knowledge' },
+    application: { id: 'oep.knowledge', version: '1.0.1' }, page: { id: 'oep.knowledge.page', title: 'Knowledge' },
     permissions: {}, methods: bridgeMethods(handlers, runtimeMethods), preview: true }),
   'ui.ready': () => { document.body.dataset.ready = ''; $('state').textContent = 'Page ready'; return { ok: true }; },
   'ui.title': ({ title }) => { document.title = String(title); return null; },
@@ -39,6 +39,12 @@ const handlers = {
   'jobs.watch': ({ id }) => { void fake.watch(String(id)); return null; },
   'jobs.unwatch': () => null,
   'notify.toast': () => null,
+  // As OEP's app frame: the page hands over bytes and a file name; OEP saves them where the person chooses.
+  'ui.download': ({ name, bytes, type }) => {
+    const data = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(0);
+    fake.downloads.push({ name: String(name), type: String(type ?? ''), text: new TextDecoder().decode(data) });
+    return { saved: true };
+  },
   'nav.open': params => { fake.opened.push({ ...params }); fake.calls.push({ method: 'nav.open', params: { ...params } }); return { opened: true }; },
   'nav.external': params => { fake.opened.push({ target: 'external', ...params }); return { opened: true }; },
 };

@@ -32,6 +32,26 @@ function serviceRefused(params) {
   }
 }
 
+// service-unavailable issues (core's knowledge-service client) the person can do something about. Everything else is
+// "cannot be used right now"; none of them blocks the knowledge bases on this computer, and every text says so.
+// service-protocol is what an older knowledge service answers to the 1.0.66 calls (it lists no kind "repo").
+const outdatedIssues = new Set(['service-protocol', 'service-bi-only', 'service-repository', 'service-outdated']);
+const certificateIssues = new Set(['service-certificate', 'service-pin-changed']);
+
+function serviceUnavailable(issue) {
+  if (outdatedIssues.has(issue)) return t('error.service.outdated');
+  if (certificateIssues.has(issue)) return t('error.service.certificate');
+  if (issue === 'identity-changed') return t('error.service.changed');
+  if (issue === 'service-marketplace-account') return t('error.service.account');
+  return t('error.service.unavailable');
+}
+
+/** A code safe to show as a reference: a short lowercase token, never a message or JSON. */
+const shortCode = value => {
+  const text = String(value ?? '');
+  return /^[a-z][a-z0-9-]{0,40}$/.test(text) ? text : 'failed';
+};
+
 /**
  * { text, action? } for a CoreError. action is 'discard' (repo-dirty), 'reload' (repo-changed), 'connect' (signed out of
  * the knowledge service), 'pull' (the service is ahead), 'git' (Git missing) or 'helper' (re-check helpers).
@@ -49,7 +69,7 @@ export function describe(error) {
     }
     case 'service-signed-out': return { text: t('error.service.signedOut'), action: 'connect' };
     case 'service-unreachable': return { text: t('error.service.unreachable') };
-    case 'service-unavailable': return { text: t('error.service.unavailable', { issue: String(params.issue ?? '') }) };
+    case 'service-unavailable': return { text: serviceUnavailable(String(params.issue ?? '')) };
     case 'repo-invalid': return { text: t('error.repoInvalid') };
     case 'repo-exists': return { text: t('error.repoExists') };
     case 'repo-undo-unavailable': return { text: t('undo.nothing') };
@@ -63,7 +83,9 @@ export function describe(error) {
     case 'runtime-busy': case 'bridge-busy': return { text: t('error.busy') };
     case 'bridge-closed': return { text: t('error.closed') };
     case 'context-too-long': case 'model-unavailable': return { text: t('error.model') };
-    default: return { text: t('error.other', { message: error?.message || error?.code || '' }) };
+    case 'identity-changed': return { text: t('error.service.changed') };
+    case 'text-unavailable': return { text: t('card.rawMissing') };
+    default: return { text: t('error.other', { code: shortCode(error?.code) }) };
   }
 }
 
@@ -94,7 +116,7 @@ export function rejection(item) {
     case 'header-invalid': return params.line ? t('reason.headerLine', { line: String(params.line) }) : t('reason.header');
     case 'paragraph-too-long': return t('reason.paragraphTooLong');
     case 'skill-mismatch': return t('reason.skillMismatch');
-    default: return reasonText(item?.reason) || String(item?.code || '');
+    default: return reasonText(item?.reason) || t('reason.other');
   }
 }
 
@@ -103,7 +125,7 @@ function reasonText(reason) {
   if (!reason) return '';
   if (typeof reason !== 'object') return String(reason);
   const text = reason[locale()] ?? reason.en;
-  return typeof text === 'string' ? text : String(reason.code ?? '');
+  return typeof text === 'string' ? text : '';
 }
 
 /** The OCR call's warning (design §2.4, owner C2) as a short phrase. */

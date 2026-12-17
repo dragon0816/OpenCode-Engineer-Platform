@@ -1,27 +1,42 @@
-// Screen 2 (design §1): one knowledge base. ① raw data with a processor, ② ready cards, the last run with its rejected
-// items and 撤銷上一次, the cards with tag filters, and the ⋯ menu (更換 Skill, 重建索引, 開啟資料夾, knowledge service,
-// 刪除). There is no review step: a card that passes the check is accepted and committed.
-import { openCard, closeCard } from './card.js';
-import { confirm, dialog, pick, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
-import { $, fill, h, when } from './dom.js';
+// Screen 2: one knowledge base (1.0.1 owner stage model). A stage row at the top is also the tab navigation:
+//   1 原始資料 → 2 擷取卡片 → 3 建立關聯資料庫 → 4 產出知識庫 → (測試, 1.0.2) → 推送 (only for a KB linked to the
+//   knowledge service), and a separate 設定 tab with every configuration control.
+// 「全部自動執行」 runs the stages in order without asking; each stage tab has its own 執行此階段. A failed stage is
+// marked and stops the automatic run; what earlier stages did stays. 選用 (per raw file and per card) is kept in the
+// repository (selection.json): unselected raw files are not made into cards, unselected cards are left out of the
+// index the agent tools read. There is no review step: a card that passes the check is accepted and committed.
+import { closeCard, openCard, rawTextView } from './card.js';
+import { confirm, dialog, downloadExampleSkill, pick, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
+import { $, bytes, fill, h, when } from './dom.js';
 import { describe, helperReason, processorName, rejection } from './errors.js';
 import { openHelp } from './help.js';
-import { locale, slot, t } from './i18n.js';
-import { readSummary } from './list.js';
+import { locale, t } from './i18n.js';
 import { run } from './runs.js';
-import { app, forgetLast, rememberLast, rememberSummaries } from './state.js';
+import { app, forgetLast, kbSettings, rememberLast, rememberSettings, rememberSummaries } from './state.js';
 
-// What the first job of each run gets staged from the repository (design §6.2 jobs.start repo.stage). Later jobs stage
-// what the worker names in next.stage.
+// What the first job of each run or page job gets staged from the repository (design §6.2 jobs.start repo.stage).
+// Later jobs of a run stage what the worker names in next.stage.
 const firstStage = {
-  raw: ['kb.json', 'skill/'],
+  store: ['kb.json', 'skill/'],
+  generate: ['kb.json', 'skill/', 'selection.json', '.index/'],
   cards: ['kb.json', 'skill/'],
   skill: ['kb.json', 'skill/'],
-  index: ['kb.json', 'skill/', 'cards/', '.index/text/'],
+  // Everything the index build reads (kbapp/pageops.py INDEX_STAGE), so it is one job: OEP starts at most 20 jobs a
+  // minute for a page, and the stage tabs already use several.
+  index: ['kb.json', 'skill/', 'cards/', 'raw/', '.index/', 'selection.json'],
   browse: ['.index/'],
-  card: ['.index/'],
+  rawList: ['kb.json', 'selection.json', '.index/index.sqlite'],
+  cardList: ['cards/', 'selection.json'],
+  verify: ['kb.json', 'skill/', 'cards/', '.index/index.sqlite'],
+  select: ['selection.json'],
 };
 const processors = ['gateway', 'claude-code', 'codex'];
+
+// The stages in order. 測試 (question sets, 1.0.2) goes between 'edition' and 'push': add its key here, its labels to
+// the maps below and its tab body to stagePanel.
+const stageKeys = ['raw', 'ingest', 'merge', 'edition', 'push'];
+const stageNames = { raw: 'stage.raw', ingest: 'stage.ingest', merge: 'stage.merge', edition: 'stage.edition', push: 'stage.push' };
+const stateNames = { current: 'stage.running', done: 'stage.done', skipped: 'stage.skipped', failed: 'stage.failed' };
 
 /** The open knowledge base's page state. Survives a language switch; reset when another knowledge base opens. */
 let view = null;
@@ -29,193 +44,136 @@ let view = null;
 function fresh(id) {
   return {
     id,
+    tab: 'raw',
     picks: { raw: [], cards: [] },
     processor: 'gateway',
-    filters: { tags: {}, title: '' },
-    browse: null,
-    cards: [],
-    next: null,
-    browseError: null,
+    helpers: null,
+    /** Per stage: { state: 'idle' | 'current' | 'done' | 'skipped' | 'failed', text }. */
+    stages: Object.fromEntries(stageKeys.map(key => [key, { state: 'idle', text: '' }])),
+    auto: false,
     progress: null,
     controller: null,
     error: null,
     note: null,
+    pushError: null,
+    rawList: null, rawError: null, rawPreview: null, storeResult: null,
+    cardList: null, cardError: null,
+    edits: { raw: {}, cards: {} },
+    verify: null,
     showRejected: false,
-    helpers: null,
+    filters: { tags: {}, title: '', related: null, relation: '' },
+    browse: null, cards: [], next: null, browseError: null,
     generation: 0,
+    settingsState: null,
+    skillState: null,
   };
 }
 
 const repo = () => app.repos.find(item => item.id === view?.id);
+const busy = () => Boolean(view?.progress || view?.auto);
+const tabsOf = kb => [...stageKeys.filter(key => key !== 'push' || kb.remote), 'settings'];
 
 export async function openKb(root, id) {
   closeCard();
   if (view?.id !== id) view = fresh(id);
   view.root = root;
-  try {
-    const { value } = await app.core.call('viewer.get', { key: 'processor' });
-    if (processors.includes(value)) view.processor = value;
-  } catch { /* The default stays. */ }
+  const preferred = kbSettings(id).processor;
+  if (processors.includes(preferred)) view.processor = preferred;
+  else {
+    try {
+      // Before 1.0.1 the page kept one processor for every knowledge base.
+      const { value } = await app.core.call('viewer.get', { key: 'processor' });
+      if (processors.includes(value)) view.processor = value;
+    } catch { /* The default stays. */ }
+  }
   rerenderKb();
-  await Promise.all([loadHelpers(), loadCards({ reset: true })]);
+  await Promise.all([loadHelpers(), loadBrowse({ reset: true }).then(() => loadTab())]);
 }
 
-/** Draws the whole screen from the state (after opening, a language switch or a run). */
+/** Draws the whole screen from the state (after opening, a language switch or a stage). */
 export function rerenderKb() {
   const kb = repo();
   if (!view || !kb) { void app.showList(); return; }
-  const busy = Boolean(view.progress);
+  if (!tabsOf(kb).includes(view.tab)) view.tab = 'raw';
   fill(view.root,
     h('header', { class: 'screen-head' },
       h('div', {},
         h('button', { type: 'button', class: 'link back', id: 'back', onclick: () => { view.controller?.abort(); void app.showList(); } }, t('kb.back')),
         h('h1', { id: 'kb-title' }, kb.title),
         kb.about ? h('p', { class: 'muted about' }, kb.about) : null,
-        h('p', { class: 'muted', id: 'kb-skill' }, view.browse?.skill?.name ? t('kb.skill', { name: view.browse.skill.name }) : null,
-          kb.remote ? h('span', { class: 'badge' }, t('list.onService')) : null)),
+        skillLine(kb)),
       h('div', { class: 'actions' },
-        h('button', { type: 'button', id: 'help', 'aria-label': t('help.open'), onclick: () => openHelp('start') }, t('help.button')),
-        menu(kb, busy))),
+        h('button', { type: 'button', id: 'help', 'aria-label': t('help.open'), onclick: () => openHelp('start') }, t('help.button')))),
+    stageRow(kb),
     h('p', { class: 'error', role: 'alert', id: 'kb-error', hidden: !view.error }, view.error ? errorBlock(view.error) : null),
     h('p', { class: 'ok', role: 'status', id: 'kb-note', hidden: !view.note }, view.note ?? ''),
-    addRaw(busy),
-    addCards(busy),
+    pushErrorBlock(),
     progressBlock(),
-    lastBlock(kb, busy),
-    cardsBlock());
+    h('div', { id: 'tab-' + view.tab, role: 'tabpanel', class: 'tab-panel', 'aria-labelledby': `tab-${view.tab}-button` }, panel(kb)));
 }
 
-// ---- ⋯ menu ----
-
-function menu(kb, busy) {
-  const item = (id, label, action, disabled = false) =>
-    h('li', { role: 'none' }, h('button', { type: 'button', role: 'menuitem', id, disabled: disabled || busy, onclick: event => {
-      event.currentTarget.closest('details').open = false;
-      void action();
-    } }, label));
-  const details = h('details', { class: 'menu', id: 'kb-menu' },
-    h('summary', { 'aria-label': t('menu.label'), 'aria-haspopup': 'menu' }, '⋯'),
-    h('ul', { role: 'menu' },
-      item('menu-skill', t('menu.changeSkill'), changeSkill),
-      item('menu-index', t('menu.rebuild'), () => rebuild()),
-      item('menu-folder', t('menu.folder'), openFolder),
-      kb.remote ? item('menu-push', t('menu.push'), push) : item('menu-publish', t('menu.publish'), publish),
-      kb.remote ? item('menu-pull', t('menu.pull'), pull) : null,
-      item('menu-delete', t('menu.delete'), remove)));
-  details.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && details.open) { event.stopPropagation(); event.preventDefault(); details.open = false; details.querySelector('summary').focus(); }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const items = [...details.querySelectorAll('[role=menuitem]:not(:disabled)')];
-      if (!items.length) return;
-      event.preventDefault();
-      if (!details.open) details.open = true;
-      const at = items.indexOf(document.activeElement);
-      items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
-    }
-  });
-  return details;
-}
-
-async function openFolder() {
-  try { await app.core.call('nav.open', { target: 'repo-folder', id: view.id }); }
-  catch (error) { fail(error); }
-}
-
-// ---- ① raw data ----
-
-function pickSummary(list) {
-  if (!list.length) return t('pick.none');
-  const files = list.filter(item => item.kind === 'file').reduce((sum, item) => sum + item.count, 0);
-  const folders = list.filter(item => item.kind === 'folder').length;
-  return [files ? t('pick.files', { count: files }) : null, folders ? t('pick.folders', { count: folders }) : null].filter(Boolean).join(t('pick.and'));
-}
-
-function pickButtons(slot, busy) {
-  const add = kind => async () => {
-    try {
-      const picked = await pick(kind);
-      if (!picked) return;
-      view.picks[slot].push({ ...picked, kind });
-      view.error = null;
-    } catch (error) { view.error = error; }
-    rerenderKb();
-    $(`${slot}-start`)?.focus();
-  };
-  const list = view.picks[slot];
-  return [
-    h('button', { type: 'button', id: `${slot}-files`, disabled: busy, onclick: add('file') }, t('pick.chooseFiles')),
-    h('button', { type: 'button', id: `${slot}-folder`, disabled: busy, onclick: add('folder') }, t('pick.chooseFolder')),
-    h('span', { id: `${slot}-picked`, class: 'muted', role: 'status' }, pickSummary(list)),
-    list.length ? h('button', { type: 'button', class: 'link', id: `${slot}-clear`, disabled: busy,
-      'aria-label': t('pick.clearLabel'), onclick: () => { view.picks[slot] = []; rerenderKb(); } }, t('pick.clear')) : null,
-  ];
-}
-
-function helperState() {
-  if (view.processor === 'gateway') return null;
-  const helper = view.helpers?.find(item => item.id === view.processor);
-  if (!view.helpers) return { ready: false, text: t('helper.reason.checking') };
-  if (!helper) return { ready: false, text: t('helper.notReady', { helper: processorName(view.processor), reason: helperReason('missing') }) };
-  if (helper.ready) return { ready: true };
-  return { ready: false, reason: helper.reason, text: t('helper.notReady', { helper: processorName(view.processor), reason: helperReason(helper.reason) }) };
-}
-
-async function loadHelpers(recheck = false) {
-  try {
-    const listed = await app.core.call('helpers.list', recheck ? { recheck: true } : {});
-    view.helpers = Array.isArray(listed?.helpers) ? listed.helpers : [];
-  } catch {
-    view.helpers = [];
+function panel(kb) {
+  switch (view.tab) {
+    case 'raw': return rawPanel();
+    case 'ingest': return ingestPanel();
+    case 'merge': return mergePanel(kb);
+    case 'edition': return editionPanel(kb);
+    case 'push': return pushPanel(kb);
+    default: return settingsPanel(kb);
   }
-  if (app.screen === 'kb') rerenderKb();
 }
 
-function addRaw(busy) {
-  const helper = helperState();
-  const select = h('select', { id: 'processor', disabled: busy, 'aria-describedby': 'processor-state' },
-    processors.map(id => {
-      const listed = view.helpers?.find(item => item.id === id);
-      const label = id !== 'gateway' && view.helpers && !listed?.ready ? t('processor.notReady', { name: processorName(id) }) : processorName(id);
-      return h('option', { value: id, selected: id === view.processor }, label);
-    }));
-  select.addEventListener('change', () => {
-    view.processor = select.value;
-    void app.core.call('viewer.set', { key: 'processor', value: select.value }).catch(() => {});
+// ---- the stage row (also the tabs) ----
+
+function stageRow(kb) {
+  const names = tabsOf(kb);
+  const select = name => {
+    if (view.tab === name) return;
+    view.tab = name;
+    closeCard();
     rerenderKb();
-    $('processor')?.focus();
+    $(`tab-${name}-button`)?.focus();
+    void loadTab();
+  };
+  const tab = (name, index) => {
+    const stage = view.stages[name];
+    const state = stage?.state ?? 'idle';
+    const detail = [state !== 'idle' ? t(stateNames[state]) : '', stage?.text ?? ''].filter(Boolean).join(' · ');
+    return h('button', { type: 'button', role: 'tab', id: `tab-${name}-button`, class: 'stage-tab', 'aria-selected': String(view.tab === name),
+      'aria-controls': `tab-${name}`, tabindex: view.tab === name ? '0' : '-1', dataset: { stage: name, state },
+      onclick: () => select(name) },
+    name === 'settings' ? h('span', { class: 'step-number', 'aria-hidden': 'true' }, '⚙')
+      : h('span', { class: 'step-number', 'aria-hidden': 'true' }, String(index + 1)),
+    h('span', { class: 'stage-name' }, name === 'settings' ? t('tab.settings') : t(stageNames[name])),
+    detail ? h('small', { class: 'stage-detail' }, detail) : null);
+  };
+  const list = h('div', { role: 'tablist', class: 'stage-row', id: 'stages', 'aria-label': t('stage.label') }, names.map(tab));
+  list.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const at = names.indexOf(view.tab);
+    select(names[(at + (event.key === 'ArrowRight' ? 1 : -1) + names.length) % names.length]);
   });
-  const reason = !view.picks.raw.length ? t('raw.needPick') : helper && !helper.ready ? t('raw.needHelper') : busy ? t('run.busy') : '';
-  return h('section', { class: 'step', id: 'add-raw', 'aria-labelledby': 'raw-title' },
-    h('h2', { id: 'raw-title' }, t('raw.title')),
-    h('p', { class: 'muted' }, t('raw.hint')),
-    h('div', { class: 'actions' }, pickButtons('raw', busy)),
-    h('div', { class: 'actions' },
-      h('label', { class: 'inline' }, slot('raw.using', 'processor', select)),
-      h('button', { type: 'button', class: 'button-primary', id: 'raw-start', disabled: Boolean(reason),
-        'aria-describedby': reason ? 'raw-reason' : null, onclick: () => void startRun('raw') }, t('raw.start')),
-      reason && view.picks.raw.length ? h('small', { id: 'raw-reason', class: 'muted' }, reason) : null),
-    helper && !helper.ready ? h('p', { id: 'processor-state', class: 'warning' }, helper.text, ' ',
-      helper.reason === 'checking' ? null : h('button', { type: 'button', id: 'helper-recheck', disabled: busy, onclick: async event => {
-        event.currentTarget.disabled = true;
-        view.helpers = view.helpers?.map(item => item.id === view.processor ? { ...item, ready: false, reason: 'checking' } : item) ?? null;
-        await loadHelpers(true);
-        $('helper-recheck')?.focus() ?? $('raw-start')?.focus();
-      } }, t('helper.recheck'))) : null);
+  return h('nav', { class: 'stage-bar', 'aria-label': t('stage.label') }, list,
+    h('button', { type: 'button', class: 'button-primary', id: 'run-all', disabled: busy(), onclick: () => void runAll() }, t('stage.runAll')));
 }
 
-// ---- ② ready cards ----
-
-function addCards(busy) {
-  const reason = !view.picks.cards.length ? t('cards.needPick') : busy ? t('run.busy') : '';
-  return h('section', { class: 'step', id: 'add-cards', 'aria-labelledby': 'cards-import-title' },
-    h('h2', { id: 'cards-import-title' }, t('cards.title')),
-    h('p', { class: 'muted' }, t('cards.hint')),
-    h('div', { class: 'actions' }, pickButtons('cards', busy),
-      h('button', { type: 'button', class: 'button-primary', id: 'cards-start', disabled: Boolean(reason),
-        onclick: () => void startRun('cards') }, t('cards.start'))));
+function setStage(key, state, text) {
+  if (!view.stages[key]) return;
+  view.stages[key] = { state, text: text ?? (state === 'current' ? view.stages[key].text : '') };
+  const row = $('stages');
+  if (row && repo()) row.closest('nav')?.replaceWith(stageRow(repo()));
 }
 
-// ---- runs ----
+/** The 執行此階段 button of a stage tab. */
+function runButton(key, action, reason = '') {
+  const blocked = reason || (busy() ? t('run.busy') : '');
+  return [h('button', { type: 'button', class: 'button-primary', id: `run-${key}`, disabled: Boolean(blocked),
+    'aria-describedby': blocked ? `run-${key}-reason` : null, onclick: () => void action() }, t('stage.runThis')),
+  blocked ? h('small', { id: `run-${key}-reason`, class: 'muted' }, blocked) : null];
+}
+
+// ---- progress ----
 
 function progressBlock() {
   if (!view.progress) return h('section', { id: 'progress', hidden: true });
@@ -236,52 +194,379 @@ function setProgress(label, step = {}) {
   else rerenderKb();
 }
 
-const runLabels = { raw: () => t('run.raw'), cards: () => t('run.cards'), skill: () => t('run.skill'), index: () => t('run.index') };
-
-/** One run: ① 開始, ② 匯入 or 更換 Skill. Nothing is committed unless the whole run finishes (design §3.3). */
-async function startRun(kind, { picks, processor } = {}) {
+/**
+ * Runs one stage's work with the progress line and the stage marked as running. Resolves the work's result, or null
+ * after a failure (the stage is marked 未完成 and the error shown; nothing earlier is touched).
+ */
+async function stageWork(key, label, work) {
   const kb = repo();
-  if (!kb || view.progress) return;
-  const handles = picks ?? view.picks[kind].map(item => item.handle);
-  const chosen = kind === 'cards' ? 'gateway' : processor ?? view.processor;
-  view.error = null;
-  view.note = null;
-  view.controller = new AbortController();
-  app.busy.set(kb.id, 'run');
-  const label = runLabels[kind]();
-  setProgress(label);
+  if (!kb || view.progress) return null;
   const id = kb.id;
+  view.error = null;
+  if (!view.auto) view.note = null;
+  view.controller = new AbortController();
+  app.busy.set(id, 'run');
+  setStage(key, 'current');
+  setProgress(label);
   try {
-    const summary = await run(app.core, {
-      kb: id, input: { op: 'run', kind, expectedHead: kb.head?.id ?? null }, picks: handles, processor: chosen, stage: firstStage[kind],
-    }, { signal: view.controller.signal, onStep: step => { if (view?.id === id) setProgress(label, step); } });
-    await rememberLast(id, { ...summary, kind, at: new Date().toISOString(), processor: chosen });
-    if (kind !== 'skill') view.picks[kind] = [];
-    view.showRejected = Boolean(summary.rejected?.length || summary.removed?.length);
+    return await work(view.controller.signal, kb) ?? {};
   } catch (error) {
-    view.error = error?.name === 'AbortError' ? { code: 'cancelled' } : error;
+    if (view?.id === id) {
+      setStage(key, 'failed', '');
+      view.error = error?.name === 'AbortError' ? { code: 'cancelled' } : error;
+    }
+    return null;
   } finally {
     app.busy.delete(id);
-    view.progress = null;
-    view.controller = null;
+    if (view?.id === id) { view.progress = null; view.controller = null; }
   }
+}
+
+/** A worker run (runs.js) whose steps move the stage row: start/convert, generate/helpers, place. */
+function runChain(kind, kb, signal, { picks = [], processor = 'gateway', label }) {
+  // A progress report can arrive after the run ended; it must not mark a stage running or show progress again.
+  let over = false;
+  return run(app.core, {
+    kb: kb.id, input: { op: 'run', kind, expectedHead: kb.head?.id ?? null }, picks, processor, stage: firstStage[kind],
+  }, { signal, onStep: step => {
+    if (over || view?.id !== kb.id) return;
+    const key = stageOf(kind, step);
+    if (key && view.stages[key]?.state !== 'current') {
+      for (const earlier of stageKeys.slice(0, stageKeys.indexOf(key))) {
+        if (view.stages[earlier].state === 'current') setStage(earlier, 'done', view.stages[earlier].text);
+      }
+      setStage(key, 'current');
+    }
+    if (step.phase === 'next') {
+      const counts = step.counts ?? {};
+      if (key === 'raw' && Number.isFinite(counts.files)) view.stages.raw.text = t('stage.files', { done: counts.converted ?? 0, total: counts.files });
+      if (key === 'ingest' && Number.isFinite(counts.cards)) view.stages.ingest.text = t('stage.cards', { count: counts.cards });
+      return;
+    }
+    setProgress(label, step);
+  } }).finally(() => { over = true; });
+}
+
+/** The stage a run step belongs to. A ② run (generate) also passes through ③: the check and merge happen at place. */
+export function stageOf(kind, info) {
+  if (info.phase === 'helper') return 'ingest';
+  const step = info.step ?? 'start';
+  if (kind === 'store') return 'raw';
+  if (kind === 'cards') return 'merge';
+  if (step === 'place') return 'merge';
+  return 'ingest';
+}
+
+// ---- 1 原始資料 ----
+
+function pickSummary(list) {
+  if (!list.length) return t('pick.none');
+  const files = list.filter(item => item.kind === 'file').reduce((sum, item) => sum + item.count, 0);
+  const folders = list.filter(item => item.kind === 'folder').length;
+  return [files ? t('pick.files', { count: files }) : null, folders ? t('pick.folders', { count: folders }) : null].filter(Boolean).join(t('pick.and'));
+}
+
+function pickButtons(slotName) {
+  const add = kind => async () => {
+    try {
+      const picked = await pick(kind);
+      if (!picked) return;
+      view.picks[slotName].push({ ...picked, kind });
+      view.error = null;
+    } catch (error) { view.error = error; }
+    rerenderKb();
+    $(`run-${slotName === 'raw' ? 'raw' : 'import'}`)?.focus();
+  };
+  const list = view.picks[slotName];
+  return [
+    h('button', { type: 'button', id: `${slotName}-files`, disabled: busy(), onclick: add('file') }, t('pick.chooseFiles')),
+    h('button', { type: 'button', id: `${slotName}-folder`, disabled: busy(), onclick: add('folder') }, t('pick.chooseFolder')),
+    h('span', { id: `${slotName}-picked`, class: 'muted', role: 'status' }, pickSummary(list)),
+    list.length ? h('button', { type: 'button', class: 'link', id: `${slotName}-clear`, disabled: busy(),
+      'aria-label': t('pick.clearLabel'), onclick: () => { view.picks[slotName] = []; rerenderKb(); } }, t('pick.clear')) : null,
+  ];
+}
+
+function rawPanel() {
+  const stored = view.storeResult;
+  return [
+    h('section', { class: 'step', id: 'raw-add', 'aria-labelledby': 'raw-title' },
+      h('h2', { id: 'raw-title' }, t('raw.title')),
+      h('p', { class: 'muted' }, t('raw.hint')),
+      h('div', { class: 'actions' }, pickButtons('raw')),
+      h('div', { class: 'actions' }, runButton('raw', () => runRawStage(), view.picks.raw.length ? '' : t('raw.needPick'))),
+      stored?.rejected?.length ? rejectedList('raw-rejected', stored.rejected, Number(stored.rejectedTotal ?? stored.rejected.length)) : null),
+    selectionList('raw'),
+    view.rawPreview ? rawPreview() : null,
+  ];
+}
+
+async function runRawStage({ push = true } = {}) {
+  const handles = view.picks.raw.map(item => item.handle);
+  if (!handles.length) return false;
+  const summary = await stageWork('raw', t('run.raw'), (signal, kb) => runChain('store', kb, signal, { picks: handles, label: t('run.raw') }));
+  if (!summary) { await afterChange(); return false; }
+  const stored = summary.stored?.length ?? 0;
+  const existing = summary.existing?.length ?? 0;
+  const rejected = Number(summary.rejectedTotal ?? summary.rejected?.length ?? 0);
+  setStage('raw', 'done', t('stage.files', { done: stored + existing, total: stored + existing + rejected }));
+  view.storeResult = summary;
+  view.picks.raw = [];
+  view.rawList = null;
+  if (summary.commit) await rememberLast(view.id, { ...summary, kind: 'store', at: new Date().toISOString() });
+  view.note = t('raw.stored', { stored, existing, rejected });
   await afterChange();
+  if (push && summary.commit) await pushAfterRun();
+  return true;
 }
 
-/** After a commit, undo, pull or failed run: new HEAD, fresh counts, cards again. */
-async function afterChange({ reindex = false } = {}) {
-  try { await app.refreshRepos(); } catch (error) { view.error ??= error; }
-  if (!repo()) { await app.showList(); return; }
-  if (reindex) await rebuild({ quiet: true });
+function rawPreview() {
+  const preview = view.rawPreview;
+  return h('section', { class: 'step', id: 'raw-preview', 'aria-labelledby': 'raw-preview-title' },
+    h('div', { class: 'panel-head' }, h('h2', { id: 'raw-preview-title' }, t('raw.previewTitle', { name: preview.name })),
+      h('button', { type: 'button', id: 'raw-preview-close', class: 'close', 'aria-label': t('card.rawClose'),
+        onclick: () => { view.rawPreview = null; rerenderKb(); } }, '✕')),
+    rawTextView(view.id, { sha256: preview.sha, path: preview.path, name: preview.name }, []));
+}
+
+// ---- 選用 lists (raw files in 1, cards in 2) ----
+
+function selectionList(kind) {
+  const list = kind === 'raw' ? view.rawList : view.cardList;
+  const error = kind === 'raw' ? view.rawError : view.cardError;
+  const items = list ? (kind === 'raw' ? list.raw : list.cards) ?? [] : [];
+  const edits = view.edits[kind];
+  const changed = Object.keys(edits).length;
+  const key = item => kind === 'raw' ? item.sha256 : item.id;
+  const used = item => key(item) in edits ? edits[key(item)] : item.used !== false;
+  let body;
+  if (error) body = h('p', { class: 'error', role: 'alert', id: `${kind}-list-error` }, describe(error).text);
+  else if (!list) body = h('p', { class: 'muted', role: 'status' }, t('page.loading'));
+  else if (!items.length) body = h('p', { class: 'empty', id: `${kind}-empty` }, kind === 'raw' ? t('raw.none') : t('ingest.none'));
+  else body = h('ul', { class: 'select-list', id: `${kind}-list` }, items.map(item => {
+    const box = h('input', { type: 'checkbox', checked: used(item), disabled: busy(), dataset: { key: key(item) },
+      'aria-label': t('select.use', { name: kind === 'raw' ? item.name : item.title }) });
+    box.addEventListener('change', () => {
+      if (box.checked === (item.used !== false)) delete edits[key(item)];
+      else edits[key(item)] = box.checked;
+      $(`${kind}-save`)?.replaceWith(saveButton(kind));
+    });
+    return h('li', { class: used(item) ? 'select-row' : 'select-row unused' },
+      h('label', { class: 'inline' }, box, h('span', { class: 'visually-hidden' }, t('select.label'))),
+      kind === 'raw' ? rawRow(item) : cardRow(item));
+  }));
+  return h('section', { class: 'step', id: `${kind}-files-block`, 'aria-labelledby': `${kind}-list-title` },
+    h('h2', { id: `${kind}-list-title` }, kind === 'raw' ? t('raw.listTitle', { count: list?.total ?? 0 }) : t('ingest.listTitle', { count: list?.total ?? 0 })),
+    h('p', { class: 'muted' }, kind === 'raw' ? t('select.rawHint') : t('select.cardsHint')),
+    body,
+    list?.next != null ? h('button', { type: 'button', id: `${kind}-more`, onclick: () => void (kind === 'raw' ? loadRaw(true) : loadCardList(true)) }, t('cards.more')) : null,
+    changed || items.length ? h('div', { class: 'actions' }, saveButton(kind)) : null);
+}
+
+function saveButton(kind) {
+  const changed = Object.keys(view.edits[kind]).length;
+  return h('button', { type: 'button', id: `${kind}-save`, disabled: !changed || busy(), onclick: () => void saveSelection(kind) },
+    changed ? t('select.save', { count: changed }) : t('select.saved'));
+}
+
+function rawRow(item) {
+  const state = !item.converted ? t('raw.noText') : item.processed ? t('raw.processed', { count: item.cards ?? 0 }) : t('raw.pending');
+  return h('span', { class: 'select-main' },
+    h('span', { class: 'card-title' }, item.name),
+    h('span', { class: 'muted' }, [bytes(Number(item.bytes)), state].filter(Boolean).join(' · ')),
+    item.converted ? h('button', { type: 'button', class: 'link', dataset: { preview: item.sha256 }, onclick: () => {
+      view.rawPreview = { sha: item.sha256, name: item.name, path: item.path };
+      rerenderKb();
+      $('raw-preview')?.scrollIntoView({ block: 'nearest' });
+    } }, t('raw.preview')) : null);
+}
+
+function cardRow(item) {
+  return h('button', { type: 'button', class: 'card-row', dataset: { card: item.id }, onclick: () => void openCard(view.id, item.id) },
+    h('span', { class: 'card-title' }, item.title),
+    h('span', { class: 'card-tags muted' }, tagText(item.tags)));
+}
+
+const tagText = tags => Object.entries(tags ?? {}).map(([name, values]) => `${name}: ${[values].flat().join(', ')}`).join(' · ');
+
+async function saveSelection(kind) {
+  const edits = view.edits[kind];
+  if (!Object.keys(edits).length) return;
+  const key = kind === 'raw' ? 'raw' : 'merge';
+  const result = await stageWork(key, t('run.select'), async (signal, kb) => {
+    const { result: saved } = await app.core.job({ input: { op: 'select', [kind]: { ...edits }, expectedHead: kb.head?.id ?? null },
+      repo: { id: kb.id, stage: firstStage.select } }, { signal });
+    return saved;
+  });
+  if (!result) { await afterChange(); return; }
+  view.edits[kind] = {};
+  setStage(key, 'done', view.stages[key].text);
+  view.note = t('select.done');
+  view.rawList = null;
+  view.cardList = null;
+  await afterChange({ reindex: Boolean(result.changed) });
+  if (result.changed) await pushAfterRun();
+}
+
+// ---- 2 擷取卡片 ----
+
+function helperState() {
+  if (view.processor === 'gateway') return null;
+  const helper = view.helpers?.find(item => item.id === view.processor);
+  if (!view.helpers) return { ready: false, reason: 'checking', text: t('helper.reason.checking') };
+  if (!helper) return { ready: false, reason: 'missing', text: t('helper.notReady', { helper: processorName(view.processor), reason: helperReason('missing') }) };
+  if (helper.ready) return { ready: true };
+  return { ready: false, reason: helper.reason, text: t('helper.notReady', { helper: processorName(view.processor), reason: helperReason(helper.reason) }) };
+}
+
+async function loadHelpers(recheck = false) {
+  try {
+    const listed = await app.core.call('helpers.list', recheck ? { recheck: true } : {});
+    view.helpers = Array.isArray(listed?.helpers) ? listed.helpers : [];
+  } catch {
+    view.helpers = [];
+  }
+  if (app.screen === 'kb') rerenderKb();
+}
+
+function helperWarning() {
+  const helper = helperState();
+  if (!helper || helper.ready) return null;
+  return h('p', { id: 'processor-state', class: 'warning' }, helper.text, ' ',
+    helper.reason === 'checking' ? null : h('button', { type: 'button', id: 'helper-recheck', disabled: busy(), onclick: async event => {
+      event.currentTarget.disabled = true;
+      view.helpers = view.helpers?.map(item => item.id === view.processor ? { ...item, ready: false, reason: 'checking' } : item) ?? null;
+      await loadHelpers(true);
+      $('helper-recheck')?.focus() ?? $('run-ingest')?.focus();
+    } }, t('helper.recheck')));
+}
+
+function ingestPanel() {
+  const helper = helperState();
+  const reason = helper && !helper.ready ? t('raw.needHelper') : '';
+  return [
+    h('section', { class: 'step', id: 'ingest-run', 'aria-labelledby': 'ingest-title' },
+      h('h2', { id: 'ingest-title' }, t('ingest.title')),
+      h('p', { class: 'muted' }, t('ingest.hint')),
+      h('p', { id: 'ingest-processor' }, t('ingest.using', { processor: processorName(view.processor) }), ' ',
+        h('button', { type: 'button', class: 'link', id: 'ingest-settings', onclick: () => { view.tab = 'settings'; rerenderKb(); $('settings-processor')?.focus(); } },
+          t('ingest.change'))),
+      h('div', { class: 'actions' }, runButton('ingest', () => runIngestStage(), reason)),
+      helperWarning()),
+    selectionList('cards'),
+  ];
+}
+
+async function runIngestStage({ push = true } = {}) {
+  const helper = helperState();
+  if (helper && !helper.ready) {
+    setStage('ingest', 'failed', '');
+    view.error = { code: 'helper-failed', params: { helper: view.processor, failure: helper.reason === 'missing' ? 'missing' : 'unavailable', reason: helper.reason } };
+    rerenderKb();
+    return false;
+  }
+  const processor = view.processor;
+  const summary = await stageWork('ingest', t('run.generate'), (signal, kb) => runChain('generate', kb, signal, { processor, label: t('run.generate') }));
+  if (!summary) { await afterChange(); return false; }
+  if (!summary.commit && !summary.pending && !summary.accepted && !summary.rejected?.length) {
+    setStage('ingest', 'done', t('stage.nothingPending'));
+    view.note = t('ingest.nothing');
+    rerenderKb();
+    return true;
+  }
+  const made = Number(summary.accepted ?? 0) + Number(summary.updated ?? 0);
+  setStage('ingest', 'done', t('stage.cards', { count: made }));
+  setStage('merge', summary.commit ? 'done' : 'failed', checkedText(summary));
+  await rememberLast(view.id, { ...summary, kind: 'generate', at: new Date().toISOString(), processor });
+  view.showRejected = Boolean(summary.rejected?.length);
+  view.cardList = null;
+  await afterChange();
+  if (summary.commit) setStage('edition', 'done', editionText());
+  if (push && summary.commit) await pushAfterRun();
+  return true;
+}
+
+const checkedText = summary => t('stage.checked', {
+  accepted: Number(summary.accepted ?? 0) + Number(summary.updated ?? 0),
+  rejected: Number(summary.rejectedTotal ?? summary.rejected?.length ?? 0),
+});
+
+// ---- 3 建立關聯資料庫 ----
+
+function mergePanel(kb) {
+  return [
+    h('section', { class: 'step', id: 'merge-run', 'aria-labelledby': 'merge-title' },
+      h('h2', { id: 'merge-title' }, t('merge.title')),
+      h('p', { class: 'muted' }, t('merge.hint')),
+      h('div', { class: 'actions' }, runButton('merge', () => runMergeStage())),
+      view.verify ? verifyBlock() : null),
+    lastBlock(kb),
+    h('section', { class: 'step', id: 'add-cards', 'aria-labelledby': 'cards-import-title' },
+      h('h2', { id: 'cards-import-title' }, t('cards.title')),
+      h('p', { class: 'muted' }, t('cards.hint')),
+      h('div', { class: 'actions' }, pickButtons('cards'),
+        h('button', { type: 'button', class: 'button-primary', id: 'run-import', disabled: !view.picks.cards.length || busy(),
+          onclick: () => void runImport() }, t('cards.start')))),
+  ];
+}
+
+/** ③ 執行此階段: check every card again against the Skill, then rebuild the database from the repository. */
+async function runMergeStage() {
+  const result = await stageWork('merge', t('run.verify'), async (signal, kb) => {
+    const { result: checked } = await app.core.job({ input: { op: 'verify' }, repo: { id: kb.id, stage: firstStage.verify } }, { signal });
+    return checked;
+  });
+  if (!result) { rerenderKb(); return false; }
+  view.verify = { ...result, at: new Date().toISOString() };
+  view.showRejected = Boolean(result.rejected?.length);
+  setStage('merge', 'current', checkedText(result));
+  // 全部自動執行 right after a ② run: placement has just written the database, so it is not built twice.
+  const current = repo();
+  if (!(view.auto && view.browse && current?.head && view.browse.builtFrom === current.head.id) && !await rebuild({ stage: 'merge' })) return false;
+  setStage('merge', 'done', checkedText(result));
   rerenderKb();
-  await loadCards({ reset: true });
+  return true;
 }
 
-// ---- the last run, rejected items and undo ----
+function verifyBlock() {
+  const result = view.verify;
+  const rejected = Number(result.rejectedTotal ?? result.rejected?.length ?? 0);
+  return h('div', { id: 'verify' },
+    h('p', { id: 'verify-line' }, t('merge.verified', { time: when(result.at, locale()), checked: result.checked ?? 0, accepted: result.accepted ?? 0, rejected })),
+    result.rejected?.length ? rejectedList('verify-rejected', result.rejected, rejected) : null);
+}
+
+function rejectedList(id, items, total, hidden = false) {
+  const extra = total - items.length;
+  return h('ul', { id, class: 'rejected', hidden },
+    items.map(item => h('li', {}, h('span', { class: 'cross', 'aria-hidden': 'true' }, '✗'),
+      h('span', { class: 'name' }, String(item.name ?? item.id ?? '')), h('span', { class: 'reason' }, rejection(item)))),
+    extra > 0 ? h('li', { class: 'muted' }, t('last.more', { count: extra })) : null);
+}
+
+/** 匯入已做好的卡片與原始資料: a ③ run that skips 1 and 2 (they show 略過). */
+async function runImport({ push = true } = {}) {
+  const handles = view.picks.cards.map(item => item.handle);
+  if (!handles.length) return false;
+  setStage('raw', 'skipped');
+  setStage('ingest', 'skipped');
+  const summary = await stageWork('merge', t('run.cards'), (signal, kb) => runChain('cards', kb, signal, { picks: handles, label: t('run.cards') }));
+  if (!summary) { await afterChange(); return false; }
+  setStage('merge', summary.commit ? 'done' : 'failed', checkedText(summary));
+  await rememberLast(view.id, { ...summary, kind: 'cards', at: new Date().toISOString() });
+  view.picks.cards = [];
+  view.showRejected = Boolean(summary.rejected?.length);
+  view.cardList = null;
+  view.rawList = null;
+  await afterChange();
+  if (summary.commit) setStage('edition', 'done', editionText());
+  if (push && summary.commit) await pushAfterRun();
+  return true;
+}
 
 /** Why 撤銷上一次 cannot be used now, or '' when it can (design §3.3: only when HEAD is an import commit). */
-export function undoBlocked(kb, busy) {
-  if (busy) return t('undo.busy');
+export function undoBlocked(kb, isBusy) {
+  if (isBusy) return t('undo.busy');
   const head = kb.head;
   if (head?.undoable === false && head?.kind === 'import') return t('undo.notLatest');
   switch (head?.kind) {
@@ -290,34 +575,35 @@ export function undoBlocked(kb, busy) {
     case 'undo': return t('undo.afterUndo');
     case 'pull': return t('undo.afterPull');
     case 'clone': return t('undo.afterClone');
+    case 'settings': return t('undo.afterSettings');
     default: return t('undo.nothing');
   }
 }
 
-function lastLine(last) {
+export function lastLine(last) {
   const accepted = Number(last.accepted ?? 0);
   const rejected = Number(last.rejectedTotal ?? last.rejected?.length ?? 0);
   switch (last.kind) {
     case 'undo': return t('last.undo');
     case 'pull': return last.changed === false ? t('last.pullNone') : t('last.pull');
     case 'skill': return t('last.skill', { accepted, rejected, removed: Number(last.removedTotal ?? last.removed?.length ?? 0) });
+    case 'store': return t('last.store', { stored: Number(last.stored?.length ?? 0), rejected });
     default:
       if (!accepted) return rejected ? t('last.noneAccepted', { rejected }) : t('last.nothing');
       return t('last.run', { accepted, rejected });
   }
 }
 
-function lastBlock(kb, busy) {
+function lastBlock(kb) {
   const last = app.lastRuns.get(kb.id);
-  const blocked = undoBlocked(kb, busy);
+  const blocked = undoBlocked(kb, busy());
   const undo = h('button', { type: 'button', id: 'undo', disabled: Boolean(blocked), 'aria-describedby': blocked ? 'undo-reason' : null,
     onclick: () => void undoLast() }, t('undo.button'));
   const rejected = last?.rejected ?? [];
   const removed = last?.removed ?? [];
-  const extraRejected = Number(last?.rejectedTotal ?? rejected.length) - rejected.length;
   const extraRemoved = Number(last?.removedTotal ?? removed.length) - removed.length;
   return h('section', { id: 'last', class: 'last', 'aria-labelledby': 'last-title' },
-    h('h2', { id: 'last-title', class: 'visually-hidden' }, t('last.title')),
+    h('h2', { id: 'last-title' }, t('last.title')),
     h('div', { class: 'actions' },
       h('span', { id: 'last-line' }, last ? lastLine(last) : kb.head?.kind === 'import' ? t('last.importedAt', { time: when(kb.head.time, locale()) }) : t('last.never'),
         last?.updated ? ' ' + t('last.updated', { count: last.updated }) : '',
@@ -329,10 +615,7 @@ function lastBlock(kb, busy) {
       blocked ? h('small', { id: 'undo-reason', class: 'muted' }, blocked) : null),
     last?.skipped?.length ? h('p', { id: 'skipped', class: 'muted' },
       t('last.skipped', { count: Number(last.skippedTotal ?? last.skipped.length), names: last.skipped.join(', ') })) : null,
-    rejected.length ? h('ul', { id: 'rejected', class: 'rejected', hidden: !view.showRejected },
-      rejected.map(item => h('li', {}, h('span', { class: 'cross', 'aria-hidden': 'true' }, '✗'),
-        h('span', { class: 'name' }, String(item.name ?? item.id ?? '')), h('span', { class: 'reason' }, rejection(item)))),
-      extraRejected > 0 ? h('li', { class: 'muted' }, t('last.more', { count: extraRejected })) : null) : null,
+    rejected.length ? rejectedList('rejected', rejected, Number(last.rejectedTotal ?? rejected.length), !view.showRejected) : null,
     removed.length ? h('div', { id: 'removed', class: 'removed' },
       h('p', {}, t('last.removedTitle', { count: Number(last.removedTotal ?? removed.length) })),
       h('ul', { class: 'rejected' }, removed.map(item => h('li', {}, h('span', { class: 'cross', 'aria-hidden': 'true' }, '✗'),
@@ -343,25 +626,331 @@ function lastBlock(kb, busy) {
 
 async function undoLast() {
   const kb = repo();
-  if (!kb || undoBlocked(kb, Boolean(view.progress))) return;
+  if (!kb || undoBlocked(kb, busy())) return;
   const last = app.lastRuns.get(kb.id);
   const ok = await confirm({ id: 'undo-confirm', title: t('undo.confirmTitle'),
     text: last?.kind !== 'undo' && last?.accepted ? t('undo.confirmCount', { count: last.accepted }) : t('undo.confirm'),
     confirmLabel: t('undo.button') });
   if (!ok) { $('undo')?.focus(); return; }
-  view.error = null;
-  app.busy.set(kb.id, 'run');
-  setProgress(t('run.undo'));
-  try {
-    await app.core.call('repo.revert', { id: kb.id, expectedHead: kb.head?.id ?? null });
-    await rememberLast(kb.id, { kind: 'undo', at: new Date().toISOString() });
-  } catch (error) {
-    view.error = error;
-  } finally {
-    app.busy.delete(kb.id);
-    view.progress = null;
+  const done = await stageWork('merge', t('run.undo'), async (signal, current) => {
+    await app.core.call('repo.revert', { id: current.id, expectedHead: current.head?.id ?? null });
+    await rememberLast(current.id, { kind: 'undo', at: new Date().toISOString() });
+    return {};
+  });
+  if (done) setStage('merge', 'done', t('last.undo'));
+  view.rawList = null;
+  view.cardList = null;
+  await afterChange({ reindex: Boolean(done) });
+}
+
+// ---- 4 產出知識庫 ----
+
+function editionText() {
+  const counts = view.browse?.counts;
+  return counts ? t('stage.cards', { count: counts.cards ?? 0 }) : '';
+}
+
+function editionPanel(kb) {
+  const counts = view.browse?.counts;
+  const last = app.lastRuns.get(kb.id);
+  const stale = view.browse && kb.head && view.browse.builtFrom !== kb.head.id;
+  return [
+    h('section', { class: 'step', id: 'edition', 'aria-labelledby': 'edition-title' },
+      h('h2', { id: 'edition-title' }, t('edition.title')),
+      h('p', { class: 'muted' }, t('edition.hint')),
+      kb.head ? h('p', { id: 'edition-line' }, t('edition.line', { time: when(kb.head.time, locale()), cards: counts?.cards ?? 0, raw: counts?.raw ?? 0 })) : h('p', { id: 'edition-line' }, t('edition.none')),
+      last ? h('p', { id: 'edition-changed', class: 'muted' }, t('edition.changed', { text: lastLine(last) })) : null,
+      stale ? h('p', { class: 'warning' }, t('status.needsIndex')) : null,
+      h('div', { class: 'actions' }, runButton('edition', () => runEditionStage()))),
+    browseBlock(),
+  ];
+}
+
+/** ④ 執行此階段: make the edition agents read match the latest commit (the index is rebuilt only when it is older). */
+async function runEditionStage() {
+  setStage('edition', 'current');
+  await loadBrowse({ reset: true });
+  if (view.browseError || !view.browse) {
+    setStage('edition', 'failed', '');
+    view.error ??= view.browseError;
+    rerenderKb();
+    return false;
   }
-  await afterChange({ reindex: !view.error });
+  setStage('edition', 'done', editionText());
+  return true;
+}
+
+let typing;
+function browseBlock() {
+  const vocabulary = Array.isArray(view.browse?.vocabulary) ? view.browse.vocabulary : [];
+  const filters = vocabulary.map(tag => {
+    const select = h('select', { dataset: { tag: tag.name } },
+      h('option', { value: '' }, t('cards.all')),
+      (tag.values ?? []).map(entry => h('option', { value: entry.value, selected: view.filters.tags[tag.name] === entry.value },
+        t('cards.value', { value: entry.value, count: entry.count ?? 0 }))));
+    select.addEventListener('change', () => { view.filters.tags[tag.name] = select.value; void loadBrowse({ reset: true }); });
+    return h('label', { class: 'inline' }, tag.name, select);
+  });
+  const related = view.filters.related;
+  let relation = null;
+  if (related) {
+    const types = Array.isArray(view.browse?.relations) ? view.browse.relations : [];
+    const select = h('select', { id: 'relation-type' }, h('option', { value: '' }, t('cards.all')),
+      types.map(name => h('option', { value: name, selected: view.filters.relation === name }, name)));
+    select.addEventListener('change', () => { view.filters.relation = select.value; void loadBrowse({ reset: true }); });
+    relation = h('span', { class: 'inline', id: 'related-filter' }, t('edition.relatedTo', { title: related.title }),
+      h('label', { class: 'inline' }, t('card.relations'), select),
+      h('button', { type: 'button', class: 'link', id: 'related-clear', onclick: () => {
+        view.filters.related = null; view.filters.relation = ''; void loadBrowse({ reset: true });
+      } }, t('pick.clear')));
+  }
+  const search = h('input', { type: 'search', id: 'card-search', value: view.filters.title, autocomplete: 'off' });
+  search.addEventListener('input', () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => { view.filters.title = search.value.trim(); void loadBrowse({ reset: true }); }, 300);
+  });
+  const counts = view.browse?.counts;
+  let body;
+  if (view.browseError) body = h('p', { class: 'error', role: 'alert', id: 'cards-error' }, describe(view.browseError).text);
+  else if (!view.browse) body = h('p', { class: 'muted', role: 'status' }, app.busy.get(view.id) === 'index' ? t('status.indexing') : t('page.loading'));
+  else if (!view.cards.length) body = h('p', { class: 'empty', id: 'cards-empty' }, counts?.cards ? t('cards.noMatch') : t('cards.none'));
+  else body = h('ul', { class: 'cards', id: 'card-list' }, view.cards.map(card => h('li', { class: 'browse-row' },
+    cardRow(card),
+    h('button', { type: 'button', class: 'link', dataset: { related: card.id }, onclick: () => {
+      view.filters.related = { card: card.id, title: card.title };
+      void loadBrowse({ reset: true });
+    } }, t('edition.related')))));
+  return h('section', { id: 'cards', 'aria-labelledby': 'cards-title' },
+    h('h2', { id: 'cards-title' }, counts ? t('cards.count', { cards: counts.cards ?? 0, raw: counts.raw ?? 0 }) : t('cards.heading')),
+    h('p', { class: 'muted' }, t('edition.browseHint')),
+    h('div', { class: 'actions filters' }, filters, h('label', { class: 'inline' }, t('cards.search'), search), relation),
+    body,
+    view.next ? h('button', { type: 'button', id: 'cards-more', onclick: () => void loadBrowse() }, t('cards.more')) : null);
+}
+
+// ---- 推送 ----
+
+function pushPanel(kb) {
+  const last = kbSettings(kb.id).lastPush;
+  return h('section', { class: 'step', id: 'push', 'aria-labelledby': 'push-title' },
+    h('h2', { id: 'push-title' }, t('push.title')),
+    h('p', { class: 'muted', id: 'push-mode' }, kbSettings(kb.id).autoPush === false ? t('push.manual') : t('push.auto')),
+    h('p', { id: 'push-last' }, last?.at ? (last.ok ? t('push.lastOk', { time: when(last.at, locale()) }) : t('push.lastFailed', { time: when(last.at, locale()) })) : t('push.never')),
+    h('div', { class: 'actions' }, runButton('push', () => pushNow()),
+      h('button', { type: 'button', id: 'pull', disabled: busy(), onclick: () => void pull() }, t('menu.pull'))));
+}
+
+/** After a stage that committed: push when the KB is linked and 跑完自動推送 is on (item H). */
+async function pushAfterRun() {
+  const kb = repo();
+  if (!kb?.remote || kbSettings(kb.id).autoPush === false || view.auto) return true;
+  return pushNow({ automatic: true });
+}
+
+/**
+ * Pushes the knowledge base to the knowledge service: 推送 → 執行此階段, after a stage (跑完自動推送), the last stage of
+ * 全部自動執行, or 重試推送. A failure is shown with 重試推送 and never touches the local result.
+ */
+async function pushNow({ automatic = false } = {}) {
+  const kb = repo();
+  if (!kb?.remote || view.progress) return false;
+  view.pushError = null;
+  const done = await stageWork('push', t('run.push'), async (signal, current) => {
+    await app.core.call('repo.remote', { id: current.id, action: 'push', expectedHead: current.head?.id ?? null });
+    return {};
+  });
+  const at = new Date().toISOString();
+  if (done) {
+    setStage('push', 'done', when(at, locale()));
+    view.note = automatic ? t('push.done') : t('service.pushed', { time: when(at, locale()) });
+  } else if (view?.id === kb.id) {
+    // The run's result stays in this computer: say so next to 重試推送 instead of the generic error line.
+    view.pushError = view.error;
+    view.error = null;
+  }
+  await rememberSettings(kb.id, { lastPush: { at, ok: Boolean(done) } });
+  if (view?.id === kb.id && app.screen === 'kb') rerenderKb();
+  return Boolean(done);
+}
+
+function pushErrorBlock() {
+  if (!view.pushError) return h('p', { id: 'push-error', hidden: true });
+  return h('p', { class: 'error', role: 'alert', id: 'push-error' }, t('push.failed', { reason: describe(view.pushError).text }), ' ',
+    h('button', { type: 'button', id: 'push-retry', disabled: busy(), onclick: () => void pushNow() }, t('push.retry')));
+}
+
+async function pull() {
+  let changed = false;
+  const done = await stageWork('push', t('run.pull'), async (signal, kb) => {
+    const result = await app.core.call('repo.remote', { id: kb.id, action: 'pull', expectedHead: kb.head?.id ?? null });
+    // { head, updated, ahead? } (design §6.2, core B): updated is false when the service had nothing new.
+    changed = result?.updated !== false && result?.head !== kb.head?.id;
+    await rememberLast(kb.id, { kind: 'pull', changed, at: new Date().toISOString() });
+    return {};
+  });
+  if (done) {
+    setStage('push', 'idle');
+    view.note = changed ? t('last.pull') : t('last.pullNone');
+  }
+  view.rawList = null;
+  view.cardList = null;
+  await afterChange({ reindex: changed });
+}
+
+// ---- 全部自動執行 ----
+
+/** 1 → 2 → 3 → 4 → 推送 (when linked and 跑完自動推送 is on), unattended. Stops at the first stage that fails. */
+async function runAll() {
+  const kb = repo();
+  if (!kb || busy()) return;
+  view.auto = true;
+  view.error = null;
+  view.note = null;
+  view.pushError = null;
+  for (const key of stageKeys) view.stages[key] = { state: 'idle', text: '' };
+  rerenderKb();
+  try {
+    if (view.picks.raw.length) { if (!await runRawStage({ push: false })) return; }
+    else setStage('raw', 'skipped');
+    if (!await runIngestStage({ push: false })) return;
+    if (!await runMergeStage()) return;
+    if (!await runEditionStage()) return;
+    const current = repo();
+    if (current?.remote) {
+      if (kbSettings(current.id).autoPush === false) setStage('push', 'skipped');
+      else await pushNow({ automatic: true });
+    }
+    if (!view.error && !view.pushError) view.note = t('stage.allDone');
+  } finally {
+    view.auto = false;
+    if (view && app.screen === 'kb') rerenderKb();
+  }
+}
+
+// ---- loading ----
+
+/** After a commit, undo, pull or failed stage: new HEAD, fresh counts, the open tab's list again. */
+async function afterChange({ reindex = false } = {}) {
+  try { await app.refreshRepos(); } catch (error) { view.error ??= error; }
+  if (!repo()) { await app.showList(); return; }
+  if (reindex) await rebuild({ quiet: true });
+  rerenderKb();
+  await loadBrowse({ reset: true });
+  await loadTab();
+}
+
+/** Loads what the open tab lists, when it is not loaded yet. */
+async function loadTab() {
+  if (!view) return;
+  if (view.tab === 'raw' && !view.rawList) await loadRaw();
+  if (view.tab === 'ingest' && !view.cardList) await loadCardList();
+}
+
+async function loadRaw(more = false) {
+  const kb = repo();
+  if (!kb) return;
+  try {
+    const { result } = await app.core.job({ input: { op: 'raw-list', cursor: more ? view.rawList?.next : null },
+      repo: { id: kb.id, stage: firstStage.rawList } });
+    view.rawList = more && view.rawList ? { ...result, raw: [...view.rawList.raw, ...result.raw ?? []] } : result;
+    view.rawError = null;
+    if (view.stages.raw.state === 'idle') view.stages.raw.text = t('stage.rawCount', { count: result.total ?? 0 });
+  } catch (error) { view.rawError = error; }
+  if (app.screen === 'kb' && view.id === kb.id) rerenderKb();
+}
+
+async function loadCardList(more = false) {
+  const kb = repo();
+  if (!kb) return;
+  try {
+    const { result } = await app.core.job({ input: { op: 'card-list', cursor: more ? view.cardList?.next : null },
+      repo: { id: kb.id, stage: firstStage.cardList } });
+    view.cardList = more && view.cardList ? { ...result, cards: [...view.cardList.cards, ...result.cards ?? []] } : result;
+    view.cardError = null;
+    if (view.stages.ingest.state === 'idle') view.stages.ingest.text = t('stage.cards', { count: result.total ?? 0 });
+  } catch (error) { view.cardError = error; }
+  if (app.screen === 'kb' && view.id === kb.id) rerenderKb();
+}
+
+/** Rebuilds the index (④, ③, or by itself when it is missing or older than HEAD, design §4). */
+async function rebuild({ quiet = false, stage = null } = {}) {
+  const kb = repo();
+  if (!kb || app.busy.get(kb.id) === 'index') return false;
+  const id = kb.id;
+  app.busy.set(id, 'index');
+  if (!quiet) { view.error = null; }
+  const previous = view.progress;
+  setProgress(t('run.index'));
+  let ok = true;
+  try {
+    // The browse that follows records the new counts for the list screen.
+    await run(app.core, { kb: id, input: { op: 'index', expectedHead: kb.head?.id ?? null }, processor: 'gateway', stage: firstStage.index });
+  } catch (error) {
+    ok = false;
+    view.error = error;
+    if (stage) setStage(stage, 'failed', '');
+  } finally {
+    app.busy.delete(id);
+    if (view?.id === id) view.progress = previous;
+  }
+  if (view?.id === id && app.screen === 'kb') {
+    rerenderKb();
+    if (!quiet) await loadBrowse({ reset: true, rebuilt: true });
+  }
+  return ok;
+}
+
+async function loadBrowse({ reset = false, rebuilt = false } = {}) {
+  const kb = repo();
+  if (!kb) return;
+  const generation = ++view.generation;
+  if (reset) { view.cards = []; view.next = null; }
+  const tags = Object.fromEntries(Object.entries(view.filters.tags).filter(([, value]) => value).map(([name, value]) => [name, [value]]));
+  const related = view.filters.related ? { card: view.filters.related.card, type: view.filters.relation || '' } : null;
+  try {
+    const { result } = await app.core.job({
+      input: { op: 'browse', tags, title: view.filters.title, related, cursor: reset ? null : view.next, head: kb.head?.id ?? null },
+      repo: { id: kb.id, stage: firstStage.browse },
+    });
+    if (generation !== view.generation) return;
+    if (!rebuilt && kb.head && result.builtFrom !== kb.head.id) {
+      // The index reflects an older commit (a crash between commit and index write, a clone or a pull): rebuild it.
+      if (await rebuild({ quiet: true })) await loadBrowse({ reset: true, rebuilt: true });
+      else rerenderKb();
+      return;
+    }
+    view.browse = result;
+    view.browseError = null;
+    view.cards = reset ? result.cards ?? [] : [...view.cards, ...result.cards ?? []];
+    view.next = result.next ?? null;
+    if (view.stages.edition.state === 'idle') view.stages.edition.text = editionText();
+    app.summaries.set(kb.id, { head: kb.head?.id ?? null, cards: Number(result.counts?.cards ?? view.cards.length),
+      raw: Number(result.counts?.raw ?? 0), builtFrom: result.builtFrom ?? null });
+    void rememberSummaries();
+  } catch (error) {
+    if (generation !== view.generation) return;
+    if (error.code === 'index-unavailable' && !rebuilt && kb.head) {
+      if (await rebuild({ quiet: true })) await loadBrowse({ reset: true, rebuilt: true });
+      else rerenderKb();
+      return;
+    }
+    view.browseError = error;
+  }
+  if (app.screen === 'kb' && view.id === kb.id) rerenderKb();
+}
+
+/** The Skill's name as the person reads it (the built-in Skill by its translated name). */
+export function skillName(name) {
+  return name === 'General (built-in)' ? t('skill.builtinName') : String(name ?? '');
+}
+
+function skillLine(kb) {
+  const name = view.browse?.skill?.name;
+  // A Skill without tags is fine (owner, 2026-12-18); the line only says so.
+  const noTags = view.browse && Array.isArray(view.browse.vocabulary) && !view.browse.vocabulary.length;
+  return h('p', { class: 'muted', id: 'kb-skill' }, name ? t('kb.skill', { name: skillName(name) }) : null,
+    name && noTags ? h('span', { id: 'kb-no-tags' }, ' · ' + t('kb.noTags')) : null,
+    kb.remote ? h('span', { class: 'badge' }, t('list.onService')) : null);
 }
 
 // ---- errors with an action ----
@@ -410,201 +999,143 @@ async function connectService() {
   });
 }
 
-// ---- index and cards ----
+// ---- 設定 (every configuration control of the knowledge base) ----
 
-/** Rebuilds the index (重建索引, or by itself when it is missing or older than HEAD, design §4). */
-async function rebuild({ quiet = false } = {}) {
-  const kb = repo();
-  if (!kb || app.busy.get(kb.id) === 'index') return false;
-  const id = kb.id;
-  app.busy.set(id, 'index');
-  if (!quiet) { view.error = null; view.note = null; }
-  const previous = view.progress;
-  setProgress(t('run.index'));
-  let ok = true;
-  try {
-    await run(app.core, { kb: id, input: { op: 'index', expectedHead: kb.head?.id ?? null }, processor: 'gateway', stage: firstStage.index });
-    app.summaries.set(id, await readSummary(kb));
-    await rememberSummaries();
-  } catch (error) {
-    ok = false;
-    view.error = error;
-  } finally {
-    app.busy.delete(id);
-    if (view?.id === id) view.progress = previous;
-  }
-  if (view?.id === id && app.screen === 'kb') {
+function settingsPanel(kb) {
+  const settings = kbSettings(kb.id);
+  const section = (id, title, ...children) => h('section', { class: 'step', id, 'aria-labelledby': id + '-title' }, h('h2', { id: id + '-title' }, title), ...children);
+
+  const processor = h('select', { id: 'settings-processor', disabled: busy(), 'aria-describedby': 'settings-processor-hint' },
+    processors.map(id => {
+      const listed = view.helpers?.find(item => item.id === id);
+      const label = id !== 'gateway' && view.helpers && !listed?.ready ? t('processor.notReady', { name: processorName(id) }) : processorName(id);
+      return h('option', { value: id, selected: id === view.processor }, label);
+    }));
+  processor.addEventListener('change', () => {
+    view.processor = processor.value;
+    void rememberSettings(kb.id, { processor: processor.value });
     rerenderKb();
-    if (!quiet) await loadCards({ reset: true, rebuilt: true });
-  }
-  return ok;
-}
-
-async function loadCards({ reset = false, rebuilt = false } = {}) {
-  const kb = repo();
-  if (!kb) return;
-  const generation = ++view.generation;
-  if (reset) { view.cards = []; view.next = null; }
-  const tags = Object.fromEntries(Object.entries(view.filters.tags).filter(([, value]) => value).map(([name, value]) => [name, [value]]));
-  try {
-    const { result } = await app.core.job({
-      input: { op: 'browse', tags, title: view.filters.title, cursor: reset ? null : view.next, head: kb.head?.id ?? null },
-      repo: { id: kb.id, stage: firstStage.browse },
-    });
-    if (generation !== view.generation) return;
-    if (!rebuilt && kb.head && result.builtFrom !== kb.head.id) {
-      // The index reflects an older commit (a crash between commit and index write, a clone or a pull): rebuild it.
-      if (await rebuild({ quiet: true })) await loadCards({ reset: true, rebuilt: true });
-      else rerenderKb();
-      return;
-    }
-    view.browse = result;
-    view.browseError = null;
-    view.cards = reset ? result.cards ?? [] : [...view.cards, ...result.cards ?? []];
-    view.next = result.next ?? null;
-    app.summaries.set(kb.id, { head: kb.head?.id ?? null, cards: Number(result.counts?.cards ?? view.cards.length),
-      raw: Number(result.counts?.raw ?? 0), builtFrom: result.builtFrom ?? null });
-    void rememberSummaries();
-  } catch (error) {
-    if (generation !== view.generation) return;
-    if (error.code === 'index-unavailable' && !rebuilt && kb.head) {
-      if (await rebuild({ quiet: true })) await loadCards({ reset: true, rebuilt: true });
-      else rerenderKb();
-      return;
-    }
-    view.browseError = error;
-  }
-  if (app.screen === 'kb' && view.id === kb.id) {
-    const block = $('cards');
-    if (block) block.replaceWith(cardsBlock());
-    $('kb-skill')?.replaceWith(rerenderSkill(kb));
-  }
-}
-
-function rerenderSkill(kb) {
-  return h('p', { class: 'muted', id: 'kb-skill' }, view.browse?.skill?.name ? t('kb.skill', { name: view.browse.skill.name }) : null,
-    kb.remote ? h('span', { class: 'badge' }, t('list.onService')) : null);
-}
-
-let typing;
-function cardsBlock() {
-  const vocabulary = Array.isArray(view.browse?.vocabulary) ? view.browse.vocabulary : [];
-  const filters = vocabulary.map(tag => {
-    const select = h('select', { dataset: { tag: tag.name } },
-      h('option', { value: '' }, t('cards.all')),
-      (tag.values ?? []).map(entry => h('option', { value: entry.value, selected: view.filters.tags[tag.name] === entry.value },
-        t('cards.value', { value: entry.value, count: entry.count ?? 0 }))));
-    select.addEventListener('change', () => { view.filters.tags[tag.name] = select.value; void loadCards({ reset: true }); });
-    return h('label', { class: 'inline' }, tag.name, select);
+    $('settings-processor')?.focus();
   });
-  const search = h('input', { type: 'search', id: 'card-search', value: view.filters.title, autocomplete: 'off' });
-  search.addEventListener('input', () => {
-    clearTimeout(typing);
-    typing = setTimeout(() => { view.filters.title = search.value.trim(); void loadCards({ reset: true }); }, 300);
-  });
-  const counts = view.browse?.counts;
-  let body;
-  if (view.browseError) body = h('p', { class: 'error', role: 'alert', id: 'cards-error' }, describe(view.browseError).text);
-  else if (!view.browse) body = h('p', { class: 'muted', role: 'status' }, app.busy.get(view.id) === 'index' ? t('status.indexing') : t('page.loading'));
-  else if (!view.cards.length) body = h('p', { class: 'empty', id: 'cards-empty' }, counts?.cards ? t('cards.noMatch') : t('cards.none'));
-  else body = h('ul', { class: 'cards', id: 'card-list' }, view.cards.map(card => h('li', {},
-    h('button', { type: 'button', class: 'card-row', dataset: { card: card.id }, onclick: () => void openCard(view.id, card.id) },
-      h('span', { class: 'card-title' }, card.title),
-      h('span', { class: 'card-tags muted' }, Object.entries(card.tags ?? {}).map(([name, values]) => `${name}: ${[values].flat().join(', ')}`).join(' · '))))));
-  return h('section', { id: 'cards', 'aria-labelledby': 'cards-title' },
-    h('h2', { id: 'cards-title' }, counts ? t('cards.count', { cards: counts.cards ?? 0, raw: counts.raw ?? 0 }) : t('cards.heading')),
-    h('div', { class: 'actions filters' }, filters, h('label', { class: 'inline' }, t('cards.search'), search)),
-    body,
-    view.next ? h('button', { type: 'button', id: 'cards-more', onclick: () => void loadCards() }, t('cards.more')) : null);
+
+  const title = h('input', { id: 'settings-title', value: kb.title, maxlength: 200, autocomplete: 'off', required: true });
+  const about = h('input', { id: 'settings-about', value: kb.about ?? '', maxlength: 300, autocomplete: 'off' });
+  const state = h('p', { id: 'settings-state', role: 'status', class: view.settingsState?.error ? 'error-text' : 'muted' }, view.settingsState?.text ?? '');
+  const names = h('form', { class: 'field', id: 'settings-names' },
+    h('label', {}, t('create.name'), title), h('label', {}, t('create.about'), about, h('small', {}, t('create.aboutHint'))),
+    h('div', { class: 'actions' }, h('button', { type: 'submit', id: 'settings-save', disabled: busy() }, t('settings.save'))), state);
+  names.addEventListener('submit', event => { event.preventDefault(); void saveNames(title.value, about.value); });
+
+  const push = h('input', { type: 'checkbox', id: 'settings-autopush', checked: Boolean(kb.remote) && settings.autoPush !== false,
+    disabled: !kb.remote, 'aria-describedby': 'settings-autopush-hint' });
+  push.addEventListener('change', () => void rememberSettings(kb.id, { autoPush: push.checked }));
+
+  const skillState = h('p', { id: 'settings-skill-state', role: 'status', class: 'muted' }, view.skillState ?? '');
+  return [
+    section('settings-processor-block', t('settings.processor'),
+      h('label', { class: 'inline' }, t('settings.processor'), processor),
+      h('p', { class: 'muted', id: 'settings-processor-hint' }, t('settings.processorHint')),
+      helperWarning()),
+    section('settings-skill-block', t('settings.skill'),
+      h('p', { id: 'settings-skill-name' }, view.browse?.skill?.name ? t('settings.skillCurrent', { name: skillName(view.browse.skill.name) }) : null),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', id: 'settings-skill', disabled: busy(), onclick: () => void changeSkill() }, t('settings.changeSkill')),
+        h('button', { type: 'button', id: 'settings-example', onclick: () => void downloadExampleSkill(skillState) }, t('skill.example'))),
+      skillState),
+    section('settings-names-block', t('settings.names'), names),
+    section('settings-push-block', t('settings.autoPush'),
+      h('label', { class: 'inline' }, push, t('settings.autoPush')),
+      h('p', { class: 'muted', id: 'settings-autopush-hint' }, kb.remote ? t('settings.autoPushHint') : t('settings.autoPushLocal')),
+      kb.remote ? null : h('button', { type: 'button', id: 'settings-publish', disabled: busy(), onclick: () => void publish() }, t('menu.publish'))),
+    section('settings-folder-block', t('settings.folder'),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', id: 'settings-folder', onclick: () => void openFolder() }, t('menu.folder')),
+        h('button', { type: 'button', id: 'settings-delete', class: 'button-danger', disabled: busy(), onclick: () => void remove() }, t('menu.delete')))),
+  ];
 }
 
-// ---- ⋯ actions ----
+async function openFolder() {
+  try { await app.core.call('nav.open', { target: 'repo-folder', id: view.id }); }
+  catch (error) { fail(error); }
+}
 
 async function changeSkill() {
   const kb = repo();
   let skill = null;
-  let processor = view.processor;
   const state = h('span', { id: 'skill-state', class: 'muted', role: 'status' }, t('skill.none'));
   const choose = h('button', { type: 'button', id: 'skill-choose' }, t('skill.choose'));
   const go = h('button', { type: 'submit', id: 'skill-submit', class: 'button-danger', disabled: true }, t('skill.change'));
-  const select = h('select', { id: 'skill-processor' }, processors.map(id => h('option', { value: id, selected: id === processor }, processorName(id))));
-  const note = h('p', { id: 'skill-helper', class: 'warning', hidden: true });
-  const update = () => {
-    processor = select.value;
-    const listed = view.helpers?.find(item => item.id === processor);
-    const helperBlocked = processor !== 'gateway' && !listed?.ready;
-    note.hidden = !helperBlocked;
-    note.textContent = helperBlocked ? t('helper.notReady', { helper: processorName(processor), reason: helperReason(listed?.reason ?? 'missing') }) : '';
-    go.disabled = !skill?.ok || helperBlocked;
-  };
-  select.addEventListener('change', update);
   choose.addEventListener('click', async () => {
     choose.disabled = true;
     skill = await pickSkill(state) ?? skill;
     choose.disabled = false;
-    update();
+    go.disabled = !skill;
   });
   const box = dialog('skill-dialog', t('skill.title', { name: kb.title }), [
     h('p', {}, t('skill.explain')),
     h('ul', {}, h('li', {}, t('skill.explainRedo')), h('li', {}, t('skill.explainImport')), h('li', {}, t('skill.explainUndo'))),
     h('div', { class: 'actions' }, choose, state),
-    h('label', { class: 'inline' }, slot('raw.using', 'processor', select)),
-    note,
+    h('small', { class: 'muted' }, t('skill.hint')),
+    h('p', { class: 'muted' }, t('raw.using', { processor: processorName(view.processor) })),
   ], [h('button', { type: 'button', value: 'cancel', id: 'skill-cancel' }, t('action.cancel')), go]);
   box.form.addEventListener('submit', event => {
     event.preventDefault();
     box.close();
-    void startRun('skill', { picks: [skill.handle], processor });
+    view.tab = 'ingest';
+    void runSkill(skill.handle);
   });
-  update();
   box.open(choose);
 }
 
-async function push() {
+/** 更換 Skill: every raw file again with the new Skill (a ② run that also passes through ③). */
+async function runSkill(handle) {
+  const processor = view.processor;
+  const summary = await stageWork('ingest', t('run.skill'), (signal, kb) => runChain('skill', kb, signal, { picks: [handle], processor, label: t('run.skill') }));
+  if (!summary) { await afterChange(); return; }
+  setStage('ingest', 'done', t('stage.cards', { count: Number(summary.accepted ?? 0) + Number(summary.updated ?? 0) }));
+  setStage('merge', 'done', checkedText(summary));
+  await rememberLast(view.id, { ...summary, kind: 'skill', at: new Date().toISOString(), processor });
+  view.showRejected = Boolean(summary.rejected?.length || summary.removed?.length);
+  view.cardList = null;
+  await afterChange();
+  if (summary.commit) await pushAfterRun();
+}
+
+/** 名稱與說明: commit kb.json (worker job `settings`), then core's record (repo.update), then rebuild the index. */
+async function saveNames(titleValue, aboutValue) {
   const kb = repo();
-  view.error = null;
-  view.note = null;
-  setProgress(t('run.push'));
-  try {
-    await app.core.call('repo.remote', { id: kb.id, action: 'push', expectedHead: kb.head?.id ?? null });
-    view.note = t('service.pushed', { time: when(new Date(), locale()) });
-  } catch (error) { view.error = error; }
-  view.progress = null;
+  const title = titleValue.trim();
+  const about = aboutValue.trim();
+  if (!kb || busy()) return;
+  if (!title) { view.settingsState = { text: t('settings.nameRequired'), error: true }; rerenderKb(); $('settings-title')?.focus(); return; }
+  view.settingsState = { text: t('settings.saving') };
+  app.busy.set(kb.id, 'run');
   rerenderKb();
+  let changed = false;
+  try {
+    const { result } = await app.core.job({ input: { op: 'settings', title, about, expectedHead: kb.head?.id ?? null },
+      repo: { id: kb.id, stage: ['kb.json'] } });
+    changed = Boolean(result?.changed);
+    if (changed) await app.core.call('repo.update', { id: kb.id, title, about });
+    view.settingsState = { text: t('settings.saved') };
+  } catch (error) {
+    view.settingsState = { text: describe(error).text, error: true };
+  } finally {
+    app.busy.delete(kb.id);
+  }
+  await afterChange({ reindex: changed });
+  if (changed) await pushAfterRun();
+  $('settings-state')?.focus();
 }
 
 async function publish() {
-  const kb = repo();
-  view.error = null;
-  view.note = null;
-  setProgress(t('run.publish'));
-  try {
-    if (!await serviceConnected()) view.error = { code: 'service-signed-out' };
-    else {
-      await app.core.call('repo.remote', { id: kb.id, action: 'create', expectedHead: kb.head?.id ?? null });
-      view.note = t('service.published');
-    }
-  } catch (error) { view.error = error; }
-  view.progress = null;
+  const done = await stageWork('push', t('run.publish'), async (signal, kb) => {
+    if (!await serviceConnected()) throw Object.assign(new Error('signed out'), { code: 'service-signed-out' });
+    await app.core.call('repo.remote', { id: kb.id, action: 'create', expectedHead: kb.head?.id ?? null });
+    return {};
+  });
+  if (done) view.note = t('service.published');
   await afterChange();
-}
-
-async function pull() {
-  const kb = repo();
-  view.error = null;
-  view.note = null;
-  app.busy.set(kb.id, 'run');
-  setProgress(t('run.pull'));
-  let changed = false;
-  try {
-    const done = await app.core.call('repo.remote', { id: kb.id, action: 'pull', expectedHead: kb.head?.id ?? null });
-    // { head, updated, ahead? } (design §6.2, core B): updated is false when the service had nothing new.
-    changed = done?.updated !== false && done?.head !== kb.head?.id;
-    await rememberLast(kb.id, { kind: 'pull', changed, at: new Date().toISOString() });
-  } catch (error) { view.error = error; }
-  app.busy.delete(kb.id);
-  view.progress = null;
-  await afterChange({ reindex: changed });
 }
 
 async function remove() {
@@ -620,4 +1151,3 @@ async function remove() {
     await app.showList();
   } catch (error) { fail(error); }
 }
-

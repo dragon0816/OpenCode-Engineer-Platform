@@ -44,14 +44,17 @@ export async function run(core, { kb, input, picks = [], processor, stage }, { o
   for (;;) {
     signal?.throwIfAborted();
     jobs++;
-    onStep({ phase: 'job', jobs });
+    const step = spec.input?.step ?? 'start';
+    onStep({ phase: 'job', jobs, step });
     const { result, output } = await core.job(spec, {
       signal,
-      onProgress: progress => onStep({ phase: 'job', jobs, ...progress }),
+      onProgress: progress => onStep({ phase: 'job', jobs, step, ...progress }),
     });
     if (result?.summary) return result.summary;
     const next = result?.next;
     if (!next || typeof next !== 'object') throw new CoreError('run-invalid', 'The worker returned neither a next step nor a summary.');
+    // What the finished step did ({ files, converted, … } or { processed, cards }), for the stage row.
+    onStep({ phase: 'next', step, counts: next.counts && typeof next.counts === 'object' ? next.counts : {} });
     outputs = Array.isArray(next.outputs) ? [...next.outputs] : outputs;
     if (output) outputs.push(output);
     const tasks = Array.isArray(next.helpers) ? next.helpers : [];

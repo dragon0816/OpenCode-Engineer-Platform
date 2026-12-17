@@ -3,7 +3,7 @@ import { $, fill, h, when } from './dom.js';
 import { describe } from './errors.js';
 import { openHelp } from './help.js';
 import { locale, t } from './i18n.js';
-import { pickSkill, serviceBox, serviceConnected, dialog } from './dialogs.js';
+import { dialog, downloadExampleSkill, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
 import { run } from './runs.js';
 import { app, rememberSummaries } from './state.js';
 
@@ -95,13 +95,14 @@ async function createDialog() {
   let skill = null;
   const name = h('input', { id: 'create-name', name: 'name', required: true, maxlength: 200, autocomplete: 'off' });
   const about = h('input', { id: 'create-about', name: 'about', maxlength: 300, autocomplete: 'off', 'aria-describedby': 'create-about-hint' });
-  const skillState = h('span', { id: 'create-skill-state', class: 'muted', role: 'status' }, t('skill.none'));
+  const skillState = h('p', { id: 'create-skill-state', class: 'muted', role: 'status' }, t('skill.none'));
   const local = h('input', { type: 'radio', name: 'where', value: 'local', checked: true });
   const remote = h('input', { type: 'radio', name: 'where', value: 'service' });
   const service = h('div', { id: 'create-service', hidden: true });
   const problem = h('p', { class: 'error', role: 'alert', id: 'create-error', hidden: true });
   const submit = h('button', { type: 'submit', id: 'create-submit', disabled: true }, t('create.submit'));
-  const update = () => { submit.disabled = !name.value.trim() || !skill?.ok; };
+  // The Skill is optional (item B): without one the worker uses the built-in general Skill.
+  const update = () => { submit.disabled = !name.value.trim(); };
   name.addEventListener('input', update);
   const chooseSkill = h('button', { type: 'button', id: 'create-skill' }, t('skill.choose'));
   chooseSkill.addEventListener('click', async () => {
@@ -111,6 +112,8 @@ async function createDialog() {
     if (picked) skill = picked;
     update();
   });
+  const example = h('button', { type: 'button', class: 'link', id: 'create-example' }, t('skill.example'));
+  example.addEventListener('click', () => void downloadExampleSkill(skillState));
   for (const radio of [local, remote]) radio.addEventListener('change', () => {
     service.hidden = !remote.checked;
     if (remote.checked) void serviceBox(service);
@@ -120,7 +123,7 @@ async function createDialog() {
     h('label', {}, t('create.name'), name),
     h('label', {}, t('create.about'), about, h('small', { id: 'create-about-hint' }, t('create.aboutHint'))),
     h('div', { class: 'field' }, h('span', { class: 'field-label', id: 'create-skill-label' }, t('create.skill')),
-      h('div', { class: 'actions' }, chooseSkill, skillState)),
+      h('div', { class: 'actions' }, chooseSkill, example), skillState, h('small', { class: 'muted' }, t('skill.hint'))),
     h('fieldset', {}, h('legend', {}, t('create.where')),
       h('label', {}, local, t('create.thisComputer')), h('label', {}, remote, t('create.service')), service),
     problem,
@@ -137,7 +140,7 @@ async function createDialog() {
       await app.core.call('repo.create', { id, title, about: about.value.trim() });
       created = true;
       app.busy.set(id, 'run');
-      await run(app.core, { kb: id, input: { op: 'run', kind: 'create', id, title, about: about.value.trim() }, picks: [skill.handle], processor: 'gateway' });
+      await run(app.core, { kb: id, input: { op: 'run', kind: 'create', id, title, about: about.value.trim() }, picks: skill ? [skill.handle] : [], processor: 'gateway' });
     } catch (error) {
       app.busy.delete(id);
       if (created) await app.core.call('repo.delete', { id }).catch(() => {});
