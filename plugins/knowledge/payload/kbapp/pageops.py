@@ -195,6 +195,20 @@ def locate(text, quote):
     return (match.start(), match.end()) if match else None
 
 
+def merge_ranges(ranges):
+    """Sorted, non-overlapping ``[start, end]`` ranges: overlapping, nested or touching ranges become one, so the page
+    marks every character of the text once."""
+    merged = []
+    for start, end in sorted((int(start), int(end)) for start, end in ranges):
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
 def raw_text_job(job, host, request):
     """The text rendition of one raw file for the card panel's side view (read-only). The page stages
     ``.index/text/<sha256>.txt`` and sends the card's quotes; the answer is a window of the text around the first
@@ -209,7 +223,7 @@ def raw_text_job(job, host, request):
     except OSError:
         return failure("text-unavailable")
     quotes = [quote for quote in request.get("quotes") or [] if isinstance(quote, str)][:50]
-    ranges = sorted(filter(None, (locate(text, quote) for quote in quotes)))
+    ranges = merge_ranges(filter(None, (locate(text, quote) for quote in quotes)))
     start = 0
     if ranges:
         start = max(0, ranges[0][0] - 2000)

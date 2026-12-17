@@ -6,7 +6,7 @@ import unittest
 import support
 from kbapp import dispatch
 from kbapp.commit import kind_of
-from kbapp.pageops import locate
+from kbapp.pageops import locate, merge_ranges
 from test_chain import ChainCase
 
 
@@ -71,6 +71,17 @@ class RawTextTests(ChainCase):
     def test_missing_rendition_and_bad_sha(self):
         self.assertEqual(self.raw_text([], sha="0" * 64)["error"], "text-unavailable")
         self.assertEqual(self.raw_text([], sha="nope")["error"], "run-invalid")
+
+    def test_overlapping_and_nested_quotes_are_marked_once(self):
+        # Gemini review 1.0.1: overlapping or nested Evidence quotes made the page repeat text.
+        result = self.raw_text(["Calibration interval: 18", "interval: 18 months.", "18"])
+        self.assertTrue(result["found"])
+        self.assertEqual(len(result["marks"]), 1)
+        start, end = result["marks"][0]
+        self.assertEqual(result["text"][start:end], "Calibration interval: 18 months.")
+
+    def test_merge_ranges(self):
+        self.assertEqual(merge_ranges([(5, 9), (0, 3), (1, 2), (3, 4), (8, 12), (7, 7)]), [[0, 4], [5, 12]])
 
     def test_locate_ignores_white_space_differences(self):
         self.assertEqual(locate("a  b\n c d", "b c"), (3, 7))
