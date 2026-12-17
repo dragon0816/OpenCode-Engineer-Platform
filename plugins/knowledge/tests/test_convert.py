@@ -101,6 +101,41 @@ class TextFormatTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason["code"], "raw-unreadable")
 
 
+    def test_office_part_larger_than_its_header_says_is_refused(self):
+        # The zip header's size is not trusted: a part that expands past the limit is refused, whatever it claims.
+        import struct
+        from unittest import mock
+        from kbapp.convert import office
+        data = bytearray(fixtures.docx())
+        real = 0
+        for signature, offset in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+            at = data.find(signature)
+            while at >= 0:
+                name_at = at + (30 if signature == b"PK\x03\x04" else 46)
+                if data[name_at:name_at + 17] == b"word/document.xml":
+                    real = struct.unpack_from("<I", data, at + offset)[0]
+                    struct.pack_into("<I", data, at + offset, 64)  # claims 64 bytes
+                at = data.find(signature, at + 4)
+        self.assertGreater(real, 64)
+        with mock.patch.object(office, "PART_BYTES", 128):
+            with self.assertRaises(Refusal) as caught:
+                run("a.docx", bytes(data))
+        self.assertEqual(caught.exception.reason["code"], "raw-unreadable")
+
+    def test_damaged_pdf_page_refuses_the_file_only(self):
+        # Regression: an error pypdfium2 raised for one page ended the whole conversion job.
+        from unittest import mock
+        import pypdfium2
+        with mock.patch.object(pypdfium2.PdfDocument, "get_page", side_effect=pypdfium2.PdfiumError("synthetic")):
+            with self.assertRaises(Refusal) as caught:
+                run("a.pdf", fixtures.pdf([("text", "Synthetic X100 calibration interval text")]))
+        self.assertEqual(caught.exception.reason["code"], "raw-unreadable")
+        with mock.patch("kbapp.convert.pdf.Pdf._render", side_effect=RuntimeError("synthetic render failure")):
+            with self.assertRaises(Refusal) as caught:
+                run("scan.pdf", fixtures.pdf([("image", None)]))
+        self.assertEqual(caught.exception.reason["code"], "raw-unreadable")
+
+
 class OcrTests(unittest.TestCase):
     def test_text_layer_pdf_needs_no_ocr(self):
         result, fake = run("a.pdf", fixtures.pdf([("text", "Synthetic X100 calibration interval text")] * 2))

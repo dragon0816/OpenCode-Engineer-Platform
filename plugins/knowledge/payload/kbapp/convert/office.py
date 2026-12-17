@@ -4,6 +4,7 @@ import io
 import posixpath
 import re
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 
 from ..reasons import Refusal
@@ -36,8 +37,13 @@ class _Package:
         if info.file_size > PART_BYTES:
             raise Refusal("raw-unreadable", detail="an Office part is too large")
         try:
-            return ET.fromstring(self.zip.read(info))
-        except (ET.ParseError, zipfile.BadZipFile, RuntimeError, ValueError):
+            # The size in the zip header is not trusted: read at most one byte past the limit.
+            with self.zip.open(info) as part:
+                data = part.read(PART_BYTES + 1)
+            if len(data) > PART_BYTES:
+                raise Refusal("raw-unreadable", detail="an Office part is too large")
+            return ET.fromstring(data)
+        except (ET.ParseError, zipfile.BadZipFile, RuntimeError, ValueError, EOFError, OSError, zlib.error):
             raise Refusal("raw-unreadable", detail="damaged Office XML") from None
 
     def rels(self, part):

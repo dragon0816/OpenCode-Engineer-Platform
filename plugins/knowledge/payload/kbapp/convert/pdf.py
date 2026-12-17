@@ -51,8 +51,32 @@ class Pdf:
     def close(self):
         self.document.close()
 
+    def _page(self, index):
+        """The page, or Refusal raw-unreadable: a damaged page refuses this file, never the whole conversion job."""
+        try:
+            return self.document[index]
+        except Exception:  # PdfiumError and anything else pypdfium2 raises for a damaged page
+            raise Refusal("raw-unreadable", detail="damaged PDF page") from None
+
     def text(self, index):
-        page = self.document[index]
+        try:
+            return self._text(index)
+        except Refusal:
+            raise
+        except Exception:
+            raise Refusal("raw-unreadable", detail="damaged PDF page") from None
+
+    def render(self, index):
+        """A grayscale PNG of the page small enough for OCR, or None."""
+        try:
+            return self._render(index)
+        except Refusal:
+            raise
+        except Exception:
+            raise Refusal("raw-unreadable", detail="damaged PDF page") from None
+
+    def _text(self, index):
+        page = self._page(index)
         try:
             textpage = page.get_textpage()
             try:
@@ -63,7 +87,7 @@ class Pdf:
             page.close()
 
     def has_images(self, index):
-        page = self.document[index]
+        page = self._page(index)
         try:
             kinds = (self._pdfium.raw.FPDF_PAGEOBJ_IMAGE,)
             return any(True for _ in page.get_objects(filter=kinds, max_depth=4))
@@ -72,9 +96,8 @@ class Pdf:
         finally:
             page.close()
 
-    def render(self, index):
-        """A grayscale PNG of the page small enough for OCR, or None."""
-        page = self.document[index]
+    def _render(self, index):
+        page = self._page(index)
         try:
             longest = max(page.get_size()) or 1
             for side in LONGEST_SIDES:
