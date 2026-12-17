@@ -4052,3 +4052,27 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   - [ ] import Knowledge-Base 1.2.18 (from 1.2.17) and check the inbox schedule on its page;
   - [ ] GitHub connector device-code sign-in and a test issue report (delete it afterwards);
   - [ ] known issue: 問答 on a newly published service-hosted knowledge base (expected to fail until the KB fix).
+
+## 2026-12-17 · Upgrade stop and installed-check speed (branch `t3/upgrade-stop-fix`, from `main` `6d5cad5`, next OEP release)
+
+Field report from the 1.0.64 → 1.0.65 upgrade on the company test PC. DECISIONS "Upgrade stop and installed-check
+speed: field fixes after 1.0.64 → 1.0.65".
+- [x] Launcher: closes the workspace threads' Python file workers on every stop. If anything else is still open, it
+  logs the resource kinds and exits after 2 s.
+- [x] Upgrader: after the 30 s wait it ends a launcher that recorded a clean stop and listens on nothing. It ends only
+  that process and its descendants, after an identity check; it never ends the gateway or the shell. In every other
+  case today's failure stays.
+- [x] Installed-check: one compiled tree walk with attribute-only link checks. On this PC, under Windows PowerShell
+  5.1, it went from 3.4–6.2 s to 1.1–1.3 s for the real 8,245-file tree.
+- [x] Tests: `upgrade-launcher-stop` (8, 5.1 and pwsh), `workspace-workers-close` (1), `maintenance-tree` (2, 5.1 and
+  pwsh).
+- [x] Gates (fresh `OEP_DATA_DIR` per suite):
+  - lint (1372 files), typecheck, scan 0 hits;
+  - full `npm test` 1598 (1593 pass, 0 fail, 5 skipped);
+  - `test:desktop` 78 (76 pass, 2 skipped);
+  - `test:install` 2/2 and `test:upgrade` 9/9 against a local `npm run build:release` ZIP (`OEP-0.0.0`, test-only).
+- [ ] Root cause of the lingering field launcher not reproduced here (idle file workers alone did not keep it alive).
+  Next field upgrade: read `maintenance.log` (`ENDED LINGERING OEP LAUNCHER …`) and the service log
+  (`OEP service still had open resources after stopping: …`) to name the open handle.
+- [ ] Re-measure the installed-check on the company test PC (183 s before) with the next release's setup.
+- [ ] Not pushed, not merged.
