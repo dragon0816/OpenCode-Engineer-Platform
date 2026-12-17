@@ -8783,3 +8783,22 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
 - **Estimate.** 49 → 65.5 agent-hours, including Q8 and without Git bundling; four agents after the S0 spike; critical
   path about 27 hours.
 - No new permission, approval or classification gates and no new time, turn, count or rate limits.
+
+## 2026-12-17 · Knowledge pipeline integration branch `t3/kb-pipeline` (from `main` `6d5cad5`, OEP 1.0.65)
+
+- **Base.** `main` plus a merge of `t3/compact-kb-builder-header` at `65b81d2`: Knowledge-Base 1.2.20 (document worker
+  1.7.6), the final frozen legacy version, with the OEP-side fixes it carries. The extraction-helper step-3 commits after
+  it (`f875e1e`, `16302f4`, `83bf261`, `81bd702`, `fa33e24`, `dd3fe3a`, `4278e08`, `21875fc`) are superseded and not
+  merged. Rejected: merging `t3/kb-independence-design` as a branch, because it is based on `21875fc` and would bring
+  the step-3 code in.
+- **Design records.** Only the document commits `7e148d7`..`5735b48` of `t3/kb-independence-design` are cherry-picked
+  (both designs and their DECISIONS and TASKS entries). The step-3 records in that branch's base are not brought in;
+  the two open step-3 items in TASKS are marked superseded.
+- **Conflicts.** `plugins/kb-sources/manifest.json` takes 1.2.20 / 1.7.6. DECISIONS and TASKS keep both histories:
+  main's 1.0.65 entries, then the 1.2.19 and 1.2.20 entries, then the design entries.
+- **Bundled package bytes.** `npm run build:plugin:kb-sources` on this branch gives Knowledge-Base 1.2.20 with worker
+  1.7.6, but not the bytes of the 1.2.20 round package: `payload/ui/main.js` (and its digest in `manifest.json`) differ,
+  because the page bundle includes core's i18n files and main adds 1.0.65 strings (Copilot, agent terminal) to them.
+  The Knowledge-Base payload, workers and page sources are the same as at `65b81d2`. Open for the orchestrator or
+  owner: ship it as 1.2.20 with OEP 1.0.66, or give the rebuilt bundle its own number under the never-reuse rule (KB
+  is frozen, so no bump was made here). BI Knowledge stays the frozen 1.9.8 bytes (`ba3d28a7…4fd8e`).

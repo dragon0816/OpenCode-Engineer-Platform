@@ -4081,8 +4081,9 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   `afb5c834f54467dad1cee41be083d9cc983db6e42962b876d54333c076568db8`; KB 1.2.19, worker 1.7.5,
   `0.0.0 || >=1.0.60 <2.0.0`). Not pushed, not merged.
 - [-] Field test of 1.2.19: replaced by 1.2.20 (Gemini review of 1.2.19, below); 1.2.19 was packed, never uploaded.
-- [ ] Step 3: core full version of 擷取方法 (helper readiness, benchmark and 「請 AI 幫我修」 on the chosen helper,
-  Copilot decision) for OEP 1.0.66.
+- [-] Step 3: core full version of 擷取方法 (helper readiness, benchmark and 「請 AI 幫我修」 on the chosen helper,
+  Copilot decision) for OEP 1.0.66. Superseded: Knowledge-Base is frozen at 1.2.20 and the step-3 commits are not
+  merged (Knowledge pipeline Application, below).
 
 ## 2026-12-17 · Knowledge-Base 1.2.20: Gemini review of 1.2.19 (branch `t3/compact-kb-builder-header`)
 
@@ -4136,3 +4137,15 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   S14 end to end, labels and review.
 - [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
   with the owner's OK.
+
+## 2026-12-17 · Integration branch `t3/kb-pipeline` (from `main` `6d5cad5`)
+
+- [x] Merged `t3/compact-kb-builder-header` at `65b81d2` (Knowledge-Base 1.2.20, worker 1.7.6); step-3 commits not
+  merged. Cherry-picked the design commits `7e148d7`..`5735b48` only (decision: DECISIONS 2026-12-17, same title).
+- [x] Gates (fresh `OEP_DATA_DIR` under `%TEMP%`): lint (1,369 files), typecheck and `npm run scan` (0 hits) pass;
+  `build:plugin:bi` gives the frozen 1.9.8 bytes, `build:plugin:kb-sources` gives 1.2.20 / 1.7.6; `npm test` 1,591
+  tests: 1,585 pass, 5 skipped, 1 fail. The failure is `tests/contract/kb-server.test.ts` "KB Git history retains and
+  packs …" (`git update-ref --stdin` exits 128). It is intermittent: 15 of 17 reruns alone passed. `apps/kb-server` and
+  the test are identical to main, so the merge did not cause it.
+- [ ] Decide the number of the bundled Knowledge-Base package (DECISIONS: rebuilt bundle differs in `payload/ui/main.js`).
+- [ ] Find the cause of the intermittent `update-ref` failure in the KB server history test.
