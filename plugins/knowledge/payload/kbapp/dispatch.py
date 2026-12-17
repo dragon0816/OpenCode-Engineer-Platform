@@ -1,0 +1,128 @@
+"""The worker's operations. Each job runs one: the page starts it with ``jobs.start`` and an ``op``; tool jobs come
+from core with ``{tool, args, kb, head}``.
+
+| op | what it does |
+| --- | --- |
+| ``skill-check`` | check a picked SKILL.md (the 「✓ 2 種標籤、2 個段落」 line or the reason) |
+| ``init`` | first commit of a new KB: kb.json, .gitignore, the Skill |
+| ``convert`` | text renditions of picked raw files (resumable) |
+| ``generate`` | run the Skill on the Gateway model (resumable) |
+| ``helper-prepare`` | prompt, Skill and rendition parts for helper runs |
+| ``place`` | check, place and commit a run; build the index |
+| ``rebuild`` | missing renditions and a new index (rebuild, clone, pull) |
+| ``index-status`` | whether the index reflects HEAD |
+"""
+
+import json
+
+from . import index
+from .convertjob import run_convert
+from .db import connect_readonly
+from .host import Host
+from .jobdir import Job, walk_files
+from .place import existing_cards, init, place, raw_inventory
+from .reasons import Refusal, reason
+from .runner import prepare_helper, run_generate
+from .skill import check_skill, parse_skill
+from .tools import PAGE_BYTES, answer
+from . import kbmeta
+
+RESULT_BYTES = 192 * 1024  # a result above this goes to out/files/result.json; the frame carries a short form
+
+
+def _skill_check(job, host, request):
+    files, _ = walk_files(job.pick(request.get("skill", "")))
+    files = [item for item in files if item[0].lower().endswith("skill.md")] or files
+    if len(files) != 1:
+        return {"ok": False, "reason": reason("run-invalid", detail="pick one SKILL.md")}
+    return check_skill(files[0][1].read_bytes())
+
+
+def _rebuild(job, host, request):
+    converted = run_convert(job, host, dict(request, source="repo"))
+    if "error" in converted or not converted["done"]:
+        return dict(converted, index=None)
+    head = converted["head"]
+    inventory = raw_inventory(job)
+    chars = {sha: item["chars"] for sha, item in inventory.items()}
+    for item in converted["converted"]:
+        chars[item["sha256"]] = item["chars"]
+    state = {"cards": {card_id: entry["data"] for card_id, entry in existing_cards(job).items()},
+             "raw": {sha: {"path": item["path"], "bytes": item["bytes"]} for sha, item in inventory.items()},
+             "skill": parse_skill((job.repo / "skill" / "SKILL.md").read_bytes()),
+             "kb": kbmeta.load(job.repo / "kb.json"), "chars": chars, "texts": {}}
+    return dict(converted, index=index.write(job, host, state, head))
+
+
+def _index_status(job, host, request):
+    """Staleness from the staged index (``meta.built_from``), else from a staged summary.json."""
+    head = request.get("head")
+    built_from = cards = None
+    path = job.repo / ".index" / "index.sqlite"
+    if path.is_file():
+        try:
+            connection = connect_readonly(path)
+            try:
+                built_from = dict(connection.execute("SELECT key, value FROM meta").fetchall()).get("built_from")
+                cards = connection.execute("SELECT COUNT(*) FROM cards").fetchone()[0]
+            finally:
+                connection.close()
+        except Exception:  # an unreadable index is treated as missing; the page rebuilds it
+            built_from = None
+    if built_from is None:
+        try:
+            summary = json.loads((job.repo / ".index" / "summary.json").read_text(encoding="utf-8"))
+            built_from, cards = summary.get("built_from"), summary.get("cards", 0)
+        except (OSError, ValueError, AttributeError):
+            return {"built": False, "stale": True, "head": head}
+    return {"built": True, "builtFrom": built_from, "head": head, "stale": built_from != head, "cards": cards}
+
+
+OPERATIONS = {
+    "skill-check": _skill_check,
+    "init": init,
+    "convert": run_convert,
+    "generate": run_generate,
+    "helper-prepare": prepare_helper,
+    "place": place,
+    "rebuild": _rebuild,
+    "index-status": _index_status,
+}
+
+
+def _fit(job, result):
+    """Keep a result within the worker frame: a large one is written to out/files/result.json in full."""
+    encoded = json.dumps(result, ensure_ascii=True)
+    if len(encoded) <= RESULT_BYTES:
+        return result
+    job.write_file("result.json", json.dumps(result, ensure_ascii=False))
+    short = {key: value for key, value in result.items() if not isinstance(value, (list, dict))}
+    for key, value in result.items():
+        if isinstance(value, (list, dict)):
+            short[key + "Count"] = len(value)
+    short["details"] = "result.json"
+    return short
+
+
+def handle(request, job=None, host=None):
+    """Run one job. ``job`` and ``host`` default to the real job folder and broker."""
+    job = job or Job()
+    host = host or Host()
+    if not isinstance(request, dict):
+        return {"ok": False, "reason": reason("run-invalid", detail="input")}
+    if "tool" in request:
+        result = answer(job, host, request)
+        encoded = json.dumps(result, ensure_ascii=True)
+        if len(encoded) > PAGE_BYTES + 4096:  # paging keeps answers small; this only guards a programming error
+            return {"error": "index-unavailable", "message": "The answer was too large."}
+        return result
+    operation = OPERATIONS.get(request.get("op"))
+    if operation is None:
+        return {"ok": False, "reason": reason("run-invalid", detail="op")}
+    try:
+        result = operation(job, host, request)
+    except Refusal as refusal:
+        return {"ok": False, "reason": refusal.reason}
+    result = dict(result)
+    result.setdefault("ok", "error" not in result)
+    return _fit(job, result)

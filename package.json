@@ -83,6 +83,8 @@
     "build:desktop": "node scripts/release/build-desktop.mjs",
     "build:plugin:bi": "node scripts/plugins/bi.mjs",
     "build:plugin:kb-sources": "node scripts/plugins/bi.mjs --kb-sources",
+    "build:plugin:knowledge": "node scripts/plugins/knowledge.mjs",
+    "test:app:knowledge": "node scripts/plugins/knowledge.mjs --test-only",
     "build:plugin:legacy": "node scripts/plugins/bi.mjs --legacy && node scripts/plugins/bi.mjs --kb-sources --legacy",
     "oep-app": "node --disable-warning=ExperimentalWarning apps/app-sdk/src/cli.ts",
     "plugin:validate": "node scripts/plugins/package.mjs --validate",

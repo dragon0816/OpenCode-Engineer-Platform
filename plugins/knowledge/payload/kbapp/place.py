@@ -15,14 +15,14 @@ Staged repository paths: kb.json, skill/, cards/, raw/ and .index/index.sqlite (
 
 from datetime import datetime, timezone
 
-from . import kbmeta
+from . import index, kbmeta
 from .card import check_card
 from .commit import message, valid_run
 from .db import connect_readonly
 from .header import parse_document
 from .host import HostError
 from .jobdir import walk_files
-from .rawname import media_type, name_prefix, raw_name, sha256_file
+from .rawname import name_prefix, raw_name, sha256_file
 from .reasons import Refusal, reason
 from .skill import parse_skill
 
@@ -44,15 +44,16 @@ def looks_like_card(data):
 
 
 def _raw_cache(job):
-    """path -> (bytes, sha256) from the staged index, so unchanged raw files are not hashed again."""
+    """path -> (bytes, sha256, rendition characters) from the staged index, so unchanged raw files are not hashed
+    again and the new index keeps knowing which renditions exist."""
     index = job.repo / ".index" / "index.sqlite"
     cache = {}
     if index.is_file():
         try:
             connection = connect_readonly(index)
             try:
-                for row in connection.execute("SELECT path, sha256, bytes FROM raw"):
-                    cache[row["path"]] = (row["bytes"], row["sha256"])
+                for row in connection.execute("SELECT path, sha256, bytes, text_chars FROM raw"):
+                    cache[row["path"]] = (row["bytes"], row["sha256"], row["text_chars"])
             finally:
                 connection.close()
         except Exception:  # a broken or old index only costs hashing time
@@ -61,7 +62,7 @@ def _raw_cache(job):
 
 
 def raw_inventory(job):
-    """sha256 -> {path, bytes} of the raw files in the KB."""
+    """sha256 -> {path, bytes, chars} of the raw files in the KB (chars: rendition size known to the old index)."""
     cache = _raw_cache(job)
     files, _ = walk_files(job.repo / "raw")
     inventory = {}
@@ -69,8 +70,14 @@ def raw_inventory(job):
         repo_path = "raw/" + relative
         size = path.stat().st_size
         cached = cache.get(repo_path)
-        sha = cached[1] if cached and cached[0] == size else sha256_file(path)
-        inventory.setdefault(sha, {"path": repo_path, "bytes": size})
+        hit = cached and cached[0] == size
+        sha = cached[1] if hit else sha256_file(path)
+        inventory.setdefault(sha, {"path": repo_path, "bytes": size, "chars": cached[2] if hit else None})
+    rendition = job.repo / ".index" / "text"
+    for sha, item in inventory.items():
+        staged = rendition / (sha + ".txt")
+        if item["chars"] is None and staged.is_file():
+            item["chars"] = len(staged.read_text(encoding="utf-8").rstrip("\n"))
     return inventory
 
 
@@ -278,8 +285,10 @@ def place(job, host, request):
     final_cards.update({card_id: text.encode("utf-8") for card_id, text in written.items()})
     raw_rows = {sha: {"path": item["path"], "bytes": item["bytes"]} for sha, item in inventory.items()}
     raw_rows.update({item["sha256"]: {"path": item["path"], "bytes": item["bytes"]} for item in stored})
-    result["state"] = {"cards": final_cards, "raw": raw_rows, "skill": skill, "kb": kb,
-                       "texts": {item["sha256"]: renditions.get(item["sha256"]) for item in stored}}
+    state = {"cards": final_cards, "raw": raw_rows, "skill": skill, "kb": kb,
+             "chars": {sha: item["chars"] for sha, item in inventory.items()},
+             "texts": {item["sha256"]: renditions.get(item["sha256"]) for item in stored}}
+    result["index"] = index.write(job, host, state, result["head"])
     return result
 
 
@@ -305,10 +314,6 @@ def init(job, host, request):
         reply = host.call("repo.apply", message=text, expectedHead=request.get("head"))
     except HostError as error:
         return {"committed": False, "error": error.code}
-    return {"committed": True, "head": reply.get("head") if isinstance(reply, dict) else None,
-            "skill": skill.summary(), "state": {"cards": {}, "raw": {}, "skill": skill, "kb": kb, "texts": {}}}
-
-
-def public(result):
-    """The JSON-safe part of a result (drops the in-memory state used to build the index)."""
-    return {key: value for key, value in result.items() if key != "state"}
+    head = reply.get("head") if isinstance(reply, dict) else None
+    state = {"cards": {}, "raw": {}, "skill": skill, "kb": kb, "texts": {}}
+    return {"committed": True, "head": head, "skill": skill.summary(), "index": index.write(job, host, state, head)}
