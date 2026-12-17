@@ -4129,12 +4129,13 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
   migration or export; knowledge service supported; tool names `oep_kb_*`. Design revision 2 after the Gemini review.
 - [x] Owner answers Q5–Q8 (2026-12-17): knowledge service as read; Git required (not bundled); 更換 Skill redoes all
   cards in one commit; tools also for Claude Code and Codex. Design revision 3 (final) after the Gemini re-check.
-- [ ] Owner confirmations C1 (imported cards on 更換 Skill) and C2 (scanned PDFs and images out of scope).
-- [ ] S0 spike first, then steps S1–S14 (§9 of the design, 65.5 agent-hours, critical path about 27): core A S1 `repo.*`
-  → S2 picks, staging, preview, error codes → S3 `agentTools` and grants → S7 helper MCP bridge; core B S5
-  `models.generate` → S4 `helpers.run` → S6 service connection and KB server `kind: "repo"` → S8 release; app A S9
-  card check → S10 placement, undo, Skill redo → S11 converter and runner → S12 index and tools; app B S13 page; then
-  S14 end to end, labels and review.
+- [x] Owner confirmations (2026-12-17): C1 as recommended; C2 changed, so scanned PDFs and images are in 1.0.0 through
+  a generic core `documents.ocr` (new step S15, core B; estimate 65.5 → 71 agent-hours).
+- [ ] S0 spike first (on `t3/kb-pipeline-s0`), then steps S1–S15 (§9 of the design, 71 agent-hours, critical path
+  about 27): core A S1 `repo.*` → S2 picks, staging, preview, error codes → S3 `agentTools` and grants → S7 helper MCP
+  bridge; core B S5 `models.generate` → S15 `documents.ocr` for every Application → S4 `helpers.run` → S6 service
+  connection and KB server `kind: "repo"` → S8 release; app A S9 card check → S10 placement, undo, Skill redo → S11
+  converter (with OCR) and runner → S12 index and tools; app B S13 page; then S14 end to end, labels and review.
 - [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
   with the owner's OK.
 

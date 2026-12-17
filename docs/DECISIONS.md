@@ -8802,3 +8802,36 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
   The Knowledge-Base payload, workers and page sources are the same as at `65b81d2`. Open for the orchestrator or
   owner: ship it as 1.2.20 with OEP 1.0.66, or give the rebuilt bundle its own number under the never-reuse rule (KB
   is frozen, so no bump was made here). BI Knowledge stays the frozen 1.9.8 bytes (`ba3d28a7…4fd8e`).
+
+## 2026-12-17 · Knowledge pipeline: owner confirmations C1 and C2 (design, branch `t3/kb-pipeline`)
+
+- **C1 (as recommended).** On 更換 Skill, imported (path ②) cards that pass the new Skill stay; those that fail are
+  removed in the same redo commit and listed with their reasons, so the user can fix and re-import them. Rejected:
+  keeping failing cards marked as not conforming (every card in a KB conforms to its Skill).
+- **C2 (changed from the recommendation).** Scanned PDFs and images are supported in Knowledge 1.0.0. Design
+  (KNOWLEDGE_PIPELINE_APP §2.4, §6.2, §7, §8, §9 S15):
+  - core makes the existing `documents.ocr` a generic worker call for the normal jobs of every Application. Today
+    core hands a recognizer only to legacy document jobs (`runtime.ts:369`). The call is built lazily per job with the
+    existing `documentOcr`: Windows OCR first, then the Gateway image model when the local reading is insufficient,
+    `mode` allows it and the app holds the existing `modelBroker: "approved-gateway"` permission. Options come from
+    `jobs.start { ocr }` through the existing `parseOcr`. Frames use the existing `ocrFrameLimit`. The method joins the
+    bridge's worker-only set, and tool jobs do not get it;
+  - no new gate, permission or limit. The existing bounds stay and apply per job: PNG or JPEG of at most 10 MB, at
+    most 120 pages counting up, 8 image-model pages, 8 s per local reading. The app splits long scans across jobs at
+    page boundaries, as it already splits at file boundaries. `bi.ocr` stays as the frozen apps' alias;
+  - the app renders scanned PDF pages itself (`pypdfium2` as a declared worker dependency, its own small renderer)
+    and sends PNG and JPEG raw files as they are. Mixed PDFs are read page by page. The rendition marks OCR pages and
+    the engine. Other image formats are refused with a reason: the call takes PNG and JPEG only, and a converter
+    would need a compiled imaging library an Application may not ship;
+  - the legacy removal keeps the OCR pieces (they also serve the builder sandbox and Workflows) and moves them out of
+    `bi/`, `bi-ocr.ps1` and the `launcher/knowledge.ts` / `knowledge-model.ts` path; only `bi.ocr` goes.
+  - Rejected: a new OCR call with its own options and bounds (duplicates working code and would add new limits),
+    keeping OCR reserved for legacy jobs (owner C2), and lifting the 8-page image-model bound for this app (that
+    would be a new owner decision like Q1; not asked).
+- **Estimate.** +5.5 agent-hours: new S15 (core `documents.ocr` for every app, 1.5 h code + 1 h tests, core B after
+  S5); S11 +1.5 h code and +1 h tests (rendering, mixed PDFs, markers, page-boundary splits); S13 +0.5 h (help and
+  reasons). Total 65.5 → 71 agent-hours. The critical path stays about 27 hours (core A 21.5 h); app A grows to
+  21 h, now only 0.5 h shorter than core A.
+- **Risks.** Reading quality is Windows OCR's. Traditional Chinese needs the Windows OCR language installed (otherwise
+  the image model or `local-unavailable`). After 8 image-model pages in a job, the remaining pages of that job keep the
+  local reading, marked `vision-budget`.

@@ -1,6 +1,7 @@
 # Knowledge pipeline Application
 
-Design · 2026-12-17 · revision 3, final design round (owner answers Q1–Q8 and the Gemini re-check of `d3c4652`) ·
+Design · 2026-12-17 · revision 3, final design round (owner answers Q1–Q8 and the Gemini re-check of `d3c4652`),
+with the owner's confirmations C1 and C2 of 2026-12-17 (C2 adds OCR to 1.0.0, §2.4 and §6.2) ·
 branch `t3/kb-independence-design` (based on `21875fc`) · no product code changes · target **OEP 1.0.66**, new
 Application **Knowledge 1.0.0** (`oep.knowledge`). Replaces [KNOWLEDGE_APP_INDEPENDENCE](KNOWLEDGE_APP_INDEPENDENCE.md)
 (superseded, kept as background and as the removal checklist for the legacy code). Remaining detail is left to code
@@ -25,8 +26,9 @@ review during implementation.
 - **Boundary.** The Application shares only the communication interface and installation with OEP. Its Skills, prompts,
   converter, UI, help, i18n, tests and build live in the Application. Every core change below is a generic call any
   Application could use; none names Knowledge, cards or the index.
-- **Not in 1.0.0:** scanned PDFs and images without a text layer (no OCR, §2.4), merge of diverged histories, automatic
-  sync, multi-step undo.
+- **In 1.0.0 (owner C2):** scanned PDFs and images without a text layer, read with OCR through a generic core call
+  (§2.4, §6.2).
+- **Not in 1.0.0:** merge of diverged histories, automatic sync, multi-step undo.
 
 Terms: **app** = the new Application `oep.knowledge`; **core** = OEP; **KB** = one knowledge base; **worker** = the
 app's Python worker, run per job in OEP's existing sandbox; **helper** = an external agent CLI (Claude Code, Codex);
@@ -186,9 +188,9 @@ Make one card per product and topic. Quote the manual word for word in Evidence 
    the new Skill by the processor the user picks, as in §2.4.
 2. All `origin: skill` cards are replaced by the regenerated cards; regenerated cards are checked as usual and rejected
    ones are listed.
-3. `origin: import` cards (path ②) cannot be regenerated. *Proposed (owner confirmation C1):* each is checked against
-   the new Skill; those that pass stay; those that fail are removed in the same commit and listed with their reasons,
-   so the user can fix and re-import them.
+3. `origin: import` cards (path ②) cannot be regenerated. **Owner C1 (2026-12-17):** each is checked against the new
+   Skill; those that pass stay; those that fail are removed in the same commit and listed with their reasons, so the
+   user can fix and re-import them.
 4. The new Skill, the regenerated cards and the removals are **one commit** (`Change Skill to <name>`, trailer
    `Run: <id>` and `Kind: skill`). Until it is committed, the KB keeps answering with the old Skill and cards; a
    cancelled or failed redo changes nothing.
@@ -198,11 +200,23 @@ Make one card per product and topic. Quote the manual word for word in Evidence 
 ### 2.4 How the app runs the Skill (path ① and the redo)
 
 1. **Conversion.** A worker job converts each raw file to text with the app's **own** converter, shipped in the
-   payload: text, Markdown, HTML, Office (`docx`, `xlsx`, `pptx`) and PDF with a text layer. The legacy
-   `kb-sources` `document.py` is not reused: it calls `bi.ocr`, which normal jobs may not call (`runtime.ts:369`).
-   **Scanned PDFs and images are out of scope for 1.0.0** (owner confirmation C2): a file that yields no text is
-   rejected with 「這個檔案沒有可讀的文字（掃描檔或圖片不在這個版本的範圍）」. The job keeps the **text rendition**
-   (§3.1) for the next steps and for `oep_kb_read_raw`.
+   payload: text, Markdown, HTML, Office (`docx`, `xlsx`, `pptx`), PDF, and PNG and JPEG images. The legacy
+   `kb-sources` `document.py` is not reused (the app owns its converter, §0).
+   - **Scanned PDFs and images (owner C2, 2026-12-17: in 1.0.0).** A PDF page without usable text in its text layer is
+     rendered to PNG in the worker (`pypdfium2`, declared as a worker dependency the way Knowledge-Base declares it
+     today; the app's own small renderer, not the legacy `raster.py`) and read with the generic core call
+     `documents.ocr` (§6.2). A PNG or JPEG raw file is sent as it is. Mixed PDFs are read page by page. The rendition
+     marks every OCR page with its page number and the engine (`[OCR: Windows.Media.Ocr (zh-Hant-TW)]` or the model
+     alias), so a card's `locator` and the agent can tell OCR text from a text layer.
+   - Other image formats (TIFF, BMP, GIF, WebP, HEIC) are rejected with 「請先把圖片轉成 PNG 或 JPEG」: the OCR call
+     takes PNG and JPEG only, and converting them would need a compiled imaging library, which an Application may not
+     ship (`package.ts:466`).
+   - A file that still yields no text (blank pages, OCR found nothing) is rejected with 「這個檔案沒有可讀的文字」 and
+     the OCR warning (for example `local-unavailable` when Windows has no OCR language installed).
+   - OCR pages follow the existing per-job bounds of the OCR call (§6.2): the app counts its OCR pages and, as at a file
+     boundary, ends the job at a page boundary when it nears them and continues in the next job (§6.3).
+
+   The job keeps the **text rendition** (§3.1) for the next steps and for `oep_kb_read_raw`.
 2. **Processing.** The app's runner prompt (in the payload), the card format spec, the Skill, a text rendition and its
    SHA-256 go to the chosen processor:
    - **Helper** (Claude Code or Codex): the page calls `helpers.run` once per raw file with **staged inputs only**
@@ -406,9 +420,10 @@ Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `setting
 | `nav.open { target: 'repo-file', id, path }`, `nav.open { target: 'repo-folder', id }` | page → core | open one of the app's own repository files in a dedicated read-only preview endpoint that refuses `.git/` and sends `Content-Security-Policy: default-src 'none'` for HTML and SVG; or the folder in Explorer |
 | `helpers.list`, `helpers.run { helper, prompt, inputs }` | page → core | run Claude Code or Codex. `inputs` are repository paths or output handles only (never page bytes); the existing `maxExternalInput` and `blockedExternalText` checks apply. Returns an output handle of the helper's `.md` files. Reuses the staged run behind `biHelperRun` (which today reads one JSON file, `external-delegations.ts:217-224`) with its existing ten-minute cap, plus the step-3 requirements R1 and R2 of the superseded design |
 | `models.generate { system, user }` | worker → core | below |
+| `documents.ocr { page, mime, base64, chart? }` | worker → core | OCR of one PNG or JPEG image, available to the normal jobs of every Application (owner C2); below |
 | `components.agentTools` (manifest) and tool jobs | installation, core → worker | §5 |
 
-`models.generate`, `repo.read` and `repo.apply` are worker-only: they join the `reserved` set of
+`models.generate`, `documents.ocr`, `repo.read` and `repo.apply` are worker-only: they join the `reserved` set of
 `app-bridge-host.js:11-12`, so a page frame cannot call them. Nothing else is added: no `net.request`, no signing, no
 schedules, no credential calls.
 
@@ -428,14 +443,34 @@ apps (8 calls per job, 4,000-character prompt, 24 KB in and out, `runtime.ts:114
 
 Permission: the existing `modelBroker: "approved-gateway"`. OEP keeps no table of Gateway context sizes.
 
+**`documents.ocr` for every Application (owner C2).** Today the call (and its older BI name `bi.ocr`) reaches only the
+legacy document-conversion jobs, because core passes a recognizer to a job only for them (`runtime.ts:369`); the
+builder sandbox (`python-sandbox.ts`, `document-recognition.ts:114`) and Workflow authoring use the same code. The
+change makes it a generic call:
+
+- core gives every normal worker job of every Application a recognizer, built lazily on the job's first OCR call with
+  the existing `documentOcr` (`bi/document-ocr.ts`) and its options from `jobs.start { ocr: { language, mode } }`
+  (parsed by the existing `parseOcr`; default `language: auto`, `mode: auto`). The job's frames for this method get the
+  existing OCR frame size (`ocrFrameLimit`, an image of up to 10 MB). Tool jobs (§5) do not get it;
+- the reading is the existing one: Windows OCR on the host first (`windows-ocr.ts`, `scripts/windows/bi-ocr.ps1`), and
+  the Gateway image model only when the local result is insufficient, `mode` allows it and the Application holds the
+  existing `modelBroker: "approved-gateway"` permission; without that permission only Windows OCR runs. The reply is
+  today's page shape (`status`, `text`, `lines`, `ocr` provenance, `warning`);
+- **no new gate or limit.** The existing bounds of the call stay as they are and apply per job: PNG or JPEG of at most
+  10 MB, page numbers counting up to at most 120, at most 8 image-model pages per job (further pages keep the local
+  reading with the warning `vision-budget`), 8 s per local reading; plus the job's 600 s and 512 calls. The app splits
+  long scans across jobs at page boundaries (§2.4, §6.3). No new permission, consent text or classification;
+- the name stays `documents.ocr` (already the general name, `document-ocr.ts:6`); `bi.ocr` stays an alias for the
+  frozen apps. Nothing in the call names Knowledge.
+
 ### 6.3 Long runs and concurrency (no new limits)
 
 - **Batching.** A worker job may run at most 600 s (`package.ts:323`) and make at most 512 calls to core
   (`python.ts:105`; `progress.emit` counts). Helper runs are started by the page, outside worker jobs, so they never
-  count against a job. A worker job stops at a file boundary when it nears either bound (the app counts its own calls
-  and time), writes what it has to `out/files/`, and returns the files left; the page starts the next job with that
-  output staged. Only the run's last job commits. Jobs last minutes, so the bridge's `jobs.start` rate (20 per minute,
-  `app-bridge-host.js:17`) is not reached.
+  count against a job. A worker job stops at a file boundary (or, in a long scan, an OCR page boundary, §6.2) when
+  it nears either bound (the app counts its own calls and time), writes what it has to `out/files/`, and returns the
+  files left; the page starts the next job with that output staged. Only the run's last job commits. Jobs last
+  minutes, so the bridge's `jobs.start` rate (20 per minute, `app-bridge-host.js:17`) is not reached.
 - **Tool jobs beside other jobs.** Today a plugin may run one job plus one dashboard-read job, and OEP runs fewer than
   three jobs at once across all apps (`runtime.ts:345-346`). Tool jobs join the dashboard-read class, and core
   **queues** a tool job that finds no slot, per plugin and globally, instead of failing it with `runtime-busy`. The
@@ -474,19 +509,29 @@ Permission: the existing `modelBroker: "approved-gateway"`. OEP keeps no table o
   and `executionKnowledgeReads`; the legacy `kind: bi | document` paths of the KB server; the service connection's
   legacy readers. The new app's pieces (`agent_app_reads`, `models.generate`, the neutral service connection,
   `repo.*`) do not depend on any of them.
+- **OCR stays in core.** `documents.ocr`, `documentOcr`, `windows-ocr.ts`, `scripts/windows/bi-ocr.ps1` and the image
+  model reader `ocrVision` serve the new app, the builder sandbox and Workflows, so the removal keeps them. It moves
+  them out of the legacy places they live in today: the `bi/` folder, the `bi-ocr.ps1` name, `ocrVision`'s
+  construction in `launcher/knowledge.ts`, and its relay through `knowledge-model.ts`. Only the `bi.ocr` alias goes
+  with the frozen apps.
 
 ## 8. Tests and release gates
 
 - **App tests** (in the app's tree, run by its build): header subset parser and writer (each refused construct, quoting
   of indicator and boolean-like values, round trip); card check (every rule of §2.2, Evidence `n` out of range, code
   fences, Windows reserved ids, duplicate relations); Skill parsing and defaults; Skill redo with skill and import
-  cards; raw naming and SHA-256 dedupe; path ② path rewriting; converter (each format, a text-less PDF rejected);
+  cards; raw naming and SHA-256 dedupe; path ② path rewriting; converter (each format; a scanned PDF, a mixed PDF and
+  a PNG and a JPEG read through a fake `documents.ocr` with OCR markers in the rendition; a long scan split across jobs
+  at a page boundary; TIFF refused; a blank scan rejected with the OCR warning);
   chunk splitting down to one paragraph; index build and staleness; each tool's paging.
 - **Core contract tests:** `files.pick` (file multi-select, folder picks, reparse points skipped, `in/` namespaced by
   handle); job outputs as handles; start timer after staging; `repo.*` (scope, `.git/` refused, symlink refused,
   message-less apply only under `.index/`, rollback on commit failure, `expectedHead`, `repo-dirty`, undo only on an
   import HEAD, `revert --abort`); reserved worker-only methods refused from a page; error codes reach the page;
-  `models.generate` (no `max_tokens`, `finish`, `context-too-long` classified, fake relay); `agentTools` offering on
+  `models.generate` (no `max_tokens`, `finish`, `context-too-long` classified, fake relay); `documents.ocr` from a
+  normal job of a non-legacy test Application (local reading, the image model only with `modelBroker`, the OCR frame
+  size, today's bounds unchanged, refused from a page and from a tool job, `bi.ocr` for the frozen apps unchanged);
+  `agentTools` offering on
   Gateway turns and through the helper bridge with a grant, grant checked before a job, `agent_app_reads` never seen by
   `verifyAgentLedger`, disabled app hidden, uninstall clears grants; preview endpoint CSP and `.git/` refusal; Git
   missing reported.
@@ -499,6 +544,8 @@ Permission: the existing `modelBroker: "approved-gateway"`. OEP keeps no table o
   fake helper over two jobs, one commit, undo then disabled); the main assistant (fake Gateway model) and a fake
   Claude Code helper each retrieve a card with `oep_kb_find` and `oep_kb_read_raw`.
 - **Browser:** the two screens, the card panel and the Git-missing message in en and zh-TW; the import-only update test.
+- **Real OCR (Windows):** one app end-to-end run that imports a synthetic scanned PDF through the real Windows OCR, next
+  to the existing `test:bi-ocr`; it reports `local-unavailable` instead of failing where Windows has no OCR language.
 - **Legacy stays green:** `test:e2e:kb-sources`, `test:e2e:bi-plugin`, `test:e2e:kb-inbox`,
   `test:e2e:application-builders`, `test:knowledge`, and `tests/contract/frozen-applications.test.ts` (in `npm test`).
 - **Release gates:** `test:plugins` (with the new app), `test:upgrade` (OEP 1.0.65 → 1.0.66 leaves legacy apps and
@@ -508,7 +555,8 @@ Permission: the existing `modelBroker: "approved-gateway"`. OEP keeps no table o
 
 Agent-hours at AI-agent speed, sized from the work, no buffers. Revision 2 said 49 h; this adds the helper bridge (Q8),
 the Skill redo (Q7), the separate grants table, the KB server change and the neutral service connection, the error
-codes, the global queue, the security hardening and the app's own converter. Git bundling (Q6) is not done.
+codes, the global queue, the security hardening and the app's own converter. Git bundling (Q6) is not done. Owner C2
+(2026-12-17) adds OCR: S15 in core and more work in S11 and S13 (+5.5 h).
 
 | Step | Work | Code h | Test h |
 | --- | --- | --- | --- |
@@ -523,15 +571,18 @@ codes, the global queue, the security hardening and the app's own converter. Git
 | S8 | Release: `build-release.mjs` and determinism entries, npm script for the app's tests | 1 | 0.5 |
 | S9 | App header parser and writer, card check, Skill parsing | 2.5 | 2 |
 | S10 | App placement, one-commit runs, path ②, undo state, Skill redo | 3 | 2 |
-| S11 | App converter, runner (helper and Gateway), multi-job runs, chunk splitting | 4 | 2 |
+| S11 | App converter (with scanned PDFs and images through `documents.ocr`: page rendering, mixed PDFs, OCR markers, page-boundary job splits), runner (helper and Gateway), multi-job runs, chunk splitting | 5.5 | 3 |
 | S12 | App index builder, summary, the four tools with paging | 2 | 1 |
-| S13 | App page: two screens, card panel, service actions, Git message, help, en/zh-TW strings | 4 | 1.5 |
+| S13 | App page: two screens, card panel, service actions, Git message, help (including OCR and its reasons), en/zh-TW strings | 4.5 | 1.5 |
 | S14 | End-to-end and concurrency tests, legacy labels, independent review round and fixes | 1 | 3 |
-| **Total** | | **40.5** | **25** |
+| S15 | Core `documents.ocr` for every Application's normal jobs (owner C2): lazy recognizer per job, `jobs.start { ocr }`, OCR frame size, image model only with `modelBroker`, worker-only method, not in tool jobs | 1.5 | 1 |
+| **Total** | | **44** | **27** |
 
-**65.5 agent-hours.** Order: S0 first (1.5 h). Then four agents in parallel: core A S1 → S2 → S3 → S7 (21.5 h); core B
-S5 → S4 → S6 → S8 (15.5 h); app A S9 → S10 → S11 → S12 (18.5 h); app B S13 (5.5 h, against the call list of §6.2 with a
-fake bridge). Then S14 (4 h). Critical path about 27 hours (S0, core A, S14); the owner's field test follows.
+**71 agent-hours** (65.5 before C2). Order: S0 first (1.5 h; done on `t3/kb-pipeline-s0`,
+result: go). Then four agents in parallel: core A S1 → S2 → S3 → S7 (21.5 h); core B S5 → S15 → S4 → S6 → S8 (18 h;
+S15 early so app A can switch from a fake to the real call); app A S9 → S10 → S11 → S12 (21 h); app B S13 (6 h,
+against the call list of §6.2 with a fake bridge). Then S14 (4 h). Critical path still about 27 hours (S0, core A,
+S14), with app A now only 0.5 h shorter than core A; the owner's field test follows.
 
 ## 10. Owner decisions
 
@@ -541,15 +592,20 @@ fast-forward pull; **Q4** `oep_kb_*`; **Q6** Git required, not bundled, with an 
 accepts the Skill and redoes all cards in one run and one commit, with no undo across it; **Q8** tools for Gateway
 conversations and for Claude Code and Codex through the helper MCP bridge.
 
-Confirmation items:
+Confirmations, 2026-12-17:
 
-- **C1 — Imported cards on 更換 Skill.** *Proposed:* keep the path-② cards that pass the new Skill; remove the ones
-  that fail in the redo commit and list them with reasons for re-import. Alternative: keep failing ones marked as not
-  conforming (breaks the rule that every card conforms).
-- **C2 — Scanned PDFs and images.** *Proposed:* out of scope for 1.0.0; such files are rejected with a clear reason.
-  Adding OCR later means a generic OCR call for normal jobs (today `bi.ocr` is reserved for legacy jobs).
+- **C1 — Imported cards on 更換 Skill: as recommended.** Path-② cards that pass the new Skill stay; those that fail are
+  removed in the redo commit and listed with their reasons for re-import (§2.3).
+- **C2 — Scanned PDFs and images: changed from the recommendation.** They are supported in 1.0.0 through the generic
+  core call `documents.ocr`, which every Application's normal jobs may use. It is built on the existing OCR without new
+  gates or limits (§2.4, §6.2, S15). Images other than PNG and JPEG are refused with a reason (§2.4).
 
-**Risk.** A worker start per tool call may be slow (the sandbox stages Python and sets up the AppContainer for every
-job). If S0 measures more than a few seconds per call, the fallback is to let core answer the index queries directly
-with read-only SQL the app declares in its manifest; that breaks the rule that core never opens the index, so it is
-decided with the owner then.
+**OCR risks.** Reading quality is Windows OCR's. Traditional Chinese needs the Windows OCR language installed, or the
+page falls back to the image model (with `mode: auto` and `modelBroker`) or is rejected with `local-unavailable`. The
+existing per-job bound of 8 image-model pages means a scan whose local reading is poor gets the image model on 8 pages
+per job, and only the local reading on the pages after them in that job, marked `vision-budget`. Lifting that bound
+would be a new owner decision like Q1; it is not done here.
+
+**Risk (resolved by S0).** A worker start per tool call could have been slow. S0 measured about 1.4 s to the first RPC
+(p95 under 1.7 s), so tool calls stay worker jobs; the fallback (core answering index queries with declared SQL) is
+not needed.
