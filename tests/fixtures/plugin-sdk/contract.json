@@ -29,6 +29,6 @@
       "apps/adapter/src/plugins/knowledge.ts",
       "apps/adapter/src/plugins/network.ts"
     ],
-    "sha256": "1bb3f20b0f027c48651d900572dd0a625d84f1e58b36d14a1720baf515be4eaf"
+    "sha256": "49ca2a4d30426a82538cae8f739a2c549e3803dc6b224989ca608bad14198cef"
   }
 }
