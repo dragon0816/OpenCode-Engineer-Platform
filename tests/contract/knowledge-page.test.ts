@@ -137,6 +137,11 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   assert.equal(rejection({ code: 'tag-required', params: { tag: 'topic' } }), '缺少必填標籤 topic');
   assert.equal(rejection({ code: 'raw-missing', params: { sha256: '9f3a2c71d0b4' } }), '引用的原始資料（SHA-256 9f3a…）不在這次的檔案裡');
   assert.equal(rejection({ code: 'unknown-code', reason: 'Worker reason' }), 'Worker reason');
+  // The worker's reason is a dict (kbapp/reasons.py): the page shows its locale's text, never [object Object].
+  const workerReason = { code: 'card-id-reserved', params: { id: 'con' }, en: 'id con is a reserved Windows name.', 'zh-TW': 'id con 是 Windows 保留名稱。' };
+  assert.equal(rejection({ code: 'card-id-reserved', params: { id: 'con' }, reason: workerReason }), 'id con 是 Windows 保留名稱。');
+  assert.equal(rejection({ code: 'other', reason: { code: 'other', en: 'Only English.' } }), 'Only English.');
+  assert.equal(rejection({ ok: false, code: 'run-invalid', params: {}, reason: { code: 'run-invalid', params: {} } }), 'run-invalid');
 
   const refused = (code: string, params = {}) => describe({ code, params });
   assert.equal(refused('service-refused', { reason: 'too-large', limit: 99614720 }).text,

@@ -1,7 +1,7 @@
 // What a failure means for the person, in plain words (design §6.2 error codes, §3.5 knowledge-service refusals,
 // §2.4 helper failures). Every text comes from the page's own catalogues.
 import { bytes } from './dom.js';
-import { t } from './i18n.js';
+import { locale, t } from './i18n.js';
 
 /** A helper's readiness reason (helpers.list) as a short phrase. */
 export function helperReason(reason) {
@@ -93,8 +93,16 @@ export function rejection(item) {
     case 'header-invalid': return params.line ? t('reason.headerLine', { line: String(params.line) }) : t('reason.header');
     case 'paragraph-too-long': return t('reason.paragraphTooLong');
     case 'skill-mismatch': return t('reason.skillMismatch');
-    default: return String(item?.reason || item?.code || '');
+    default: return reasonText(item?.reason) || String(item?.code || '');
   }
+}
+
+// The worker's reason is a dict { code, params, en, 'zh-TW' } (kbapp/reasons.py); older answers may carry a string.
+function reasonText(reason) {
+  if (!reason) return '';
+  if (typeof reason !== 'object') return String(reason);
+  const text = reason[locale()] ?? reason.en;
+  return typeof text === 'string' ? text : String(reason.code ?? '');
 }
 
 /** The OCR call's warning (design §2.4, owner C2) as a short phrase. */
