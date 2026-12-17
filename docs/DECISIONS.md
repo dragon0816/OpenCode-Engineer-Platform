@@ -8717,3 +8717,36 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
   keeps every feature users found too complex, at about 160 agent-hours).
 - No new permission, approval or classification gates and no new time or turn limits; Q1 of the design would remove
   the worker's Gateway caps for this app's processing jobs, pending the owner.
+
+## 2026-12-17 · Knowledge pipeline: owner answers Q1–Q4 and revision 2 after the Gemini review (design, branch `t3/kb-independence-design`)
+
+- **Owner answers (2026-12-17).**
+  - Q1: lift the Gateway limits to the model's own limits for this app's processing jobs. Design: a new worker call
+    `models.generate` through core's Gateway module, with no `max_tokens`, no call count, no prompt or size caps and no
+    own timeout (the job's timeout and cancel apply); the app splits a chunk when the Gateway reports it too long. OEP
+    keeps no table of Gateway context sizes. The legacy `models.complete` keeps its caps for the frozen apps.
+  - Q2: no migration and no export of old data; legacy stays as it is until the removal. The 匯出為卡片 idea is dropped.
+  - Q3: support the knowledge service as well. Reading (to confirm, design Q5): a KB lives on this computer by default
+    and can also be created on, cloned from, pushed to and pulled from (fast-forward only) the knowledge service, using
+    its existing Git hosting and the sign-in core already holds; credentials stay in core.
+  - Q4: new tool names `oep_kb_list`, `oep_kb_find`, `oep_kb_read_card`, `oep_kb_read_raw`.
+- **Review findings accepted (verified in code at `21875fc`).** There is no generic file pick (only the BI-gated
+  `bi.picksources`; `sources.add` streams bytes, 16 MiB in total), `nav.open` reader is builder-only and http(s)-only,
+  and there is no folder target: new generic `files.pick`, job staging and `nav.open` repository targets. Knowledge tools
+  reach only Gateway turns. Files move by staging into job folders, not through the 256 KiB / 512-call worker frames.
+  Tool jobs join the existing dashboard-read class and are queued instead of failing `runtime-busy`, inside the existing
+  tool budget. Core never opens the index; staleness is the app's. Raw files are identified by SHA-256 (dedupe across
+  names, path ② paths rewritten on placement, safe names defined). Headers use a strict YAML subset parsed by the app
+  (no YAML in Python's standard library, no compiled files allowed). Text renditions of raw files are cached at import.
+  Helper runs are page-driven and return an output folder; long runs span several jobs under the 600 s job maximum.
+  The grant list comes from core's repository records, so it survives restarts; `catalog.publish` is dropped.
+- **Review claims corrected.** Typed helper failures need no change to `python.ts:328` (it already passes `PluginError`
+  codes). The tool budget is in `opencode/tool-budget.ts` and follows the MCP timeout (at least 79 s), not a fixed
+  value. Uninstall keeps an app's data folder today, so uninstall clears grants, and the repositories stay for a
+  reinstall.
+- **Estimate.** 34 → 49 agent-hours (+4 h for the helper MCP bridge, +2.5 h for bundled Git, if chosen); critical path
+  about 18 hours.
+- **Open owner questions:** Q5 knowledge-service reading, Q6 bundle Git (recommended) or require it, Q7 更換 Skill only
+  when every card passes (recommended), Q8 tools for Gateway conversations only in 1.0.66 (recommended) or also the
+  helper MCP bridge.
+- No new permission, approval or classification gates and no new time, turn, count or rate limits.

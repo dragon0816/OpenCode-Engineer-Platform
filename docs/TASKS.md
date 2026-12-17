@@ -4124,11 +4124,14 @@ the knowledge inbox in Knowledge-Base; Knowledge-Base 1.2.18 bundled.
 - [x] The move-everything plan (section above) is superseded; its design is kept as background and as the removal
   checklist for the legacy code.
 - [x] Design: `docs/design/KNOWLEDGE_PIPELINE_APP.md` (branch `t3/kb-independence-design`).
-- [ ] Owner answers to the four questions in §10 (Gateway processing caps, export of old knowledge bases, where
-  knowledge bases live, tool names).
-- [ ] Steps S0–S10 (§9 of the design, about 34 agent-hours, critical path about 15): S0 spike, S1 core `repo.*`,
-  S2 core `agentTools` and `catalog.publish`, S3 core `helpers.*` for app jobs (with R1 and R2), S4 Gateway caps per
-  Q1, S5 card check and Skill parsing, S6 placement and commits, S7 Skill runner, S8 index and tools, S9 page, S10
-  legacy labels, release integration and review.
+- [x] Owner answers Q1–Q4 (2026-12-17): Gateway caps lifted to the model's own limits via `models.generate`; no
+  migration or export; knowledge service supported; tool names `oep_kb_*`. Design revision 2 after the Gemini review.
+- [ ] Owner answers Q5–Q8 (§10 of the design): knowledge-service reading, bundling Git, 更換 Skill behaviour, tools for
+  Gateway only or also the helper MCP bridge.
+- [ ] Steps S0–S13 (§9 of the design, 49 agent-hours, critical path about 18): S0 spike, S1 core `repo.*`, S2 core
+  `files.pick`, job staging and `nav.open` targets, S3 core `agentTools` with queued read-only tool jobs and grants,
+  S4 core `helpers.*` for pages (R1, R2), S5 core `models.generate`, S6 core knowledge-service remote, S7 release
+  bundling, S8 header parser and card check, S9 placement and undo, S10 Skill runner, S11 index and tools, S12 page,
+  S13 tests, labels and review.
 - [ ] Knowledge-Base 1.2.x and BI Knowledge 1.9.8 frozen as legacy: no new rounds (1.2.21 is not built); removal later
   with the owner's OK.
