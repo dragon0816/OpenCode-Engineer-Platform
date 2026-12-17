@@ -4364,8 +4364,31 @@ report via connector token, Telegram 收件 summary.
   設定), 全部自動執行, 執行此階段 per tab, 選用 in `selection.json`, auto-push with 重試推送, settings per KB, card
   panel with Markdown, chips and the raw text side by side.
 - [x] Tests: Python, page contract, page browser (fake host), Knowledge pipeline e2e on real core, lint, typecheck.
-- [ ] 1.0.2: question-set testing (題庫), as a stage between 產出知識庫 and 推送 (`stageKeys` in `ui/kb.js`).
+- [ ] 1.0.3 (moved from 1.0.2): question-set testing (題庫), as a stage between 產出知識庫 and 推送 (`stageKeys` in
+  `ui/kb.js`).
 - [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.1.oepapp` over 1.0.0; create a KB
   without a Skill; 全部自動執行 with Gateway and with Claude Code; 選用 on a raw file and a card; push to the
   knowledge service and an outdated service's message.
+- [ ] Not pushed, not merged to `main`.
+
+
+## 2026-12-18 · Knowledge 1.0.2 (branch `t3/knowledge-1-0-2`, app-only, not pushed)
+
+`oep.knowledge` 1.0.2: the Gemini review fixes on 1.0.1. OEP compatibility unchanged (`>=1.0.66`), no core, adapter
+or desktop change. DECISIONS 2026-12-18 「Knowledge 1.0.2」. Candidate: `OEP-ops/candidates/Knowledge-1.0.2.oepapp`.
+
+- [x] ② with every card refused stops 全部自動執行 at stage 3 with a plain reason (no 「全部階段都完成了」).
+- [x] No stage, load or push draws over the list or another knowledge base after ← 知識庫.
+- [x] Stage 1's list is fetched again after ② and 更換 Skill (and when a knowledge base is opened again).
+- [x] Failed push: 連線 (signed out, then pushes) and 取得更新 (service ahead) next to 重試推送.
+- [x] 預覽轉檔文字 is cached per file (no new raw-text job per redraw).
+- [x] Overlapping Evidence marks merged by the worker and clamped by the page.
+- [x] Saving 名稱與說明 counts as busy; a failed rebuild does not browse; ④ clears an earlier message.
+- [x] Nits: chain docstring rows, duplicate import, `raw` list checked as SHA-256s, scan coverage in the browser test,
+  real-core coverage of the stage jobs and a header-less Skill.
+- [x] Walk-through fixes: stage 1 names without the stored hash prefix; the store run counts OCR'd scans and the note
+  says so.
+- [x] Lint, typecheck, `test:app:knowledge` (212), `test:e2e:knowledge-page` (21), `test:e2e:knowledge-pipeline` (5)
+  in one run.
+- [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.2.oepapp` over 1.0.1.
 - [ ] Not pushed, not merged to `main`.

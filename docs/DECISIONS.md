@@ -9326,3 +9326,30 @@ App-only release of `oep.knowledge` 1.0.1 (worker and page components 1.0.1); OE
   `ui/markdown.js`, links shown as text), the stage-chip row of the BI builder (`#bi-builder-steps` styles in
   `apps/web/src/style.css` → `.stage-row`), and the earlier Knowledge page's card panel, tabs and run code, extended
   in place.
+
+## 2026-12-18 · Knowledge 1.0.2: review fixes on 1.0.1 (branch `t3/knowledge-1-0-2`)
+
+App-only release of `oep.knowledge` 1.0.2 (worker and page 1.0.2); OEP compatibility unchanged (`>=1.0.66`). The owner's
+1.0.1 policy stays: the Skill is never validated, no approval gates or time limits, stage tabs as before, 全部自動執行
+unattended. 題庫 (question sets) moves to 1.0.3.
+
+- **A ② run with no accepted card is a failed stage.** When placement commits nothing because every card was refused,
+  stage 3 is marked 未完成 with 「這次做出的卡片都沒有通過檢查，知識庫沒有改變…」 (error code `cards-rejected`, page-only)
+  and 全部自動執行 stops. *Rejected:* reporting it as done with 0 accepted (the run then said 全部階段都完成了).
+- **One rule against stale screens:** every handler keeps the view it started on and, after each await, continues only
+  while `view === v && app.screen === 'kb'` (`still(v)` in `ui/kb.js`); `rerenderKb` draws nothing off the KB screen.
+  State changes go to the captured view, so a run that ends after ← still leaves a correct view when the same KB opens
+  again; reopening a KB drops its cached lists. *Rejected:* a generation counter per screen (more state, same effect).
+- **Push recovery next to 重試推送:** the action from `describe(pushError)` — 連線 opens the sign-in box and pushes once
+  connected; 取得更新 pulls and clears the push error.
+- **Job budget:** 預覽轉檔文字 keeps fetched renditions per SHA-256 on the view (`rawTexts`); a missing rendition is
+  cached too, other failures are tried again.
+- **Marks:** the worker's `raw-text` merges overlapping, nested and touching ranges (`pageops.merge_ranges`); the page
+  sorts and clamps any marks again before drawing (`card.js clampMarks`), so no text is repeated or lost.
+- **Untrusted `raw` in run requests:** `request.raw` must be a list of lowercase SHA-256s (`runner.raw_list`) before it
+  names output folders; anything else is `run-invalid`.
+- **Smaller fixes:** saving 名稱與說明 counts as busy; a failed index rebuild does not browse the old index; ④ clears an
+  earlier message first; stage 1 lists raw files under the names people gave them (`pageops.shown_name` drops the stored
+  hash prefix; the path keeps it); the store run counts files read with OCR and the stage 1 note says so (1.0.1 always
+  answered 0).
+
