@@ -19,10 +19,15 @@ const kbFormat = 'oep.kb/1';
 const kbFileLimit = 64 * 1024;
 const branch = 'main';
 const headPattern = /^[a-f\d]{40,64}$/;
+/** One Git request's size limit on the knowledge service (kb-server `gitBodyLimit`, S0), shown with a size refusal. */
+export const servicePushLimit = 95_000_000;
+const signedOutIssues = new Set(['service-connect', 'service-auth', 'git-auth', 'service-marketplace-sign-in']);
+const unreachableIssues = new Set(['service-refused', 'service-timeout', 'service-dns', 'service-offline', 'git-offline',
+  'service-marketplace-offline']);
 
 /** A push or create the service refused, with the reason the page shows (`service-refused`). */
 function refused(error: GitError & { diagnostic?: string }) {
-  if (error.reason === 'too-large') return new PluginError('service-refused', { reason: 'too-large' });
+  if (error.reason === 'too-large') return new PluginError('service-refused', { reason: 'too-large', limit: servicePushLimit });
   const text = error.diagnostic ?? '';
   if (/credential pattern/i.test(text)) return new PluginError('service-refused', { reason: 'secret' });
   if (/non-fast-forward|fetch first|\[rejected\]/i.test(text)) return new PluginError('service-refused', { reason: 'non-fast-forward' });
@@ -58,13 +63,18 @@ export class ServiceRepositories {
     this.#git = new GitRunner(join(stateRoot, 'git'), options);
   }
 
-  /** A connection or service failure as `service-unavailable` with its issue; refusals and local codes pass through. */
+  /**
+   * A connection or service failure with its issue: `service-signed-out` when a sign-in is needed, `service-unreachable`
+   * when the service cannot be reached, otherwise `service-unavailable`. Refusals and local codes pass through.
+   */
   private unavailable(error: unknown): never {
     if (error instanceof PluginError) throw error;
     if (error instanceof GitError && (error.reason === 'too-large' || error.reason === 'rejected')) throw refused(error);
     if (error instanceof GitError && error.reason === 'git-missing') throw new PluginError('git-missing');
     if (error instanceof GitError && error.reason === 'cancelled') throw new PluginError('cancelled');
-    throw new PluginError('service-unavailable', { issue: this.#failure(error).issue });
+    const { issue } = this.#failure(error);
+    throw new PluginError(signedOutIssues.has(issue) ? 'service-signed-out' : unreachableIssues.has(issue) ? 'service-unreachable' :
+      'service-unavailable', { issue });
   }
 
   private async withService<T>(signal: AbortSignal, work: (access: Access) => Promise<T>) {

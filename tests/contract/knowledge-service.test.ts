@@ -87,16 +87,24 @@ test('repo.remote reports an older server as service-outdated and refusals with 
   const remote = () => service.remote(plugin, { id: 'alpha-kb', action: 'create', expectedHead: head }, AbortSignal.timeout(30_000));
   await assert.rejects(remote(), refused('service-refused', { reason: 'service-outdated' }));
   assert.equal(repositories.record(plugin, 'alpha-kb')!.remote, undefined);
-  // Any other service failure is unavailable with its issue; a Git refusal keeps its reason.
-  create = async () => { throw new ServiceFailure('service-offline', 'https://192.0.2.10:3180'); };
-  await assert.rejects(remote(), refused('service-unavailable', { issue: 'service-offline' }));
+  // Service failures keep their issue: a needed sign-in is service-signed-out, an unreachable service
+  // service-unreachable, anything else service-unavailable; a Git refusal keeps its reason.
+  for (const [issue, code] of [['service-offline', 'service-unreachable'], ['service-timeout', 'service-unreachable'],
+    ['service-auth', 'service-signed-out'], ['service-connect', 'service-signed-out'], ['service-request', 'service-unavailable']]) {
+    create = async () => { throw new ServiceFailure(issue, 'https://192.0.2.10:3180'); };
+    await assert.rejects(remote(), refused(code, { issue }), issue);
+  }
+  create = async () => { throw new GitError('offline'); };
+  await assert.rejects(remote(), refused('service-unreachable', { issue: 'git-offline' }));
+  create = async () => { throw new GitError('auth'); };
+  await assert.rejects(remote(), refused('service-signed-out', { issue: 'git-auth' }));
   for (const [diagnostic, reason] of [['remote: OEP rejected this push because a credential pattern was detected.', 'secret'],
     [' ! [rejected]        main -> main (fetch first)', 'non-fast-forward'], ['remote: refused for another reason', 'refused']]) {
     create = async () => { throw Object.assign(new GitError('rejected'), { diagnostic }); };
     await assert.rejects(remote(), refused('service-refused', { reason }), reason);
   }
   create = async () => { throw new GitError('too-large'); };
-  await assert.rejects(remote(), refused('service-refused', { reason: 'too-large' }));
+  await assert.rejects(remote(), refused('service-refused', { reason: 'too-large', limit: 95_000_000 }));
   // Input checks come before any service call.
   for (const params of [{ id: 'alpha-kb', action: 'merge', expectedHead: head }, { id: 'alpha-kb', action: 'push', expectedHead: 'HEAD' },
     { id: 'alpha-kb', action: 'push', expectedHead: head, force: true }, { id: '../x', action: 'push', expectedHead: head }]) {

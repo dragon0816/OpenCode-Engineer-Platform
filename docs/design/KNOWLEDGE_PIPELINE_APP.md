@@ -405,7 +405,8 @@ set-up; S0 measures it (risk in §10).
 Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `settings.*`, `notify.*`; worker
 `progress.emit`. Failures of every new call are `PluginError` codes added to `pluginErrors` and `WebMessageCode`
 (`plugins/http.ts:14-40`), so the page sees `helper-missing`, `helper-signed-out`, `helper-failed`, `git-missing`,
-`repo-dirty`, `repo-changed`, `repo-diverged`, `service-refused` and `index-unavailable` instead of the generic
+`repo-dirty`, `repo-changed`, `repo-diverged`, `service-refused`, `service-signed-out`, `service-unreachable`,
+`service-unavailable` and `index-unavailable` instead of the generic
 `plugin-runtime-failed` (`http.ts:218`).
 
 | Call | Side | What it does |
@@ -435,11 +436,13 @@ Existing calls kept as they are: page `jobs.status/cancel`, `viewer.*`, `setting
   helper copy takes no dot names. Core appends the staged names to the prompt and tells the helper to write each result
   as one `.md` file under `output/` of its working copy.
 - Success: `{ output: <handle>, files: [{ path, bytes }] }`, the `.md` files under `output/` (other files are dropped).
-  Helper failures are not thrown but returned typed (R2): `{ failure: 'unavailable', reason }` (a reason of
-  `helpers.list`), or `{ failure }` with `secret`, `input-limit`, `stop-unverified`, `timeout` (the existing ten-minute
-  cap), `output-missing`, `output-invalid`, `cancelled` (the page went away) or `failed`. Input and scope errors are
-  `PluginError` codes (`runtime-input`, `runtime-forbidden`). The page maps `unavailable` to its helper messages
-  (`helper-missing`, `helper-signed-out`) and the rest to `helper-failed`.
+  Helper failures are typed error codes (R2), each with `params { helper, failure, reason? }`: `helper-missing`
+  (`failure: 'unavailable'`, `reason: 'missing'`), `helper-signed-out` (`reason: 'signed-out'`), and `helper-failed`
+  for the rest: `failure: 'unavailable'` with another `helpers.list` reason (`disabled`, `checking`, `probe-failed`,
+  `probe-timeout`, `unavailable`), or `failure` `secret`, `input-limit`, `stop-unverified`, `timeout` (the existing
+  ten-minute cap), `output-missing`, `output-invalid`, `cancelled` (the page went away) or `failed`. Input and scope
+  errors are `runtime-input` and `runtime-forbidden`. (Revised to the page's codes, KNOWLEDGE_PIPELINE_PAGE §5
+  question 7; the first draft returned `{ failure }` as a result.)
 
 **The knowledge-service calls in detail (core B, S6).** All four are page calls with the same scope as the other
 `repo.*` calls (`dataScope: plugin-workspace`); a worker job cannot reach them, and no address secret, token or
@@ -464,9 +467,12 @@ certificate reaches the page or a worker.
   `repo-diverged` when not a fast-forward). Core's record keeps `remote: { serviceId, repositoryId, kbId }`.
 - Failures: `service-refused` carries `params.reason`: `non-fast-forward`, `secret` (the service's secret scan),
   `too-large` (HTTP 413: one Git request is limited to 95,000,000 bytes, S0), `service-outdated` (a server from before
-  `kind: "repo"` answers 400; the page shows 「知識服務版本太舊」) or `refused`. Connection problems are
-  `service-unavailable` with `params.issue` (for example `service-connect` when not signed in, `service-offline`,
-  `service-auth`, `service-pin-changed`).
+  `kind: "repo"` answers 400; the page shows 「知識服務版本太舊」) or `refused`; `too-large` also carries `params.limit` (95000000, bytes). Connection problems keep the
+  legacy broker's issue in `params.issue`: `service-signed-out` when a sign-in is needed (`service-connect`,
+  `service-auth`, `git-auth`, `service-marketplace-sign-in`), `service-unreachable` when the service cannot be reached
+  (`service-offline`, `service-timeout`, `service-dns`, `service-refused`, `git-offline`, `service-marketplace-offline`),
+  and `service-unavailable` for anything else (for example `service-pin-changed`, `service-certificate`). (Codes as
+  asked in KNOWLEDGE_PIPELINE_PAGE §5 question 6.)
 - **Contract change to §3.5:** `GET /v1/kbs` lists `repo` KBs only with `?kind=repo`, and without it keeps listing only
   `bi` and `document`. The legacy client (OEP 1.0.65 and older, still in use) refuses a listing with an unknown kind,
   so filtering on the client alone would break their listings as soon as a member creates a `repo` KB.
@@ -518,7 +524,8 @@ Exact shapes for the app agents. Where this differs from the table above, this s
 - **Errors.** The page sees `error.detail.code` = `plugin-<code>`: `plugin-git-missing` (424), `plugin-repo-dirty`,
   `plugin-repo-changed`, `plugin-repo-diverged`, `plugin-repo-exists`, `plugin-repo-undo-unavailable` (409),
   `plugin-repo-failed` (422, the change was rolled back), `plugin-file-not-found` (404), `plugin-service-refused`,
-  `plugin-index-unavailable`, `plugin-helper-missing`, `plugin-helper-signed-out`, `plugin-helper-failed`. A worker
+  `plugin-service-signed-out` (409), `plugin-service-unreachable`, `plugin-service-unavailable` (503),
+  `plugin-repo-invalid` (422), `plugin-index-unavailable`, `plugin-helper-missing`, `plugin-helper-signed-out`, `plugin-helper-failed`. A worker
   call that fails raises `BrokerError` with the bare code (`repo-changed`, `runtime-forbidden`, …).
 - **Permissions (existing ones, no new gate).** `repo.*` need `dataScope: "plugin-workspace"` (the repositories live in
   the app's data folder); `files.pick` needs `sourceBroker: "approved-sources"`.

@@ -1180,8 +1180,8 @@ export class PluginRuntime {
    * helpers.run (design KNOWLEDGE_PIPELINE_APP §6.2): `inputs` name files of this Application's own repositories
    * (`repo: { id, paths }`) and its output handles (`outputs`), never page bytes. They are staged in the helper's
    * `oep-inputs/` as `repo/<path>` and `outputs/<handle>/<path>`, a leading dot of a name becoming `dot-` (`.index` is
-   * `dot-index`), and listed for the helper in its prompt. The helper's Markdown files come back as a new output handle; helper failures come back
-   * typed (`{ failure, reason? }`, requirement R2).
+   * `dot-index`), and listed for the helper in its prompt. The helper's Markdown files come back as a new output handle; helper failures are typed
+   * codes (requirement R2): `helper-missing`, `helper-signed-out` or `helper-failed`, with `params { helper, failure, reason? }`.
    */
   private async helperRun(grant: Grant, params: Record<string, unknown>, client?: AbortSignal) {
     const helpers = this.dashboard.helpers;
@@ -1217,7 +1217,11 @@ export class PluginRuntime {
     const signal = AbortSignal.any([grant.stop.signal, ...client ? [client] : []]);
     const result = await helpers.appHelperRun(helper, { prompt, inputs: files }, signal);
     this.active(grant);
-    if ('failure' in result) return result;
+    if ('failure' in result) {
+      const reason = 'reason' in result ? result.reason : undefined;
+      const code = reason === 'missing' ? 'helper-missing' : reason === 'signed-out' ? 'helper-signed-out' : 'helper-failed';
+      throw new PluginError(code, { helper, failure: result.failure, ...reason !== undefined && { reason } });
+    }
     // The helper's files become an output handle like a job's `out/files/`, so later jobs stage them with `outputs`.
     const folder = join(this.root, 'plugins', 'runtime', 'helper-output-' + randomUUID());
     try {

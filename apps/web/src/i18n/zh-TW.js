@@ -2409,6 +2409,8 @@ export default {
   'server.plugin-file-not-found': '找不到這個檔案。',
   'server.plugin-service-refused': '知識服務拒絕了這個要求。',
   'server.plugin-service-unavailable': '目前無法使用知識服務，請檢查連線與登入狀態。',
+  'server.plugin-service-signed-out': '尚未登入知識服務，請先連線並登入。',
+  'server.plugin-service-unreachable': '連不到知識服務，請檢查網路或稍後再試。',
   'server.plugin-repo-invalid': '這個知識庫的內容格式不正確，無法使用。',
   'server.plugin-index-unavailable': '索引目前無法使用。請重建索引後再試。',
   'server.plugin-helper-missing': '找不到選擇的外部助手。請先在 OEP 安裝它。',

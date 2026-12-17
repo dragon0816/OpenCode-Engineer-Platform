@@ -102,7 +102,7 @@ test('repo.service, create, clone, push, fast-forward pull, refusals and metadat
 
   // Not connected: status is empty and every service call names the missing connection.
   assert.deepEqual(await call(first, 'repo.service', { action: 'status' }), { connection: null });
-  await assert.rejects(call(first, 'repo.serviceList'), refused('service-unavailable', { issue: 'service-connect' }));
+  await assert.rejects(call(first, 'repo.serviceList'), refused('service-signed-out', { issue: 'service-connect' }));
   await assert.rejects(call(first, 'repo.service', { action: 'reconnect' }), refused('runtime-input'));
   await assert.rejects(call(first, 'repo.service', { action: 'connect', url: host.proxyOrigin, token: 'a'.repeat(40) }),
     refused('runtime-input'), 'operator tokens are not taken from a page');
@@ -170,7 +170,7 @@ test('repo.service, create, clone, push, fast-forward pull, refusals and metadat
     refused('service-refused', { reason: 'secret' }));
   host.rejectPush(true);
   await assert.rejects(call(second, 'repo.remote', { id: 'alpha-kb', action: 'push', expectedHead: secret }),
-    refused('service-refused', { reason: 'too-large' }));
+    refused('service-refused', { reason: 'too-large', limit: 95_000_000 }));
   host.rejectPush(false);
 
   // A KB nobody pushed to yet, and one whose kb.json is not oep.kb/1, cannot be cloned; no folder or record is left.
@@ -205,7 +205,7 @@ test('repo.service, create, clone, push, fast-forward pull, refusals and metadat
   assert.deepEqual(await call(first, 'repo.service', { action: 'disconnect' }), { connection: null });
   assert.equal(credentials.map.size, 0);
   await assert.rejects(call(first, 'repo.remote', { id: 'alpha-kb', action: 'pull', expectedHead: local }),
-    refused('service-unavailable', { issue: 'service-connect' }));
+    refused('service-signed-out', { issue: 'service-connect' }));
   assert.equal((await call(first, 'repo.service', { action: 'connect', url: host.proxyOrigin }) as { connection: Result }).connection.trustedNow,
     undefined, 'the certificate trusted before stays trusted');
   assert.ok(existsSync(join(data, 'knowledge-service', 'openlab.json')));

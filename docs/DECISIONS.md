@@ -8964,3 +8964,18 @@ Measured on the Windows 11 development PC (Python 3.12.7, Git 2.53, Node 24), sy
   all 21 tracked payload files (16 worker `.py`) against 1.2.20 (`65b81d2`) found them identical, so the worker stays
   **1.7.6**; only the generated UI bundle differs. Rejected: re-shipping 1.2.20 with different bytes (versions are
   never reused).
+
+## 2026-12-17 · Knowledge pipeline core B: error codes aligned with the finished page (branch `t3/kb-pipeline-core-services`)
+
+- **`helpers.run` failures are thrown codes, not results.** `helper-missing`, `helper-signed-out` and `helper-failed`,
+  each with `params { helper, failure, reason? }`, as app B's page expects (KNOWLEDGE_PIPELINE_PAGE §5 question 7) and as
+  design §6.2's own error list already said. Rejected: keeping the typed `{ failure }` result, which would have left
+  the page's helper messages unreachable.
+- **Service failures split three ways.** `service-signed-out` (issues `service-connect`, `service-auth`, `git-auth`,
+  `service-marketplace-sign-in`), `service-unreachable` (`service-offline`, `service-timeout`, `service-dns`,
+  `service-refused`, `git-offline`, `service-marketplace-offline`) and `service-unavailable` for the rest; all keep
+  `params.issue`. The size refusal adds `params.limit` (95,000,000 bytes, the service's S0 limit). Page question 6.
+- **Kept as designed; the page adapts in S14:** refusal reasons `too-large` and `service-outdated` (the page reads
+  `size` and `outdated`); `repo.service` status `{ connection }` (the page reads `state`); `connect` needs `url`; the
+  page receives `plugin-<code>` in `error.code` and `error.detail.code`, so its `errors.js` must drop the `plugin-`
+  prefix. Reason: these are design §6.2 names that the legacy-compatible host already uses.

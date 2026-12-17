@@ -51,6 +51,8 @@ export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'file-not-found': [404, 'plugin-file-not-found'],
   'service-refused': [502, 'plugin-service-refused'],
   'service-unavailable': [503, 'plugin-service-unavailable'],
+  'service-signed-out': [409, 'plugin-service-signed-out'],
+  'service-unreachable': [503, 'plugin-service-unreachable'],
   'repo-invalid': [422, 'plugin-repo-invalid'],
   'index-unavailable': [409, 'plugin-index-unavailable'],
   'helper-missing': [409, 'plugin-helper-missing'],

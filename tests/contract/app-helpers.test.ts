@@ -85,6 +85,13 @@ async function setup(options: { login?: () => Promise<{ exit: number | null; std
 }
 
 const refused = (code: string) => (error: unknown) => error instanceof PluginError && error.code === code;
+/** A helper failure as the page sees it (R2): a code with `params { helper, failure, reason? }`. */
+const helperFailed = (code: string, params: Record<string, unknown>) => (error: unknown) => {
+  assert.ok(error instanceof PluginError, String(error));
+  assert.equal(error.code, code);
+  assert.deepEqual(error.params, params);
+  return true;
+};
 const inputs = { repo: { id: 'example-kb', paths: ['skill/SKILL.md', '.index/text'] } };
 
 test('helpers.run stages repository paths and output handles and returns the helper\'s Markdown files as a handle', async () => {
@@ -162,7 +169,7 @@ test('helpers.run takes only repository paths and handles, never .git, links or 
   } finally { await context.close(); }
 });
 
-test('helpers.run failures are typed (R2): secret, input limit, no output, helper gone mid-run, timeout, cancel', async () => {
+test('helpers.run failures are typed codes (R2): secret, input limit, no output, helper gone mid-run, timeout, cancel', async () => {
   const context = await setup({ timeoutMs: 10_000 });
   try {
     const id = context.helper();
@@ -172,43 +179,44 @@ test('helpers.run failures are typed (R2): secret, input limit, no output, helpe
       context.call(page, 'helpers.run', { helper: id, prompt: 'Synthetic prompt', inputs, ...extra }, undefined, client);
     // The existing secret check and input limit stay.
     writeFileSync(join(context.repo, 'skill', 'key.md'), ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ') + '\nsynthetic\n');
-    assert.deepEqual(await run(undefined, { inputs: { repo: { id: 'example-kb', paths: ['skill'] } } }), { failure: 'secret' });
+    await assert.rejects(run(undefined, { inputs: { repo: { id: 'example-kb', paths: ['skill'] } } }), helperFailed('helper-failed', { helper: id, failure: 'secret' }));
     rmSync(join(context.repo, 'skill', 'key.md'));
     writeFileSync(join(context.repo, 'large.txt'), Buffer.alloc(maxExternalInput + 1, 0x61));
-    assert.deepEqual(await run(undefined, { inputs: { repo: { id: 'example-kb', paths: ['large.txt'] } } }), { failure: 'input-limit' });
+    await assert.rejects(run(undefined, { inputs: { repo: { id: 'example-kb', paths: ['large.txt'] } } }), helperFailed('helper-failed', { helper: id, failure: 'input-limit' }));
     rmSync(join(context.repo, 'large.txt'));
     assert.equal(context.seen.length, 0);
     // No Markdown in output/.
     context.setScenario(() => 0);
-    assert.deepEqual(await run(), { failure: 'output-missing' });
+    await assert.rejects(run(), helperFailed('helper-failed', { helper: id, failure: 'output-missing' }));
     // The helper is turned off while it runs: a typed unavailable failure with the helper's reason.
     context.setScenario(() => {
       context.store.external.saveSettings({ ...context.store.external.settings(provider), enabled: false });
       return 0;
     });
-    assert.deepEqual(await run(), { failure: 'unavailable', reason: 'disabled' });
-    assert.deepEqual(await run(), { failure: 'unavailable', reason: 'disabled' });
+    await assert.rejects(run(), helperFailed('helper-failed', { helper: id, failure: 'unavailable', reason: 'disabled' }));
+    await assert.rejects(run(), helperFailed('helper-failed', { helper: id, failure: 'unavailable', reason: 'disabled' }));
     context.store.external.saveSettings({ ...context.store.external.settings(provider), enabled: true });
     // A helper process that fails.
     context.setScenario(() => 3);
-    assert.deepEqual(await run(), { failure: 'failed' });
+    await assert.rejects(run(), helperFailed('helper-failed', { helper: id, failure: 'failed' }));
     // The run's own cap ends it as a timeout; a page that goes away ends it as cancelled.
     const waitForAbort = ({ signal }: { signal: AbortSignal }) => new Promise<null>(resolve => {
       if (signal.aborted) resolve(null);
       signal.addEventListener('abort', () => resolve(null), { once: true });
     });
     context.setScenario(waitForAbort);
-    assert.deepEqual(await run(), { failure: 'timeout' });
+    await assert.rejects(run(), helperFailed('helper-failed', { helper: id, failure: 'timeout' }));
     const client = new AbortController();
     const pending = run(client.signal);
     setTimeout(() => client.abort(), 200);
-    assert.deepEqual(await pending, { failure: 'cancelled' });
+    await assert.rejects(pending, helperFailed('helper-failed', { helper: id, failure: 'cancelled' }));
     const retired = context.grant();
     const ended = context.call(retired, 'helpers.run', { helper: id, prompt: 'x', inputs });
     setTimeout(() => retired.stop.abort('cancelled'), 200);
-    assert.deepEqual(await ended, { failure: 'cancelled' });
+    await assert.rejects(ended, helperFailed('helper-failed', { helper: id, failure: 'cancelled' }));
     // An unknown helper, and an assistant that is not Claude Code or Codex.
-    assert.deepEqual(await context.call(page, 'helpers.run', { helper: randomUUID(), prompt: 'x', inputs }), { failure: 'unavailable', reason: 'missing' });
+    const unknown = randomUUID();
+    await assert.rejects(context.call(page, 'helpers.run', { helper: unknown, prompt: 'x', inputs }), helperFailed('helper-missing', { helper: unknown, failure: 'unavailable', reason: 'missing' }));
   } finally { await context.close(); }
 });
 
@@ -256,7 +264,7 @@ test('helpers.list reports checking only while a check runs, and probe timeouts 
     login = 'out';
     await context.delegations.refresh(provider);
     assert.equal(await reason(), 'signed-out');
-    assert.deepEqual(await context.call(page, 'helpers.run', { helper: id, prompt: 'x', inputs }), { failure: 'unavailable', reason: 'signed-out' });
+    await assert.rejects(context.call(page, 'helpers.run', { helper: id, prompt: 'x', inputs }), helperFailed('helper-signed-out', { helper: id, failure: 'unavailable', reason: 'signed-out' }));
     // 重新檢查: the recheck probes again, and the helper is checking until it ends.
     login = 'ok';
     block = Promise.withResolvers();
