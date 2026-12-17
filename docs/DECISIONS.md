@@ -8574,21 +8574,21 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
 - **Version.** Knowledge-Base 1.2.17, worker 1.7.4. 1.2.16 was packed and reviewed but not distributed; its number is
   not reused.
 
-## 2026-12-17 · Knowledge-Base 1.2.18: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
+## 2026-12-17 · Knowledge-Base 1.2.19: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
 
 - **問答 found nothing (High), KB and core.** A published Knowledge-Base edition has no repository, and a table row's
   passage is only the row (`| Calibration interval | 18 months |`): the product named in the document's heading was in
   neither the passage nor the card's name, so a question naming the product matched nothing (`no-evidence` in 8 ms).
   KB: each table-row part carries a `Card name:` line (document title › headings above the table › the row's first
   cell) and the prompt names a property row with it, a row whose first cell is its own subject (a model) with that
-  cell. Rows of the same parameter in two products' tables are now two cards. Core (1.0.65): `retrieve()` matches
+  cell. Rows of the same parameter in two products' tables are now two cards. Core (1.0.66): `retrieve()` matches
   cards by name (as it did for repositories) in every BI knowledge base and gives the card with its evidence. Limits:
   a product named only in words (no digits) is still found through the passage words; editions published before
-  1.2.18 keep their old card names until converted again. Rejected: putting the heading into every passage text (it
+  1.2.19 keep their old card names until converted again. Rejected: putting the heading into every passage text (it
   would change quotes and the evidence checks).
 - **Damaged PDF.** pypdf words its own error with the file's first bytes and fails with a UnicodeError on random bytes,
   which the worker read as an encoding problem. Opening a PDF now reports `pdf-invalid` («這個 PDF 已損壞或不是
-  PDF»); OEP 1.0.64 shows it as the generic `invalid`, 1.0.65 (core commit) keeps it. The run log separates the name
+  PDF»); OEP 1.0.64 and 1.0.65 show it as the generic `invalid`, 1.0.66 (core commit) keeps it. The run log separates the name
   and the state and says why a conversion failed, and 自動執行 names each failed file with the first sentence of
   its reason.
 - **Times.** A stage's time counts from the first of its own working states to the state that ended it, not from the
@@ -8598,7 +8598,7 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
 - **Notices.** A source-type switch clears the source notice; 「已建立…請前往「輸入與轉檔」」 goes when a run starts;
   every card decided turns 「已送審…」 into the next step (核准).
 - **Review.** 「開啟審核並核准」 asks OEP to open the review at its 核准 button (`nav.open` `focus: 'approve'`, core
-  1.0.65; older OEP ignores it). Only the relevant one of 「開啟審核」 and 「開啟審核並核准」 is highlighted.
+  1.0.66; older OEP ignores it). Only the relevant one of 「開啟審核」 and 「開啟審核並核准」 is highlighted.
 - **Helper without a name.** The main assistant's stored name is empty until the owner names it; set to an external
   helper it showed as 「外部幫手：（Claude Code）」. A nameless helper shows as its provider, else its id. Field item
   11 (a new main-assistant conversation on Claude Code) follows from the same saved setting, not a defect: report only.
@@ -8612,5 +8612,11 @@ Small fixes from a third independent review; no decision changed. Design: `docs/
   redraws the helper notice, also when the new settings fail; 自動執行's tooltip names where the text goes.
 - **Help.** 自動執行 goes on to 送審 and stops at 審核, for one file or URL as for several (the page's hint said it
   stopped at the benchmark).
-- **Version.** Knowledge-Base 1.2.18, worker 1.7.5. It also carries the Telegram inbox (`t3/bi-freeze-kb-inbox`, merged
-  with the resolutions of the 1.0.65 integration merge), so the integrated package is no longer called 1.2.17.
+- **Version.** Knowledge-Base 1.2.19, worker 1.7.5. It also carries the Telegram inbox (`t3/bi-freeze-kb-inbox`, merged
+  with the resolutions of the 1.0.65 integration merge). 1.2.18 is the label of the package OEP 1.0.65 bundles (KB
+  1.2.17 + the Telegram inbox, worker 1.7.4, built from `t3/release-1.0.65`), so this round takes the next unused
+  number; worker 1.7.5 was never packed or shipped and is the next number above 1.7.4. `oepCompatibility` stays
+  `0.0.0 || >=1.0.60 <2.0.0`: 1.2.19 installs on OEP 1.0.64 and 1.0.65. The three core commits (`bd5b8cd`,
+  `d6b9ad0`, `2ad6e78`) go into OEP 1.0.66; until then, on 1.0.64/1.0.65: a question naming a product finds its rows
+  only through the passage words (the new card names help once core matches cards by name), a damaged PDF shows the
+  generic 「無法讀取此來源或送審。」 message, and 「開啟審核並核准」 opens the review without moving to 核准.

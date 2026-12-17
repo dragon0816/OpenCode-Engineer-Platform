@@ -63,7 +63,7 @@ export type Plan = { prompt: string; chunks: Chunk[] };
 export type SchemaStructure = { id: string; version: string; fields: string[]; domains?: unknown; template?: BiSchemaTemplate };
 export type WorkerIssue = 'ocr' | 'pdf-unavailable' | 'pdf-encrypted' | 'pdf-invalid' | 'limit' | 'encoding' | 'empty' | 'invalid' |
   'script-failed' | 'script-output';
-// 'pdf-invalid': a damaged file, or one that is not a PDF (Knowledge-Base Application 1.2.18 and later).
+// 'pdf-invalid': a damaged file, or one that is not a PDF (Knowledge-Base Application 1.2.19 and later).
 const workerIssues = new Set(['ocr', 'pdf-unavailable', 'pdf-encrypted', 'pdf-invalid', 'limit', 'encoding', 'empty', 'invalid']);
 /** An owner conversion script's failure. Knowledge-Base Application 1.1.0 and later send it with a short detail. */
 export const scriptIssues = new Set(['script-failed', 'script-output']);

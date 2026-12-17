@@ -220,7 +220,7 @@ export function mountApplicationPage(area, { plugin, view, api, signal, fallback
         void openKnowledgeExport(services.openPanel, edition, frame);
       } else if (target === 'review') {
         if (!builder) throw new BridgeError('bridge-forbidden', 'This page may not open reviews.');
-        // focus: 'approve' opens it at its 核准 button (Knowledge-Base Application 1.2.18 and later).
+        // focus: 'approve' opens it at its 核准 button (Knowledge-Base Application 1.2.19 and later).
         const preview = await services.openReview(plainText(params.id, reviewIdLimit), frame, signal, plainText(params.scope, 100),
           params.focus === 'approve' ? 'approve' : undefined);
         if (!preview) return { handle: null };

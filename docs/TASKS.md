@@ -3961,7 +3961,7 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
   `216d114c857029e424d3e48cb00a52a92e49488248cd1398b13b3f8392430728`; KB 1.2.17, worker 1.7.4). Not pushed, not merged.
 - [x] Gemini re-check of 1.2.17: pass. 1.2.17 uploaded to the kb-app-test prerelease by the orchestrator; field test
   on the company test PC running. No version bump until it reports.
-- [x] Next round backlog, done in 1.2.18 (see below). Was (Gemini, both Low and pre-existing):
+- [x] Next round backlog, done in 1.2.19 (see below). Was (Gemini, both Low and pre-existing):
   1. extract.py: a `---` thematic break (or setext underline) without a blank line does not close an open list item;
      check for a thematic break (0–3 columns, three or more of `-`, `*` or `_` with optional spaces or tabs, no `|`)
      next to the heading and fence check.
@@ -3970,7 +3970,7 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
      or tooltip on 自動執行, which is visible from stages 3–5 while the helper notice is on stages 1–2.
 - [ ] OEP 1.0.65 core plan (see the 1.2.16 section) unchanged.
 
-## 2026-12-17 · Knowledge-Base 1.2.18: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
+## 2026-12-17 · Knowledge-Base 1.2.19: field test of 1.2.17 (branch `t3/compact-kb-builder-header`)
 
 - [x] 1 問答 found nothing for a new knowledge base: table-row cards named with the document and headings (KB) and
   cards matched by name in every BI knowledge base (core `bd5b8cd`).
@@ -3986,5 +3986,7 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
 - [x] 10 本機資料夾 needs an empty folder: hint and clearer error (by design).
 - [x] 11 report only: the main assistant's saved model source (same cause as 8), not a defect.
 - [x] Backlog A (thematic break ends a list item) and B (notice redrawn on a switch, 自動執行 tooltip).
+- [x] Renumbered from 1.2.18 to 1.2.19: 1.2.18 is the KB package bundled in OEP 1.0.65 (1.2.17 + Telegram inbox).
+  Worker 1.7.5 (never shipped). Installs on OEP 1.0.64 and 1.0.65; the core commits go into 1.0.66.
 - [ ] Gates, package and record (below once run).
 
