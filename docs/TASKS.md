@@ -3944,7 +3944,15 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
   (`c7aaea7`); approve focus in the opened review tab (core `22d7c14`, ships with 1.0.66); later H1 names its rows
   (`b21ab37`, worker 1.7.6); English stage row at 516–700 px (`4776537`).
 - [x] Step 3 work-in-progress kept apart on local branch `t3/kb-helper-stages-wip` (`425bb6c`), not in this round.
-- [ ] Gates, package and record (below once run).
+- [x] Gates on `d28458b` (fresh `OEP_DATA_DIR` under `%TEMP%`, `ELECTRON_RUN_AS_NODE` unset): lint, typecheck, scan and the
+  legacy, KB and BI builds pass; `test:e2e:application-builders` 8/8, `test:e2e:kb-sources` 7/7,
+  `test:e2e:application-ui` 1/1, `test:e2e:bi-plugin` 15/15, `test:e2e:kb-inbox` 2/2, bi-repair-passages 11/11,
+  kb-table-rows 18/18, web-i18n 1/1, `npm test` 1522 tests: 1517 pass, 2 fail, 3 skipped. The two failures were both in
+  `tests/contract/local-api.test.ts` (a streamed reply timed out); that file alone passed 4/4 (Windows flake, not
+  touched by this round).
+- [x] Package: `Documents/OEP-ops/kb-app-rounds/1.2.20/Knowledge-Base.oepapp` (3,633,239 bytes, SHA-256
+  `fd267202214d5c45175fef4b55c720098468c14eff38a32129b979776f285bd1`; KB 1.2.20, worker 1.7.6,
+  `0.0.0 || >=1.0.60 <2.0.0`). Not pushed, not uploaded.
 - [ ] Field test of 1.2.20 on OEP 1.0.64/1.0.65 (items 1, 2 and 7 of the 1.2.17 field test complete only with the
   core commits in 1.0.66).
 - [ ] Step 3 resumes after this round (Copilot stays out of the helper list).

@@ -8368,8 +8368,7 @@ Follow-up to the entry above after a review of `t3/bi-freeze-kb-inbox`.
   only in the opened review tab (core, ships with 1.0.66 like `2ad6e78`); a later H1 in one Markdown file names the
   rows below it; in English the stage row stays inside a 516–700 px header (names may break between words inside a
   chip, never inside a word or between CJK characters, and 自動執行 moves below the stages rather than covering
-  them). Rejected for the stage row: a smaller font (still overflowed at 580 px) and ellipsis on the names (the
-  1.2.17 field test asked for whole names).
+  them). Rejected for the stage row: ellipsis on the names (the 1.2.17 field test asked for whole names).
 - **Tests.** Items 1, 3, 4, 6 and 7 have tests that fail without the fix. Item 2 has none: it needs a domain-scoped
   automatic run with held cards in another domain, which no page fixture builds. Item 5 has none: one review tab is
   visible at a time, so the wider search had no reachable wrong match; it is a guard.
