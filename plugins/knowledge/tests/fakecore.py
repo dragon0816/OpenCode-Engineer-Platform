@@ -184,6 +184,12 @@ class FakeCore:
             job.out_remove.unlink()
         if message is None:
             return {"head": self.head()}
+        # Git trusts its stat cache: a file replaced by one of the same size within the same timestamp tick (a rename
+        # to an equally long title right after the first commit) looked unchanged, and the commit failed with "nothing
+        # to commit". Dropping the written paths from the cache makes `add` hash their content again.
+        written = [name for name in moved if not name.startswith(".index/")]
+        if written and self.head():
+            self.git("rm", "-q", "--cached", "--ignore-unmatch", "--", *written)
         self.git("add", "-A")
         result = self.git("commit", "-q", "--author", AUTHOR, "-m", message, check=False)
         if result.returncode != 0:

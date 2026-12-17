@@ -1,6 +1,7 @@
 """Knowledge 1.0.1 page jobs: the stage row's counts, the card panel's raw side view and 設定 → 名稱與說明."""
 
 import json
+import os
 import unittest
 
 import support
@@ -100,6 +101,22 @@ class SettingsTests(ChainCase):
         self.assertEqual(kind_of(self.core.head_message()), "settings")
         kb = json.loads((self.core.repo / "kb.json").read_text(encoding="utf-8"))
         self.assertEqual((kb["title"], kb["about"], kb["id"]), ("Renamed instruments", "New about", "example-kb"))
+
+    def test_same_size_rewrite_in_the_same_tick_is_committed(self):
+        # 1.0.3 flake (KeyError 'changed'): a kb.json of the same size and timestamp as the committed one looked
+        # unchanged to Git's stat cache, so the fake core's commit failed with "nothing to commit".
+        target = self.core.repo / "kb.json"
+        old = target.stat()
+        data = target.read_bytes().replace(b"Example instruments", b"Renamed instruments")
+        self.assertEqual(len(data), old.st_size)
+        job = self.core.job(stage=("kb.json",))
+        written = job.write_out("kb.json", data)
+        os.utime(written, ns=(old.st_atime_ns, old.st_mtime_ns))
+        head = self.core.head()
+        reply = self.core.apply(job, "Rename\n\nRun: s-same-tick\nKind: settings\n", head)
+        self.assertNotEqual(reply["head"], head)
+        self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(self.core.git("show", "HEAD:kb.json").stdout.encode("utf-8"), data)
 
     def test_unchanged_values_make_no_commit(self):
         head = self.core.head()
