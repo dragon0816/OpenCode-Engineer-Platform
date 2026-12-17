@@ -1370,9 +1370,16 @@ export class PluginRuntime {
     // The helper's files become an output handle like a job's `out/files/`, so later jobs stage them with `outputs`.
     const folder = join(this.root, 'plugins', 'runtime', 'helper-output-' + randomUUID());
     try {
-      writeTree(folder, result.files);
+      let written;
+      // A file name the helper chose that no folder can hold is the helper's output failing, not the page's input.
+      try { written = writeTree(folder, result.files); } catch (error) {
+        if (error instanceof PluginError && (error.code === 'runtime-input' || error.code === 'runtime-forbidden')) {
+          throw new PluginError('helper-failed', { helper, failure: 'output-invalid' });
+        }
+        throw error;
+      }
       const output = await this.dashboard.outputs.register(grant.id, folder, signal);
-      return { output, files: result.files.map(({ path, bytes }) => ({ path, bytes: bytes.length })) };
+      return { output, files: written.map(({ path, bytes }) => ({ path, bytes: bytes.length })) };
     } finally { rmSync(folder, { recursive: true, force: true }); }
   }
 

@@ -1,23 +1,12 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { repositoryPath } from './repositories.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
 /**
  * Files an Application hands to core calls by reference (design KNOWLEDGE_PIPELINE_APP §6.2): paths in one of its own
  * repositories and output handles. Neither ever carries page bytes.
  */
-
-const segment = /^[A-Za-z0-9_][A-Za-z0-9._-]*$|^\.[A-Za-z0-9_][A-Za-z0-9._-]*$/;
-const reservedName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-
-/** A relative path inside a repository or an output: plain segments, never `.git`, `.`/`..`, Windows device names. */
-export function appRelativePath(value: unknown, maximum = 512) {
-  requirePlugin(typeof value === 'string' && value.length > 0 && value.length <= maximum, 'runtime-input');
-  const parts = value.replace(/\/$/, '').split('/');
-  requirePlugin(parts.length <= 32 && parts.every(part => segment.test(part) && part.length <= 255 && !/[. ]$/.test(part) &&
-    !reservedName.test(part) && part.toLowerCase() !== '.git'), 'runtime-input');
-  return parts.join('/');
-}
 
 /**
  * The name a file is staged under for a helper: the helper copy takes no name segment that starts with a dot, so a
@@ -60,12 +49,34 @@ export function readTree(root: string, path: string, into: { path: string; bytes
   return into;
 }
 
-/** Writes a helper's files (relative `/` paths, checked again here) into a new plain folder. */
+/**
+ * Writes a helper's files (relative `/` paths, checked with the repository path rules: spaces and any language are
+ * fine; `.`/`..`, Windows-invalid and reserved names and Git metadata names are refused) into a new plain folder.
+ * Names that differ only in case would overwrite each other on Windows, so a later one gets `-2`, `-3`… before its
+ * extension. Returns the paths as written. A refused path throws `runtime-input` or `runtime-forbidden`.
+ */
 export function writeTree(folder: string, files: readonly { path: string; bytes: Buffer }[]) {
   mkdirSync(folder, { recursive: true });
+  const taken = new Map<string, 'file' | 'folder'>();
+  const written: { path: string; bytes: Buffer }[] = [];
   for (const { path, bytes } of files) {
-    const parts = appRelativePath(path).split('/');
-    mkdirSync(join(folder, ...parts.slice(0, -1)), { recursive: true });
-    writeFileSync(join(folder, ...parts), bytes, { flag: 'wx' });
+    const parts = repositoryPath(path);
+    for (let depth = 1; depth < parts.length; depth++) {
+      const key = parts.slice(0, depth).join('/').toLowerCase();
+      requirePlugin(taken.get(key) !== 'file', 'runtime-input');
+      taken.set(key, 'folder');
+    }
+    const name = parts[parts.length - 1];
+    const dot = name.lastIndexOf('.');
+    const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+    let final = name;
+    for (let count = 2; taken.has([...parts.slice(0, -1), final].join('/').toLowerCase()); count++) final = `${stem}-${count}${extension}`;
+    const target = [...parts.slice(0, -1), final];
+    repositoryPath(target.join('/'));
+    taken.set(target.join('/').toLowerCase(), 'file');
+    mkdirSync(join(folder, ...target.slice(0, -1)), { recursive: true });
+    writeFileSync(join(folder, ...target), bytes, { flag: 'wx' });
+    written.push({ path: target.join('/'), bytes });
   }
+  return written;
 }

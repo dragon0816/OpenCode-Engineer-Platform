@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { writeTree } from '../../apps/adapter/src/plugins/app-files.ts';
 import { JobOutputs } from '../../apps/adapter/src/plugins/job-staging.ts';
 import { AppRepositories } from '../../apps/adapter/src/plugins/repositories.ts';
 import { PluginRuntime } from '../../apps/adapter/src/plugins/runtime.ts';
@@ -167,6 +168,45 @@ test('helpers.run takes only repository paths and handles, never .git, links or 
     await assert.rejects(run({ inputs: { repo: { id: 'example-kb', paths: ['cards'] } } }), refused('runtime-forbidden'));
     assert.equal(context.seen.length, 0, 'no refused call started the helper');
   } finally { await context.close(); }
+});
+
+test('helpers.run keeps helper file names with spaces and any language; a name no folder can hold is output-invalid', async () => {
+  const context = await setup();
+  try {
+    const id = context.helper();
+    await context.delegations.refresh(provider);
+    const page = context.grant();
+    // The helper's returned files as appHelperRun hands them over (the staged copy has its own, stricter name rule).
+    let returned: { path: string; bytes: Buffer }[] = [];
+    context.delegations.appHelperRun = async () => ({ files: returned });
+    const card = Buffer.from('# Synthetic card\n');
+    returned = [{ path: '量測 筆記/筆記.md', bytes: card }, { path: 'Card One.md', bytes: card }, { path: 'card one.md', bytes: card }];
+    const done = await context.call(page, 'helpers.run', { helper: id, prompt: 'Synthetic prompt', inputs });
+    assert.deepEqual(done.files, [{ path: '量測 筆記/筆記.md', bytes: 17 }, { path: 'Card One.md', bytes: 17 }, { path: 'card one-2.md', bytes: 17 }]);
+    assert.deepEqual(readdirSync(context.outputs.path(plugin, String(done.output))).sort(), ['Card One.md', 'card one-2.md', '量測 筆記']);
+    // Reserved, Git metadata and escaping names are the helper's output failing, not the page's input.
+    for (const path of ['con.md', 'notes/.git/x.md', '../escape.md', 'trailing.md.']) {
+      returned = [{ path, bytes: card }];
+      await assert.rejects(context.call(page, 'helpers.run', { helper: id, prompt: 'Synthetic prompt', inputs }),
+        helperFailed('helper-failed', { helper: id, failure: 'output-invalid' }), path);
+    }
+  } finally { await context.close(); }
+});
+
+test('writeTree maps names that differ only in case and refuses reserved names and escapes', () => {
+  const folder = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-write-tree-'));
+  try {
+    const file = (path: string) => ({ path, bytes: Buffer.from('x') });
+    const written = writeTree(join(folder, 'a'), [file('Card.md'), file('card.md'), file('CARD.md'), file('notes/Card.md'), file('Notes/card.md')]);
+    assert.deepEqual(written.map(({ path }) => path), ['Card.md', 'card-2.md', 'CARD-3.md', 'notes/Card.md', 'Notes/card-2.md']);
+    assert.deepEqual(readdirSync(join(folder, 'a')).sort(), ['CARD-3.md', 'Card.md', 'card-2.md', 'notes']);
+    for (const bad of ['con.md', 'COM0.md', 'lpt¹.md', 'conin$', '../escape.md', 'a/./b.md', 'trailing.', '.git/config', 'x:y.md']) {
+      assert.throws(() => writeTree(join(folder, 'b-' + randomUUID()), [file(bad)]),
+        (error: unknown) => error instanceof PluginError && ['runtime-input', 'runtime-forbidden'].includes(error.code), bad);
+    }
+    // A file and a folder of the same name (in any case) cannot both exist.
+    assert.throws(() => writeTree(join(folder, 'c'), [file('part.md'), file('PART.md/inner.md')]), refused('runtime-input'));
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
 test('helpers.run failures are typed codes (R2): secret, input limit, no output, helper gone mid-run, timeout, cancel', async () => {
