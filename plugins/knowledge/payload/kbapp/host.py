@@ -52,6 +52,7 @@ class Host:
             call = _broker_call()
         self._call = call
         self.budget = budget or Budget()
+        self.percent = 0
 
     def call(self, method, **params):
         if self.budget.calls + 1 > self.budget.max_calls:
@@ -60,9 +61,20 @@ class Host:
         return self._call(method, **params)
 
     def progress(self, percent):
-        """Report progress; skipped when it would eat into the reserved calls."""
-        if not self.budget.near():
-            self.call("progress.emit", percent=max(0, min(100, int(percent))))
+        """Report progress; skipped when it would eat into the reserved calls.
+
+        Core takes a whole percent from 0 to 99 that never goes down within a job (``runtime-input`` otherwise; 100
+        is the job's end, which core reports itself). Phases of one job each count from 0, so only a higher value is
+        sent; progress never fails a run.
+        """
+        value = max(0, min(99, int(percent)))
+        if value <= self.percent or self.budget.near():
+            return
+        self.percent = value
+        try:
+            self.call("progress.emit", percent=value)
+        except HostError:
+            pass
 
 
 def _broker_call():

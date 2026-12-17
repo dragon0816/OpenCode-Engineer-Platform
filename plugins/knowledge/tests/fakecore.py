@@ -134,6 +134,13 @@ class FakeCore:
     def call(self, method, **params):
         self.calls.append((method, params))
         if method == "progress.emit":
+            # Core's rule (runtime.ts progress.emit): a whole percent, 0..99, never lower than the last in the job.
+            percent = params.get("percent")
+            last = getattr(self.current, "percent", 0) if hasattr(self, "current") else 0
+            if not isinstance(percent, int) or percent < last or percent > 99:
+                raise HostError("runtime-input")
+            if hasattr(self, "current"):
+                self.current.percent = percent
             return {}
         if method == "repo.apply":
             return self.apply(self.current, params.get("message"), params.get("expectedHead"))
