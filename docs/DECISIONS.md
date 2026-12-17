@@ -8678,3 +8678,34 @@ listing 4.6 s.
 - `tests/contract/maintenance-tree.test.ts`, under 5.1 and pwsh: the compiled walk and the provider walk give the same
   items and the same verification result for nine cases plus a hard link and a junction.
 - No timing assertion, because timing is not stable across machines.
+
+## 2026-12-17 · Upgrade stop fix: review follow-up (branch `t3/upgrade-stop-fix`)
+
+Follow-up to "Upgrade stop and installed-check speed: field fixes after 1.0.64 → 1.0.65", after a Gemini review
+(verdict: fix first). The earlier entry stays as written; this entry records what changed.
+
+**Owner approval (2026-12-17).** The owner approved keeping the 2 s `exitWhenStopped()` force-exit. The diagnostic is
+now written with `fs.writeSync(2, …)` before `process.exit()`, so a piped service log does not lose it.
+
+**Upgrader (`Stop-LingeringLauncherOEP`, `OEP-Upgrade.ps1`).**
+- It sets the `Check-OEP` context (today's 「OEP 未在 30 秒內停止」 message with the `stop-<pid>.request` context) before
+  any call that can throw, so every failure path, including the wait after ending processes, reports that context.
+- If the process can no longer be read (`Get-CimInstance` returns nothing) and it has not exited, the refusal is logged
+  (`process unreadable`) instead of failing silently.
+- Gateway exclusion is now the runner's identity: a command line that runs `oep_gateway_run.py` (the only way the
+  gateway CLI starts it). The broader `oep_gateway` / `oep-gateway` match is gone; it would have spared any process whose
+  path merely contained the folder name.
+- The descendant walk requires a non-null `CreationDate` (launcher, recorded launcher and every child) and keeps a set
+  of visited process IDs, so a cycle in reused parent IDs cannot loop.
+
+**Launcher.** A workspace thread that is terminated after closing (`closed`) gets `{ close: true }` first, so its file
+worker pool is closed rather than cut off.
+
+**Tests.**
+- `upgrade-launcher-stop` (18 cases, 5.1 and pwsh) adds: refusal while the launcher still listens; refusal for missing
+  server records, `orphans` > 0 and `requested: false`; a stand-in desktop shell (`OEP.exe`) above the service that is
+  not ended and quits by itself once its service is gone. Cleanup waits for every stand-in to be gone before removing
+  the folder (the EPERM flake), with up to 20 retries; failures still fail the test.
+- New `launcher-exit` (2): with a leaked child process the guard exits after the grace with the original exit code
+  and logs `ProcessWrap`; a process that ends by itself is never cut short and logs nothing.
+- `workspace-workers-close` waits for the Python workers to be gone before asserting it.

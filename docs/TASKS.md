@@ -4075,4 +4075,13 @@ speed: field fixes after 1.0.64 → 1.0.65".
   Next field upgrade: read `maintenance.log` (`ENDED LINGERING OEP LAUNCHER …`) and the service log
   (`OEP service still had open resources after stopping: …`) to name the open handle.
 - [ ] Re-measure the installed-check on the company test PC (183 s before) with the next release's setup.
+- [x] Review follow-up (Gemini, fix first; DECISIONS "Upgrade stop fix: review follow-up"). The owner approved the
+  2 s force-exit (2026-12-17). Gateway matched by `oep_gateway_run.py`, `$Request` context on every failure, logged
+  `process unreadable` refusal, visited set and non-null start times in the walk, cleanup flake fixed.
+  - Tests: `upgrade-launcher-stop` 18 (5.1 and pwsh: adds still listening, missing records, orphans, not requested,
+    desktop shell kept), new `launcher-exit` 2, `workspace-workers-close` 1. Affected files 3 sequential runs 21/21
+    each, 2 parallel runs 58 (56 pass, 2 skipped).
+  - Gates (fresh `OEP_DATA_DIR`): lint (1372 files), typecheck, scan 0 hits; full `npm test` 1610 (1604 pass, 1 fail,
+    5 skipped). The failure is the known kb-server "KB Git history retains and packs only old tips…" test
+    (`git update-ref --stdin`); it also fails alone and on `main` `6d5cad5` on this PC, so it is unrelated to this branch.
 - [ ] Not pushed, not merged.
