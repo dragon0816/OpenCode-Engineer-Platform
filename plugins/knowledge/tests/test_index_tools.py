@@ -67,7 +67,7 @@ class IndexCase(support.TempDir):
 
     def tool(self, name, args=None, head="current", stage=(".index/index.sqlite",), **extra):
         job = self.core.job(stage=stage)
-        request = dict({"tool": name, "args": args or {}, "kb": "example-kb",
+        request = dict({"format": "oep.app.tool/v1", "tool": name, "args": args or {}, "repository": "example-kb",
                         "head": self.core.head() if head == "current" else head}, **extra)
         return dispatch.handle(request, job, self.core.host())
 
@@ -370,7 +370,7 @@ class ListTests(IndexCase):
     def test_list_with_granted_kbs_marks_missing_and_stale(self):
         job = self.core.job(stage=())
         self.stage_summaries(job, 1)
-        answer = dispatch.handle({"tool": "oep_kb_list", "kbs": [
+        answer = dispatch.handle({"format": "oep.app.tool/v1", "tool": "oep_kb_list", "repositories": [
             {"id": "kb-00", "title": "Granted", "head": "b" * 40}, {"id": "kb-01"}]}, job, self.core.host())
         first, second = answer["kbs"]
         self.assertEqual((first["title"], first["cards"], first.get("stale")), ("Granted", 3, True))

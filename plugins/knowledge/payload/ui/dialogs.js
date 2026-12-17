@@ -38,12 +38,12 @@ export function confirm({ id, title, text, confirmLabel, danger = false, extra =
   return promise;
 }
 
-/** A pick result from files.pick (design §6.2): { handle, names, count }, or null when the person cancelled. */
+/** A pick result from files.pick (design §6.2.1): { handle, names, count }, or null when the person cancelled. */
 export async function pick(kind) {
   const picked = await app.core.call('files.pick', { kind });
   if (!picked || picked.cancelled || !picked.handle) return null;
-  return { handle: picked.handle, names: Array.isArray(picked.names) ? picked.names.map(String) : [], count: Number(picked.count ?? 0),
-    skipped: Array.isArray(picked.skipped) ? picked.skipped : [] };
+  // Links skipped while staging a folder are listed by the worker from input/staging.json (run summary `skipped`).
+  return { handle: picked.handle, names: Array.isArray(picked.names) ? picked.names.map(String) : [], count: Number(picked.count ?? 0) };
 }
 
 /**
@@ -82,36 +82,50 @@ function show(element, kind, text) {
 }
 
 /**
- * The knowledge-service line (design §3.5): nothing to do when connected, else 「尚未連上知識服務」 with 連線. The host
- * shows its own sign-in and certificate dialogs; the page never sees an address secret, token or certificate key.
- * Calls `after()` once connected. Resolves true when connected.
+ * Whether the knowledge service is connected. `repo.service { action: 'status' }` answers `{ connection: null | {
+ * serviceId, origin, username, … } }` (design §6.2, core B); a connection means OEP holds a sign-in for it.
+ */
+export async function serviceConnected() {
+  const status = await app.core.call('repo.service', { action: 'status' });
+  return Boolean(status?.connection);
+}
+
+/**
+ * The knowledge-service line (design §3.5): nothing to do when connected, else 「尚未連上知識服務」 with the service
+ * address and 連線. Core signs in with OEP's Marketplace account; the host shows its own certificate-trust dialog
+ * (`repo.service` in app-frame.js). The page never sees a token or certificate key. Calls `after()` once connected.
+ * Resolves true when connected.
  */
 export async function serviceBox(container, after) {
   fill(container, h('p', { class: 'muted', role: 'status' }, t('service.checking')));
-  let status;
-  try { status = await app.core.call('repo.service', { action: 'status' }); }
-  catch (error) { fill(container, h('p', { class: 'error', role: 'alert' }, describe(error).text)); return false; }
-  if (status?.state === 'connected') {
-    fill(container, h('p', { class: 'ok', id: 'service-connected' }, t('service.connected')));
-    return true;
-  }
+  try {
+    if (await serviceConnected()) {
+      fill(container, h('p', { class: 'ok', id: 'service-connected' }, t('service.connected')));
+      return true;
+    }
+  } catch (error) { fill(container, h('p', { class: 'error', role: 'alert' }, describe(error).text)); return false; }
+  const address = h('input', { type: 'url', id: 'service-url', required: true, autocomplete: 'url', 'aria-describedby': 'service-url-hint' });
   const connect = h('button', { type: 'button', id: 'service-connect' }, t('service.connect'));
-  const message = h('p', { class: 'muted', id: 'service-state' }, status?.state === 'unreachable' ? t('error.service.unreachable') : t('service.notConnected'));
+  const message = h('p', { class: 'muted', id: 'service-state', role: 'status' }, t('service.notConnected'));
   connect.addEventListener('click', async () => {
+    const url = address.value.trim();
+    if (!url) { address.focus(); return; }
     connect.disabled = true;
     try {
-      const done = await app.core.call('repo.service', { action: 'connect' });
-      if (done?.state === 'connected' || done?.connected) {
+      const done = await app.core.call('repo.service', { action: 'connect', url });
+      if (done?.connection) {
         if (after) await after();
         else fill(container, h('p', { class: 'ok', id: 'service-connected' }, t('service.connected')));
         return;
       }
-      message.textContent = t('service.notConnected');
+      // { connection: null, issue }: the sign-in did not finish (the person closed the trust dialog, or a refusal).
+      message.textContent = done?.issue ? t('error.service.unavailable', { issue: String(done.issue) }) : t('service.notConnected');
     } catch (error) {
       message.textContent = describe(error).text;
     }
     connect.disabled = false;
   });
-  fill(container, message, connect);
+  fill(container, message, h('label', {}, t('service.address'), address,
+    h('small', { id: 'service-url-hint' }, t('service.addressHint'))), connect);
   return false;
 }

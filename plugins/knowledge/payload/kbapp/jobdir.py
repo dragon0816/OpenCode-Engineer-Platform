@@ -1,18 +1,20 @@
-"""The job folder core stages for a worker job (design §6.2).
+"""The job folder core stages for a worker job (design §6.2.1).
 
-Layout, relative to the job folder::
+Core stages into ``<stage>/workspace``: ``input/`` (the design's ``in/``, read-only) and ``output/`` (``out/``)::
 
-    in/picks/<handle>/...     files and folders the user picked (files.pick)
-    in/outputs/<handle>/...   earlier job outputs and helper outputs
-    in/repo/...               the named paths of the KB repository, read-only (kb.json, skill/, cards/, raw/, .index/)
-    in/kbs/<kb-id>/summary.json   oep_kb_list: the .index/summary.json of every granted KB
-    out/files/...             this job's output; becomes an output handle later jobs may stage
-    out/repo/...              files repo.apply moves into the repository
-    out/repo.remove           repository paths repo.apply removes, one per line (UTF-8)
+    input/staging.json            {picks: {<handle>: {kind, files, skipped}}, outputs, repo?: {id, head, skipped}, repos?}
+    input/picks/<handle>/...      files and folders the user picked (files.pick)
+    input/outputs/<handle>/...    earlier job outputs and helper outputs
+    input/repo/...                the named paths of the KB repository, read-only (kb.json, skill/, cards/, .index/)
+    input/repos/<id>/...          oep_kb_list: the staged paths (.index/summary.json) of every granted KB
+    output/files/...              this job's output; becomes an output handle later jobs may stage
+    output/repo/...               files repo.apply moves into the repository
+    output/repo.remove            repository paths repo.apply removes, one per line (UTF-8)
 
 All layout names live here, so a change in core's staging is a change in this file only.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -78,9 +80,9 @@ class Job:
 
     def __init__(self, root=None):
         self.root = plain_path(root) if root is not None else default_root()
-        self.inputs = self.root / "in"
+        self.inputs = self.root / "input"
         self.repo = self.inputs / "repo"
-        self.out = self.root / "out"
+        self.out = self.root / "output"
         self.out_files = self.out / "files"
         self.out_repo = self.out / "repo"
         self.out_remove = self.out / "repo.remove"
@@ -97,7 +99,24 @@ class Job:
         return sorted(entry.name for entry in folder.iterdir() if entry.is_dir()) if folder.is_dir() else []
 
     def summary(self, kb_id):
-        return self.inputs / "kbs" / _handle(kb_id) / "summary.json"
+        """The staged ``.index/summary.json`` of a granted KB (tool jobs for every granted repository)."""
+        return self.inputs / "repos" / _handle(kb_id) / ".index" / "summary.json"
+
+    def staging(self):
+        """``input/staging.json`` as core wrote it, or ``{}``."""
+        try:
+            value = json.loads((self.inputs / "staging.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def skipped_links(self):
+        """Names core skipped in picked folders (links and junctions are never followed), from staging.json."""
+        names = []
+        for entry in (self.staging().get("picks") or {}).values():
+            if isinstance(entry, dict):
+                names += [str(name) for name in entry.get("skipped") or []]
+        return names
 
     def write_out(self, relative, data):
         """Write a file under out/repo (relative is a repository path)."""

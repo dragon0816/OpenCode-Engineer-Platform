@@ -20,15 +20,15 @@ export const processorName = id => ({
   gateway: t('processor.gateway'), 'claude-code': t('processor.claudeCode'), codex: t('processor.codex'),
 })[id] ?? id;
 
+// service-refused reasons as core sends them (design §6.2, core B): too-large (with limit in bytes), non-fast-forward,
+// secret (the service's secret scan), service-outdated (a server from before kind "repo") and refused.
 function serviceRefused(params) {
   switch (params.reason) {
-    case 'size': return params.limit ? t('error.service.size', { limit: bytes(Number(params.limit)) }) : t('error.service.sizeUnknown');
+    case 'too-large': return params.limit ? t('error.service.size', { limit: bytes(Number(params.limit)) }) : t('error.service.sizeUnknown');
     case 'non-fast-forward': return t('error.service.behind');
     case 'secret': return t('error.service.secret');
-    case 'outdated': return t('error.service.outdated');
-    case 'not-found': return t('error.service.notFound');
-    case 'forbidden': return t('error.service.forbidden');
-    default: return params.message ? t('error.service.other', { message: String(params.message) }) : t('error.service.otherPlain');
+    case 'service-outdated': return t('error.service.outdated');
+    default: return t('error.service.otherPlain');
   }
 }
 
@@ -49,6 +49,11 @@ export function describe(error) {
     }
     case 'service-signed-out': return { text: t('error.service.signedOut'), action: 'connect' };
     case 'service-unreachable': return { text: t('error.service.unreachable') };
+    case 'service-unavailable': return { text: t('error.service.unavailable', { issue: String(params.issue ?? '') }) };
+    case 'repo-invalid': return { text: t('error.repoInvalid') };
+    case 'repo-exists': return { text: t('error.repoExists') };
+    case 'repo-undo-unavailable': return { text: t('undo.nothing') };
+    case 'repo-failed': return { text: t('error.repoFailed') };
     case 'helper-missing': return { text: t('error.helper.missing', { helper: processorName(params.helper) }), action: 'helper' };
     case 'helper-signed-out': return { text: t('error.helper.signedOut', { helper: processorName(params.helper) }), action: 'helper' };
     case 'helper-failed': return { text: helperFailure(params), action: params.failure === 'unavailable' ? 'helper' : undefined };

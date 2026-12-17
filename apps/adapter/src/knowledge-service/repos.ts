@@ -124,7 +124,7 @@ export class ServiceRepositories {
 
   /** `repo.serviceList`: the member's `repo` KBs, each with the id of this Application's local copy, if any. */
   async list(plugin: string, signal: AbortSignal) {
-    const records = (await this.#repositories.list(plugin)).repositories;
+    const records = (await this.#repositories.list(plugin)).repos;
     const local = new Map(records.flatMap(record => {
       const remote = record.remote as ServiceRemote | undefined;
       return remote?.repositoryId ? [[remote.repositoryId, record.id]] : [];

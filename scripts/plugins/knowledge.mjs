@@ -3,7 +3,7 @@
 // (it needs pypdfium2, the worker's declared dependency), else `python` on PATH.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { packPlugin } from './package.mjs';
@@ -11,17 +11,8 @@ import { packPlugin } from './package.mjs';
 const source = fileURLToPath(new URL('../../plugins/knowledge/', import.meta.url));
 export const knowledgeArtifact = 'plugins/Knowledge.oepapp';
 
-// The page code (payload/ui/, app B) registers itself: when ui/index.html is present the page entry gets its ui block,
-// so the engine branch builds alone and the merged tree needs no manifest edit.
-export const knowledgeUi = { entry: 'ui/index.html', bridge: '^1.0', minHeight: 640 };
-
-export function withUi(manifest, hasUi = existsSync(join(source, 'payload', 'ui', 'index.html'))) {
-  if (!hasUi) return manifest;
-  const components = manifest.components;
-  return { ...manifest, components: { ...components, pages: components.pages.map(page => ({ ...page, ui: page.ui ?? knowledgeUi })) } };
-}
-
-export const packKnowledgePlugin = () => packPlugin(source, {}, manifest => withUi(manifest));
+// manifest.json carries the page's ui block and the agent tools; the packer lists every payload file (ui/ included).
+export const packKnowledgePlugin = () => packPlugin(source);
 
 export function testKnowledgePlugin() {
   const python = process.env.OEP_PYTHON || 'python';

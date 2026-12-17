@@ -1335,11 +1335,25 @@ export class PluginRuntime {
       files.push(...read.map(({ path, bytes }) => ({ name: helperInputName(path), bytes })));
     }
     if (inputs.outputs !== undefined) {
-      requirePlugin(Array.isArray(inputs.outputs) && this.dashboard.outputs, 'runtime-input');
-      for (const handle of new Set(inputs.outputs)) {
+      // An output is a handle (all its files) or { handle, paths } (only the named files or folders), so a long text
+      // split into parts goes to one helper run per part (design §2.4).
+      requirePlugin(Array.isArray(inputs.outputs) && inputs.outputs.length <= 256 && this.dashboard.outputs, 'runtime-input');
+      const named = new Map<string, Set<string> | undefined>();
+      for (const item of inputs.outputs as unknown[]) {
+        if (typeof item === 'string') { named.set(item, undefined); continue; }
+        requirePlugin(item && typeof item === 'object' && !Array.isArray(item) &&
+          Object.keys(item).every(key => key === 'handle' || key === 'paths') && typeof (item as { handle?: unknown }).handle === 'string', 'runtime-input');
+        const { handle, paths } = item as { handle: string; paths?: unknown };
+        requirePlugin(Array.isArray(paths) && paths.length > 0 && paths.length <= 256, 'runtime-input');
+        if (named.has(handle) && named.get(handle) === undefined) continue;
+        const set = named.get(handle) ?? new Set<string>();
+        for (const path of paths) set.add(repositoryPath(path, true).join('/'));
+        named.set(handle, set);
+      }
+      for (const [handle, paths] of named) {
         const folder = this.dashboard.outputs.path(grant.id, handle);
         const read: { path: string; bytes: Buffer }[] = [];
-        for (const entry of readdirSync(folder).sort()) readTree(folder, entry, read);
+        for (const entry of paths ?? readdirSync(folder).sort()) readTree(folder, entry, read);
         files.push(...read.map(({ path, bytes }) => ({ name: helperInputName(`outputs/${handle}/${path}`), bytes })));
       }
     }

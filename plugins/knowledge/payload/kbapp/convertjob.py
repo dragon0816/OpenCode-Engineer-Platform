@@ -67,6 +67,7 @@ def _sources(job, request):
         files = [(relative, path) for relative, path in found]
         skipped += links
     else:
+        skipped += job.skipped_links()
         for handle in request.get("picks", []):
             found, links = walk_files(job.pick(handle))
             skipped += links

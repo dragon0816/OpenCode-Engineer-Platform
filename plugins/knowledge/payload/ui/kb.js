@@ -2,7 +2,7 @@
 // items and 撤銷上一次, the cards with tag filters, and the ⋯ menu (更換 Skill, 重建索引, 開啟資料夾, knowledge service,
 // 刪除). There is no review step: a card that passes the check is accepted and committed.
 import { openCard, closeCard } from './card.js';
-import { confirm, dialog, pick, pickSkill } from './dialogs.js';
+import { confirm, dialog, pick, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
 import { $, fill, h, when } from './dom.js';
 import { describe, helperReason, processorName, rejection } from './errors.js';
 import { openHelp } from './help.js';
@@ -327,6 +327,8 @@ function lastBlock(kb, busy) {
       view.showRejected ? t('last.hideReasons') : t('last.showReasons')) : null,
       undo,
       blocked ? h('small', { id: 'undo-reason', class: 'muted' }, blocked) : null),
+    last?.skipped?.length ? h('p', { id: 'skipped', class: 'muted' },
+      t('last.skipped', { count: Number(last.skippedTotal ?? last.skipped.length), names: last.skipped.join(', ') })) : null,
     rejected.length ? h('ul', { id: 'rejected', class: 'rejected', hidden: !view.showRejected },
       rejected.map(item => h('li', {}, h('span', { class: 'cross', 'aria-hidden': 'true' }, '✗'),
         h('span', { class: 'name' }, String(item.name ?? item.id ?? '')), h('span', { class: 'reason' }, rejection(item)))),
@@ -395,12 +397,17 @@ async function discard() {
 }
 
 async function connectService() {
-  try {
-    const done = await app.core.call('repo.service', { action: 'connect' });
+  // Sign-in needs the service address, so it opens the same box the create dialog uses (design §3.5).
+  const body = h('div', { id: 'connect-body' });
+  const box = dialog('connect-dialog', t('service.connect'), [body],
+    [h('button', { type: 'button', value: 'cancel', id: 'connect-cancel' }, t('action.close'))]);
+  box.open();
+  await serviceBox(body, async () => {
+    box.close();
     view.error = null;
-    view.note = done?.state === 'connected' || done?.connected ? t('service.connected') : t('service.notConnected');
-  } catch (error) { view.error = error; }
-  rerenderKb();
+    view.note = t('service.connected');
+    rerenderKb();
+  });
 }
 
 // ---- index and cards ----
@@ -572,8 +579,7 @@ async function publish() {
   view.note = null;
   setProgress(t('run.publish'));
   try {
-    const status = await app.core.call('repo.service', { action: 'status' });
-    if (status?.state !== 'connected') view.error = { code: 'service-signed-out' };
+    if (!await serviceConnected()) view.error = { code: 'service-signed-out' };
     else {
       await app.core.call('repo.remote', { id: kb.id, action: 'create' });
       view.note = t('service.published');
@@ -592,7 +598,8 @@ async function pull() {
   let changed = false;
   try {
     const done = await app.core.call('repo.remote', { id: kb.id, action: 'pull', expectedHead: kb.head?.id ?? null });
-    changed = done?.changed !== false && done?.head !== kb.head?.id;
+    // { head, updated, ahead? } (design §6.2, core B): updated is false when the service had nothing new.
+    changed = done?.updated !== false && done?.head !== kb.head?.id;
     await rememberLast(kb.id, { kind: 'pull', changed, at: new Date().toISOString() });
   } catch (error) { view.error = error; }
   app.busy.delete(kb.id);

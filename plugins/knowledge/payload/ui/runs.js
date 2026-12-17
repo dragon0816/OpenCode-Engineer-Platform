@@ -5,11 +5,36 @@
 //   job result { summary: { … } }                                          → the run is over
 //
 // helpers: [{ label, prompt, inputs: [{ repo: 'skill/SKILL.md' } | { output: '<handle>' | '$self', path? }] }]
+// (mapped to core's { repo: { id, paths }, outputs: [{ handle, paths }] } by helperInputs)
 // '$self' names the output of the job that returned the task (its handle exists only after that job ended). Every
 // helper task runs with the processor the person chose (helpers.run, design §6.2); its output handle joins the outputs
 // the next job gets. next.outputs, when given, lists the earlier outputs the next job still needs; otherwise every
 // output of the run so far is staged again.
 import { CoreError } from './core.js';
+
+/**
+ * A task's inputs in core's helpers.run shape (design §6.2, core B): `{ repo?: { id, paths }, outputs?: [handle |
+ * { handle, paths }] }`. Only the named files of an output are staged, so one helper run gets one part of a rendition
+ * and stays under the helper input limit.
+ */
+export function helperInputs(kb, items, self) {
+  const paths = [];
+  const outputs = new Map();
+  for (const item of items) {
+    if (typeof item?.repo === 'string') paths.push(item.repo);
+    else if (item?.output) {
+      const handle = item.output === '$self' ? self : String(item.output);
+      if (!handle) throw new CoreError('run-invalid', 'A helper task named the output of a job that has none.');
+      if (!outputs.has(handle)) outputs.set(handle, []);
+      if (item.path) outputs.get(handle)?.push(String(item.path));
+      else outputs.set(handle, null);
+    }
+  }
+  const inputs = {};
+  if (paths.length) inputs.repo = { id: kb, paths };
+  if (outputs.size) inputs.outputs = [...outputs].map(([handle, named]) => named?.length ? { handle, paths: named } : handle);
+  return inputs;
+}
 
 export async function run(core, { kb, input, picks = [], processor, stage }, { onStep = () => {}, signal } = {}) {
   let outputs = [];
@@ -33,7 +58,7 @@ export async function run(core, { kb, input, picks = [], processor, stage }, { o
       signal?.throwIfAborted();
       if (processor === 'gateway') throw new CoreError('run-invalid', 'The worker asked for a helper on a Gateway run.');
       onStep({ phase: 'helper', index: index + 1, total: tasks.length, label: String(task.label ?? '') });
-      const inputs = (task.inputs ?? []).map(item => item?.output === '$self' ? { ...item, output } : item);
+      const inputs = helperInputs(kb, task.inputs ?? [], output);
       const done = await core.call('helpers.run', { helper: processor, prompt: String(task.prompt ?? ''), inputs });
       if (done?.output) outputs.push(done.output);
     }

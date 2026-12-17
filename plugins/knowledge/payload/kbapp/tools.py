@@ -290,10 +290,12 @@ def read_raw(index, host, args, head):
 def list_kbs(job, request):
     args = request.get("args") or {}
     _arguments(args, ("cursor",))
-    kbs = request.get("kbs")
+    # Core's tool job input (design §6.2.2): ``repositories: [{id, title, about, head}]`` for a ``granted`` tool.
+    kbs = request.get("repositories")
     if kbs is None:
-        folder = job.inputs / "kbs"
+        folder = job.inputs / "repos"
         kbs = [{"id": entry.name} for entry in sorted(folder.iterdir())] if folder.is_dir() else []
+    kbs = [item for item in kbs if isinstance(item, dict) and item.get("id")]
     offset = read_cursor(args.get("cursor"), "list")
     answer = {"kbs": []}
     taken = 0
@@ -330,8 +332,9 @@ def answer(job, host, request):
             return list_kbs(job, request)
         if tool not in ("oep_kb_find", "oep_kb_read_card", "oep_kb_read_raw"):
             raise Refusal("tool-args", detail="unknown tool")
-        if isinstance(args, dict) and "kb" not in args and request.get("kb"):
-            args = dict(args, kb=request["kb"])
+        # Core names the KB as ``repository`` (design §6.2.2); the agent's own argument is ``kb``.
+        if isinstance(args, dict) and "kb" not in args and request.get("repository"):
+            args = dict(args, kb=request["repository"])
         index = Index(job)
         try:
             if tool == "oep_kb_find":

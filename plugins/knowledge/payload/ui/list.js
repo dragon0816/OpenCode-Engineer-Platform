@@ -3,7 +3,7 @@ import { $, fill, h, when } from './dom.js';
 import { describe } from './errors.js';
 import { openHelp } from './help.js';
 import { locale, t } from './i18n.js';
-import { pickSkill, serviceBox, dialog } from './dialogs.js';
+import { pickSkill, serviceBox, serviceConnected, dialog } from './dialogs.js';
 import { run } from './runs.js';
 import { app, rememberSummaries } from './state.js';
 
@@ -168,20 +168,20 @@ async function cloneDialog() {
   const list = async () => {
     let repositories;
     try {
-      const status = await app.core.call('repo.service', { action: 'status' });
-      if (status?.state !== 'connected') { await serviceBox(body, list); return; }
+      if (!await serviceConnected()) { await serviceBox(body, list); return; }
+      // { repositories: [{ repositoryId, kbId, name, local }] } (design §6.2, core B); `local` names this app's copy.
       repositories = (await app.core.call('repo.serviceList'))?.repositories ?? [];
     } catch (error) {
       fill(body, h('p', { class: 'error', role: 'alert' }, describe(error).text));
       return;
     }
-    const local = new Set(app.repos.map(repo => repo.remote?.repositoryId).filter(Boolean));
     if (!repositories.length) { fill(body, h('p', { class: 'empty' }, t('clone.none'))); return; }
     fill(body, h('ul', { class: 'plain', id: 'clone-list' }, repositories.map(item => {
-      const here = local.has(item.id);
-      const button = h('button', { type: 'button', disabled: here, dataset: { repository: item.id } }, here ? t('clone.here') : t('clone.copy'));
+      const { local } = item;
+      const here = Boolean(local);
+      const button = h('button', { type: 'button', disabled: here, dataset: { repository: item.repositoryId } }, here ? t('clone.here') : t('clone.copy'));
       button.addEventListener('click', () => void clone(item, button, body, box));
-      return h('li', {}, h('div', {}, h('strong', {}, item.title || item.id), item.about ? h('div', { class: 'muted' }, item.about) : null), button);
+      return h('li', {}, h('div', {}, h('strong', {}, item.name || item.kbId || item.repositoryId)), button);
     })));
   };
   await list();
@@ -192,7 +192,7 @@ async function clone(item, button, body, box) {
   button.textContent = t('clone.copying');
   let id;
   try {
-    id = (await app.core.call('repo.clone', { repositoryId: item.id }))?.id;
+    id = (await app.core.call('repo.clone', { repositoryId: item.repositoryId }))?.id;
   } catch (error) {
     body.append(h('p', { class: 'error', role: 'alert' }, describe(error).text));
     for (const other of body.querySelectorAll('button[data-repository]')) other.disabled = false;

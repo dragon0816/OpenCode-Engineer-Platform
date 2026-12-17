@@ -139,11 +139,16 @@ test('undo is allowed only on an import HEAD, with a reason otherwise; rejection
   assert.equal(rejection({ code: 'unknown-code', reason: 'Worker reason' }), 'Worker reason');
 
   const refused = (code: string, params = {}) => describe({ code, params });
-  assert.equal(refused('service-refused', { reason: 'size', limit: 99614720 }).text,
+  assert.equal(refused('service-refused', { reason: 'too-large', limit: 99614720 }).text,
     '這次推送超過知識服務一次能接收的大小（95 MB）。請改成每次匯入後就推送，或請管理員調高上限。');
   assert.deepEqual(refused('service-refused', { reason: 'non-fast-forward' }).action, 'pull');
-  assert.equal(refused('service-refused', { reason: 'outdated' }).text, '知識服務版本太舊，請管理員更新。');
+  assert.equal(refused('service-refused', { reason: 'service-outdated' }).text, '知識服務版本太舊，請管理員更新。');
   assert.equal(refused('repo-dirty').action, 'discard');
+  // Core's codes reach the page as plugin-<code> (design §6.2.1); the page reads the bare name.
+  const { asCoreError } = await page('core.js');
+  const bridged = asCoreError(Object.assign(new Error('x'), { code: 'plugin-repo-dirty', detail: { code: 'plugin-repo-dirty', params: { issue: 'a' } } }));
+  assert.deepEqual([bridged.code, bridged.params], ['repo-dirty', { issue: 'a' }]);
+  assert.equal(refused('service-unavailable', { issue: 'service-pin-changed' }).text, '知識服務目前無法使用（service-pin-changed）。請稍後再試，或請管理員協助。');
   assert.equal(refused('repo-changed').action, 'reload');
   assert.equal(refused('git-missing').action, 'git');
   assert.equal(refused('helper-failed', { helper: 'codex', failure: 'unavailable', reason: 'probe-timeout' }).text, 'Codex 還不能用：檢查逾時。知識庫沒有改變。');

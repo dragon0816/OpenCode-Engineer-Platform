@@ -11,14 +11,15 @@
   "oepCompatibility": "0.0.0 || >=1.0.66 <2.0.0",
   "permissions": {
     "operations": [
-      "worker.run"
+      "worker.run",
+      "progress.emit"
     ],
-    "dataScope": "none",
+    "dataScope": "plugin-workspace",
     "workers": [
       "oep.knowledge.worker"
     ],
     "modelBroker": "approved-gateway",
-    "sourceBroker": "none"
+    "sourceBroker": "approved-sources"
   },
   "components": {
     "skills": [],
@@ -37,6 +38,147 @@
         ]
       }
     ],
+    "agentTools": [
+      {
+        "name": "oep_kb_list",
+        "description": "List the knowledge bases you may read, with their tag vocabulary and card counts. It only retrieves; it never changes a knowledge base.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "The next value of the previous page."
+            }
+          },
+          "additionalProperties": false
+        },
+        "worker": "oep.knowledge.worker",
+        "repository": {
+          "granted": true
+        },
+        "stage": [
+          ".index/summary.json"
+        ]
+      },
+      {
+        "name": "oep_kb_find",
+        "description": "Find cards in one knowledge base by tags, a related card or words in the title. It only retrieves. Answers come in pages; ask again with next for more.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "kb": {
+              "type": "string"
+            },
+            "tags": {
+              "type": "object",
+              "description": "Tag name -> accepted values. Every named tag must match; any listed value matches. An empty list accepts any value.",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "related": {
+              "type": "object",
+              "properties": {
+                "card": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "card"
+              ],
+              "additionalProperties": false
+            },
+            "title": {
+              "type": "string",
+              "description": "Words that must all appear in the title."
+            },
+            "cursor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kb"
+          ],
+          "additionalProperties": false
+        },
+        "worker": "oep.knowledge.worker",
+        "repository": {
+          "argument": "kb"
+        },
+        "stage": [
+          ".index/index.sqlite"
+        ]
+      },
+      {
+        "name": "oep_kb_read_card",
+        "description": "Read one card: its text, header, related cards both ways and the raw files it cites. It only retrieves. Long cards come in pages.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "kb": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "cursor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kb",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "worker": "oep.knowledge.worker",
+        "repository": {
+          "argument": "kb"
+        },
+        "stage": [
+          ".index/index.sqlite"
+        ]
+      },
+      {
+        "name": "oep_kb_read_raw",
+        "description": "Read the text of a raw file a card cites, by sha256 or path, one page at a time. It only retrieves.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "kb": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "path": {
+              "type": "string"
+            },
+            "cursor": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kb"
+          ],
+          "additionalProperties": false
+        },
+        "worker": "oep.knowledge.worker",
+        "repository": {
+          "argument": "kb"
+        },
+        "stage": [
+          ".index/index.sqlite"
+        ]
+      }
+    ],
     "dataSchemas": [],
     "pages": [
       {
@@ -47,6 +189,11 @@
         "strings": {
           "en": "en.json",
           "zh-TW": "zh-TW.json"
+        },
+        "ui": {
+          "entry": "ui/index.html",
+          "bridge": "^1.0",
+          "minHeight": 640
         }
       }
     ],

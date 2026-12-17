@@ -183,12 +183,15 @@ test('path ① with Claude Code: scans, PNG/JPEG-only and unreadable files are r
     '✗bad-c.md缺少必填標籤 topic',
   ]);
   // One helper run per readable file, with staged inputs only and the job's own output handle filled in.
-  const runs = await fake<{ helper: string; inputs: { output?: string; repo?: string }[] }[]>(`fake.calls.filter(call => call.method === 'helpers.run').map(call => call.params)`);
+  // Core's shape: { repo: { id, paths }, outputs: [{ handle, paths }] } (design §6.2, core B).
+  type Inputs = { repo?: { id: string; paths: string[] }; outputs?: ({ handle: string; paths: string[] } | string)[] };
+  const runs = await fake<{ helper: string; inputs: Inputs }[]>(`fake.calls.filter(call => call.method === 'helpers.run').map(call => call.params)`);
   assert.equal(runs.length, 3);
   for (const run of runs) {
     assert.equal(run.helper, 'claude-code');
-    assert.ok(run.inputs.some(input => input.repo === 'skill/SKILL.md'));
-    assert.ok(run.inputs.some(input => input.output?.startsWith('out-job-')), JSON.stringify(run.inputs));
+    assert.deepEqual(run.inputs.repo?.paths, ['skill/SKILL.md']);
+    assert.ok(run.inputs.outputs?.some(item => typeof item === 'object' && item.handle.startsWith('out-job-') && item.paths.length === 1),
+      JSON.stringify(run.inputs));
   }
   await ready(`${text('#cards-title')} === '5 張卡片 · 4 份原始資料'`);
   await screenshot('4-kb-after-run-zh-TW');
@@ -304,14 +307,14 @@ test('knowledge-service push refusals, pull and the undo reason after it', async
   assert.equal(await frame.dom('document.querySelector("#undo").disabled'), true);
   assert.equal(await read('#undo-reason'), '只能撤銷這台電腦最後一次的匯入。');
   const push = async () => { await frame.dom(`document.querySelector('#kb-menu').open = true`); await click('#menu-push'); };
-  await fake(`fake.remoteRefusal = { code: 'service-refused', params: { reason: 'size', limit: 99614720 } }`);
+  await fake(`fake.remoteRefusal = { code: 'service-refused', params: { reason: 'too-large', limit: 99614720 } }`);
   await push();
   await ready(`${text('#kb-error')} === '這次推送超過知識服務一次能接收的大小（95 MB）。請改成每次匯入後就推送，或請管理員調高上限。'`);
   await screenshot('8-push-too-large');
   await fake(`fake.remoteRefusal = { code: 'service-refused', params: { reason: 'non-fast-forward' } }`);
   await push();
   await ready(`${text('#kb-error')}.startsWith('知識服務上有這台電腦還沒有的變更。')`);
-  await fake(`fake.remoteRefusal = { code: 'service-refused', params: { reason: 'outdated' } }`);
+  await fake(`fake.remoteRefusal = { code: 'service-refused', params: { reason: 'service-outdated' } }`);
   await push();
   await ready(`${text('#kb-error')} === '知識服務版本太舊，請管理員更新。'`);
   await fake(`fake.remoteRefusal = { code: 'repo-diverged' }`);
@@ -321,8 +324,13 @@ test('knowledge-service push refusals, pull and the undo reason after it', async
   await fake(`fake.service.state = 'signed-out'`);
   await push();
   await ready(`${text('#kb-error')}.startsWith('尚未連上知識服務。') && Boolean(document.querySelector('#error-connect'))`);
+  // Signing in needs the service address (repo.service connect { url }); OEP keeps it and the sign-in.
   await click('#error-connect');
+  await ready(`Boolean(document.querySelector('#connect-dialog #service-url'))`);
+  await frame.dom(`document.querySelector('#service-url').value = 'https://knowledge.example.com'`);
+  await click('#service-connect');
   await ready(`${text('#kb-note')} === '已連上知識服務。'`);
+  assert.ok(await fake(`fake.calls.some(call => call.method === 'repo.service' && call.params.action === 'connect' && call.params.url === 'https://knowledge.example.com')`));
   await push();
   await ready(`${text('#kb-note')}.startsWith('已推送到知識服務')`);
   await frame.dom(`document.querySelector('#kb-menu').open = true`);

@@ -12,11 +12,17 @@ export class CoreError extends Error {
   }
 }
 
+/**
+ * The design's bare code for a core code. Runtime failures reach the page as `plugin-<code>` (`plugin-repo-dirty`,
+ * design §6.2.1), the same prefix the host gives every Application; the page words the bare names.
+ */
+export const bareCode = code => String(code).replace(/^plugin-/, '');
+
 /** A bridge failure as { code, params }: runtime codes arrive in error.detail ({ code, params }) or as error.code. */
 export function asCoreError(error) {
   if (error instanceof CoreError) return error;
   const detail = error?.detail && typeof error.detail === 'object' ? error.detail : {};
-  const code = String(detail.code || error?.code || 'failed');
+  const code = bareCode(detail.code || error?.code || 'failed');
   const params = detail.params && typeof detail.params === 'object' ? detail.params : {};
   return new CoreError(code, typeof error?.message === 'string' ? error.message : code, params);
 }
@@ -56,8 +62,13 @@ export function createCore(oep) {
       if (update.percent !== undefined) onProgress?.({ percent: update.percent });
       if (!terminal.has(update.state)) return;
       watching.delete(job.id);
-      if (update.state === 'succeeded') done.resolve({ result: update.result ?? {}, output: update.output ?? null });
-      else if (update.state === 'failed') done.reject(new CoreError(String(update.error || 'failed')));
+      // A worker cannot fail a job with a code, so it answers { error, params, reason } (app A): a job error too.
+      const result = update.result ?? {};
+      if (update.state === 'succeeded' && typeof result.error === 'string') {
+        done.reject(new CoreError(bareCode(result.error), String(result.reason?.en ?? result.message ?? result.error),
+          result.params && typeof result.params === 'object' ? result.params : {}));
+      } else if (update.state === 'succeeded') done.resolve({ result, output: update.output ?? null });
+      else if (update.state === 'failed') done.reject(new CoreError(bareCode(update.error || 'failed')));
       else done.reject(new CoreError(update.state === 'cancelled' ? 'cancelled' : 'timed-out'));
     };
     watching.set(job.id, settle);

@@ -1,7 +1,8 @@
 // A fake OEP core and a fake Knowledge worker for developing and testing the page without OEP (design §9 S13: "against
 // the call list of §6.2 with a fake bridge"). It keeps knowledge bases in memory and answers the page's bridge calls
-// with the shapes docs/design/KNOWLEDGE_PIPELINE_PAGE.md describes. Tests steer it through window.fake. Synthetic data
-// only. Not part of the Application package.
+// with core's real shapes (design §6.2, §6.2.1; S14 aligned them with core A and core B): runtime refusals arrive as
+// `plugin-<code>` in error.detail.code, a worker failure is a succeeded job whose result is { error, params, reason }.
+// Tests steer it through window.fake. Synthetic data only. Not part of the Application package.
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const clone = value => structuredClone(value);
@@ -20,10 +21,14 @@ const sha = text => {
 const stem = name => name.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
 const slug = name => stem(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'card';
 
-/** A refusal shaped as the runtime's PluginError: the bridge passes detail { code, params } to the page. */
+/** A refusal shaped as the runtime's PluginError: the bridge passes detail { code: 'plugin-<code>', params } to the page. */
 export function refusal(code, params) {
-  return Object.assign(new Error(code), { detail: { code, ...(params && { params }) } });
+  const prefixed = 'plugin-' + code;
+  return Object.assign(new Error(code), { code: prefixed, detail: { code: prefixed, ...(params && { params }) } });
 }
+
+/** A worker failure as app A answers it: the job succeeds with { error, params, reason } (dispatch.py). */
+const workerFailure = (code, params = {}) => ({ error: code, params, reason: { code, en: 'Synthetic worker reason', 'zh-TW': '合成的原因' } });
 
 const exampleSkill = { name: 'example-instrument-specs', tags: { product: { required: true }, topic: { required: true, values: ['calibration', 'interface', 'safety', 'specifications'] } }, sections: ['Specifications', 'Procedure'] };
 
@@ -39,11 +44,12 @@ export function createFake() {
   const fake = {
     git: 'found',
     repos: new Map(),
-    helpers: [{ id: 'claude-code', ready: true }, { id: 'codex', ready: false, reason: 'probe-timeout' }],
+    helpers: [{ id: 'claude-code', label: 'Claude Code', provider: 'claude-code', ready: true },
+      { id: 'codex', label: 'Codex', provider: 'codex', ready: false, reason: 'probe-timeout' }],
     /** What helpers.list { recheck: true } finds next, per helper id. */
     recheck: {},
-    service: { state: 'connected', repositories: [{ id: 'svc-shared-procedures', title: 'Example procedures', about: 'Synthetic shared procedures' },
-      { id: 'svc-example-manuals', title: 'Example manuals', about: 'Synthetic manuals' }] },
+    service: { state: 'connected', repositories: [{ repositoryId: 'svc-shared-procedures', kbId: 'kb-procedures', name: 'example-procedures' },
+      { repositoryId: 'svc-example-manuals', kbId: 'kb-manuals', name: 'example-manuals' }] },
     /** The next refusal of repo.remote (push/pull/create): { code, params }. */
     remoteRefusal: null,
     /** What the next pull brings: number of new cards. */
@@ -72,8 +78,9 @@ export function createFake() {
     return kb;
   }
   function commit(kb, kind, cards, raw, undoable) {
+    // Core computes undoable: only an import commit this OEP made (not one that came with a clone or a pull).
     const head = { id: sha(kb.id + kb.commits.length + kind).slice(0, 40), time: new Date(Date.UTC(2026, 11, 17, 10, 2 + kb.commits.length)).toISOString(), kind,
-      ...(undoable === false && { undoable: false }) };
+      undoable: kind === 'import' && undoable !== false };
     kb.commits.push({ ...head, cards: clone(cards), raw: clone(raw) });
     return head;
   }
@@ -88,17 +95,17 @@ export function createFake() {
     cards[0].relations = [{ type: 'part-of', card: 'x100-front-panel', title: 'X100 front panel overview', direction: 'out', resolved: true },
       { type: 'see-also', card: 'x100-accessories', direction: 'out', resolved: false }];
     addRepo({ id: 'example-instruments', title: 'Example instruments', about: 'Specifications of example instruments', cards, raw });
-    addRepo({ id: 'example-procedures', title: 'Example procedures', about: '', remote: { repositoryId: 'svc-shared-procedures' },
+    addRepo({ id: 'example-procedures', title: 'Example procedures', about: '', remote: { serviceId: 'svc', repositoryId: 'svc-shared-procedures', kbId: 'kb-procedures' },
       cards: [card('proc-warm-up', 'Warm-up procedure', { product: ['X100'], topic: ['specifications'] }, 'import', [{ n: 1, ...raw[1] }])], raw: [raw[1]],
       kind: 'import', undoable: false });
   };
 
   // ---- the bridge calls of design §6.2 ----
-  const listRepo = kb => ({ id: kb.id, title: kb.title, about: kb.about, created: kb.created, remote: kb.remote,
-    head: head(kb) ? (({ id, time, kind, undoable }) => ({ id, time, kind, ...(undoable === false && { undoable }) }))(head(kb)) : null });
+  const listRepo = kb => ({ id: kb.id, title: kb.title, about: kb.about, created: kb.created, updated: head(kb)?.time ?? kb.created, remote: kb.remote,
+    head: head(kb) ? (({ id, time, kind, undoable }) => ({ id, time, kind, undoable }))(head(kb)) : null });
   const need = id => {
     const kb = fake.repos.get(id);
-    if (!kb) throw refusal('runtime-input');
+    if (!kb) throw refusal('file-not-found');
     return kb;
   };
   const checkHead = (kb, expected) => { if (expected && expected !== head(kb).id) throw refusal('repo-changed'); };
@@ -108,42 +115,49 @@ export function createFake() {
     'repo.list': () => ({ git: fake.git, repos: fake.git === 'missing' ? [] : [...fake.repos.values()].map(listRepo) }),
     'repo.create': ({ id, title, about }) => {
       if (fake.git === 'missing') throw refusal('git-missing');
-      if (fake.repos.has(id)) throw refusal('runtime-input');
+      if (fake.repos.has(id)) throw refusal('repo-exists');
       const kb = { id, title, about, created: new Date().toISOString(), remote: null, skill: null, commits: [], dirty: false, indexHead: null, skillRaw: [] };
       fake.repos.set(id, kb);
-      return { id };
+      return listRepo(kb);
     },
-    'repo.delete': ({ id }) => { need(id); fake.repos.delete(id); return { ok: true }; },
+    'repo.delete': ({ id }) => { need(id); fake.repos.delete(id); return { deleted: id }; },
     'repo.revert': ({ id, expectedHead }) => {
       const kb = need(id);
       checkHead(kb, expectedHead);
       if (kb.dirty) throw refusal('repo-dirty');
       const last = head(kb);
-      if (last.kind !== 'import' || last.undoable === false) throw refusal('runtime-input');
+      if (!last.undoable) throw refusal('repo-undo-unavailable');
       const before = kb.commits.at(-2);
       commit(kb, 'undo', new Map(before.cards), new Map(before.raw));
       return { head: head(kb).id };
     },
-    'repo.discard': ({ id }) => { need(id).dirty = false; return { ok: true }; },
-    'repo.service': ({ action }) => {
-      if (action === 'connect') fake.service.state = 'connected';
+    'repo.discard': ({ id }) => { need(id).dirty = false; return { head: head(fake.repos.get(id))?.id ?? null }; },
+    // { connection: null | { serviceId, origin, username, … } }; connect needs the address (design §6.2, core B).
+    'repo.service': ({ action, url }) => {
+      if (action === 'connect') {
+        if (typeof url !== 'string' || !url) throw refusal('runtime-input');
+        fake.service.state = 'connected';
+      }
       if (action === 'disconnect') fake.service.state = 'signed-out';
-      return { state: fake.service.state };
+      return { connection: fake.service.state === 'connected'
+        ? { serviceId: 'svc', origin: 'https://knowledge.example.com', username: 'example-member', auth: 'marketplace' } : null };
     },
     'repo.serviceList': () => {
-      if (fake.service.state !== 'connected') throw refusal('service-signed-out');
-      return { repositories: clone(fake.service.repositories) };
+      if (fake.service.state !== 'connected') throw refusal('service-signed-out', { issue: 'service-auth' });
+      const local = new Map([...fake.repos.values()].filter(kb => kb.remote).map(kb => [kb.remote.repositoryId, kb.id]));
+      return { repositories: fake.service.repositories.map(item => ({ ...item, local: local.get(item.repositoryId) ?? null })) };
     },
     'repo.clone': ({ repositoryId }) => {
-      const item = fake.service.repositories.find(entry => entry.id === repositoryId);
-      if (!item) throw refusal('service-refused', { reason: 'not-found' });
-      const id = repositoryId.replace(/^svc-/, '');
+      const item = fake.service.repositories.find(entry => entry.repositoryId === repositoryId);
+      if (!item) throw refusal('repo-invalid');
+      const id = item.name;
+      const title = id.replace(/-/g, ' ').replace(/^./, char => char.toUpperCase());
       const raw = [{ sha256: sha(id), path: `raw/${sha(id).slice(0, 12)}.pdf`, name: id + '.pdf' }];
-      const kb = addRepo({ id, title: item.title, about: item.about, remote: { repositoryId },
-        cards: [card(id + '-overview', item.title + ' overview', { product: ['X300'], topic: ['interface'] }, 'import', [{ n: 1, ...raw[0] }])],
+      const kb = addRepo({ id, title, about: '', remote: { serviceId: 'svc', repositoryId, kbId: item.kbId },
+        cards: [card(id + '-overview', title + ' overview', { product: ['X300'], topic: ['interface'] }, 'import', [{ n: 1, ...raw[0] }])],
         raw, undoable: false });
       kb.indexHead = null;
-      return { id };
+      return listRepo(kb);
     },
     'repo.remote': async ({ id, action, expectedHead }) => {
       const kb = need(id);
@@ -153,19 +167,22 @@ export function createFake() {
         fake.remoteRefusal = null;
         throw refusal(code, params);
       }
-      if (fake.service.state !== 'connected') throw refusal('service-signed-out');
-      if (action === 'create') { kb.remote = { repositoryId: 'svc-' + kb.id }; return { ok: true }; }
+      if (fake.service.state !== 'connected') throw refusal('service-signed-out', { issue: 'service-auth' });
+      if (action === 'create') {
+        kb.remote = { serviceId: 'svc', repositoryId: 'svc-' + kb.id, kbId: 'kb-' + kb.id };
+        return { head: head(kb).id, remote: { repositoryId: kb.remote.repositoryId, kbId: kb.remote.kbId }, pushed: true };
+      }
       checkHead(kb, expectedHead);
-      if (action === 'push') return { ok: true };
+      if (action === 'push') return { head: head(kb).id, pushed: true };
       if (action === 'pull') {
-        if (!fake.pullCards) return { head: head(kb).id, changed: false };
+        if (!fake.pullCards) return { head: head(kb).id, updated: false };
         const cards = new Map(head(kb).cards);
         for (let index = 0; index < fake.pullCards; index++) {
           const added = card(`pulled-${cards.size + 1}`, `Pulled card ${cards.size + 1}`, { product: ['X100'], topic: ['safety'] }, 'import', []);
           cards.set(added.id, added);
         }
         commit(kb, 'pull', cards, new Map(head(kb).raw));
-        return { head: head(kb).id, changed: true };
+        return { head: head(kb).id, updated: true };
       }
       throw refusal('runtime-input');
     },
@@ -175,7 +192,7 @@ export function createFake() {
       const handle = nextId('pick');
       const names = next.names ?? [];
       fake.picked.set(handle, { kind, names });
-      return { handle, names: kind === 'folder' ? [next.folder ?? 'folder'] : names, count: next.count ?? names.length };
+      return { handle, kind, count: next.count ?? names.length, names: kind === 'folder' ? [next.folder ?? 'folder'] : names };
     },
     'helpers.list': ({ recheck } = {}) => {
       if (recheck) {
@@ -184,7 +201,11 @@ export function createFake() {
       }
       return { helpers: clone(fake.helpers) };
     },
-    'helpers.run': async ({ helper }) => {
+    'helpers.run': async ({ helper, inputs }) => {
+      // Core's input shape: { repo?: { id, paths }, outputs?: [handle | { handle, paths }] } (design §6.2, core B).
+      if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs) || Object.keys(inputs).some(key => key !== 'repo' && key !== 'outputs')) {
+        throw refusal('runtime-input');
+      }
       await pause(fake.jobDelay);
       if (fake.helperFailure) {
         const { code, params } = fake.helperFailure;
@@ -193,7 +214,7 @@ export function createFake() {
       }
       const state = fake.helpers.find(item => item.id === helper);
       if (!state?.ready) throw refusal('helper-failed', { helper, failure: 'unavailable', reason: state?.reason ?? 'missing' });
-      return { output: nextId('helper-out') };
+      return { output: nextId('helper-out'), files: [{ path: 'card.md', bytes: 100 }] };
     },
     'jobs.start': ({ input, picks = [], repo }) => {
       const id = nextId('job');
@@ -210,7 +231,7 @@ export function createFake() {
     if (fake.jobFailure && fake.jobFailure.op === (input.op === 'run' ? input.kind : input.op)) {
       const { code } = fake.jobFailure;
       fake.jobFailure = null;
-      throw Object.assign(new Error(code), { code });
+      return workerFailure(code);
     }
     const kb = repo?.id ? fake.repos.get(repo.id) : null;
     switch (input.op) {
@@ -224,14 +245,14 @@ export function createFake() {
       case 'process': return { next: { input: { ...input, op: 'place' }, picks: true } };
       case 'index': kb.indexHead = head(kb).id; return { summary: { kind: 'index', builtFrom: kb.indexHead } };
       case 'summary': {
-        if (!kb.indexHead) throw Object.assign(new Error('index-unavailable'), { code: 'index-unavailable' });
+        if (!kb.indexHead) return workerFailure('index-unavailable');
         const state = kb.commits.find(item => item.id === kb.indexHead);
         return { cards: state.cards.size, raw: state.raw.size, builtFrom: kb.indexHead };
       }
       case 'browse': return browse(kb, input);
       case 'card': {
         const found = head(kb).cards.get(input.id);
-        if (!found) throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
+        if (!found) return workerFailure('card-not-found');
         return clone(found);
       }
       default: throw Object.assign(new Error('runtime-input'), { code: 'runtime-input' });
@@ -246,8 +267,8 @@ export function createFake() {
       kb.indexHead = head(kb).id;
       return { summary: { kind: 'create', commit: head(kb).id } };
     }
-    if (kb.dirty) throw Object.assign(new Error('repo-dirty'), { code: 'repo-dirty' });
-    if (input.expectedHead && input.expectedHead !== head(kb).id) throw Object.assign(new Error('repo-changed'), { code: 'repo-changed' });
+    if (kb.dirty) return workerFailure('repo-dirty');
+    if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
     if (input.kind === 'cards') return place(kb, { ...input, op: 'place' }, picks);
     // ① and 更換 Skill: convert first, then the processor, then placement (design §2.4).
     const names = input.kind === 'skill' ? kb.skillRaw.map(item => head(kb).raw.get(item)?.name ?? item) : pickNames(picks);
@@ -299,7 +320,7 @@ export function createFake() {
   }
 
   function browse(kb, input) {
-    if (!kb.indexHead) throw Object.assign(new Error('index-unavailable'), { code: 'index-unavailable' });
+    if (!kb.indexHead) return workerFailure('index-unavailable');
     const state = kb.commits.find(item => item.id === kb.indexHead);
     const all = [...state.cards.values()].sort((a, b) => a.title.localeCompare(b.title));
     const wanted = Object.entries(input.tags ?? {});

@@ -34,6 +34,11 @@ export async function rememberLast(id, summary) {
   const fitted = { ...summary, rejected: [...(summary.rejected ?? [])], removed: [...(summary.removed ?? [])] };
   fitted.rejectedTotal = summary.rejectedTotal ?? fitted.rejected.length;
   fitted.removedTotal = summary.removedTotal ?? fitted.removed.length;
+  // Links in picked folders core did not follow (input/staging.json): a few names are enough to find them.
+  const skipped = Array.isArray(summary.skipped) ? summary.skipped.map(String) : [];
+  fitted.skippedTotal = summary.skippedTotal ?? skipped.length;
+  fitted.skipped = skipped.slice(0, 10);
+  delete fitted.index;
   while (size(fitted) > viewerLimit && (fitted.rejected.length || fitted.removed.length)) {
     if (fitted.rejected.length >= fitted.removed.length) fitted.rejected.pop();
     else fitted.removed.pop();
