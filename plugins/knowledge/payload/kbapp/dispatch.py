@@ -11,11 +11,13 @@ from core with ``{tool, args, kb, head}``.
 | ``place`` | check, place and commit a run; build the index |
 | ``rebuild`` | missing renditions and a new index (rebuild, clone, pull) |
 | ``index-status`` | whether the index reflects HEAD |
+| ``questions``, ``questions-save``, ``questions-import``, ``ask`` | stage 5 測試: the question set and one benchmark
+  question (kbapp/bench.py) |
 """
 
 import json
 
-from . import index
+from . import bench, index
 from .chain import page_reason, run_step
 from .convertjob import run_convert
 from .db import connect_readonly
@@ -107,11 +109,16 @@ OPERATIONS = {
     "card-list": card_list_job,
     "verify": verify_job,
     "select": select_job,
+    # Stage 5 測試 (1.0.3).
+    "questions": bench.questions_job,
+    "questions-save": bench.save_job,
+    "questions-import": bench.import_job,
+    "ask": bench.ask_job,
 }
 
 
 PAGE_OPS = ("run", "index", "summary", "browse", "card", "raw-text", "settings", "raw-list", "card-list", "verify",
-            "select")
+            "select", "questions", "questions-save", "questions-import", "ask")
 
 
 TRIMMED = ("rejected", "removed", "skipped")  # summary lists the page shows a part of, with <key>Total
