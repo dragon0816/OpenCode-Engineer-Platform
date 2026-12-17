@@ -8352,3 +8352,24 @@ Follow-up to the entry above after a review of `t3/bi-freeze-kb-inbox`.
   `d6b9ad0`, `2ad6e78`) go into OEP 1.0.66; until then, on 1.0.64/1.0.65: a question naming a product finds its rows
   only through the passage words (the new card names help once core matches cards by name), a damaged PDF shows the
   generic 「無法讀取此來源或送審。」 message, and 「開啟審核並核准」 opens the review without moving to 核准.
+
+## 2026-12-17 · Knowledge-Base 1.2.20: Gemini review of 1.2.19 (branch `t3/compact-kb-builder-header`)
+
+- **Version.** 1.2.19 was packed but not uploaded; a packed number is spent (as 1.2.16 was), so this round is 1.2.20.
+  Worker 1.7.6 (extract.py changed). `oepCompatibility` stays `0.0.0 || >=1.0.60 <2.0.0` (OEP 1.0.64 and 1.0.65).
+- **自動執行 on one file or a URL (should fix).** It ran `bi.start` in automatic mode, which stops at `validated`, so
+  it ended at the benchmark while the page hint and the help say it goes on to 送審 and stops at 審核. On the
+  Knowledge-Base page it now runs the remaining stages as several files do (`finishAutomatic`, shared with the batch)
+  and gives the same closing message (one file converted, the held-back cards). A failed conversion keeps its own
+  reason. BI Knowledge (`multiSource` false) is unchanged.
+- **Nits.** The held-card count covers the selected domain only (`scopedCandidates`); an ended 自動執行 time shows
+  only on the run it ended on, never when it ended without one; the closing 「已送審」 message gives way to
+  「已決定全部…」 once every card is decided, keeping its held-card and failed-file notes; the approve focus looks
+  only in the opened review tab (core, ships with 1.0.66 like `2ad6e78`); a later H1 in one Markdown file names the
+  rows below it; in English the stage row stays inside a 516–700 px header (names may break between words inside a
+  chip, never inside a word or between CJK characters, and 自動執行 moves below the stages rather than covering
+  them). Rejected for the stage row: a smaller font (still overflowed at 580 px) and ellipsis on the names (the
+  1.2.17 field test asked for whole names).
+- **Tests.** Items 1, 3, 4, 6 and 7 have tests that fail without the fix. Item 2 has none: it needs a domain-scoped
+  automatic run with held cards in another domain, which no page fixture builds. Item 5 has none: one review tab is
+  visible at a time, so the wider search had no reachable wrong match; it is a guard.

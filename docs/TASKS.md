@@ -3933,7 +3933,18 @@ Branch `t3/bi-freeze-kb-inbox` (from `t3/compact-kb-builder-header`). DECISIONS 
 - [x] Package: `Documents/OEP-ops/kb-app-rounds/1.2.19/Knowledge-Base.oepapp` (3,631,033 bytes, SHA-256
   `afb5c834f54467dad1cee41be083d9cc983db6e42962b876d54333c076568db8`; KB 1.2.19, worker 1.7.5,
   `0.0.0 || >=1.0.60 <2.0.0`). Not pushed, not merged.
-- [ ] Field test of 1.2.19 on OEP 1.0.64/1.0.65 (items 1, 2 and 7 complete only with the core commits in 1.0.66).
+- [-] Field test of 1.2.19: replaced by 1.2.20 (Gemini review of 1.2.19, below); 1.2.19 was packed, never uploaded.
 - [ ] Step 3: core full version of 擷取方法 (helper readiness, benchmark and 「請 AI 幫我修」 on the chosen helper,
   Copilot decision) for OEP 1.0.66.
 
+## 2026-12-17 · Knowledge-Base 1.2.20: Gemini review of 1.2.19 (branch `t3/compact-kb-builder-header`)
+
+- [x] Should fix: 自動執行 on one file or a URL goes on to 送審 and stops at 審核 (`c7aaea7`).
+- [x] Nits: held-card count per domain, run time only on its run, 「已送審」 replaced once every card is decided
+  (`c7aaea7`); approve focus in the opened review tab (core `22d7c14`, ships with 1.0.66); later H1 names its rows
+  (`b21ab37`, worker 1.7.6); English stage row at 516–700 px (`4776537`).
+- [x] Step 3 work-in-progress kept apart on local branch `t3/kb-helper-stages-wip` (`425bb6c`), not in this round.
+- [ ] Gates, package and record (below once run).
+- [ ] Field test of 1.2.20 on OEP 1.0.64/1.0.65 (items 1, 2 and 7 of the 1.2.17 field test complete only with the
+  core commits in 1.0.66).
+- [ ] Step 3 resumes after this round (Copilot stays out of the helper list).
