@@ -18,7 +18,7 @@ import { webAPI } from './web-api.ts';
 const template = resolve('apps/app-sdk/templates/page-ui');
 // Methods a page may name but never use: worker-only, host-only and first-party builder methods.
 const neverAllowed = ['bi.start', 'bi.pick', 'network.request', 'event.post', 'progress.emit', 'models.complete',
-  'reviews.propose', 'drafts.create', 'sources.read', 'bi.gitcredential'];
+  'reviews.propose', 'drafts.create', 'sources.read', 'bi.gitcredential', 'models.generate', 'documents.ocr', 'bi.ocr'];
 const refusals = new Set(['bridge-forbidden', 'runtime-forbidden', 'plugin-runtime-forbidden']);
 
 test('an Application page reaches exactly the runtime methods its manifest allows, as in the SDK preview', { timeout: 180_000 }, async context => {

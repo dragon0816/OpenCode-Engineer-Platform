@@ -762,7 +762,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
     modelNotes: (aliases) => store.modelNotes(aliases) }, intake, mailbox,
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
-      markSecret, redact: runtime.redact },
+      markSecret, redact: runtime.redact, generate: runtime.appModels?.generate },
     sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
       picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule, modelNotes: (aliases) => store.modelNotes(aliases) });
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);

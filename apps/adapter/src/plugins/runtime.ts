@@ -33,6 +33,7 @@ import type { PluginEvents } from './events.ts';
 import type { PluginKnowledge } from './knowledge.ts';
 import { pluginRequest } from './network.ts';
 import { runPython } from './python.ts';
+import { GenerateError, type GenerateResult } from '../opencode/app-models.ts';
 import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
@@ -59,6 +60,8 @@ type DashboardServices = {
   markSecret?: (value: string) => void;
   redact?: (value: string) => string;
   request?: Parameters<typeof pluginRequest>[3];
+  /** models.generate (design KNOWLEDGE_PIPELINE_APP §6.2): the launcher's unscoped Applications relay. */
+  generate?: (system: string, user: string, signal: AbortSignal, beforeRequest?: () => void) => Promise<GenerateResult>;
 };
 type Draft = { id: string; title: string; reviewType: string };
 export const sourceLimit = 8 * 1024 * 1024;
@@ -1147,6 +1150,18 @@ export class PluginRuntime {
           const response = await this.knowledge.propose(prompt, input, job.signal, undefined, job.beforeRequest);
           requirePlugin('content' in response && Buffer.byteLength(response.content) <= 24_000, 'model-unavailable');
           return { content: response.content };
+        }
+        case 'models.generate': {
+          // The model's own limits (owner Q1): no call count, no prompt or size caps beyond the worker frame, no
+          // max_tokens and no own timeout; the job's timeout and cancel end it. The frozen apps keep models.complete.
+          requirePlugin(permissions.modelBroker === 'approved-gateway' && this.dashboard.generate, 'runtime-forbidden');
+          requirePlugin(Object.keys(params).every(key => key === 'system' || key === 'user') &&
+            typeof params.system === 'string' && typeof params.user === 'string' && params.user.trim(), 'runtime-input');
+          try { return await this.dashboard.generate(params.system, params.user, job.signal, job.beforeRequest); }
+          catch (error) {
+            job.signal.throwIfAborted();
+            throw error instanceof GenerateError ? new PluginError(error.code) : new PluginError('model-unavailable');
+          }
         }
         case 'reviews.propose':
           allow('review.submit');
