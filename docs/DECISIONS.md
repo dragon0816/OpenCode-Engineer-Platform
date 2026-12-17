@@ -9353,3 +9353,76 @@ unattended. 題庫 (question sets) moves to 1.0.3.
   hash prefix; the path keeps it); the store run counts files read with OCR and the stage 1 note says so (1.0.1 always
   answered 0).
 
+
+## 2026-12-18 · Knowledge 1.0.3: stage 5 測試 (question sets), review fixes (branch `t3/knowledge-1-0-3`)
+
+This is an app-only release of `oep.knowledge` 1.0.3: the worker and the page are both 1.0.3. OEP compatibility is
+unchanged (`>=1.0.66`), with no core, adapter or desktop change. The stage row is now 1 原始資料 → 2 擷取卡片 →
+3 建立關聯資料庫 → 4 產出知識庫 → 5 測試 → 6 推送, and 設定 stays a separate tab. The owner's policy still applies: no
+validation of user content, no approval gates and no time limits.
+
+- **Question-set storage:** questions live in `questions.json` at the repository root, in the legacy question-set
+  format, which is the earlier Knowledge page's export (`apps/web/src/knowledge-quality.js`).
+  - Format: `[{id, query, answer|null, class, evidence:[card ids]}]`.
+  - Each save makes a `Kind: settings` commit, like `selection.json`, so the set is versioned and pushed with the KB.
+  - The card format is unchanged.
+  - *Rejected:* one Markdown file per question. That is a new format, and the legacy export would need converting.
+  - *Rejected:* keeping the set in the viewer store. It would not be versioned or shared.
+  - *Known effect:* like 選用, a save blocks 復原 of the import before it.
+- **Lenient reading and import (`kbapp/bench.py`):**
+  - Alternative key names and zh labels are accepted.
+  - An unknown type becomes `answerable`.
+  - Invalid card ids are dropped.
+  - Repeated ids get new ones.
+  - Imports read legacy JSON (an array, `{questions}` or `{sets}`), JSON lines, CSV/TSV with or without a header, or
+    plain text with one question per line.
+  - Text is decoded as UTF-16 (BOM), then UTF-8, then cp950.
+  - Unreadable entries are skipped and counted (「有 N 筆內容讀不出來，已略過」). A file is never refused as a whole.
+  - The page merges imported questions into the set and leaves out questions already in it (same text). Export writes
+    the legacy JSON, or a CSV with a BOM (`question,answer,cards,type`).
+- **Running a question:** it goes through the agent tools' own retrieval, not a new search. The worker uses `tools.find`
+  (tags / related / title) and `tools.read_card` on the edition's index.
+  - Ranking: a tag value named in the question, then title words, tag words and summary words. Words are Latin words
+    plus CJK bigrams, without particles.
+  - The top 6 cards are read, plus up to 2 related to the best two.
+  - *Rejected:* full-text search or embeddings. Agents do not use them, so the score would measure something they never
+    see.
+- **The answer and the judge use the processor chosen in 設定:**
+  - Gateway: `models.generate`, with the context halved on `context-too-long`.
+  - Claude Code or Codex: helper tasks, with the answer in `answer.md` and the verdict in `verdict.md`.
+  - The prompts are fixed: `prompts/answer.md` (the reply form 「Found / Cards / answer」) and `prompts/judge.md`
+    (YES / NO plus one sentence).
+  - The page needs no new setting.
+- **Checks:**
+  - Expected cards are a deterministic check: every expected card must be cited.
+  - Agreement with the expected answer is the judge's call.
+  - A `no-evidence` question matches when the answer is 「知識庫沒有答案」.
+  - A question with no expectations matches when the AI answered.
+- **One small chain per question, driven by the page** (`op: ask`, `ui/runs.js`). This gives progress per question
+  (「測試第 i／N 題」) and cancel between questions. A failed question shows a plain reason and the others go on.
+  *Rejected:* one worker run for the whole set, which gives no per-question progress and makes one failure stop it.
+- **Results and history:**
+  - The summary reads 「N 題中 M 題符合」, plus how many could not be completed.
+  - Each question shows the answer, the cited cards (which open the card panel) and the checks.
+  - The last run is kept in memory for the session.
+  - The last 10 scores per KB (time, score, processor) are kept in the viewer store (`bench`). A cancelled run is not a
+    score.
+- **全部自動執行:** it runs 測試 after 產出知識庫 only when the KB has questions; otherwise 測試 is 略過. The score
+  never stops the run or 推送.
+- **Job budget:** with the Gateway, one question costs one job. With a helper it costs two or three jobs. OEP's limit of
+  20 jobs a minute per page then makes the page wait (等候中), which is not a failure.
+- **Review fixes:**
+  - ② now checks `summary.pending === 0` for 「沒有新的原始資料」.
+  - Raw files that were waiting but gave no card and no refusal make ② fail with
+    「AI 沒有從這些原始資料做出任何卡片…」 (`cards-none`), and 全部自動執行 stops.
+  - Every visit of a KB gets its own view object, so a run from an earlier visit cannot draw over a new one. The
+    person's choices and the stage row carry over.
+  - The raw-text promise in flight is cached per SHA-256, so redrawing starts no second job.
+  - `card_job` and `_unindexed_card` show raw names via `shown_name`.
+- **Legacy UI reused (copied, not imported):**
+  - From `knowledge-quality.js`: the question list with 編輯 / 刪除, the editor (question, expected answer, type,
+    expected evidence from a search), the JSON format, one run button with progress and cancel, and per-question
+    answer / citations / outcome.
+  - The help text is adapted from `docs/help/usage/knowledge-quality.md`.
+  - The legacy model picker and the replacing import were dropped. The processor comes from 設定, and an import adds to
+    the set.

@@ -4392,3 +4392,26 @@ or desktop change. DECISIONS 2026-12-18 「Knowledge 1.0.2」. Candidate: `OEP-o
   in one run.
 - [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.2.oepapp` over 1.0.1.
 - [ ] Not pushed, not merged to `main`.
+
+## 2026-12-18 · Knowledge 1.0.3 (branch `t3/knowledge-1-0-3`, app-only, not pushed)
+
+`oep.knowledge` 1.0.3: stage 5 測試 (question sets) and the 1.0.2 review fixes. OEP compatibility is unchanged
+(`>=1.0.66`), with no core, adapter or desktop change. See DECISIONS 2026-12-18 「Knowledge 1.0.3」. Candidate:
+`OEP-ops/candidates/Knowledge-1.0.3.oepapp`.
+
+- [x] 題庫 in `questions.json`, using the legacy format, committed and pushed with the KB.
+- [x] 新增 / 編輯 / 刪除 in the 測試 tab; expected cards are picked from a title search.
+- [x] Lenient 匯入 (legacy JSON, CSV, text) with a skipped count; 匯出 to JSON or CSV.
+- [x] One button runs every question through the agent tools' retrieval and the processor chosen in 設定.
+- [x] Per question: the answer, cited cards (open the card panel) and the checks. The summary reads 「N 題中 M 題符合」;
+  the history keeps the last 10 scores.
+- [x] Progress, cancel, and a failed question that does not stop the others.
+- [x] 全部自動執行 runs 測試 only when there are questions; the score never blocks 推送.
+- [x] Fixes: ② with nothing pending (`pending === 0`); ② that makes no card fails with `cards-none` and stops
+  全部自動執行; a per-visit view; one raw-text job in flight per file; `shown_name` in the card panel.
+- [x] Real-core pipeline test for a question-set run with the Gateway stand-in.
+- [x] Lint, typecheck, `test:app:knowledge`, `test:e2e:knowledge-page` and `test:e2e:knowledge-pipeline` pass in one
+  run.
+- [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.3.oepapp` over 1.0.2, then run a
+  question set with the Gateway and with Claude Code.
+- [ ] Not pushed, not merged to `main`.
