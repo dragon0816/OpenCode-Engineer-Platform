@@ -4471,3 +4471,23 @@ carries pdf.js).
   pages.
 - [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.5.oepapp` over 1.0.4.
 - [ ] Not pushed, not merged to `main`.
+
+## 2026-12-18 · Knowledge 1.0.6 (branch `t3/knowledge-1-0-6`, app-only, not pushed)
+
+`oep.knowledge` 1.0.6. OEP compatibility unchanged (`>=1.0.66`). See DECISIONS 2026-12-18 「Knowledge 1.0.6」.
+
+- [x] Stage 5 answers: no copyable reply line; placeholder or empty answers fail with a plain reason.
+- [x] Zero cards: per-file outcomes and counts in stage 2, 「改用內建通用 Skill 重新擷取」, example Skill named and
+  headed as datasheet-only, built-in Skill by default.
+- [x] Card section order and citation variants normalised instead of refused.
+- [x] New KB listed at once (建立中…); stage labels refreshed after every stage and run.
+- [x] Stage 5 question set bundled with browse; loading/saving/importing and job-limit wait shown.
+- [x] Stage 4 change line reworded; stage 6 always shown with 放到知識服務 for local KBs.
+- [x] Database viewer redesigned in the sqlite-web style (結構 | 內容 | 查詢), read-only.
+- [x] 1.0.5 review findings B1–N12 fixed with tests.
+- [x] One full run on `1481d21`: lint (1 488 files), typecheck, `test:app:knowledge` (273), `test:e2e:knowledge-page`
+  (42/42), `test:e2e:knowledge-pipeline` (6/6, real sandboxed worker).
+- [x] Candidate: `OEP-ops/candidates/Knowledge-1.0.6.oepapp` (SHA-256
+  `4667a6412fa41a25cf47b09cf626b4634110521e1c7856c7b2bd619c6c929085`, 2 403 560 bytes).
+- [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.6.oepapp` over 1.0.5.
+- [ ] Not pushed, not merged to `main`.

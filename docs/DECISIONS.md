@@ -9517,3 +9517,54 @@ are used (`jobs`, `files`, `nav.open`, and the `assets.pdf` host method that `ap
   last run of the session.
 - **Field diagnosis (stage 2 made zero cards from real PDFs on the test PC):** no root cause had arrived when this
   release was built; it stays open for 1.0.6 (TASKS).
+
+## 2026-12-18 · Knowledge 1.0.6: field-test fixes, sqlite-web style database viewer, 1.0.5 review fixes (branch `t3/knowledge-1-0-6`, from `t3/knowledge-1-0-5` `e05f253`)
+
+App-only release; `oepCompatibility` stays `>=1.0.66`. The stage tabs stay 1 原始資料 → 6 推送 plus 設定. Nothing the
+person writes (Skill, cards, questions, SQL) is validated or refused; only database safety limits apply.
+
+- **Stage 5 answers.** `prompts/answer.md` describes the reply form in words; there is no line that can be copied. An
+  echoed placeholder or an empty answer is a failed answer with a plain reason (`answer-placeholder`, `answer-empty`).
+- **Zero cards.** The field cause was a Skill that did not fit the data (the datasheet example used on research notes).
+  Stage 2 now records per-file outcomes (cards / empty / rejected with the reason) and shows them with the accepted,
+  rejected and empty counts and a link to the reasons in stage 3. When every file came back empty it says 「AI 認為這些
+  原始資料裡沒有 Skill 要的內容。」 with 「改用內建通用 Skill 重新擷取」, which runs the 更換 Skill path with nothing
+  picked (= the built-in general Skill). The example Skill downloads as `範例Skill-產品規格書專用-請先改寫.md` and its
+  first lines say it is for product datasheets only. No Skill at create = the built-in Skill.
+  *Rejected:* refusing or warning about a Skill that "does not fit" (owner policy: no input validation).
+- **Card normalisation instead of refusal.** Sections are reordered to Summary → Evidence → Skill sections, headings and
+  citation variants (`[raw 1]`, `(raw 1, p. 3)`, `[raw: 2 p. 4]`, `[raw]` with one raw file) are normalised, and the
+  normalised card is written (`oep.card/1` unchanged). A card is refused only when content is really missing or a fix
+  would be a guess. `prompts/card-format.md` states the order.
+- **A new knowledge base is listed at once** as 建立中… while its create run works; a failed create removes the empty
+  repository and says why on the list.
+- **Stage labels** are recomputed from the loaded data at the end of every stage and run (labels were stale after
+  全部自動執行).
+- **Stage 5 loading (30–60 s).** Cause: OEP's bridge starts at most 20 jobs a minute per page (bridge-busy), and
+  全部自動執行 uses them up; the page waited silently. Fix: the browse job carries the first page of the question set
+  (`questions: true` → `questionSet`), an auto run skips a browse that is already current, and the page shows loading,
+  saving and importing lines, plus the seconds to wait when the bridge holds a job.
+  *Rejected:* a page-side pre-wait before every job (slows every page without a limit, e.g. the fake host).
+- **Stage 6 is always shown.** A local-only knowledge base gets 「放到知識服務」 (`repo.remote` create); an old server
+  gets the plain outdated message; 全部自動執行 marks 推送 「只在這台電腦」. The 設定 auto-push toggle applies once linked.
+- **Database viewer (owner request), sqlite-web style, read-only.** Left: 「表格名稱…」 filter, table links, 「顯示輔助表格」
+  (sqlite_schema and FTS shadow tables, hidden by default). Right: 結構 (columns, CREATE statement, indexes; new worker
+  op `db-schema`) | 內容 (dense striped grid, header sort, NULL label, numbers right, one-line cells with tooltip and click
+  to expand, « ‹ 第 x / y 頁 › ») | 查詢 (history per KB with Shift+↑/↓, 執行, 匯出 JSON, 匯出 CSV with BOM, 說明 =
+  EXPLAIN QUERY PLAN, 「SQL 說明」 examples, 「± 表格定義」, 「結果（1–N）」 with copy-row). No job per keystroke or sort
+  (a table that fits one page sorts in the page; pages and structures are cached).
+- **1.0.5 review (Gemini) fixes.**
+  - B1: db answers are measured whole as the frame measures them (`json.dumps(ensure_ascii=True)`, CJK = 6 bytes)
+    against 168 KiB; long cells are cut further (「…已截斷」), then columns (`columnsCut`); answers always keep `columns`
+    and `rows`, and the page says 「結果太大」 if a stripped answer arrives anyway. raw-list / card-list pages and the
+    raw-text window are also cut by that size.
+  - B2: every auto-loading fetch keeps its error per key and shows 重試 (db tables, rows, structure; raw-text; raw and
+    card lists); nothing reloads by itself on a redraw.
+  - B3: the release scan gives the upstream policy to `payload/ui/vendor/pdfjs/{pdf.min.mjs,pdf.worker.min.mjs}` only when
+    their SHA-256 equals `node_modules/pdfjs-dist/build/`'s. *Rejected:* renaming the files to the BI names (they are a
+    different, transformed build there) and weakening the scan. Also renamed the stage 6 local-only text key to `push.onlyHere`
+    (the scan read the old key as a host name).
+  - S4 HTML body attributes dropped; S5 two loads of one file share its bytes; S6 a step/time budget on queries
+    (「查詢太久，已停止」); S7 a stale database state never redraws; N8 unknown size is unknown; N9 再試一次 restarts at
+    once; N10 comments skipped when naming a refused statement; N11 the PDF observer disconnects on failure; N12
+    `payload/licenses/pdfjs-LICENSE.md` ships in the package. BLOB size uses `len()`.
