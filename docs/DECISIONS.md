@@ -10014,3 +10014,23 @@ adds to the two above; where they differ, this one wins.
     `check_card`.
   - `merge-fix` has its own `undoBlocked` text.
 - **Estimate.** ≈ 22.5 h (+1 h: cancel mapping, streaming hash, pause summary, `basesDiffer`, tests).
+
+## 2026-12-18 · Knowledge multi-maintainer design, revision 4: helper pause keeps error params (branch `t3/kb-merge-design`)
+
+The Gemini re-check of `7ea5e72` found no blockers, and one should-fix item was partly fixed. This entry adds to the
+three above. Where it differs (the `helperFailed: <code>` and `paused: <code>` shapes), this one wins.
+
+- **Helper pause keeps the error's params.** `runtime.ts:1367-1368` folds every failure except `missing` and
+  `signed-out` into `helper-failed`; `failure` and `reason` live only in `params`.
+  - `runs.js` passes `helperFailed: { code, params }`.
+  - `merge-place-one` pauses on `helper-missing`, `helper-signed-out`, and `helper-failed` with
+    `params.failure === 'unavailable'`. Every other `helper-failed` is a per-card fallback.
+  - The summary carries `paused: { code, params }`, and the page passes it to `describe()` (`ui/errors.js`).
+- **`merge` is taken on entry.** `runs.js` `run()` takes `merge` beside `kb` and `stage` (`ui/runs.js:40-42`), so
+  `merge-rules` already has `job.merge`. `next.merge` may give only `paths`; `runs.js` fills in `id`.
+- **Fallbacks accumulate** per `mergeId` across resume rounds, merged by path, and `skip` lists all of them.
+- **The merge chain checks `mergeId`, not HEAD.** A `kind: 'merge'` chain does not check `expectedHead` the way other
+  chains do (`ui/kb.js:321`, `kbapp/chain.py:157-158`), because §5.2 commits such as Telegram's may move HEAD during it
+  and `mergeCommit` recomputes. It checks only that `mergeId` is still the open merge (`in/merge.json`,
+  `repo.resolve` → `repo-changed`).
+- **Estimate.** Unchanged, ≈ 22.5 h.

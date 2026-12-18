@@ -4566,7 +4566,9 @@ Design: [KNOWLEDGE_MULTI_MAINTAINER](design/KNOWLEDGE_MULTI_MAINTAINER.md); deci
 - [x] Gemini re-check of revision 2 (changes requested) and revision 3 fixes: page cancel mapping in `ui/core.js`,
   `basesDiffer`, `jobs.start` cancel via `jobs.cancel`, paused summary with `skip`, helper pause and bounded staging,
   streaming `hashBlob` with an atomic map, nits.
-- [ ] Gemini re-check of revision 3.
+- [x] Gemini re-check of revision 3 (no blockers) and revision 4 fixes: helper pause keeps `{ code, params }`, `merge`
+  taken on entry, fallbacks accumulate, merge chain checks `mergeId` instead of HEAD.
+- [ ] Gemini re-check of revision 4.
 - [ ] Core in OEP 1.0.67 (≈ 10 h incl. per-call cancellation and tests 1–10k).
 - [ ] Knowledge 1.0.8 with the Telegram intake (≈ 10.5 h incl. tests 11–30); integration gate with two data folders
   and a local kb-server (≈ 2 h incl. review). Total ≈ 22.5 h.

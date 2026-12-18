@@ -3,7 +3,8 @@
 Status: design, revision 3 (2026-12-18).
 - Revision 2 records the owner's answers (§15) and resolves the Gemini review of `dbf0f60` (list in DECISIONS
   2026-12-18 「Knowledge multi-maintainer design, revision 2」).
-- Revision 3 resolves the re-check of `0edbaba` (DECISIONS 「… revision 3」). Docs only; no product code. Core ships in **OEP 1.0.67**, the app side in
+- Revision 3 resolves the re-check of `0edbaba` (DECISIONS 「… revision 3」).
+- Revision 4 resolves the re-check of `7ea5e72` (DECISIONS 「… revision 4」). Docs only; no product code. Core ships in **OEP 1.0.67**, the app side in
 **Knowledge 1.0.8** (together with the Telegram intake of [KNOWLEDGE_TELEGRAM_INTAKE](KNOWLEDGE_TELEGRAM_INTAKE.md)).
 Base: [KNOWLEDGE_PIPELINE_APP](KNOWLEDGE_PIPELINE_APP.md) (cited as "pipeline §n"). App: `plugins/knowledge`
 (`oep.knowledge`). Knowledge service: `apps/kb-server`.
@@ -587,7 +588,23 @@ This applies to every long page call, not only to merges.
 
 The merge reuses the page's existing chain runner (`runChain`, `ui/kb.js:317`) with `kind: 'merge'` and
 `input: { op: 'run', kind: 'merge', mergeId }`. The processor is the KB's 預設處理方式 (`view.processor`,
-`ui/kb.js:138-145`). Steps:
+`ui/kb.js:138-145`).
+
+**Merge staging from the first step.** `run()` takes `merge` on entry (`ui/runs.js:40-42`, beside `kb` and `stage`)
+and puts `repo.merge = { id: mergeId }` into the first spec, so step 1 (`merge-rules`) already runs with `job.merge`.
+A step's `next.merge` may carry `paths` only; `runs.js` fills in `id` from the run's `merge`. In this section,
+`merge: { paths: … }` is written in that short form.
+
+**The open merge is checked by `mergeId`, not by HEAD.**
+- Other chains check `expectedHead` (`ui/kb.js:321`, `kbapp/chain.py:157-158`). A `kind: 'merge'` chain does not, and
+  its jobs commit nothing.
+- HEAD may move while it runs, for example through Telegram commits (§5.2). Those commits are expected, and core
+  recomputes at `repo.mergeCommit`.
+- What the chain does check is that the merge is still the open one: `in/merge.json` `id` must equal
+  `input.mergeId`, and the worker form of `repo.resolve` refuses any other id with `repo-changed` (§9.2). A mismatch
+  ends the chain with that code, and the page reloads the merge.
+
+Steps:
 
 1. **`merge-rules`**: §4.2 for every non-card conflict, plus the keep-modified rule for card delete conflicts. One
    `repo.resolve` call with `by: rule`.
@@ -608,12 +625,15 @@ The merge reuses the page's existing chain runner (`runChain`, `ui/kb.js:317`) w
    - **`model-unavailable` or `call-budget`** (the Gateway is down, or the job's call budget is used up) do **not**
      drop the remaining cards to manual.
      - **The chain ends.** The job returns
-       `{ summary: { kind: 'merge', open, fallback, paused: <code> } }` (the shape of step 4). It does not return a
-       `next`, because `runs.js` runs any `next` it gets (`ui/runs.js:53-55`).
-     - **The page** shows 「AI 合併暫停：<原因>」 with 「繼續 AI 合併」. It keeps the `fallback` paths in memory per
-       `mergeId`.
-     - **「繼續 AI 合併」** starts a new merge chain with `input.skip` set to those paths, so cards that already fell
-       back are not run again. Resolved cards are skipped anyway, because they are no longer open in core.
+       `{ summary: { kind: 'merge', open, fallback, paused: { code, params } } }` (the shape of step 4). It does not
+       return a `next`, because `runs.js` runs any `next` it gets (`ui/runs.js:53-55`).
+     - **The page** shows 「AI 合併暫停：<原因>」, with the reason from `describe(paused)` (`ui/errors.js`), and
+       「繼續 AI 合併」.
+     - **Fallbacks accumulate.** The page keeps the `fallback` entries (`{ path, reason }`) in memory per `mergeId`
+       and adds each round's entries to them, by path, instead of replacing them. So the manual list after several
+       resumes still shows every fallback and its reason.
+     - **「繼續 AI 合併」** starts a new merge chain with `input.skip` set to all accumulated fallback paths, so cards
+       that already fell back are not run again. Resolved cards are skipped anyway, because they are no longer open in core.
      - `call-budget` is normally avoided earlier: before each card the job checks
        `host.budget.near(calls=2, seconds=…)` (`kbapp/host.py:42-44`, as `convertjob.py:99` does) and chains to a
        fresh job with `next`.
@@ -630,12 +650,20 @@ The merge reuses the page's existing chain runner (`runChain`, `ui/kb.js:317`) w
      `merge-prepare-one` for the following card.
    - A failed helper run (`helper-failed`) is a fallback for that card only, and the chain moves on. Today any
      `helpers.run` error ends the whole run (`ui/runs.js:67`). The task therefore carries `optional: true`: `runs.js`
-     catches a helper error for such a task, unless `isCancel` (§9.6), and passes `helperFailed: <code>` in the next
-     step's input instead. 停止 between or during runs keeps every card already resolved.
-   - **Helper not usable: pause, don't fall back.** `helper-missing` and `helper-signed-out` (`runtime.ts:1365-1368`),
-     and `helper-failed` with `failure: 'unavailable'`, mean that no card can succeed. `merge-place-one` therefore
-     ends the chain with the paused summary of the Gateway path (`paused: <code>`). The page then shows the helper's
-     fix (安裝 / 登入, as `helper.notReady` does) next to 「繼續 AI 合併」.
+     catches a helper error for such a task, unless `isCancel` (§9.6), and passes
+     `helperFailed: { code, params }` in the next step's input instead.
+     - `params` is the error's `{ helper, failure, reason? }`. `runtime.ts:1367-1368` makes every failure other than
+       `missing` and `signed-out` into `helper-failed`, so the distinction lives only there.
+     - 停止 between or during runs keeps every card already resolved.
+   - **Helper not usable: pause, don't fall back.** These mean that no card can succeed:
+     - `helper-missing` and `helper-signed-out` (`runtime.ts:1365-1368`);
+     - `helper-failed` with `params.failure === 'unavailable'`.
+
+     In those cases `merge-place-one` ends the chain with the paused summary of the Gateway path,
+     `paused: { code, params }`, carrying the helper's code and params unchanged. The page passes `paused` to
+     `describe()` (`ui/errors.js`), which needs the helper name and reason, and shows the helper's fix (安裝 / 登入, as
+     `helper.notReady` does) next to 「繼續 AI 合併」. Every other `helper-failed` (`failure` `failed`, `timeout`,
+     `output-missing`, …) is a fallback for that card only.
    - **Keeping staging to one card.** `runs.js` accumulates outputs across steps (`ui/runs.js:58-68`), and the chain
      stages every listed output (`kbapp/chain.py:105-118`).
      `runs.js` replaces the list when `next.outputs` is given and then appends the finished job's own output (`:58-59`).
@@ -646,8 +674,9 @@ The merge reuses the page's existing chain runner (`runChain`, `ui/kb.js:317`) w
 
      So each `merge-place-one` stages at most three handles: the previous state, the prompt and exactly one helper
      output. The staging never grows with the number of cards.
-4. The last job returns `{ summary: { kind: 'merge', open: [paths], fallback: [{ path, reason }], paused?: code } }`
-   for the page.
+4. The last job returns
+   `{ summary: { kind: 'merge', open: [paths], fallback: [{ path, reason }], paused?: { code, params } } }` for the
+   page. For the Gateway path, `params` is `{}`, or the model error's params.
 
 Other worker changes:
 
@@ -797,9 +826,16 @@ fast-forward. The service needs no change. Checked against the code:
     `stageWork` shows it as cancelled. An `optional` helper task that is cancelled ends the run instead of recording
     `helperFailed`.
 28. **Pause and continue.**
-    - Gateway `model-unavailable` and helper `helper-signed-out` both end the chain with `summary.paused`, never a
-      `next`.
-    - 「繼續 AI 合併」 passes `skip` and does not re-run cards that fell back.
+    - These all end the chain with `summary.paused = { code, params }`, never a `next`, and the page's text comes
+      from `describe(paused)` with the helper's name and reason:
+      - Gateway `model-unavailable`;
+      - helper `helper-signed-out`;
+      - helper `helper-failed` with `params.failure: 'unavailable'` (`reason: 'disabled'`).
+    - A `helper-failed` with `failure: 'timeout'` is a fallback for that card only, and the chain continues.
+    - 「繼續 AI 合併」 passes `skip` with every accumulated fallback path and does not re-run those cards. After two
+      resume rounds, the manual list still shows the first round's fallbacks with their reasons.
+    - A Telegram-style commit that moves HEAD during the chain does not stop it. A `mergeId` that no longer matches
+      the open merge ends the chain with `repo-changed`.
 29. **Helper staging stays small.** Over 5 cards on the helper route, each `merge-place-one` stages at most three
     handles.
 30. **兩者都保留 at 80 characters.** An 80-character id yields a renamed id within 80 characters that matches the id
