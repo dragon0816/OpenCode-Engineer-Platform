@@ -4449,7 +4449,9 @@ adapter or desktop change. See DECISIONS 2026-12-18 「Knowledge 1.0.4」. Candi
 ## 2026-12-18 · Knowledge 1.0.5 (branch `t3/knowledge-1-0-5`, app-only, not pushed)
 
 `oep.knowledge` 1.0.5. OEP compatibility unchanged (`>=1.0.66`), no core change. See DECISIONS 2026-12-18
-「Knowledge 1.0.5」.
+「Knowledge 1.0.5」. Candidate: `OEP-ops/candidates/Knowledge-1.0.5.oepapp` (SHA-256
+`5d974c2be0fe43fa5811bfdfa7593d9d5bf58540d6d71156b5055d97acd6bf41`, 2 329 701 bytes; larger than 1.0.4 because it
+carries pdf.js).
 
 - [x] Stage 1 two panes: file list with 選用 and state on the left; 預覽 / 原始碼 / 用系統開啟 on the right. HTML
   (sanitised, `sandbox=""`), PDF (bundled pdf.js), images, Markdown and text inline; Office as converted text plus
@@ -4462,6 +4464,8 @@ adapter or desktop change. See DECISIONS 2026-12-18 「Knowledge 1.0.4」. Candi
 - [x] Tests: Python (`test_page_105.py`), fake-host browser tests (two-pane preview, ranged large file, database view),
   real-core pipeline (raw-bytes, db ops, and a PDF preview in OEP's real app frame).
 - [x] Walk-through as a new user on the fake host; fixed the fake core calling a typo a write.
+- [x] One full run on `abe5445`: lint (1 478 files), typecheck, `test:app:knowledge` (250), `test:e2e:knowledge-page`
+  (35/35), `test:e2e:knowledge-pipeline` (6/6).
 - [ ] Field diagnosis: stage 2 made zero cards from real PDFs on the test PC (root cause not yet received).
 - [ ] Core follow-up to consider: a page-side byte read (so a preview does not cost jobs), and Office preview for app
   pages.
