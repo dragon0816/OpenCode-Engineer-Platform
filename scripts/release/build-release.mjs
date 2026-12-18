@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unzipSync, zipSync } from 'fflate';
-import { decodeText, detect } from '../phase0/secret-scan.mjs';
 import { complianceArtifacts, npmComponent, openCodeComponent, productionPackages, pythonComponents } from './compliance.mjs';
 import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
@@ -15,7 +14,7 @@ import { assertTarFriendly, assertTarFriendlyNames } from './zip-check.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
 import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
-import { upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from './release-scan.mjs';
+import { scanReleaseEntry } from './release-scan.mjs';
 import { biArtifact, frozenBi, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 import { knowledgeArtifact, packKnowledgePlugin, pdfjsBuildFiles } from '../plugins/knowledge.mjs';
 import { pdfVendorFiles } from '../plugins/application-ui.mjs';
@@ -137,6 +136,8 @@ function vendoredSkillComponents(files, skillRoot) {
   });
 }
 
+// The first-party Application packages, read entry by entry.
+const releasePackages = [biArtifact, kbSourcesArtifact, knowledgeArtifact];
 // The frozen BI Knowledge package carries the pdf.js it was built with; its record names those entries' digests, so a
 // later pdfjs-dist update does not change how the frozen copy is scanned (DECISIONS 2026-12-16).
 const frozenPdfDigests = Object.fromEntries(Object.entries(frozenBi.upstreamEntries).map(([path, digest]) => [path.split('/').at(-1), digest]));
@@ -162,23 +163,8 @@ function scan(files, currentPdfDigests) {
         Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes(Buffer.from(secret, encoding))))) {
         throw new Error('發行檔案含有本機憑證。');
       }
-    } else if (detect(path, secrets).length) {
-      throw new Error('發行路徑未通過敏感資料掃描。');
-    } else if (path === biArtifact || path === kbSourcesArtifact || path === knowledgeArtifact) {
-      // The first-party Applications are read entry by entry: their own files with the full rules, the pdf.js they
-      // carry unchanged under payload/ui/vendor/ with the upstream policy (release-scan.mjs).
-      for (const [entry, data] of Object.entries(unzipSync(bytes))) {
-        if (detect(entry, secrets).length) throw new Error('發行路徑未通過敏感資料掃描。');
-        scanText(path + ' → ' + entry, data, secrets, upstreamPackageEntry(entry, data, pdfDigests));
-      }
-    } else scanText(path, bytes, secrets, upstreamReleaseText(path, bytes, pdfDigests));
+    } else scanReleaseEntry(path, bytes, { secrets, pdfDigests, packages: releasePackages });
   }
-}
-
-function scanText(label, bytes, secrets, upstream) {
-  const hits = detect(decodeText(bytes), secrets);
-  const blocked = upstream ? hits.filter((hit) => upstreamBlockingHits.includes(hit)) : hits;
-  if (blocked.length) throw new Error('發行內容未通過敏感資料掃描：' + label + ' (' + blocked.join(', ') + ')');
 }
 
 async function main() {

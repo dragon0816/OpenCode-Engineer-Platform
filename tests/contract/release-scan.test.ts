@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { pdfVendorFiles } from '../../scripts/plugins/application-ui.mjs';
-import { pdfjsBuildNames, pdfVendorNames, upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from '../../scripts/release/release-scan.mjs';
+import { pdfjsBuildNames, pdfVendorNames, scanReleaseEntry, upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from '../../scripts/release/release-scan.mjs';
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -78,4 +78,31 @@ test('the Knowledge Application\'s unchanged pdfjs-dist files get the upstream p
     const blocked = upstreamPackageEntry(entry, data, digests) ? hits.filter(hit => upstreamBlockingHits.includes(hit)) : hits;
     assert.deepEqual(blocked, [], entry);
   }
+});
+
+// Knowledge 1.0.6 second review (B3): build-release.mjs also unpacks the Knowledge payload under plugins/knowledge/,
+// pdf.js included, and scans those copies with upstreamReleaseText. They pass byte for byte, never changed.
+test('the release copies of the Knowledge pdf.js get the upstream policy only byte for byte, and the release-shaped tree passes', async () => {
+  const { knowledgeArtifact, packKnowledgePlugin, pdfjsBuildFiles } = await import('../../scripts/plugins/knowledge.mjs');
+  const files = pdfjsBuildFiles();
+  const digests = { ...Object.fromEntries(Object.entries(await pdfVendorFiles()).map(([name, bytes]) => [name, sha256(bytes)])),
+    ...Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, sha256(bytes as Uint8Array)])) };
+  for (const name of pdfjsBuildNames) {
+    const path = 'plugins/knowledge/payload/ui/vendor/pdfjs/' + name;
+    const bytes = files[name] as Buffer;
+    assert.equal(upstreamReleaseText(path, bytes, digests), true, path);
+    assert.equal(upstreamReleaseText(path, Buffer.concat([bytes, Buffer.from('\n// changed')]), digests), false, path + ' changed');
+    assert.equal(upstreamReleaseText(path, bytes, undefined), false, path + ' without digests');
+    assert.equal(upstreamReleaseText('plugins/other/payload/ui/vendor/pdfjs/' + name, bytes, digests), false, name + ' in another folder');
+    assert.equal(upstreamReleaseText('plugins/knowledge/payload/ui/vendor/' + name, bytes, digests), false, name + ' outside pdfjs/');
+  }
+  // The Knowledge part of the release tree, exactly as build-release.mjs lays it out and scans it.
+  const knowledge = packKnowledgePlugin();
+  const tree: Record<string, Uint8Array> = { [knowledgeArtifact]: knowledge.bytes };
+  for (const [path, bytes] of knowledge.payload) if (path.startsWith('payload/')) tree['plugins/knowledge/' + path] = bytes;
+  assert.ok(tree['plugins/knowledge/payload/ui/vendor/pdfjs/pdf.worker.min.mjs'], 'the release tree carries pdf.js');
+  for (const [path, bytes] of Object.entries(tree)) scanReleaseEntry(path, bytes, { pdfDigests: digests, packages: [knowledgeArtifact] });
+  // Without the digests the same pdf.js is read with the full rules, and the scan stops on it.
+  assert.throws(() => scanReleaseEntry('plugins/knowledge/payload/ui/vendor/pdfjs/pdf.worker.min.mjs',
+    tree['plugins/knowledge/payload/ui/vendor/pdfjs/pdf.worker.min.mjs'], { packages: [knowledgeArtifact] }), /pdf\.worker\.min\.mjs/);
 });
