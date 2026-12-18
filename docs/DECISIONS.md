@@ -10004,3 +10004,33 @@ of the previous entry; everything else there stands.
   instead of dropping.
 - **Estimate (AI-agent time).** ≈ 50.5 h: core ≈ 15 h (C1 7.5 h, C2 7.5 h), S0 1.5 h, app ≈ 34 h (page 10.5 h);
   critical path ≈ 19 h.
+
+## 2026-12-18 · Test Solution 卡片: revision 4 after the second re-check (branch `t3/testsolution-app`)
+
+Design: [TESTSOLUTION_APP](design/TESTSOLUTION_APP.md) revision 4 (re-check of `f955085`, no blockers). This entry
+supersedes the export lock and the estimate of the previous entry; everything else there stands.
+
+- **Index lock separate from the commit lock (designer, re-check S1).** `serialize` in `repositories.ts` keeps two
+  locks per repository, `'commit'` and `'index'`. A `repo.apply` that writes only `.index/` takes only the index lock,
+  skips the clean check and reads `HEAD` with `git --no-optional-locks rev-parse HEAD`; if a commit lands meanwhile, the
+  rebuild fails with `repo-changed` and runs again. An export holds the commit lock, so the automatic index rebuild no
+  longer waits for it. Every `serialize` callback starts with `signal?.throwIfAborted()`, so work queued behind a lock
+  does not start after 停止 or page close. *Rejected:* deferring the rebuild until the export ends (agents would query a
+  stale index for the whole export).
+- **RPC guard (designer, re-check S2).** While fd 1 and 2 are redirected, the runner stubs all six `oep_app` RPC
+  attributes (`call`, `progress`, `post_event`, `read_source`, `read_data`, `write_data`). `saved1`, `saved2` and
+  `log_fd` are set to `None` before `try`, and each restore step has its own `try`/`except`. The worker bootstrap writes
+  frames through `sys.stdout.buffer` (fd 1), so if fd 1 cannot be restored the runner ends the worker with
+  `os._exit(70)` rather than write frames into the log.
+- **`files.export` file scope (designer, re-check S3).** T6 also changes the desktop service and main process (shell
+  save dialogs), `web.ts` routing, a suggested `name` in the reference picker and the PowerShell chooser (whose folder
+  branch must also match `save-folder`), and the method allowlists in `app-frame.js` and the SDK preview host.
+- **T11 bridge rate (designer, re-check N3).** The page bridge limit for `jobs.start` rises from 20 to 600 per 60 s for
+  every app; the runtime's job slots already bound what runs at once. The page also runs one `read` at a time, keeps
+  only the latest selection queued and retries `bridge-busy` quietly. *Rejected:* exempting read jobs (the bridge cannot
+  tell them apart without a new field); removing the limit (a page bug could flood the runtime queue).
+- **Nits (re-check N1, N2).** The `files.pick` abort uses `AbortSignal.any([grant.stop.signal, ...(client ? [client] :
+  [])])`; the prepare job mirrors the blocked-name regex verbatim (no `$` on the four config names) and measures segment
+  length after the `dot-` rewrite, cutting to 110 characters plus 8 hex characters of the hash.
+- **Estimate (AI-agent time).** ≈ 53.5 h: core ≈ 17.5 h (C1 8 h, C2 9.5 h), S0 1.5 h, app ≈ 34.5 h; critical path
+  ≈ 20 h.

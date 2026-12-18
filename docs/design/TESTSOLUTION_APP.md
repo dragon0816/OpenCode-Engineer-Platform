@@ -1,8 +1,8 @@
 # Test Solution 卡片 Application (`oep.testsolution` 1.0.0)
 
-Design · 2026-12-18 · revision 3 (owner decisions of 2026-12-18, the Gemini review of `bbb6478` and its re-check of
-`140c7a0`; phase 1: design only, no product code) · branch `t3/testsolution-app` (from `main` `e2081dc`) · target
-**OEP 1.0.67** with generic core changes T1 and T4–T7 (§11); no 1.0.66 preview (owner). Next step: a re-check, then
+Design · 2026-12-18 · revision 4 (owner decisions of 2026-12-18, the Gemini review of `bbb6478` and its re-checks of
+`140c7a0` and `f955085`; phase 1: design only, no product code) · branch `t3/testsolution-app` (from `main` `e2081dc`) · target
+**OEP 1.0.67** with generic core changes T1, T4–T7 and T11 (§11); no 1.0.66 preview (owner). Next step: a re-check, then
 implementation.
 
 ## 0. Summary
@@ -205,18 +205,24 @@ bundle into `out/files/` (an output handle), so it respects every limit of the h
 - **Paths the helper copy refuses are renamed, never dropped.** The prepare job applies, per path segment, a Python
   mirror of every rule of `copyPathAllowed`/`checkedCopyPath` (`runs/external-copy.ts:90-101`) and
   `blockedExternalName` (`runs/external-sources.ts:22`):
-  - **Blocked names** (`blocked`, `external-copy.ts:17`, case-insensitive): `agents.md`, `agents.override.md`,
-    `claude.md`, `claude.local.md`, `.claude` and `.claude.*`, `.cursor`, `.cursorrules`, `.gemini`, `gemini.md`,
-    `.env`, `mcp.json` and `.mcp.json`, `auth.json`, `config.toml`, `hooks.json`, `credentials` / `credentials.*`,
-    `credentials-*`, `credentials_*`, `secrets` and the same forms, and any name ending in `.pem`, `.pfx`, `.key`; plus
-    from `blockedExternalName` `.git`, `.ssh`, `.codex`, `.copilot`, `.oep` segments. Such a segment gets the prefix
-    `kit-` (`docs/AGENTS.md` → `docs/kit-AGENTS.md`, `.cursor` → `kit-.cursor`); a key-like extension also gets
-    `.txt` appended (`a.key` → `kit-a.key.txt`).
+  - **Blocked names.** The prepare job uses the core regex **verbatim** (copied from `external-copy.ts:17`, flags `i`,
+    applied with `re.search` to each segment):
+    `^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.claude(?:\.|$)|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|\.?mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$`.
+    Note the anchoring exactly as in core: `\.?mcp\.json`, `auth\.json`, `config\.toml` and `hooks\.json` have no `$`,
+    so they also match names that only **start** with them (`mcp.json.bak`, `config.toml.example`); `agents.md` and
+    `claude.md` likewise. A test runs both regexes over the same name list to keep them equal. Plus
+    `blockedExternalName` (`external-sources.ts:22`) segments `.git`, `.ssh`, `.codex`, `.copilot`, `.oep`. Such a
+    segment gets the prefix `kit-` (`docs/AGENTS.md` → `docs/kit-AGENTS.md`, `.cursor` → `kit-.cursor`); a key-like
+    extension also gets `.txt` appended (`a.key` → `kit-a.key.txt`).
   - **`staging-` prefix** (`/^staging-/i`, `external-copy.ts:93,99`): prefixed with `kit-` as well.
-  - **Segment length** over 120 characters: cut to 110 characters plus `-` and the first 8 hex of the segment's
-    SHA-256.
+  - **Segment length** is measured **after** the `dot-` rewrite core applies to staged inputs (`helperInputName`,
+    `plugins/app-files.ts:15`: a leading `.` becomes `dot-`, three characters longer). A segment whose staged form would
+    exceed 120 characters is cut so that its staged form is at most 110 characters, plus `-` and the first 8 hex of the
+    original segment's SHA-256.
   - **Depth** over 16 segments (`parts.length > 16`, `:92,98`): the segments from the 16th on are joined with `__` into
-    the 16th segment (then length-cut as above).
+    the 16th segment (then length-cut as above). Depth counts the staged path inside the helper copy, and core adds
+    `outputs/<handle>/` (`plugins/runtime.ts:1357`) under the copy's `oep-inputs/` folder; the prepare job
+    conservatively counts all three, so the bundle keeps at most 13 segments of its own.
   - **Leading dots** become `dot-` as core already does for staged inputs.
   - **Provider-specific folders** (`helperCustomization`, `external-copy.ts:18-24`) apply only to Antigravity and
     Copilot, which this app does not use; they are mirrored anyway so a later helper choice does not fail.
@@ -286,18 +292,33 @@ One job of the **kit worker** `oep.testsolution.kit` (`op: kit`) for the approve
      stream. The runner makes no core call during a step, so:
      1. **Before the step:** flush `sys.stdout`, `sys.stderr` and the C runtime's streams (below); `saved1 = os.dup(1)`,
         `saved2 = os.dup(2)`; open the step log as `log_fd`; `os.dup2(log_fd, 1)` and `os.dup2(log_fd, 2)`.
-     2. **RPC guard while redirected:** the runner replaces `call` and `progress` on the `oep_app` module object
-        (`sys.modules['oep_app']`, the same object as `oep_plugin`, `bootstrap.py:120-127`) with a stub that raises
-        `RuntimeError("core call during a kit step")`, so an accidental core call from kit code fails at once in the
-        step log instead of writing a frame into the log and waiting forever for an answer. The originals are kept by
-        reference and put back in step 4.
+     2. **RPC guard while redirected:** the runner replaces **all six** RPC attributes of the `oep_app` module object
+        (`sys.modules['oep_app']`, the same object as `oep_plugin`, `bootstrap.py:120-127`): `call`, `progress`,
+        `post_event`, `read_source`, `read_data` and `write_data`, each with a stub that raises
+        `RuntimeError("core call during a kit step")`. The last four are lambdas that call the bootstrap's module-global
+        `call` directly, so replacing `call` alone would not stop them. An accidental core call from kit code then fails
+        at once in the step log instead of writing a frame into the log and waiting forever for an answer. The
+        originals are kept in a dict by reference and put back in step 4. (The runner's own core calls use references
+        it took before the step, and it makes none during the step.)
      3. **Run the step** (below).
-     4. **After the step (`finally`, in this order):** `sys.stdout.flush()` and `sys.stderr.flush()`; C `fflush(NULL)`
-        through `ctypes` (`ctypes.CDLL("ucrtbase").fflush(None)`, falling back to `msvcrt` when `ucrtbase` cannot be
-        loaded; errors ignored), because the UCRT `FILE*` stdout is block-buffered on a pipe and bytes a C extension
-        `printf`-ed would otherwise flush later into the RPC pipe; then `os.dup2(saved1, 1)`, `os.dup2(saved2, 2)`;
-        close `saved1`, `saved2` and `log_fd`; restore `oep_app.call` and `progress`. Only then may the runner call
-        `progress.emit` again.
+     4. **After the step.** `saved1 = saved2 = log_fd = None` and the saved `sys.stdout`/`sys.stderr` and RPC dict are
+        assigned **before** the `try`, so the `finally` knows what was done. In the `finally`, each operation is its
+        own `try/except Exception: pass`, in this order, so one failure (for example kit code that replaced or closed
+        `sys.stdout`) never skips the rest:
+        1. flush `sys.stdout`; 2. flush `sys.stderr`;
+        3. C `fflush(NULL)` through `ctypes` (`ctypes.CDLL("ucrtbase").fflush(None)`, else `msvcrt`), because the UCRT
+           `FILE*` stdout is block-buffered on a pipe and bytes a C extension `printf`-ed would otherwise flush later
+           into the RPC pipe;
+        4. `os.dup2(saved1, 1)` if `saved1` is set; 5. `os.dup2(saved2, 2)` if `saved2` is set;
+        6. close `saved1`; 7. close `saved2`; 8. close `log_fd`;
+        9. restore `sys.stdout` and `sys.stderr` to the saved objects;
+        10. restore the six `oep_app` attributes.
+        
+        The bootstrap writes every frame through `writer = sys.stdout.buffer` taken at start (`bootstrap.py:59`), which
+        writes to fd 1, so restoring fd 1 is what matters. If `os.dup2(saved1, 1)` itself fails (only possible if the
+        saved descriptor was closed by kit code), the runner cannot send a result: it ends the process with
+        `os._exit(70)` instead of writing frames into the log, the job fails with core's generic error, and the page
+        names the step, as for `os._exit` in kit code (residual risk below).
    - **Run:** `runpy.run_path(script, run_name="__main__")`. `SystemExit` is caught (its code is the step's exit code);
      any other exception is logged with its traceback (exit code 1).
    - **After (finally):** restore everything saved; `logging.shutdown()` and remove handlers the step added to the root
@@ -471,6 +492,11 @@ them too (`^oep_[a-z\d]+(?:_[a-z\d]+){1,6}$`).
   comes in **pages of rows** from a `list` job (`cursor`, each page's JSON ≤ 128 KiB, about 1,000 short rows), and the
   page fetches the next page as the person scrolls; rows are drawn virtually (only visible rows). A card is read on
   selection with a `read` job from the index.
+- **Fast browsing and the bridge rate.** The page bridge allows 20 `jobs.start` per minute per frame
+  (`apps/web/src/app-bridge-host.js:17`), which quick arrow-key browsing in ③/④ would exceed. Core change T11 (§11)
+  raises it to a flood guard well above interactive use. The page also keeps at most one `read` job running and only
+  the latest selection queued (a newer selection replaces the queued one), and on `bridge-busy` it waits and retries
+  quietly (no error shown), showing 「載入中…」 in the card pane.
 
 ## 9. Export (stage ⑤)
 
@@ -499,8 +525,11 @@ The page calls `files.export { repo: { id, paths, exclude }, format: 'folder' | 
    gets `-2`, `-3`, … (no overwrite, no question).
 4. **ZIP:** a **streaming** writer (`fflate` `Zip` with `ZipPassThrough` for already-compressed files and `ZipDeflate`
    for text, piped to a file write stream with back-pressure; the abort signal ends the stream). Never `zipSync`.
-5. The repository is read under its per-repository lock (`plugins/repositories.ts:161`), so no commit interleaves with
-   the copy. The lock holds back only that workspace's commits, undo and discard; 停止 releases it (§11 T6).
+5. The repository is read under its per-repository commit lock (`plugins/repositories.ts:161`), so no commit
+   interleaves with the copy. The lock holds back only that workspace's commits, undo and discard; 停止 releases it.
+   **Index writes are not held back:** a message-less `.index/`-only `repo.apply` takes a separate per-repository index
+   lock instead of the commit lock (§11 T6), so the automatic index rebuild of §1 finishes during an export and never
+   sits in the app's main slot waiting for it.
 6. The export has its own job slot, so the automatic index rebuild and other stages keep working while it runs (§11 T6).
 
 **`exclude` semantics.** A list of globs over repository paths (`/` separators), matched case-insensitively: `*` matches
@@ -545,6 +574,7 @@ is unticked (a leading `!` re-includes a path, last match wins).
 | T7 | Workers do not run in UTF-8 mode (no `-X utf8` or `PYTHONUTF8` in `plugins/python.ts`, `scripts/windows/plugin-job.py`) | `pythonWorkers[].utf8: true` starts that worker with `-X utf8` | 1.0.67 |
 | T8 | Telegram turns get no application tools (`telegram/service.ts:48`, `main.ts:824`) | **A12**, already planned | 1.0.68 |
 | T9 | No way for an app to create its own bot | **A6** bot templates, already planned (template 「Test Solution 缺口顧問」) | 1.0.68 |
+| T11 | `jobs.start` limited to 20 per minute per page frame (`apps/web/src/app-bridge-host.js:17`) | Raised to 600 per 60 s (below) | 1.0.67 |
 | — | `files.pick` handles live only for the page grant (`plugins/runtime.ts:1559-1561`) | None: the kit is copied into the workspace (§2.3) | — |
 | — | Tool-call wait of about 79 s on the agent bridges (`opencode/broker-mcp.ts:184`) | None here; its planned removal after 1.0.68 also covers these tools | later |
 
@@ -609,7 +639,7 @@ pinned in `config/runtime.pin.json` `pythonData`), today used by the builder san
 | `plugins/python.ts:266` | `OEP_PLUGIN_TIMEOUT = timeoutMs + 5000` (0 would become 5,000) | `'0'` when `timeoutMs` is 0 |
 | `scripts/windows/plugin-job.py:417` | kills when `elapsed ≥ timeout` (0 would kill at once) | `timeout > 0 and elapsed ≥ timeout` |
 | `bi/windows-ocr.ts:18` | `timeout: 8_000` on `bi-ocr.ps1`, reached by stage ① through `documents.ocr` | removed; the call already passes `signal`, so job cancel and shutdown end the reading |
-| `plugins/http.ts:249-251`, `plugins/runtime.ts:1556` | `files.pick` gets no client abort; its only end besides the person was the picker's 120 s timer (removed in T6) | `files.pick` joins the abort-wired method list, and `runtime.ts:1556` passes `AbortSignal.any([grant.stop.signal, client])` to the picker, so closing the page closes the dialog wait |
+| `plugins/http.ts:249-251`, `plugins/runtime.ts:1556` | `files.pick` gets no client abort; its only end besides the person was the picker's 120 s timer (removed in T6) | `files.pick` joins the abort-wired method list, and `runtime.ts:1556` passes `AbortSignal.any([grant.stop.signal, ...(client ? [client] : [])])` to the picker (the same form as `runtime.ts:1362` and `:1578`), so closing the page closes the dialog wait |
 
 Cancel keeps working through the existing paths: `jobs.cancel` aborts the controller, the stop file is written, and the
 wrapper's `stopped()` and owner-exit checks (`plugin-job.py:417`) end the Job. Tests use a fake clock to prove no timer
@@ -617,13 +647,27 @@ fires and that cancel ends a running step. The `helpers.run` 600 s cap removal i
 
 ### T6 — `files.export`
 
-- **Save dialogs in both hosts, no timer.**
-  - Desktop: `apps/launcher/src/desktop-channel.ts` gains `save-folder` (choose a parent folder) and `save-file`
-    (save-as `.zip`) messages. The existing `pick-folder` 120 s timer (`desktop-channel.ts:97`) is removed.
-  - Browser-mode OEP: the dialog is the PowerShell chooser, so `runs/reference-picker.ts` gains the kinds
-    `save-folder` and `save-file` (`PickerKind`), and `scripts/windows/Pick-OEPLocalReference.ps1` gains them in its
-    `-Kind` set: `save-folder` reuses its folder dialog, `save-file` uses `System.Windows.Forms.SaveFileDialog` with the
-    `.zip` filter and the suggested name. Its 120 s `timeout` (`reference-picker.ts:16`) is removed; `signal` stays.
+- **Save dialogs in both hosts, no timer.** Every file that takes part:
+  - **Desktop service side.** `apps/launcher/src/desktop-channel.ts` gains `save-folder` (choose a parent folder) and
+    `save-file` (save-as `.zip`) messages with `name` (the suggested folder or file name). The existing `pick-folder`
+    120 s timer (`desktop-channel.ts:97`) is removed.
+  - **Desktop shell side.** `apps/desktop/src/service.ts:76-91` handles only `pick-folder` (`#pickFolder`); it gains
+    `save-folder` and `save-file` cases and `#saveFolder`/`#saveFile` that answer with `saved-path`. `apps/desktop/src/
+    main.ts:261-265` provides `pickFolder` with `dialog.showOpenDialog`; it gains `saveFolder` (`showOpenDialog` with
+    `openDirectory`, `createDirectory`, default path from `name`) and `saveFile` (`dialog.showSaveDialog` with the
+    `.zip` filter and `defaultPath: name`).
+  - **Routing.** `apps/launcher/src/web.ts:61-62` sends only `kind === 'folder'` to the desktop picker; it also sends
+    `save-folder` and `save-file` there when the desktop shell is present, and to `pickLocalReference` otherwise.
+  - **Browser-mode OEP.** `runs/reference-picker.ts` gains the kinds `save-folder` and `save-file` (`PickerKind`) and a
+    `name?: string` parameter on `ReferencePicker`, passed as `-Name`. `scripts/windows/Pick-OEPLocalReference.ps1`
+    adds them to its `ValidateSet` and a `-Name` parameter; its folder branch (line ~120, `if ($Kind -eq 'folder')`)
+    becomes `if ($Kind -eq 'folder' -or $Kind -eq 'save-folder')`, and `save-file` uses
+    `System.Windows.Forms.SaveFileDialog` with the `.zip` filter and `FileName = $Name`. Its 120 s `timeout`
+    (`reference-picker.ts:16`) is removed; `signal` stays.
+  - **Method allowlists.** `files.export` is added to `runtimeMethods` in `apps/web/src/app-frame.js:15-18` and to the
+    SDK preview host's method list and permission switch (`apps/app-sdk/src/preview.ts:40-42` with the same rule as
+    the `repo.*` calls, `dataScope === 'plugin-workspace'`, and `:78`), so a page in OEP and in the SDK preview can call
+    it.
   - A dialog wait ends by the person, page close (client abort, below) or shutdown.
 - **Async with progress and cancel.** Today a page call is one request and response (`plugins/http.ts:244-263`), and
   only a few methods get the client's abort signal. `files.export` joins that list (`http.ts:249-251`) for the dialog
@@ -640,13 +684,45 @@ fires and that cancel ends a running step. The `helpers.run` 600 s cap removal i
   repository's `serialize` callback before the first file.
 - **Progress detail.** `Update` (`plugins/runtime.ts:60`) gains `detail?: string` (the current repository path, cut to
   200 characters) and `bytes?: { done, total }`; any job may set them. The page shows 「正在匯出 BI/…/x.md（12%）」.
-- **Repository lock.** The copy holds that workspace's per-repository lock (`plugins/repositories.ts:161`), so during an
-  export only **that workspace's** `repo.apply`, `repo.revert` and `repo.discard` wait; other workspaces, reads, tool
-  calls (staged copies) and the page are not blocked. 停止 aborts the copy and releases the lock at once; the partial
-  output is deleted.
+- **Repository lock.** The copy holds that workspace's per-repository commit lock (`plugins/repositories.ts:161`), so
+  during an export only **that workspace's** committing `repo.apply`, `repo.revert` and `repo.discard` wait; other
+  workspaces, reads, tool calls (staged copies) and the page are not blocked. 停止 aborts the copy and releases the lock
+  at once; the partial output is deleted.
+- **A separate index lock, so an export never blocks the index rebuild.** Without it, the rebuild started on entering
+  ⑤ would wait in `serialize` behind the export with its message-less `.index/`-only `repo.apply`
+  (`plugins/repositories.ts:338`) while holding the app's only main slot and a global slot, blocking ① and ② on every
+  workspace. Change in `repositories.ts`:
+  - `serialize` gains a lock name: `'commit'` (today's lock, every call that commits, reverts, discards or exports) and
+    `'index'`. A message-less apply (only `.index/` may change, `:360`) takes **only** the `'index'` lock. A committing
+    apply whose tree also holds `.index/` paths takes `'commit'` and then `'index'` (always in that order, so no
+    deadlock).
+  - The index-only path makes no Git change and must not race a concurrent commit on Git's own lock file: it skips the
+    dirty check (`clean`, which only concerns tracked files, and `.index/` is excluded anyway) and reads HEAD for its
+    `expectedHead` check with `git --no-optional-locks rev-parse HEAD`. If a commit lands between the index build and
+    its apply, the check fails with `repo-changed`, and the page's automatic rebuild (§1) runs again for the new HEAD.
+  - *Why this and not deferring the rebuild:* the export never reads `.index/` (it is always excluded), so the two
+    cannot conflict; deferring would need page state per workspace and would show a stale consistency report in ⑤
+    for the whole export.
+- **Abort after acquiring a lock.** Every callback passed to `serialize` (`apply` at `repositories.ts:338-339`, revert,
+  discard, export) starts with `signal?.throwIfAborted()`, so work queued behind a long lock does not start after its
+  caller was cancelled.
 - **Streaming ZIP** with `fflate` `Zip` into a file stream, honouring the signal (§9.2); `.git/` and `.index/` always
   excluded; the `exclude` glob rules of §9.2.
 - Permission: the existing `dataScope: "plugin-workspace"` (own repositories only); no new gate.
+
+### T11 — Bridge rate for `jobs.start`
+
+Today a page frame may call `jobs.start` 20 times in any 60 s (`apps/web/src/app-bridge-host.js:17`), then gets
+`bridge-busy` (`:183`). Reading cards while browsing ③/④ starts one `read` job per card, so a person moving through
+the list with the arrow keys reaches it in seconds.
+
+- **Chosen: raise the limit to a flood guard well above interactive use, 600 per 60 s** (10 per second sustained),
+  for every app. *Why:* the bridge cannot tell a read job from another (the job kind is inside the app's own `input`),
+  so exempting `read` jobs would need a new manifest or call field; the slot rules of the runtime already bound how much
+  actually runs at once, so the rate only needs to stop a runaway page loop. *Rejected:* exempting read-kind jobs (a new
+  field for one app's notion of "read"); removing the limit (a page bug could then flood the runtime queue).
+- The page still behaves well under any limit: one `read` job at a time, only the latest selection queued, and on
+  `bridge-busy` a quiet wait and retry (§8).
 
 **What works on OEP 1.0.66 as is** (no change needed): workspaces as repositories, picks and staging, conversion with
 `documents.ocr`, helper runs, one-commit runs and undo, read-only agent tools for Gateway and helper turns, the split
@@ -678,7 +754,17 @@ wrapper loop), no start timer, no OCR reading timer, cancel and shutdown end the
 wait; T6 save dialogs without timer in desktop and browser mode, export folder and streaming zip of a 1 GB synthetic tree
 with flat memory, `.git/` and `.index/` always excluded, glob rules, an index rebuild job runs during an export, page
 close and 停止 end the export, delete the partial output and release the repository lock, `detail` and `bytes` in the
-job updates; T7 `-X utf8`.
+job updates, an index-only `repo.apply` completes while an export holds the commit lock, a committing apply waits for
+it, work queued behind a lock does not start after its signal was aborted, `files.export` allowed by `app-frame.js` and
+the SDK preview host, desktop `save-folder`/`save-file` through the shell's dialogs and browser-mode through the
+PowerShell chooser with the suggested name; T7 `-X utf8`; T11 21 `jobs.start` calls within a minute succeed and the
+601st within 60 s gets `bridge-busy`.
+
+**Kit runner tests (app):** a kit step that calls each of the six `oep_app` attributes gets the stub error in its log
+and the runner's own `progress.emit` works afterwards; a step that replaces `sys.stdout` with a closed file, and one that
+`printf`s from C through `ctypes`, still leave fd 1 and the RPC stream intact (the next frame parses); the prepare
+job's copy of the `blocked` regex matches the core regex on a shared name list (including `mcp.json.bak` and
+`config.toml.example`), and dot-leading segments are cut by their staged length.
 
 **End to end** (synthetic kit, real core): create a workspace from the fixture kit, add one source of each type, draft
 with a fake helper, approve some rows, run the kit steps, see cards, findings and stats; a failing step shows its log;
@@ -694,24 +780,23 @@ past 2,000 rows, in en and zh-TW. **Release gates:** `test:plugins`, the app's t
 | Step | Work | Code h | Test h |
 | --- | --- | --- | --- |
 | S0 | Spike: stage, diff and `repo.apply` 730 MB of synthetic sources (staging copy, worker copy, commit); a synthetic kit tool via `runpy` with the data pack | 1 | 0.5 |
-| C1 | Core T1, T4 (pins, Pillow licence and notices, closure check, opt-in staging with the exclude filter), T5 (complete, with the OCR timer and `files.pick` abort), T7 | 5 | 2.5 |
-| C2 | Core T6: save dialogs in desktop and browser mode, picker timers, export job class and slot, page-linked signal, `Update` detail, streaming zip, globs | 5 | 2.5 |
+| C1 | Core T1, T4 (pins, Pillow licence and notices, closure check, opt-in staging with the exclude filter), T5 (complete, with the OCR timer and `files.pick` abort), T7, T11 | 5.5 | 2.5 |
+| C2 | Core T6: save dialogs in desktop (launcher channel, desktop service and main) and browser mode (picker, PowerShell chooser with name), routing in `web.ts`, method allowlists in `app-frame.js` and the SDK preview, picker timers, export job class and slot, page-linked signal, `Update` detail, separate index lock and abort after acquiring, streaming zip, globs | 6.5 | 3 |
 | A1 | Front matter parser, card model, index, summary, automatic rebuild | 2.5 | 1 |
 | A2 | Gap rules and checks, fill rates | 1.5 | 1 |
 | A3 | Converter (copied) plus HTML/PNG/`.ppt` notes, hash detection, workspace import, kit load with exclusions | 1.5 | 1 |
-| A4 | Kit runner with per-step isolation, fd 1 and C stdio handling, RPC guard, TEMP, path pre-check, diff, failed-run logs | 3.5 | 1.5 |
+| A4 | Kit runner with per-step isolation, fd 1 and C stdio handling, six-attribute RPC guard, failure-proof restore, TEMP, path pre-check, diff, failed-run logs | 4 | 1.5 |
 | A5 | Prepare job with the full helper-copy path rules, helper drafting, draft merge, review and approve, promote | 3 | 1 |
 | A6 | Six agent tools with paging | 1.5 | 1 |
 | A7 | Page: stages, ⚙ 設定, split viewer, safe Markdown with wikilinks and table fix, paged virtual list, gaps view, export view, help, en/zh-TW | 8 | 2.5 |
 | A8 | Synthetic kit fixtures, end to end, independent review round and fixes, build entry | 1 | 2.5 |
-| **Total** | | **33.5** | **17** |
+| **Total** | | **36** | **17.5** |
 
-**≈ 50.5 agent-hours** (core ≈ 15 h, S0 1.5 h, app ≈ 34 h). Revision 2 said 46 h and the re-check put it at about
-45.5 h without T10, flagging A7 and C2 as tight. This revision drops T10 (−0.5 h) and adds the Pillow licence work,
-the exclude filter, the OCR timer and `files.pick` abort (C1 +1 h), browser-mode dialogs, the export slot, the
-page-linked signal and progress detail (C2 +2.5 h), C stdio and the RPC guard (A4 +0.5 h), the full path rules (A5
-+0.5 h) and more page time (A7 +1 h). Order: S0 first; then core C1 and C2 in parallel (two agents, ≈ 7.5 h each) and
-app A1–A6 in parallel, A7 against a fake core; then A8. Critical path ≈ 19 h.
+**≈ 53.5 agent-hours** (core ≈ 17.5 h: C1 8 h, C2 9.5 h; S0 1.5 h; app ≈ 34.5 h). Revision 3 said 50.5 h, which the
+second re-check called realistic. Revision 4 adds T11 (C1 +0.5 h), the desktop shell and routing files, the method
+allowlists, the suggested name and the separate index lock (C2 +2 h), and the complete RPC guard with a failure-proof
+restore (A4 +0.5 h). Order: S0 first; then core C1 and C2 in parallel (two agents, 8 h and 9.5 h) and app A1–A6 in
+parallel, A7 against a fake core; then A8. Critical path ≈ 20 h.
 
 ## 13. Owner decisions (2026-12-18, all resolved)
 
@@ -766,3 +851,15 @@ Resolved in the re-check: B2, B4, S2–S7. The remaining items were checked agai
 | N1 full helper-copy path rules | Confirmed (`external-copy.ts:17,90-101`): every blocked name, `staging-`, 120-character segments, 16-segment depth | §4.2 |
 | N2 T10 cleanup | Done | — |
 | Estimate | ≈ 50.5 h (A7 and C2 raised as flagged) | §12 |
+
+## 16. Re-check of 2026-12-18 (Gemini, no blockers on `f955085`)
+
+| Item | Finding | Where |
+| --- | --- | --- |
+| S1 export blocks the index rebuild | Confirmed (`repositories.ts:161,338-360`): one lock per repository. Chosen: separate `'commit'` and `'index'` locks, `.index/`-only applies take only the index lock, skip the clean check and read `HEAD` with `--no-optional-locks`; a commit landing meanwhile makes the rebuild fail with `repo-changed` and retry. Rejected: deferring the rebuild until the export ends (agents would query a stale index for minutes). Every `serialize` callback starts with `signal?.throwIfAborted()` | §9.2, §11 T6 |
+| S2 RPC guard | All six `oep_app` attributes stubbed; `saved1`, `saved2`, `log_fd` set to `None` before `try`; each restore step in its own `try`/`except`. Correction: bootstrap writes frames through `sys.stdout.buffer` (`bootstrap.py:59`), that is fd 1, so a failed restore ends the worker with `os._exit(70)` | §4.3 |
+| S3 `files.export` file scope | Full list: launcher channel, desktop `service.ts:76-91` and `main.ts:261-265`, `web.ts:61-62` routing, picker kinds and `name`, the PowerShell chooser (`-Name`, folder branch for `save-folder`), allowlists in `app-frame.js:15-18` and SDK `preview.ts:40-42,78`; C2 now 6.5 + 3 h | §11 T6 |
+| N1 signal form | `AbortSignal.any([grant.stop.signal, ...(client ? [client] : [])])` | §11 T5 |
+| N2 regex and `dot-` length | Regex mirrored verbatim (no `$` on the four config names); segment length measured after the `dot-` rewrite, cut to 110 characters plus 8 hex of the hash | §4.2 |
+| N3 bridge rate | T11: `jobs.start` limit raised from 20 to 600 per 60 s; rejected: exempting read jobs (the bridge does not know which jobs only read) and removing the limit; the page also queues its reads and retries `bridge-busy` quietly | §8, §11 T11 |
+| Estimate | ≈ 53.5 h (C1 +0.5, C2 +2, A4 +0.5); critical path ≈ 20 h | §12 |

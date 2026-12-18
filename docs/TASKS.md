@@ -4566,11 +4566,15 @@ its output never enter this repository; fixtures are synthetic.
 - [x] Gemini re-check of revision 2 (changes requested) and revision 3: T10 dropped (owner), T4 Pillow licence,
   absent pack and exclude filter, C stdio flush and RPC guard, export job slot and page link, browser-mode save
   dialogs, OCR timer and `files.pick` abort, full helper-copy path rules, estimate ≈ 50.5 h.
-- [ ] Gemini re-check of revision 3.
+- [x] Gemini re-check of revision 3 (no blockers) and revision 4: separate commit and index locks with abort after
+  acquiring, six-attribute RPC guard with a failure-proof restore, full `files.export` file scope (desktop shell,
+  routing, suggested name, allowlists), signal form, verbatim regex and `dot-` length, T11 bridge rate 600 per 60 s,
+  estimate ≈ 53.5 h.
+- [ ] Gemini re-check of revision 4.
 - [ ] Core for OEP 1.0.67: T1 `helpers.run` output types, T4 Python data pack for app workers (PyYAML, python-pptx,
   Pillow with licence and notices, XlsxWriter, closure check, exclude filter), T5 no job timers (incl. OCR timer and
-  `files.pick` abort), T6 `files.export`, T7 UTF-8 workers (≈ 15 h with tests).
-- [ ] App 1.0.0 (≈ 35.5 h incl. S0): S0 spike, A1–A8 of §12; owner field test with the real kit on the company test PC
+  `files.pick` abort), T6 `files.export`, T7 UTF-8 workers, T11 bridge `jobs.start` rate (≈ 17.5 h with tests).
+- [ ] App 1.0.0 (≈ 36 h incl. S0): S0 spike, A1–A8 of §12; owner field test with the real kit on the company test PC
   only.
 - [ ] 1.0.68: dedicated bot through A6 bot templates and A12 Telegram tools.
 - [ ] Not pushed, not merged to `main`.
