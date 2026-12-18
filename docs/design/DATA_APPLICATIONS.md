@@ -1,6 +1,6 @@
 # Data Applications: core framework, SDK, template, Skill and four apps
 
-Design · 2026-12-18 · revision 2 · first drafted on `t3/data-apps-design` (based on `6828c6d`); aligned on
+Design · 2026-12-18 · revision 3 (after the Gemini review) · first drafted on `t3/data-apps-design` (based on `6828c6d`); aligned on
 `t3/apps-intake-design` with the Knowledge Telegram design and the owner decisions of 2026-12-18 · no product code.
 Owner request of 2026-12-17 (four data apps, agent and bot writes, dogfooding, "OEP grows with the user").
 The intake-routing and unattended-job interfaces it shares with Knowledge Telegram
@@ -32,23 +32,24 @@ replies that the data apps need are in place.
 
 | # | Core change | Kind |
 | --- | --- | --- |
-| A1 | **App records store**: `plugin-data/<app>/records.sqlite`, owned and opened only by core. Tables: `records(collection, id, data JSON, person_fields JSON, created_at, updated_at, deleted_at)` and `revisions(rev, batch, collection, id, before JSON, after JSON, actor_kind, actor_id, at)`. Indexes on the fields that `dataSchemas` mark `x-oep-index`. The app id always comes from the grant or job, never from parameters | new |
-| A2 | Calls (page and worker): `records.query { collection, where?, search?, orderBy?, cursor? }`, `records.get`, `records.aggregate { collection, groupBy, count\|sum, where? }`, `records.put { collection, data, match? }` (create, or merge into the record whose `uniqueKey` or `match` fields agree), `records.update { id, set }`, `records.delete { id }` (soft), `records.history { collection?, id?, batch?, cursor? }`, `records.undo { rev \| batch }`, `records.purge { id }` (page only). Page event `records.changed { collection, ids, actor }` on the existing bridge `on()` | new |
-| A3 | **Person wins**: a field last written by a person (page edit) is never overwritten by an agent, bot, intake or schedule write. The skipped fields are returned as `kept`. The page can still change them, and so can an agent with `records.update { force: true }` when the user asked for it in conversation | new |
-| A4 | **Write agent tools**. `components.agentTools[]` accept `records: { collection, action: query\|get\|put\|update\|delete\|history\|undo }`, and core answers them directly, without a worker. Worker-backed tools may declare `writes: true`, and their tool job may then call `records.*` (still no repository writes, network or Git). Every call is one `batch` with `actor_kind agent\|bot` and the agent id | extend |
-| A5 | **Access grants**: migration `agent_app_access (agent_id, plugin_id, can_write)` (next free number), separate from `agent_app_reads`, which stays for repositories. On install, the main agent gets read and write to every data app automatically (owner decision), and the app's bound bots get it too. The owner can turn any of these off, and give other bots access, with the existing Agents page checkboxes (讀取 / 寫入). This is no new gate: it is the 1.0.66 grant model plus one column | extend |
+| A1 | **App records store**: `plugin-data/<app>/records.sqlite`, owned and opened only by core. Tables: `records(collection, id, rev, data JSON, person_fields JSON, created_at, updated_at, deleted_at)` and `revisions(rev, batch, collection, id, before JSON, after JSON, actor_kind, actor_id, at)`. `before` and `after` are **whole-row snapshots** `{ data, person_fields, deleted_at }`, so undo also restores which fields a person owns and whether the record was deleted. Indexes on the fields that `dataSchemas` mark `x-oep-index`. The app id always comes from the grant or job, never from parameters | new |
+| A2 | Calls (page and worker): `records.query { collection, where?, search?, orderBy?, cursor? }`, `records.get`, `records.aggregate { collection, groupBy, count\|sum, where? }`, `records.put { collection, data, match?, expectedRev? }` (create, or merge into the record whose `uniqueKey` or `match` fields agree; array fields marked `x-oep-merge: union` in `dataSchemas`, such as `card_files[]`, `phones[]`, `emails[]`, are merged as a set union instead of replaced; with `expectedRev` a stale write fails `record-changed`), `records.update { id, set, expectedRev? }`, `records.delete { id }` (soft), `records.history { collection?, id?, batch?, cursor? }`, `records.undo { rev \| batch }`, `records.purge { id }` (page only). Page event `records.changed { collection, ids, actor }` on the existing bridge `on()` | new |
+| A3 | **Person wins**: a field last written by a person (page edit) is never overwritten by an agent, bot, intake or schedule write. The skipped fields are returned as `kept`. The page can still change them, and so can an agent with `records.update { force: true }` when the user asked for it in conversation. `force` and agent `records.delete` have no confirmation: they rely on the one-click 撤銷 of the batch (§2) | new |
+| A4 | **Write agent tools**. `components.agentTools[]` accept `records: { collection, action: query\|get\|put\|update\|delete\|history\|undo }`, and core answers them directly, without a worker. Worker-backed tools may declare `writes: true`, and their tool job may then call `records.*` and `schedules.run` (1.0.69; still no repository writes, network or Git). Every call is one `batch` with `actor_kind agent\|bot` and the agent id. Code changes: `agentToolsFor` (`runtime.ts:589-593`) today offers an app's tools only to agents with a repository grant; it becomes "a repository grant **or** an `agent_app_access` row", and drops the write tools (`records` put/update/delete/undo and `writes: true`) when `can_write = 0`. The helper bridge (`help/helper-mcp.ts:20-21, 73`) stops calling every app tool read-only: write tools get `readOnlyHint: false, destructiveHint: true` and the guidance text says which tools write. **Names.** Today the first enabled app (by id) wins a duplicate tool name (`runtime.ts:563-570`). First-party OEP tools now always win, and the SDK's `validate` and the packer require app tool names to start with `oep_<app suffix>_` (the last segment of the app id, e.g. `oep_cards_*` for `oep.cards`), so two apps cannot collide | extend |
+| A5 | **Access grants**: migration `agent_app_access (agent_id, plugin_id, can_write)` (next free number), separate from `agent_app_reads`, which stays for repositories. On the **first** install of an app, the main agent gets read and write automatically (owner decision), and the app's bound bots get it when they are bound. Updates and re-enables never re-grant: an access the owner turned off stays off. The owner can turn any of these off, and give other bots access, with the existing Agents page checkboxes (讀取 / 寫入). This is no new gate: it is the 1.0.66 grant model plus one column | extend |
 | A6 | **Bot templates**: `components.botTemplates[] { id, name, introduction, instructions, skill }`. Page call `bots.create { template }` creates an ordinary Gateway assistant through the existing agent-template path (`runs/agent-templates.ts`), with the app's Skill and read and write access, and binds it in the `app_bots` table of I1 (1.0.67). Reusing an existing bot is I1's `bots.bind`; one bot may be bound to several apps. Linking Telegram uses the existing Telegram page | new |
 | A7 | Remove `dataLimit` (128 KiB) and the 32-writes-per-job cap from `data.write`. Paging uses the 256 KiB frame | relax |
-| A8 | **Agent hand-off to intake** (was B5): generic agent tool `oep_app_submit { app, attachment, rule? }` hands a conversation attachment to an app's intake (I2 job, I4 reply). See APP_INTAKE_AND_UNATTENDED_JOBS, "Later interfaces" | new |
+| A8 | **Agent hand-off to intake** (was B5): generic agent tool `oep_app_submit { app, attachment, rule? }` hands a conversation attachment to an app's intake (I2 admission, I4 replies). **Attachments.** `attachment` is the id of a file already in the conversation's attachment store (`runs/attachments.ts`). Web chat already stores uploads there. On Telegram, `router.ts:263` sends a main-chat message to `chatMessage`, which reads only the text, so a photo with no intake match is dropped today; 1.0.68 stores such a photo or document as a conversation attachment and starts the turn with its id (caption as text), so the agent can pass it on. **Replies.** The admission receipt is the tool's result. The job's later `reply` goes to the source conversation: for Telegram through the spool (I4); for web chat it is appended to the chat session as an assistant notice (`oep_app_submit` stores the session id as the reply target) | new |
 | A9 | **Retire the built-in 業務訪談 template** when 拜訪記錄 ships: it leaves the new-assistant list. Old Sales notes are not migrated (owner decision); assistants already made from it are left as they are | remove |
+| A10 | **Uninstall cleanup.** `plugins.onUninstall` (`main.ts:819-822`) today revokes repository reads and clears job outputs. It also removes the app's `app_bots` rows, its `plugin_jobs` rows and their output handles (already covered by `jobOutputs.clear`), its `plugin_schedules` (1.0.69), its `agent_app_access` rows, its records store, and every `OEP/APP/<app>/*` credential in Credential Manager (1.0.69). The uninstall dialog lists these so the person sees what goes (no new gate) | extend |
 
 **1.0.69: schedules and connections (core C), plus 開發看板 1.0.0 and 官網資訊 1.0.0**
 
 | # | Core change | Kind |
 | --- | --- | --- |
 | C1 | **Schedules**: `components.schedules[] { id, worker, every: 15m\|1h\|6h\|1d, label }`. Core runs each one as an unattended job (I2, `trigger.kind: "schedule"`). Page calls `schedules.list`, `schedules.update { id, every?, paused? }` and `schedules.run { id }`. At most one run per schedule at a time: a tick that finds a run still going is skipped, not queued. A tick missed while OEP was closed runs once at start. This generic scheduler replaces nothing for now: the legacy `bi.inboxschedule` stays frozen | new |
-| C2 | **Connections**: `components.connections[] { id, label, auth: none\|bearer\|header\|basic, header? }`. Page call `connections.set { id }` opens **OEP's own host-rendered secure dialog**, not the page, for the base URL plus token or user and password. The secret goes to Windows Credential Manager as `OEP/APP/<app>/<id>`, and the URL into core's record. `connections.list` returns `{ id, origin, configured }`, never the secret. `connections.clear { id }`. A connection with `auth: none` holds no secret, so it may instead be set from the app's own 設定 with `connections.set { id, urls: [...] }` and may hold several base URLs (for a website app) | new |
-| C3 | `network.request { connection, path \| url, method?, query?, headers?, body? }`: core builds the URL on the connection's base URL (origin plus any path prefix, such as a self-hosted Confluence context path; for a several-URL connection, `url` must be under one of them), adds the authorization header, follows redirects only within that origin (the header is dropped otherwise), and redacts the secret from the response. The worker never holds the token. The origin the person set is the allowed host, so `outboundHosts` is not needed. The 1.0.x `credentials.use` environment-variable path keeps working for existing apps, but the SDK and Skill no longer teach it. **TLS:** requests run in the OEP service, which already starts with Node's `--use-system-ca` (`apps/desktop/src/main.ts`), so a self-hosted server with a company or private CA that Windows trusts works with no extra step. There is no per-connection certificate prompt or pinning (no new gate); an untrusted certificate fails with `connection-certificate-untrusted`, and the page says to have the company CA installed in Windows | extend |
+| C2 | **Connections**: `components.connections[] { id, label, auth: none\|bearer\|header\|basic, header? }`. Declaring connections counts as a permission: `samePermissions` (`registry.ts:37-41`) compares `connections` too, so an update that adds one shows in the normal update preview, and a job of an app with connections gets the larger `networkFrameLimit` (`python.ts:295`, today only for `outboundHosts`). Page call `connections.set { id }` opens **OEP's own host-rendered secure dialog**, not the page, for the base URL plus token or user and password. The secret goes to Windows Credential Manager as `OEP/APP/<app>/<id>`, and the URL into core's record. `connections.list` returns `{ id, origin, configured }`, never the secret. `connections.clear { id }`. A connection with `auth: none` holds no secret, so it may instead be set from the app's own 設定 with `connections.set { id, urls: [...] }` and may hold several base URLs (for a website app) | new |
+| C3 | `network.request { connection, path \| url, method?, query?, headers?, body? }`: core builds the URL on the connection's base URL (origin plus any path prefix, such as a self-hosted Confluence context path; for a several-URL connection, `url` must be under one of them), adds the authorization header, and redacts the secret from the response. The worker never holds the token. The origin the person set is the allowed host, so `outboundHosts` is not needed. **Base-URL match** is by path segment: base `https://wiki.example.test/confluence` allows `/confluence` and `/confluence/rest/...`, not `/confluence-admin`; `..` and encoded slashes are normalized before the check. **Addresses** (today's `network.ts` allows no port and only public IPv4, `pinIpv4(…, false)`): a connection with `auth` other than `none` must be HTTPS and may use a port and an RFC 1918 address (10/8, 172.16/12, 192.168/16), because self-hosted GitLab and Confluence usually live on the company LAN; loopback 127/8, link-local 169.254/16 and the other special ranges stay blocked (tests inject a fake transport instead). A connection with `auth: none` (the website app) keeps today's rule: public IPv4 only, no port. **Redirects:** a redirect to another origin is refused (`connection-redirect`); a same-origin redirect is followed with the header kept, at most 5 hops, each hop re-checked against the base-URL match and address rules. **Response cap:** 8 MiB per response (today 512 KiB), inside the `networkFrameLimit` frame; a larger body fails `network-response-limit` and the app pages its request. The 1.0.x `credentials.use` environment-variable path keeps working for existing apps, but the SDK and Skill no longer teach it. **TLS:** requests run in the OEP service, which already starts with Node's `--use-system-ca` (`apps/desktop/src/main.ts`), so a self-hosted server with a company or private CA that Windows trusts works with no extra step. There is no per-connection certificate prompt or pinning (no new gate); an untrusted certificate fails with `connection-certificate-untrusted`, and the page says to have the company CA installed in Windows | extend |
 
 ## 2. Security model
 
@@ -66,8 +67,9 @@ replies that the data apps need are in place.
   edits, all in history and undoable in one click. Person-edited fields (A3) are not overwritten. Bot writes show a
   「bot 變更」 badge on the page until the person opens them.
 - **Credentials.** Tokens enter only through OEP's secure dialog (C2) and live in Credential Manager. They never appear
-  in chat, the repo, delegate briefs, the page or the worker. Core adds them only on requests to the connection's own
-  origin, and redacts them from responses and logs (the existing `markSecret`).
+  in chat, the repo, delegate briefs, the page or the worker. Core adds them only on requests under the connection's
+  own base URL (never on a cross-origin redirect, which is refused), and redacts them from responses and logs (the
+  existing `markSecret`). Uninstall deletes them (A10).
 - **Telegram.** Unchanged: the existing account binding and allowlist decide who reaches a bot. The routing of §3 only
   decides which app gets what a bound bot receives.
 
@@ -86,6 +88,9 @@ which ship in **OEP 1.0.67**:
 | B4 `intake.reply` | I4 result field `reply`; `jobs.list` is I6 | 「已建立 範例人物（範例科技）· 可在名片頁修改或撤銷」 |
 | B5 `oep_app_submit` | A8, in 1.0.68 | "存這張名片" in the main chat |
 | — | I5 links fetched at intake | Not used in 1.0.68 |
+
+Revision 3 (review of 2026-12-18): a Telegram item is now only admitted (receipt in seconds) and the job runs
+separately with no time limit; replies after admission go through the outbound spool; see I2 and I4.
 
 Neither design adds an app-specific branch to core. The `bi` inbox and `inboxApplications` stay frozen as legacy.
 
@@ -113,7 +118,7 @@ Neither design adds an app-specific branch to core. The `bi` inbox and `inboxApp
 
 **(1) 名片 + 組織圖 `oep.cards` (1.0.68).** Collections: `companies { name, aliases[], domain }` and
 `people { name, name_en, company_id, title, department, phones[], emails[], address, card_files[], reports_to,
-rank, notes }`. The intake rule takes JPEG, PNG and HEIC from the cards bot (I1) or `oep_app_submit` (A8). One photo
+rank, notes }`. The intake rule takes any image or document from the cards bot (I1) or `oep_app_submit` (A8); Telegram photos arrive as JPEG. `documents.ocr` reads PNG and JPEG only (`bi/document-ocr.ts:42,47`) and HEIC is not an attachment image type (`runs/attachments.ts:40`); OEP adds no HEIC decoder. A HEIC or other unreadable file is not refused: the worker keeps it under `files/`, creates a record with the file and empty fields, and replies 「已保存照片，但無法讀取這種格式，請在名片頁填寫或改傳 JPEG」. One photo
 gives one record (owner decision). The worker runs `documents.ocr` and then `models.generate`, which returns the
 fields as JSON. It keeps the photo under `files/` and calls `records.put` matched on email, then phone, then name plus
 company, so the back side, or a second card of the same person, merges automatically and person-edited fields stay
@@ -178,10 +183,19 @@ tokens only in the secure dialog when this app is built.
 - **Core unit tests**: records CRUD, query and aggregate, `uniqueKey` merge, person wins, history, undo per revision
   and per batch, undo after a later change, soft delete and purge. Grants (a write tool without `can_write` is
   answered `runtime-forbidden`). The shared I1–I7 tests (1.0.67, see APP_INTAKE_AND_UNATTENDED_JOBS) cover bot binding,
-  routing, unattended jobs past 630 s, chains, replies and holds; 1.0.68 adds `bots.create`, `oep_app_submit`, the
+  routing, admission split from work, unattended jobs past every former time limit, chains, retry, replies and holds; 1.0.68 adds `bots.create`, `oep_app_submit`, the
   default main-agent grant and turning it off, and a split of a merged card. Schedules on a fake clock cover skip-while-running and missed-at-start. Connections use a
-  fake token `tok-SYNTHETIC-0000`, which must never appear in worker env, frames, results, logs or the page, plus a
-  redirect to another origin.
+  fake token `tok-SYNTHETIC-0000`, which must never appear in worker env, frames, results, logs or the page; a redirect
+  to another origin is refused with `connection-redirect` and the token is never sent there; a same-origin redirect is
+  followed (at most 5 hops); `/confluence-admin` is outside base `/confluence`; an authenticated connection to a
+  synthetic RFC 1918 address with a port works over a fake transport, `auth: none` to the same address is refused, and
+  127.0.0.1 and 169.254.0.1 are refused for both; a 9 MiB body fails `network-response-limit`. Records: undo restores
+  `person_fields` and `deleted_at`; two card photos of one person merge `card_files[]` without losing either; a stale
+  `expectedRev` fails `record-changed`. Tools: a bot with `can_write = 0` is not offered write tools; an update or
+  re-enable does not re-grant a revoked main-agent access; an app tool named like a first-party tool is not offered.
+  Uninstall removes bindings, jobs, schedules, access rows, records and the app's credentials. A8: a Telegram photo
+  to the main chat with no intake match reaches the agent as an attachment, and a web-chat `oep_app_submit` gets the
+  cards reply in the chat.
 - **SDK**: `new data-app`, then `validate`, then `pack` in CI. Preview-host fixtures. Template worker tests.
 - **App tests**: about 12 synthetic card PNGs rendered by the test, with fake names on 範例科技 and example.com
   addresses. OCR is mocked in CI, plus one live OCR run on a synthetic card. Fake GitLab and Confluence Server HTTP servers
@@ -210,37 +224,40 @@ Telegram; this design's earlier B1–B5 line (2 h) is now inside it.
 | Step | Time |
 | --- | --- |
 | Pending field fixes (`t3/1066-field-fixes`): merge and gates | 0.5 h |
-| Shared core I1–I7 with tests (I7 helper tasks without the page: 1.5 h) | 9 h |
-| Knowledge Telegram app (worker chain incl. the helper path, 設定, page, app tests, E2E) | 5.5 h |
+| Shared core I1–I7 with tests: admission split and time limits 3.5 h, I1 1.5 h, I3 2 h, I4 1 h, I5 0.5 h, I6 1.5 h, I7 1.5 h, preview stubs 0.5 h, tests 2 h | 14 h |
+| Knowledge Telegram app (worker chain incl. the helper path and stage-5 queue, 設定 with processor, page, app tests, E2E) | 6 h |
 | Review round (Gemini) and fixes, 1.0.67 build | 1.5 h |
-| **1.0.67 total** | **≈ 16.5 h** (about 9 h wall clock: core and app in parallel after the I3 and I7 contracts) |
+| **1.0.67 total** | **≈ 22 h** (about 12 h wall clock: core and app in parallel after the I3 and I7 contracts) |
 
 **OEP 1.0.68**
 
 | Step | Time |
 | --- | --- |
-| A1–A3 records store, calls, history, undo, person wins, tests | 2.5 h |
-| A4–A5 write tools in Gateway, helper MCP and broker, grants migration, main-agent default, Agents page column | 1.5 h |
+| A1–A3 records store, calls, whole-row revisions, undo, person wins, array union and `expectedRev`, tests | 3 h |
+| A4–A5 write tools (`agentToolsFor`, write filter, helper MCP hints, name rule), grants migration, first-install default, Agents page column | 2 h |
 | A6 bot templates (binding already in 1.0.67) | 0.5 h |
-| A8 `oep_app_submit`, A9 retire 業務訪談 | 0.5 h |
+| A8 `oep_app_submit` with Telegram main-chat attachments and web-chat replies | 1.5 h |
+| A9 retire 業務訪談, A10 uninstall cleanup | 0.5 h |
 | SDK: records client and components, Python helpers, preview host, `data-app` template | 2 h |
 | Skill rewrite and references | 0.5 h |
-| 名片 + 組織圖 app (OCR flow, merge and split, org-chart editor) | 3 h |
+| 名片 + 組織圖 app (OCR flow, unreadable formats kept, merge and split, org-chart editor) | 3 h |
 | 拜訪記錄 by OEP's agent (acceptance run plus fixes back into the SDK or Skill) | 1.5 h |
-| Review round (Gemini) and fixes, 1.0.68 build | 1 h |
-| **1.0.68 total** | **≈ 13 h** |
+| Review round (Gemini) and fixes, 1.0.68 build | 1.5 h |
+| **1.0.68 total** | **≈ 16 h** |
 
 **OEP 1.0.69**
 
 | Step | Time |
 | --- | --- |
-| C1–C3 schedules and connections (several-URL `auth: none`, base-URL paths, TLS error), tests | 2.5 h |
+| C1 schedules (fake clock, skip-while-running, missed-at-start) | 1 h |
+| C2–C3 connections: secure dialog, Credential Manager, LAN and port rules, redirects, segment match, 8 MiB cap, frame limit, `samePermissions`, TLS error, tests | 3 h |
 | 開發看板 app with fake servers | 2 h |
 | 官網資訊 app | 1.5 h |
-| Review round and fixes, 1.0.69 build | 1 h |
-| **1.0.69 total** | **≈ 7 h** |
+| Review round and fixes, 1.0.69 build | 1.5 h |
+| **1.0.69 total** | **≈ 9 h** |
 
-**All three releases: ≈ 36.5 h of agent time.**
+**All three releases: ≈ 47 h of agent time** (revision 2 said 36.5 h; the review added the admission split, the
+time-limit removal, retry, the connection address rules and the data-framework fixes).
 
 ## 8. Owner decisions (2026-12-18) and open questions
 

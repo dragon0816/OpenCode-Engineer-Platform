@@ -9569,3 +9569,66 @@ Supersedes the "Gateway model only" item of the entry 「Shared app intake and u
   helper is ready (could wait forever).
 - **Estimates.** I7 adds about 2 h (core 1.5 h, app 0.5 h): shared core 9 h, Knowledge Telegram app 5.5 h, 1.0.67
   ≈ 16.5 h; 1.0.68 ≈ 13 h; 1.0.69 ≈ 7 h; about 36.5 h in all.
+
+## 2026-12-18 · App intake and data apps revised after the Gemini review (branch `t3/apps-intake-design`)
+
+A Gemini review of the three designs (APP_INTAKE_AND_UNATTENDED_JOBS, KNOWLEDGE_TELEGRAM_INTAKE, DATA_APPLICATIONS)
+returned "Changes requested". Every claim was checked against the code at `99e2434`; the item-by-item table is in
+APP_INTAKE_AND_UNATTENDED_JOBS, "Review of 2026-12-18". The owner decisions of the two entries above stand. Where this
+entry differs from the entry before it (I7 `helperRuns`, the processor read from the KB), this entry wins.
+
+- **Admission is separate from work (designer).** `intake.submit` only admits an item (match, read bytes, store, queue a
+  `plugin_jobs` row) and returns; the Telegram item completes with core's receipt; the job runner starts the job when
+  the app's slot is free, and every later reply goes through the outbound spool. *Why:* the Telegram item has a 120 s
+  budget (`poller.ts` `workDeadline`, `dispatch.ts`) and holds the chat's serial key, so an intake run inside it is cut
+  at 120 s and blocks the chat; removing the 630 s intake timeout alone changed nothing. *Rejected:* raising or
+  removing the Telegram item budget (the chat would stay blocked for the whole run).
+- **Every time limit on the unattended path is listed and removed (owner policy, designer).** 630 s intake abort
+  removed; the manifest `timeoutMs` and the wrapper's `OEP_PLUGIN_TIMEOUT` are not armed for unattended jobs
+  (`OEP_PLUGIN_TIMEOUT=0` means none); I7 helper runs get no `appHelperTimeoutMs`. Page jobs and the page's
+  `helpers.run` keep their limits. Guards on reads and start-up (30 s worker start, 30 s Telegram file read, 8 s link
+  read, the 1.0.69 network guard) are put to the owner as open question 4, recommended as kept or turned into stall
+  guards.
+- **`next` is the Knowledge page's shape (designer).** Core follows `next` exactly as `ui/runs.js` does (`outputs`
+  kept when omitted, own `out/` appended, `helpers` with `helperPrompt`, helper outputs appended as staged handles,
+  `stage` paths, `picks`), plus `repo`, `key`, `quiet` for unattended runs. *Why:* `chain.py` and `bench.py` keep one
+  code path inside the 256 KiB frame. *Rejected:* the revision-2 `helpers: [{ helper, prompt, inputs }]` with
+  `input.helperRuns` (a second code path; the per-task prompt is what made results exceed the frame in 1.0.4).
+- **The background processor is a saved rule setting (designer, within the owner's per-KB choice).** 預設處理方式 is kept
+  per computer in the page's `viewer.json`, and `kb.json` has no processor, so a background worker cannot read it. 設定
+  「接收 Telegram 資料」 saves `processor` with the target KB through `intake.settings`, pre-filled from 預設處理方式.
+  *Rejected:* writing the processor into `kb.json` (it would be pushed to every computer sharing the KB, where other
+  helpers may be signed in).
+- **Links: HTML page reader, nothing refused (designer).** I5 uses `readApprovedPage` (HTML up to 2 MiB) with the link's
+  own origin as the approved set; a link the reader refuses (`http:`, port, IP) or cannot read is admitted as text with
+  `input.fetch: "failed"`. Only a message whose whole trimmed text is one URL is a link. SSRF rules unchanged.
+- **Queue keys only join runs that have not started; no carry-over (designer).** `key`/`quiet` apply when an intake job
+  or schedule creates a run; a `next` inside a run always continues it. An interrupted or failed run is retried from
+  the page (`jobs.retry`) instead of carrying its outputs into the next run; Knowledge commits stage-1 raw files at
+  once; `prune()` spares handles of retryable runs. *Rejected:* carry-over (it mixed two runs' outputs and made a
+  merged run's provenance unclear).
+- **Holds live on an app event stream (designer).** Scoped by `(plugin_id, key)`, kept alive by the page's event
+  stream (10 s heartbeat, ended 30 s after it drops), not by the 30-minute sliding page grant. The stream also carries
+  `jobs.changed` and (1.0.68) `records.changed`. `jobs.cancel` checks the run's app.
+- **Routing and replies (designer).** A bot bound in `app_bots` is intake-eligible even when its assistant uses an
+  external helper model; saving `intake.settings` resumes receipts parked as `settings`; one effect-key scheme for all
+  intake and run replies, the sent text stored on `plugin_intakes`, one final message per conversation per run.
+- **Helper readiness (designer).** I7 and the page's `helpers.run` await a probe in progress instead of failing on
+  `checking`, and map a disabled or deleted helper assistant to `helper-missing` with a clear text.
+- **Connections on the LAN (designer).** An authenticated HTTPS connection may use a port and an RFC 1918 address
+  (self-hosted GitLab/Confluence); loopback and link-local stay blocked; `auth: none` keeps public IPv4 without port.
+  Cross-origin redirects are refused; same-origin ones followed (≤ 5 hops, re-checked). Base URLs match by path
+  segment. Response cap 8 MiB; apps with connections get `networkFrameLimit`; `connections` count in
+  `samePermissions`. *Rejected:* following cross-origin redirects with the header stripped (more code and tests for no
+  known need); allowing any private address without auth (SSRF from a site the person typed).
+- **Data framework fixes (designer).** Revisions snapshot the whole row (`data`, `person_fields`, `deleted_at`); array
+  fields marked `x-oep-merge: union` merge, and `expectedRev` guards stale writes; `force` and agent deletes rely on
+  one-click undo; `agentToolsFor` also offers tools to `agent_app_access` holders and hides write tools without
+  `can_write`; helper MCP marks write tools as such; first-party tool names win and app tools must be named
+  `oep_<app suffix>_*`; the main-agent grant happens on first install only; HEIC and other unreadable card files are
+  kept with an empty record (no decoder added, nothing refused); Telegram main-chat photos without an intake match
+  become conversation attachments for `oep_app_submit`, whose web-chat replies land in the chat; uninstall removes the
+  app's bindings, jobs, schedules, access rows, records and credentials.
+- **Estimates (AI-agent time).** 1.0.67 ≈ 22 h (field fixes 0.5 h, shared core 14 h, Knowledge Telegram 6 h, review
+  and build 1.5 h; about 12 h wall clock); 1.0.68 ≈ 16 h; 1.0.69 ≈ 9 h; about 47 h in all. The reviewer suggested
+  19–22 h, 16–20 h and 9–11 h.
