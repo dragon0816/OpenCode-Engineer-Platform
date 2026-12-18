@@ -62,25 +62,29 @@ export function createCore(oep) {
     let job;
     // Another Application's job can hold OEP's slots for a moment; the page waits for one instead of failing.
     let waited = false;
-    for (;;) {
-      signal?.throwIfAborted();
-      try {
-        job = await oep.call('jobs.start', { worker: WORKER, ...spec });
-        starts.push(Date.now());
-        while (starts.length > startLimit.count * 2) starts.shift();
-        break;
-      } catch (error) {
-        const failure = asCoreError(error);
-        if (failure.code !== 'runtime-busy' && failure.code !== 'bridge-busy') throw failure;
-        // How long, from the page's own starts; unknown (null) when the slots are held by other work.
-        waited = true;
-        const seconds = failure.code === 'bridge-busy' ? startWait(starts) || null : null;
-        onProgress?.({ waiting: true, seconds });
-        tellWaiting(seconds);
-        await pause(seconds && seconds > 2 ? Math.min(seconds * 1000 - 500, 5000) : 1500);
+    try {
+      for (;;) {
+        signal?.throwIfAborted();
+        try {
+          job = await oep.call('jobs.start', { worker: WORKER, ...spec });
+          starts.push(Date.now());
+          while (starts.length > startLimit.count * 2) starts.shift();
+          break;
+        } catch (error) {
+          const failure = asCoreError(error);
+          if (failure.code !== 'runtime-busy' && failure.code !== 'bridge-busy') throw failure;
+          // How long, from the page's own starts; unknown (null) when the slots are held by other work.
+          waited = true;
+          const seconds = failure.code === 'bridge-busy' ? startWait(starts) || null : null;
+          onProgress?.({ waiting: true, seconds });
+          tellWaiting(seconds);
+          await pause(seconds && seconds > 2 ? Math.min(seconds * 1000 - 500, 5000) : 1500);
+        }
       }
+    } finally {
+      // Also when the wait ends with a cancel or another error (1.0.6 review #6): the wait line never stays.
+      if (waited) tellWaiting(0);
     }
-    if (waited) tellWaiting(0);
     const done = Promise.withResolvers();
     const settle = update => {
       if (update.percent !== undefined) onProgress?.({ percent: update.percent });

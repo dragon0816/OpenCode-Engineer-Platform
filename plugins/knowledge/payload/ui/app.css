@@ -43,8 +43,8 @@ label.inline { display: inline-flex; align-items: center; gap: var(--space-2); }
 .progress-line { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-1) 0 var(--space-2); }
 .ingest-result { margin-top: var(--space-3); border-top: 1px solid var(--line); padding-top: var(--space-2); }
 .ingest-result h3 { font-size: var(--text-base); margin: 0 0 var(--space-1); }
-.ingest-files li { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: 2px 0; border-bottom: 1px solid var(--line); }
-.ingest-files .name { font-family: ui-monospace, monospace; font-size: var(--text-sm); overflow-wrap: anywhere; flex: 1 1 16em; }
+.ingest-files li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-1); padding: 2px 0; border-bottom: 1px solid var(--line); }
+.ingest-files .name { font-family: ui-monospace, monospace; font-size: var(--text-sm); overflow-wrap: anywhere; min-width: 0; }
 .ingest-files [data-outcome="empty"], .ingest-files [data-outcome="rejected"] { color: var(--muted); }
 
 .rejected { list-style: none; margin: var(--space-2) 0 0; padding: 0; }

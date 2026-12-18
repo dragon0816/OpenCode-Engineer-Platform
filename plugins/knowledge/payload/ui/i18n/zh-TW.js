@@ -448,6 +448,9 @@ export default {
   // 1.0.5: the two-pane preview of 1 原始資料 and 資料庫內容 of 4 產出知識庫.
   'raw.showLabel': '預覽 {name}',
   'card.showRaw': '在原始資料中查看',
+  'card.cut': '這張卡片內容很長，這裡只顯示前面一部分。',
+  'card.stripped': '這張卡片太大，無法在這裡顯示內容。',
+  'card.openCardFile': '開啟完整卡片檔案',
   'preview.title': '預覽',
   'preview.choose': '在左邊選一個檔案，這裡會顯示它的內容。',
   'preview.views': '檢視方式',

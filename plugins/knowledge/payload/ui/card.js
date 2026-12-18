@@ -53,6 +53,9 @@ export async function openCard(kb, id) {
     return;
   }
   if (shown !== id) return;
+  // An answer the worker had to strip to its plain values (no sections list) is shown as too large, never as an
+  // empty card (1.0.6 second review #3).
+  if (!Array.isArray(card?.sections) && !card?.stripped) card = { id, title: card?.title, stripped: true };
   fill(element, h('div', { class: 'card-view', id: 'card-view' }, ...cardView(kb, card)));
   element.focus();
 }
@@ -82,6 +85,15 @@ function sectionTitle(name) {
 
 const smallButton = (label, action) => h('button', { type: 'button', class: 'link', onclick: action }, label);
 
+/** The notice of a card answered cut or stripped (pageops.fit_card), with the whole file one click away. */
+function sizeNotice(kb, card) {
+  if (!card.stripped && !card.cut) return null;
+  const where = h('p', { class: 'warning', id: 'card-size', role: 'status' }, t(card.stripped ? 'card.stripped' : 'card.cut'), ' ',
+    h('button', { type: 'button', class: 'link', id: 'card-open-file', onclick: () => void openRaw(kb, card.file || `cards/${card.id}.md`, where) },
+      t('card.openCardFile')));
+  return where;
+}
+
 function cardView(kb, card) {
   const tags = Object.entries(card.tags ?? {});
   const relations = Array.isArray(card.relations) ? card.relations : [];
@@ -90,6 +102,7 @@ function cardView(kb, card) {
   return [
     h('div', { class: 'panel-head' }, h('h2', { id: 'card-panel-title' }, card.title ?? card.id), close()),
     card.used === false ? h('p', { class: 'warning', id: 'card-unused' }, t('card.unused')) : null,
+    sizeNotice(kb, card),
     h('dl', { class: 'facts' },
       h('dt', {}, t('card.id')), h('dd', {}, h('code', {}, card.id)),
       card.origin ? [h('dt', {}, t('card.origin')), h('dd', {}, card.origin === 'import' ? t('card.originImport') : t('card.originSkill'))] : null,

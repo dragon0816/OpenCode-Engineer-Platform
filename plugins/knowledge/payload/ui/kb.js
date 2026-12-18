@@ -149,6 +149,13 @@ export async function openKb(root, id) {
   await Promise.all([loadHelpers(), loadBrowse({ reset: true }).then(() => loadTab())]);
 }
 
+/** Shows `error` in the screen's error line and keeps it in the state, so a redraw does not hide it (1.0.6 review #8). */
+export function showKbError(id, error) {
+  if (app.screen !== 'kb' || view?.id !== id) return;
+  view.error = error;
+  rerenderKb();
+}
+
 /** Draws the whole screen from the state (after opening, a language switch or a stage). */
 export function rerenderKb() {
   // Only the knowledge base screen is drawn here; the list (←) is never overwritten.

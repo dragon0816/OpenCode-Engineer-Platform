@@ -44,7 +44,7 @@ const ui = (name: string) => pathToFileURL(resolve('plugins/knowledge/payload/ui
 const { createCore } = await import(ui('core.js')) as { createCore: (oep: unknown) => PageCore };
 const { run } = await import(ui('runs.js')) as {
   run: (core: PageCore, spec: Json, options?: { onStep?: (step: Json) => void; signal?: AbortSignal }) => Promise<Json> };
-type PageCore = { call: (method: string, params?: Json) => Promise<any>; job: (spec: Json) => Promise<{ result: Json; output: string | null }> };
+type PageCore = { call: (method: string, params?: Json) => Promise<any>; job: (spec: Json, options?: { signal?: AbortSignal }) => Promise<{ result: Json; output: string | null }> };
 
 // The worker needs pypdfium2 (its declared dependency); OEP_PYTHON names an interpreter that has it.
 function pythonReady() {
@@ -517,6 +517,18 @@ test('stage jobs on real core: a header-less Skill, store, raw-list, select, gen
       assert.ok(plan.columns.includes('detail'));
       assert.equal(tables.tables.find((table: Json) => table.name === 'sqlite_schema').helper, true);
       assert.equal((await job({ op: 'db-tables' }, ['.index/index.sqlite'])).tables.find((table: Json) => table.name === 'raw').rows, 3);
+      // 1.0.6 second review #5: a query has no time limit (few steps, each slow: about 20 s here); 取消 stops it in the
+      // real worker, and the next query runs.
+      const controller = new AbortController();
+      const long = core.job({ input: { op: 'db-query', sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 6000) " +
+        "SELECT SUM(LENGTH(REPLACE(HEX(RANDOMBLOB(500000)), 'A', 'BB'))) FROM n" }, repo: { id: kb, stage: ['.index/index.sqlite'] } },
+      { signal: controller.signal });
+      const cancelledAt = setTimeout(() => controller.abort(), 3_000);
+      const began = Date.now();
+      await assert.rejects(long, (error: Json) => error.code === 'cancelled');
+      clearTimeout(cancelledAt);
+      assert.ok(Date.now() - began < 12_000, 'cancelled, not run to its end');
+      assert.deepEqual((await job({ op: 'db-query', sql: 'SELECT COUNT(*) FROM raw' }, ['.index/index.sqlite'])).rows, [[3]]);
     } finally { await at.adapter.close(); }
   });
 

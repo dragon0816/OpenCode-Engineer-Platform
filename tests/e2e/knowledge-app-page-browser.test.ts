@@ -1540,3 +1540,139 @@ test('1.0.6 review S4/S5/N8/N9: body attributes are dropped, two loads of one fi
   assert.ok(loads[0] > 0);
   assert.deepEqual(loads.slice(2), [true, true]);
 });
+
+// ---- Knowledge 1.0.6, second review ----
+
+test('1.0.6 second review #5/#7: no time limit, 取消 and a new query stop a running query; a late export never lands on a newer result', async () => {
+  await openDatabase();
+  await click('#db-tab-query');
+  await ready(`Boolean(document.querySelector('#db-sql'))`);
+  const runQuery = async (sql: string) => {
+    await type('#db-sql', sql);
+    await click('#db-run');
+  };
+  const cancels = () => fake<number>(`fake.calls.filter(call => call.method === 'jobs.cancel').length`);
+  // The held query's job has started in the (fake) worker.
+  const holding = async () => {
+    for (let tries = 0; tries < 200; tries += 1) {
+      if (await fake<boolean>(`[...fake.jobs.values()].some(job => job.watched && String(job.input?.sql).includes('/* hold */'))`)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('the held query did not start');
+  };
+  // 取消 stops a query that would run on (the worker has no time limit).
+  await runQuery('SELECT id FROM cards /* hold */');
+  await ready(`Boolean(document.querySelector('#db-query-cancel'))`, 10_000);
+  await holding();
+  assert.equal(await frame.dom(`document.querySelector('#db-run').disabled`), false, 'a new query can be run meanwhile');
+  const before = await cancels();
+  await click('#db-query-cancel');
+  await ready(`${text('#db-query-error')} === '已取消，知識庫沒有改變。'`, 10_000);
+  assert.equal(await cancels(), before + 1);
+  // A new query cancels the one still running, and only the new answer is drawn.
+  await runQuery('SELECT id FROM cards /* hold */');
+  await ready(`Boolean(document.querySelector('#db-query-cancel'))`, 10_000);
+  await holding();
+  await runQuery('SELECT id, title FROM cards');
+  await ready(`${text('#db-query-note')} === '結果（1–3）'`, 30_000);
+  assert.equal(await cancels(), before + 2);
+  assert.ok(!await frame.dom(`Boolean(document.querySelector('#db-query-error'))`), 'the cancelled query draws nothing');
+  assert.equal(await fake(`fake.jobs.size`), 0, 'no job left running');
+  // #7: an export still saving when the next query is run marks only its own result.
+  await fake(`fake.downloadDelay = 800`);
+  await click('#db-export-json');
+  await runQuery('SELECT * FROM meta');
+  await ready(`${text('#db-query-note')} === '結果（1–3）' && !document.querySelector('#db-query-running')`, 30_000);
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(await fake(`fake.downloads.length`), 1, 'the export was saved');
+  assert.ok(!await frame.dom(`Boolean(document.querySelector('#db-export-note'))`), 'the newer result shows no export note');
+  await fake(`fake.downloadDelay = 0`);
+});
+
+test('1.0.6 second review #3: a card too large for the worker frame says so and opens the whole file, never an empty card', async () => {
+  await open();
+  await openKb('Example instruments');
+  await tab('edition');
+  await ready(`Boolean(document.querySelector('#card-list'))`);
+  const openCard = async () => {
+    await frame.dom(`document.getElementById('card-panel')?.remove()`);
+    await click('#card-list [data-card="x100-calibration-interval"]');
+    await ready(`Boolean(document.querySelector('#card-view'))`, 10_000);
+  };
+  // Cut by pageops.fit_card: the sections it kept, the notice, and the whole file.
+  await fake(`fake.cardAnswer = card => ({ ...card, header: {}, cut: 90000, file: 'cards/' + card.id + '.md',
+    sections: card.sections.map((section, index) => index ? { ...section, body: section.body.slice(0, 5) } : section) })`);
+  await openCard();
+  assert.equal(await read('#card-size'), '這張卡片內容很長，這裡只顯示前面一部分。 開啟完整卡片檔案');
+  assert.ok((await read('#card-view')).includes('摘要'), 'the kept sections are shown');
+  await click('#card-open-file');
+  assert.deepEqual(await fake(`fake.opened.at(-1)`), { target: 'repo-file', id: 'example-instruments', path: 'cards/x100-calibration-interval.md' });
+  // Stripped by fit_card (nothing but the id and title fit).
+  await fake(`fake.cardAnswer = card => ({ id: card.id, title: card.title, origin: card.origin, stripped: true, file: 'cards/' + card.id + '.md' })`);
+  await openCard();
+  assert.equal(await read('#card-size'), '這張卡片太大，無法在這裡顯示內容。 開啟完整卡片檔案');
+  assert.equal(await read('#card-panel-title'), 'X100 calibration interval');
+  // Stripped by dispatch._fit (lists replaced by their lengths): the same notice, not an empty card.
+  await fake(`fake.cardAnswer = card => ({ id: card.id, title: card.title, origin: card.origin, sectionsCount: 3, tagsCount: 2, details: 'result.json' })`);
+  await openCard();
+  assert.equal(await read('#card-size'), '這張卡片太大，無法在這裡顯示內容。 開啟完整卡片檔案');
+  await click('#card-open-file');
+  assert.equal(await fake(`fake.opened.at(-1).path`), 'cards/x100-calibration-interval.md');
+  await fake(`fake.cardAnswer = null`);
+  await openCard();
+  assert.ok(!await frame.dom(`Boolean(document.querySelector('#card-size'))`), 'a card that fits has no notice');
+});
+
+test('1.0.6 second review #6: the start-wait line is cleared when the wait ends in an error', async () => {
+  await open();
+  const heard = await frame.evaluate<Array<number | null>>(`(async () => {
+    const { createCore } = await import('./core.js');
+    let calls = 0;
+    const oep = { on() {}, async call(method) {
+      if (method !== 'jobs.start') return null;
+      calls += 1;
+      throw Object.assign(new Error('busy'), { code: calls === 1 ? 'runtime-busy' : 'runtime-forbidden' });
+    } };
+    const core = createCore(oep);
+    const heard = [];
+    core.onWaiting(seconds => heard.push(seconds));
+    await core.job({ input: { op: 'summary' } }).catch(() => {});
+    return heard;
+  })()`);
+  assert.deepEqual(heard, [null, 0]);
+});
+
+test('1.0.6 second review #8: a service failure after 建立 stays on screen when the page is drawn again', async () => {
+  await open();
+  await click('#new-kb');
+  await ready(`document.querySelector('#create-dialog')?.open`);
+  await type('#create-name', 'Example probes');
+  await frame.dom(`(() => { const radio = document.querySelector('#create-dialog input[value="service"]'); radio.checked = true; radio.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await fake(`fake.remoteRefusal = { code: 'service-unreachable' }`);
+  await click('#create-submit');
+  const failed = '知識庫已建立在這台電腦，但沒有放到知識服務：連不上知識服務。請確認網路後再試。存在『這台電腦』的知識庫不受影響。';
+  await ready(`${text('#kb-title')} === 'Example probes' && ${text('#kb-error')} === ${JSON.stringify(failed)}`, 30_000);
+  // Another tab redraws the whole screen: the message is still there.
+  await tab('ingest');
+  await tab('raw');
+  assert.equal(await read('#kb-error'), failed);
+  assert.equal(await frame.dom(`document.querySelector('#kb-error').hidden`), false);
+});
+
+test('1.0.6 second review #10: stage 2 shows each file\'s outcome right after its name', async () => {
+  await open();
+  await openKb('Example instruments');
+  await fake(`fake.picks.push({ names: ['good-notes.pdf', 'bad-notes.pdf', 'empty-notes.pdf'] })`);
+  await click('#raw-files');
+  await click('#run-raw');
+  await ready(`${text('#kb-note')}.startsWith('已存入 3 個檔案')`, 30_000);
+  await tab('ingest');
+  await click('#run-ingest');
+  await ready(`Boolean(document.querySelector('#ingest-files li')) && document.querySelector('#progress')?.hidden !== false`, 30_000);
+  const gaps = await frame.dom<number[]>(`[...document.querySelectorAll('#ingest-files li')].map(item => {
+    const [name, outcome] = item.querySelectorAll('span');
+    return Math.round(outcome.getBoundingClientRect().left - name.getBoundingClientRect().right);
+  })`);
+  assert.equal(gaps.length, 3);
+  for (const gap of gaps) assert.ok(gap >= 0 && gap < 40, 'the outcome follows the name: ' + gaps.join(', '));
+});

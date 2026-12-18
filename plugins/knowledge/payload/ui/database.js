@@ -222,7 +222,7 @@ export function databaseView(context) {
   sqlBox.value = session.sql;
   sqlBox.addEventListener('input', () => { session.sql = sqlBox.value; session.at = null; });
   sqlBox.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !state.running) { event.preventDefault(); void run(false); return; }
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void run(false); return; }
     // Shift + ↑ / ↓: the queries run before, newest first; past the newest, the box is empty again.
     if (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && session.history.length) {
       event.preventDefault();
@@ -239,6 +239,8 @@ export function databaseView(context) {
     const sql = session.sql.trim();
     if (sql && session.history.at(-1) !== sql) session.history = [...session.history, sql].slice(-HISTORY);
     session.at = null;
+    // A query has no time limit (owner policy); a new one cancels the one still running, as 取消 does.
+    state.running?.abort();
     const controller = new AbortController();
     state.running = controller;
     state.query = null;
@@ -251,19 +253,24 @@ export function databaseView(context) {
     } catch (error) {
       query = { error: controller.signal.aborted ? { code: 'cancelled' } : error };
     }
-    if (state.running === controller) state.running = null;
+    // A query replaced by a newer one draws nothing: the newer one's answer follows.
+    if (state.running !== controller) return;
+    state.running = null;
     state.query = query;
     redraw();
   };
   const download = async kind => {
-    const { columns, rows } = state.query.result;
+    // The answer exported, captured before the wait: a query run meanwhile replaces state.query (1.0.6 review #7).
+    const query = state.query;
+    if (!query?.result) return;
+    const { columns, rows } = query.result;
     const text = kind === 'csv' ? rowsCsv(columns, rows) : rowsJson(columns, rows);
     try {
       await app.core.call('ui.download', { name: `${kb}-query.${kind}`, bytes: new TextEncoder().encode(text).buffer,
         type: kind === 'csv' ? 'text/csv' : 'application/json' });
-      state.query.note = t('db.exported');
-    } catch (error) { state.query.note = describe(error).text; }
-    redraw();
+      query.note = t('db.exported');
+    } catch (error) { query.note = describe(error).text; }
+    if (state.query === query) redraw();
   };
   const queryResult = () => {
     const query = state.query;
@@ -318,10 +325,10 @@ export function databaseView(context) {
     h('div', { class: 'db-query-body' }, h('div', { class: 'db-query-main' }, sqlBox,
       h('p', { class: 'muted', id: 'db-sql-hint' }, t('db.sqlHint')),
       h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'button-primary', id: 'db-run', disabled: Boolean(state.running), onclick: () => void run(false) }, t('db.run')),
+        h('button', { type: 'button', class: 'button-primary', id: 'db-run', onclick: () => void run(false) }, t('db.run')),
         h('button', { type: 'button', id: 'db-export-json', disabled: !hasRows, onclick: () => void download('json') }, t('db.exportJson')),
         h('button', { type: 'button', id: 'db-export-csv', disabled: !hasRows, onclick: () => void download('csv') }, t('db.exportCsv')),
-        h('button', { type: 'button', id: 'db-explain', disabled: Boolean(state.running), onclick: () => void run(true) }, t('db.explain')),
+        h('button', { type: 'button', id: 'db-explain', onclick: () => void run(true) }, t('db.explain')),
         exampleBox)),
     definition()),
     h('div', { id: 'db-query-result' }, queryResult())];

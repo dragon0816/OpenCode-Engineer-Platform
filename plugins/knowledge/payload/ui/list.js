@@ -2,6 +2,7 @@
 import { $, fill, h, when } from './dom.js';
 import { describe } from './errors.js';
 import { openHelp } from './help.js';
+import { showKbError } from './kb.js';
 import { locale, t } from './i18n.js';
 import { dialog, downloadExampleSkill, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
 import { run } from './runs.js';
@@ -175,8 +176,8 @@ async function createDialog() {
     // Opened only while the person still looks at the list (they may have opened another knowledge base meanwhile).
     if (app.screen !== 'list') return;
     await app.showKb(id);
-    if (serviceError) $('kb-error')?.replaceChildren(t('create.serviceFailed', { reason: describe(serviceError).text }));
-    if (serviceError) $('kb-error')?.removeAttribute('hidden');
+    // Kept in the screen's state (view.error), so the next redraw still shows it.
+    if (serviceError) showKbError(id, { code: 'create-service-failed', params: { error: serviceError } });
   });
   box.open(name);
 }

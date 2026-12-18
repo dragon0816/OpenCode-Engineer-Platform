@@ -97,6 +97,11 @@ export function describe(error, { test = error?.scope === 'test' } = {}) {
     case 'helper-failed': return { text: helperFailure(params, t), action: params.failure === 'unavailable' ? 'helper' : undefined };
     case 'index-unavailable': return { text: t('error.indexUnavailable') };
     case 'cancelled': return { text: t('error.cancelled') };
+    // 建立 made the knowledge base, but putting it on the knowledge service failed (list.js); the cause keeps its action.
+    case 'create-service-failed': {
+      const cause = describe(params.error);
+      return { text: t('create.serviceFailed', { reason: cause.text }), action: cause.action };
+    }
     case 'timed-out': return { text: t('error.timedOut') };
     case 'runtime-busy': case 'bridge-busy': return { text: t('error.busy') };
     case 'bridge-closed': return { text: t('error.closed') };

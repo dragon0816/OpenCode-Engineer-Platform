@@ -46,7 +46,9 @@ const handlers = {
   'jobs.unwatch': () => null,
   'notify.toast': () => null,
   // As OEP's app frame: the page hands over bytes and a file name; OEP saves them where the person chooses.
-  'ui.download': ({ name, bytes, type }) => {
+  // fake.downloadDelay: ms the save takes (as while the person picks a folder).
+  'ui.download': async ({ name, bytes, type }) => {
+    if (fake.downloadDelay) await new Promise(resolve => setTimeout(resolve, fake.downloadDelay));
     const data = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : new Uint8Array(0);
     fake.downloads.push({ name: String(name), type: String(type ?? ''), text: new TextDecoder().decode(data), head: [...data.slice(0, 3)] });
     return { saved: true };

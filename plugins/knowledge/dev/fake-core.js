@@ -398,7 +398,9 @@ export function createFake() {
       case 'card': {
         const found = head(kb).cards.get(input.id);
         if (!found) return workerFailure('card-not-found');
-        return { ...clone(found), ...(kb.selection.cards.has(input.id) && { used: false }) };
+        const card = { ...clone(found), ...(kb.selection.cards.has(input.id) && { used: false }) };
+        // fake.cardAnswer(card): the answer as pageops.fit_card or dispatch._fit shapes a card too large for the frame.
+        return fake.cardAnswer ? fake.cardAnswer(card) : card;
       }
       case 'raw-list': {
         const rows = [...head(kb).raw.values()].sort((a, b) => a.path.localeCompare(b.path)).map(item => ({
@@ -795,7 +797,11 @@ export function createFake() {
     await pause(fake.jobDelay);
     fake.emit('job.update', { id, state: 'running', percent: 50 });
     await pause(fake.jobDelay);
-    if (job.cancelled) { fake.emit('job.update', { id, state: 'cancelled', percent: 50 }); return; }
+    // A query with /* hold */ runs until it is cancelled (1.0.6 second review #5: no time limit, 取消 stops it).
+    if (job.input?.op === 'db-query' && String(job.input.sql ?? '').includes('/* hold */')) {
+      while (!job.cancelled) await pause(20);
+    }
+    if (job.cancelled) { fake.emit('job.update', { id, state: 'cancelled', percent: 50 }); fake.jobs.delete(id); return; }
     try {
       const result = runJob(job);
       fake.emit('job.update', { id, state: 'succeeded', percent: 100, result, output: 'out-' + id });
