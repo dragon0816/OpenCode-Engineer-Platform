@@ -4445,3 +4445,25 @@ adapter or desktop change. See DECISIONS 2026-12-18 「Knowledge 1.0.4」. Candi
 - [ ] Core follow-up to consider (not in this release): `repo.apply` uses `git add -A`, which could miss a same-size
   rewrite within one timestamp tick (DECISIONS 1.0.4, last item).
 - [ ] Not pushed, not merged to `main`.
+
+## 2026-12-18 · Knowledge 1.0.5 (branch `t3/knowledge-1-0-5`, app-only, not pushed)
+
+`oep.knowledge` 1.0.5. OEP compatibility unchanged (`>=1.0.66`), no core change. See DECISIONS 2026-12-18
+「Knowledge 1.0.5」.
+
+- [x] Stage 1 two panes: file list with 選用 and state on the left; 預覽 / 原始碼 / 用系統開啟 on the right. HTML
+  (sanitised, `sandbox=""`), PDF (bundled pdf.js), images, Markdown and text inline; Office as converted text plus
+  用系統開啟. Card citations open the same view.
+- [x] `raw-bytes` worker op, ranges of 128 KiB, per-sha256 cache, resume, 「載入預覽」 above 1 MiB, a note while core's
+  20-jobs-a-minute limit makes the page wait.
+- [x] Stage 4 「資料庫內容」: tables with counts, sortable paged rows, one read-only SQL query (writes, ATTACH and several
+  statements refused; 500-row cap note).
+- [x] Deleting a KB clears its test history.
+- [x] Tests: Python (`test_page_105.py`), fake-host browser tests (two-pane preview, ranged large file, database view),
+  real-core pipeline (raw-bytes, db ops, and a PDF preview in OEP's real app frame).
+- [x] Walk-through as a new user on the fake host; fixed the fake core calling a typo a write.
+- [ ] Field diagnosis: stage 2 made zero cards from real PDFs on the test PC (root cause not yet received).
+- [ ] Core follow-up to consider: a page-side byte read (so a preview does not cost jobs), and Office preview for app
+  pages.
+- [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.5.oepapp` over 1.0.4.
+- [ ] Not pushed, not merged to `main`.

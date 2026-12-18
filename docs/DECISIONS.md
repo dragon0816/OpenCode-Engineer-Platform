@@ -9481,3 +9481,39 @@ content, no approval gates, no time or turn limits, and the stage tabs and 設�
   `repo.apply` in `apps/adapter/src/plugins/repositories.ts` uses the same `add -A`, so a same-size rewrite within the
   timestamp tick of the committed file could in theory be missed there too (it would answer `committed: false`, not
   fail). People do not save twice within one tick, so this is recorded, not fixed, in this app-only release.
+
+## 2026-12-18 · Knowledge 1.0.5: two-pane raw preview, database viewer, bench history on delete (branch `t3/knowledge-1-0-5`, from `main` `6828c6d`)
+
+App-only release; `oepCompatibility` stays `>=1.0.66`, no core, adapter or desktop change. Only existing generic calls
+are used (`jobs`, `files`, `nav.open`, and the `assets.pdf` host method that `apps/web/src/app-frame.js` already has).
+
+- **Stage 1 is two panes.** Left: the stored files with 選用 and their state; the name opens the file on the right.
+  Right: 預覽 / 原始碼 plus 用系統開啟 (`nav.open` repo-file). A card citation (「在原始資料中查看」) opens the same view.
+  What 預覽 uses per type:
+  - HTML: sanitised with the allowlist copied from `apps/web/src/document-preview.js` (DOMParser, no scripts, no event
+    attributes, no remote URLs, no forms or frames), shown in an `<iframe sandbox="">` via `srcdoc` (no same-origin, no
+    scripts; the page CSP also applies to it).
+  - PDF: pdf.js 6.5.438 (`pdfjs-dist`, already pinned in `package.json`), copied at build time into
+    `payload/ui/vendor/pdfjs/` (gitignored), run on the page thread with pdf.js's fake worker; fonts and CMaps come
+    through `assets.pdf`. Canvas per page, previous/next, zoom and fit-width; ported from `apps/web/src/pdf-preview.js`.
+  - PNG/JPEG/GIF/WebP: a `blob:` image. Markdown: the page's safe markdown renderer. Text: `<pre>`.
+  - Word/PowerPoint/Excel and others: OEP's Office preview (`/api/office-previews`) belongs to the workbench and an app
+    page cannot reach it (opaque origin, `connect-src 'none'`), so the page shows the converted text and 用系統開啟.
+  - 原始碼: the file's own text for HTML/Markdown/text; the stored text rendition (raw-text job) for the others.
+  *Rejected:* the repo preview URL (needs the OEP session the page does not have) and asking core for a new page-side
+  byte read (would be the better fix; recorded as a core follow-up).
+- **Bytes come from a worker op, `raw-bytes`,** one job per 128 KiB range (core's `repo.read` limit), only for paths under
+  `raw/`. The page keeps the last 6 finished files per sha256 and resumes an interrupted file from its last range; it
+  never starts a job on a re-render. Files above 1 MiB wait for 「載入預覽」 (core allows 20 job starts per minute per
+  page; while core makes the page wait, the progress line says so).
+- **Stage 4 has 「卡片 | 資料庫內容」.** 資料庫內容 lists the index tables with row counts, shows any table sorted by a
+  clicked header (ascending/descending) in pages of 50, and runs one SQL query whose results use the same table. Safety
+  limits (not approval gates): the index opens with `mode=ro&immutable=1` and `PRAGMA query_only`; an sqlite3 authorizer
+  allows only reads and functions, so writes, ATTACH and PRAGMA are refused; Python runs one statement only; at most 500
+  rows (「顯示前 N 列」), 2 000 characters per cell, 160 KiB per answer. Cells are text only. SQLite's own error is shown
+  as plain text; a typo is a syntax error, never called a write. The table header pattern is ported from
+  `apps/web/src/knowledge-browser.js`.
+- **Deleting a knowledge base clears its test history** (`benchRuns` and the stored `viewer` 'bench' entry), not only the
+  last run of the session.
+- **Field diagnosis (stage 2 made zero cards from real PDFs on the test PC):** no root cause had arrived when this
+  release was built; it stays open for 1.0.6 (TASKS).
