@@ -9586,3 +9586,192 @@ person writes (Skill, cards, questions, SQL) is validated or refused; only datab
 - **Rejected:** a shorter time limit or a confirmation before long queries (both are time or approval gates);
   enabling the old 1.0.5 behaviour of dropping a too-large card to plain values (looked like an empty card).
 
+## 2026-12-18 · Shared app intake and unattended jobs; release plan 1.0.67–1.0.69 (branch `t3/apps-intake-design`)
+
+Design only. The Knowledge Telegram design (G1–G5) and the data Applications design (B1–B5) each proposed their own core
+interfaces. They are merged into one set, I1–I6, defined once in `docs/design/APP_INTAKE_AND_UNATTENDED_JOBS.md`;
+`KNOWLEDGE_TELEGRAM_INTAKE.md` and `DATA_APPLICATIONS.md` reference it. Owner decisions of 2026-12-18 and the designer's
+resolutions:
+
+- **Release plan (owner).** 1.0.67: the pending field fixes, the shared core interfaces (routing, unattended jobs,
+  chaining, replies, link fetch) and Knowledge Telegram intake. 1.0.68: app records store with history and undo, write
+  agent tools, bot templates, SDK, `data-app` template, Skill, 名片 1.0.0 and 拜訪記錄 1.0.0. 1.0.69: schedules,
+  connections with token injection, the GitLab/Confluence dashboard and the website dashboard.
+  *Why:* the shared core is needed by both designs and Knowledge Telegram is ready first; the data framework is large
+  enough for its own release; schedules and connections wait on owner answers. *Rejected:* one release for everything
+  (holds back the field fixes and Telegram intake), and the data-apps design's "nothing in 1.0.67" (the shared core
+  would then be built twice or wait).
+- **Knowledge Telegram (owner).** Background runs use the Gateway model only (no `helpers.run`; helpers need a viewer).
+  Plain text to the intake bot is a raw note, so the bot is intake-only; `/` commands still reach it. Links are fetched
+  into files at intake. The quiet time is 10 s. A local KB's background run ends at stage 4/5 with 已完成 and no push
+  stage, consistent with Knowledge 1.0.6 showing stage 6 with 放到知識服務 for local KBs. Never push from the background;
+  the person pushes in the page. *Rejected:* helpers in the background (another core change, needs a viewer), files
+  and links only (the owner wants notes), keeping only the link (the page content is what the KB needs).
+- **Data apps (owner).** The main agent gets read/write to every data app on install, which can be turned off on the
+  Agents page. The 拜訪記錄 bot replaces the built-in 業務訪談 bot; old Sales notes are not migrated. Card photos: one
+  record per photo, the back side merged automatically by email or phone, and a wrong merge split in the page. One bot
+  per app, with the option to bind one bot to several apps. No cross-app links in 1.0.x. Pushing the SDK, template and
+  Skill to the external OEP-plugin repo needs a separate owner approval. *Rejected:* a checkbox before the main agent
+  can write (an extra step for the common case), explicit front/back pairing by the bot (more questions per card),
+  links from visits to card records (cross-app scope in core).
+- **Bot selection: one binding table (designer).** `app_bots` and `bots.list/bind/unbind` ship in 1.0.67 (I1); the
+  Knowledge 設定 selector and the 1.0.68 bot templates both use it, and rule settings are saved with `intake.settings`.
+  *Rejected:* `intake.assistants` / `intake.assign` (a second, rule-level binding for the same thing).
+- **Plain text routing (designer).** Text from a bound bot goes to an intake rule only when a bound app's rule accepts
+  `text`; otherwise to the bot's conversation. *Why:* Knowledge wants notes, the visits bot wants conversation; this is
+  one generic rule. *Rejected:* a per-bot "intake-only" switch (another setting).
+- **No time limit (designer, from owner policy).** The 630 s intake timeout is removed for unattended jobs; cancel and
+  shutdown end them. *Rejected:* per-job worker timeouts (G2), which are a time limit.
+- **Chaining is the result's `next` (designer).** Core follows `next` without a page, with a durable keyed queue,
+  merge-while-queued and a `quiet` delay. *Rejected:* `jobs.enqueue` (B3), a second API for the same thing that could
+  also start work before the current job succeeded.
+- **Replies are a result field (designer).** `reply` on a job result, sent with effect keys only to the run's source
+  conversations. *Rejected:* `intake.reply` (B4) as a call (mid-run chatter, harder to make retry-safe).
+- **Repository access (designer).** Unattended follow-ups get `repo.read`/`repo.apply` only by `next.repo` staging with
+  the `jobs.start` check (own repositories). No worker can push.
+- **Page vs background (designer).** Page holds (`jobs.hold`/`jobs.release`), which end when the page closes, plus
+  `jobs.list`/`jobs.changed` so the page can disable its buttons. *Rejected:* the page marker file with a 15-minute stale
+  rule and `defer` (G3): app-specific, and a time heuristic.
+- **Agent hand-off (`oep_app_submit`) moves to 1.0.68** with the data framework, since only data apps use it.
+- **Confluence is self-hosted Server/Data Center (owner).** Personal access token (Bearer) against a base URL the person
+  enters, which may carry a context path. TLS reuses what OEP already has: the service runs with Node's
+  `--use-system-ca`, so a company or private CA trusted by Windows works; an untrusted certificate fails with
+  `connection-certificate-untrusted`. *Rejected:* Cloud (email plus API token, not the owner's setup); a per-connection
+  certificate prompt or fingerprint pinning (a new gate); turning off certificate checks.
+- **官網資訊 collects product information only, refreshed daily (owner).** The person enters the site address(es) in
+  the app's 設定 (an `auth: none` connection that may hold several base URLs); no company URL is ever built in, and
+  tests use a synthetic site. One product record per product page (upserted by URL, `removed_at` instead of deletion)
+  plus one `refreshes` record per run with new, changed and removed products for the dashboard. *Rejected:* news,
+  events and jobs (not wanted); deleting removed products (the dashboard must show them as removed).
+- **Estimates (AI-agent time):** 1.0.67 ≈ 14.5 h (shared core 7.5 h, Knowledge Telegram 5 h, field fixes 0.5 h, review
+  and build 1.5 h); 1.0.68 ≈ 13 h; 1.0.69 ≈ 7 h (connections gain several-URL and base-path handling and the TLS error
+  test); about 34.5 h in all.
+- **Still open (owner, confirm):** app connections rather than core connectors for tokens; that retiring 業務訪談
+  leaves existing assistants as they are. Knowledge Telegram ships as the next free Knowledge version (expected 1.0.7).
+
+## 2026-12-18 · Background Knowledge runs use the KB's processor; helper tasks without the page (branch `t3/apps-intake-design`)
+
+Supersedes the "Gateway model only" item of the entry 「Shared app intake and unattended jobs」 above (owner, same day).
+
+- **Decision (owner).** A Knowledge Telegram background run uses the KB's own 預設處理方式 from 設定, the same setting the
+  page uses: the Gateway model by default, or Claude Code, Codex or any helper the app supports.
+  *Why:* the person chose that processor for the KB; a background run that silently used another model would give
+  different cards. *Rejected:* Gateway only (the earlier decision; ignores the KB's setting).
+- **New shared interface I7, helper tasks without the page (designer).** `next.helpers: [{ helper, prompt, inputs }]`
+  with exactly the parameters of the page call `helpers.run`; core runs them in order through the same host path as the
+  page (`appHelperRun`), then starts the next job with `input.helperRuns` and the helper output handles staged. Same
+  sandbox and credentials model as page-driven helper runs (the person's own signed-in helper, a run folder with a copy
+  of the staged inputs only, no repository, app data or OEP credentials). No new approval gate and no time or turn
+  limit. *Why:* it reuses the existing page split (prepare job → helper runs → next job) unchanged, so the Knowledge
+  worker keeps one code path. *Rejected:* `helpers.run` as a worker call inside a job (the job would hold the slot while
+  waiting and the Knowledge chain would need a second path); helpers only with the page open (the owner wants them in
+  the background).
+- **Missing or signed-out helper (owner).** Core stops the run at once: the run ends `failed` with `helper-missing` or
+  `helper-signed-out` (the page shows a notice with its existing helper fix action), and a plain reply goes to the run's
+  conversations. No silent fallback to the Gateway model, and no waiting for a sign-in; later items start a new run.
+  *Rejected:* falling back to the Gateway (different results without the person knowing); parking the run until the
+  helper is ready (could wait forever).
+- **Estimates.** I7 adds about 2 h (core 1.5 h, app 0.5 h): shared core 9 h, Knowledge Telegram app 5.5 h, 1.0.67
+  ≈ 16.5 h; 1.0.68 ≈ 13 h; 1.0.69 ≈ 7 h; about 36.5 h in all.
+
+## 2026-12-18 · App intake and data apps revised after the Gemini review (branch `t3/apps-intake-design`)
+
+A Gemini review of the three designs (APP_INTAKE_AND_UNATTENDED_JOBS, KNOWLEDGE_TELEGRAM_INTAKE, DATA_APPLICATIONS)
+returned "Changes requested". Every claim was checked against the code at `99e2434`; the item-by-item table is in
+APP_INTAKE_AND_UNATTENDED_JOBS, "Review of 2026-12-18". The owner decisions of the two entries above stand. Where this
+entry differs from the entry before it (I7 `helperRuns`, the processor read from the KB), this entry wins.
+
+- **Admission is separate from work (designer).** `intake.submit` only admits an item (match, read bytes, store, queue a
+  `plugin_jobs` row) and returns; the Telegram item completes with core's receipt; the job runner starts the job when
+  the app's slot is free, and every later reply goes through the outbound spool. *Why:* the Telegram item has a 120 s
+  budget (`poller.ts` `workDeadline`, `dispatch.ts`) and holds the chat's serial key, so an intake run inside it is cut
+  at 120 s and blocks the chat; removing the 630 s intake timeout alone changed nothing. *Rejected:* raising or
+  removing the Telegram item budget (the chat would stay blocked for the whole run).
+- **Every time limit on the unattended path is listed and removed (owner policy, designer).** 630 s intake abort
+  removed; the manifest `timeoutMs` and the wrapper's `OEP_PLUGIN_TIMEOUT` are not armed for unattended jobs
+  (`OEP_PLUGIN_TIMEOUT=0` means none); I7 helper runs get no `appHelperTimeoutMs`. Page jobs and the page's
+  `helpers.run` keep their limits. Guards on reads and start-up (30 s worker start, 30 s Telegram file read, 8 s link
+  read, the 1.0.69 network guard) are put to the owner as open question 4, recommended as kept or turned into stall
+  guards.
+- **`next` is the Knowledge page's shape (designer).** Core follows `next` exactly as `ui/runs.js` does (`outputs`
+  kept when omitted, own `out/` appended, `helpers` with `helperPrompt`, helper outputs appended as staged handles,
+  `stage` paths, `picks`), plus `repo`, `key`, `quiet` for unattended runs. *Why:* `chain.py` and `bench.py` keep one
+  code path inside the 256 KiB frame. *Rejected:* the revision-2 `helpers: [{ helper, prompt, inputs }]` with
+  `input.helperRuns` (a second code path; the per-task prompt is what made results exceed the frame in 1.0.4).
+- **The background processor is a saved rule setting (designer, within the owner's per-KB choice).** 預設處理方式 is kept
+  per computer in the page's `viewer.json`, and `kb.json` has no processor, so a background worker cannot read it. 設定
+  「接收 Telegram 資料」 saves `processor` with the target KB through `intake.settings`, pre-filled from 預設處理方式.
+  *Rejected:* writing the processor into `kb.json` (it would be pushed to every computer sharing the KB, where other
+  helpers may be signed in).
+- **Links: HTML page reader, nothing refused (designer).** I5 uses `readApprovedPage` (HTML up to 2 MiB) with the link's
+  own origin as the approved set; a link the reader refuses (`http:`, port, IP) or cannot read is admitted as text with
+  `input.fetch: "failed"`. Only a message whose whole trimmed text is one URL is a link. SSRF rules unchanged.
+- **Queue keys only join runs that have not started; no carry-over (designer).** `key`/`quiet` apply when an intake job
+  or schedule creates a run; a `next` inside a run always continues it. An interrupted or failed run is retried from
+  the page (`jobs.retry`) instead of carrying its outputs into the next run; Knowledge commits stage-1 raw files at
+  once; `prune()` spares handles of retryable runs. *Rejected:* carry-over (it mixed two runs' outputs and made a
+  merged run's provenance unclear).
+- **Holds live on an app event stream (designer).** Scoped by `(plugin_id, key)`, kept alive by the page's event
+  stream (10 s heartbeat, ended 30 s after it drops), not by the 30-minute sliding page grant. The stream also carries
+  `jobs.changed` and (1.0.68) `records.changed`. `jobs.cancel` checks the run's app.
+- **Routing and replies (designer).** A bot bound in `app_bots` is intake-eligible even when its assistant uses an
+  external helper model; saving `intake.settings` resumes receipts parked as `settings`; one effect-key scheme for all
+  intake and run replies, the sent text stored on `plugin_intakes`, one final message per conversation per run.
+- **Helper readiness (designer).** I7 and the page's `helpers.run` await a probe in progress instead of failing on
+  `checking`, and map a disabled or deleted helper assistant to `helper-missing` with a clear text.
+- **Connections on the LAN (designer).** An authenticated HTTPS connection may use a port and an RFC 1918 address
+  (self-hosted GitLab/Confluence); loopback and link-local stay blocked; `auth: none` keeps public IPv4 without port.
+  Cross-origin redirects are refused; same-origin ones followed (≤ 5 hops, re-checked). Base URLs match by path
+  segment. Response cap 8 MiB; apps with connections get `networkFrameLimit`; `connections` count in
+  `samePermissions`. *Rejected:* following cross-origin redirects with the header stripped (more code and tests for no
+  known need); allowing any private address without auth (SSRF from a site the person typed).
+- **Data framework fixes (designer).** Revisions snapshot the whole row (`data`, `person_fields`, `deleted_at`); array
+  fields marked `x-oep-merge: union` merge, and `expectedRev` guards stale writes; `force` and agent deletes rely on
+  one-click undo; `agentToolsFor` also offers tools to `agent_app_access` holders and hides write tools without
+  `can_write`; helper MCP marks write tools as such; first-party tool names win and app tools must be named
+  `oep_<app suffix>_*`; the main-agent grant happens on first install only; HEIC and other unreadable card files are
+  kept with an empty record (no decoder added, nothing refused); Telegram main-chat photos without an intake match
+  become conversation attachments for `oep_app_submit`, whose web-chat replies land in the chat; uninstall removes the
+  app's bindings, jobs, schedules, access rows, records and credentials.
+- **Estimates (AI-agent time).** 1.0.67 ≈ 22 h (field fixes 0.5 h, shared core 14 h, Knowledge Telegram 6 h, review
+  and build 1.5 h; about 12 h wall clock); 1.0.68 ≈ 16 h; 1.0.69 ≈ 9 h; about 47 h in all. The reviewer suggested
+  19–22 h, 16–20 h and 9–11 h.
+
+## 2026-12-18 · No time guards left on app paths; re-check fixes (branch `t3/apps-intake-design-1`)
+
+A Gemini re-check approved `2a0f94d` with fixes; each was checked against the code first (table in
+APP_INTAKE_AND_UNATTENDED_JOBS, "Re-check of 2026-12-18"). Where this entry differs from the entries above (open
+question 4, the `helpers.run` cap, the 15 s `network.request` guard), this entry wins.
+
+- **Every remaining time guard is removed (owner).** The 30 s worker start guard (`runtime.ts:470,509`), the 30 s
+  Telegram file read at admission (`intake.ts:175`), the link reader's 8 s for I5, the page's 600 s `helpers.run` cap
+  (`appHelperTimeoutMs`, for every helper run; no timer and no option, so nothing falls back through `??`) and, in
+  1.0.69, the 15 s `network.request` guard (no total timeout and no stall guard). The only owner-approved time limits
+  in OEP stay the 2 s launcher force-exit and the 180 s Antigravity download stall guard. *Consequence, accepted:* a
+  hung read, start or helper holds the app's job slot until someone cancels it or OEP shuts down; every such wait takes
+  the cancel signal (`jobs.cancel`, the page, Telegram) and tests prove that cancel aborts each one and that no timeout
+  fires on a fake clock. *Rejected:* keeping them as read/start guards or 60 s stall guards (the designer's earlier
+  recommendation).
+- **Telegram 120 s item budget removed (owner, 2026-12-18).** The dispatcher's `workDeadline` / `expiresAt` budget
+  (`telegram/poller.ts:7`, `dispatch.ts:64`) goes for every Telegram item: admission reads, knowledge `/ask`, BI intake,
+  Workflows and the wait behind a running turn. This revises the 2026-12-01 Telegram entry that kept it for non-chat
+  work. *Why:* owner policy, no time limits on work. Binding changes are still caught by the binding-revision check in
+  `dispatch.ts` `connection()`, not by a clock; a hung item ends by cancel or shutdown. *Rejected:* keeping it for
+  non-intake items; moving only admission reads into the job.
+- **Run outputs survive commits (designer).** Inside a `plugin_jobs` run, `repo.apply` no longer releases staged output
+  handles (`runtime.ts:1506-1510`); core releases them when `next.outputs` replaces them or the run succeeds, is
+  cancelled or dismissed. Page jobs keep release on commit. *Why:* Knowledge commits stage 1 early, and later stages
+  and `jobs.retry` stage the same handles (`job-staging.ts:64` fails on a released one).
+- **Core sets the processor (designer).** The rule's processor setting is persisted on the run's `plugin_jobs` row and
+  put in `input.processor` of the first `op: "run"` job when `next.input` lacks it; I7 reads the row. *Why:*
+  `chain.py:148` otherwise falls back to Gateway.
+- **Connection redaction (designer).** `network.request` replaces the secret in plain, base64, base64url and
+  percent-encoded form in the raw response before encoding `bodyBase64`, in addition to `markSecret`. *Why:* today's
+  job redaction only catches a value that is wholly base64.
+- **Smaller fixes (designer).** The agent broker (`broker-mcp.ts:99-101`) as well as the helper bridge marks write
+  tools `readOnlyHint: false, destructiveHint: true`; `app` joins the reserved tool prefixes because of
+  `oep_app_submit`, and `oep.knowledge`'s `oep_kb_*` names are grandfathered in SDK `validate`/`pack`; `choose()`
+  only queues a job, and the post-read re-match uses the item as sent so a fetched link is not rejected; the app event
+  stream is `/api/applications/<app>/runtime/events`; `connections.list` gains `origins?: string[]`.
+- **Estimates.** Shared core 14.5 h (+0.5 h for the wider guard removal and cancel tests); 1.0.67 ≈ 22.5 h; all three
+  releases ≈ 47.5 h.

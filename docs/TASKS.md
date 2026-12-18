@@ -4504,4 +4504,29 @@ carries pdf.js).
 - [x] Candidate (replaced again before any install): `OEP-ops/candidates/Knowledge-1.0.6.oepapp` (SHA-256
   `85bf6840627f8ba0bb4ec75703c79b43e73b02357656046f6f7b4ad9e9bc7835`, 2 409 763 bytes).
 - [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.6.oepapp` over 1.0.5.
+
+## Data Applications design (2026-12-18, branch `t3/data-apps-design`)
+
+Design: [DATA_APPLICATIONS](design/DATA_APPLICATIONS.md). No product code.
+- [x] Design draft: core records store with history and undo, write tools, app bots, shared intake routing and
+  unattended jobs (with Knowledge Telegram), schedules, connections; SDK `data-app` template; Skill rewrite; four apps.
+- [x] Owner answers to most §8 questions (2026-12-18, DECISIONS 「Shared app intake and unattended jobs」).
+- [x] Confluence: self-hosted Server/DC, PAT Bearer, Windows trust store for a private CA (owner, 2026-12-18).
+- [x] 官網資訊: product information only, daily, addresses entered in 設定, synthetic site in tests (owner, 2026-12-18).
+- [ ] Owner confirmations still open: app connections for tokens; 業務訪談 retirement leaves existing assistants.
+- [ ] Gemini review of the design.
+- [x] Align §3 with `docs/design/KNOWLEDGE_TELEGRAM_INTAKE.md`: merged into
+  [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.md) I1–I6 (branch `t3/apps-intake-design`).
+- [ ] Implementation: 1.0.68 (core A, A8 hand-off, A9, SDK, Skill, 名片, 拜訪記錄, ≈ 13 h), 1.0.69 (core C, 開發看板,
+  官網資訊, ≈ 7 h).
+
+## Shared app intake and unattended jobs, OEP 1.0.67 (2026-12-18, branch `t3/apps-intake-design`)
+
+Design: [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.md), with
+[KNOWLEDGE_TELEGRAM_INTAKE](design/KNOWLEDGE_TELEGRAM_INTAKE.md). No product code.
+- [x] Merge the Knowledge Telegram (G1–G5) and data-apps (B1–B5) core proposals into I1–I6 (I7 added later); record owner decisions.
+- [ ] Gemini review of the merged design.
+- [x] Owner revision (2026-12-18): background runs use the KB's 預設處理方式; add I7 helper tasks without the page.
+- [ ] 1.0.67 implementation (≈ 16.5 h): pending field fixes; core I1–I7 with tests; Knowledge Telegram intake (next
+  free Knowledge version, expected 1.0.7); review round; build; owner field test.
 - [ ] Not pushed, not merged to `main`.
