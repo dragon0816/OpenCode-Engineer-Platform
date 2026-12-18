@@ -10,6 +10,7 @@ import re
 import uuid
 
 from . import bench, kbmeta, selection
+from .dbview import ANSWER_BYTES, cut_text, size
 from .card import check_card, valid_id
 from .chain import _latest, _mark, _marked, failure, page_reason
 from .commit import message, valid_run
@@ -135,11 +136,42 @@ def _unindexed_card(job, index, card_id):
     tags = header.get("tags") if isinstance(header.get("tags"), dict) else {}
     relations = [{"type": item.get("type"), "card": item.get("card"), "direction": "out", "resolved": False}
                  for item in header.get("relations") or [] if isinstance(item, dict)]
-    return {"id": card_id, "title": header.get("title") or card_id, "origin": header.get("origin") or "import",
-            "tags": {name: values for name, values in tags.items() if isinstance(values, list)},
-            "relations": relations,
-            "sections": [{"name": name, "body": text.strip("\n")} for name, text, _ in sections],
-            "raw": raw, "header": header, "used": False}
+    return fit_card({"id": card_id, "title": header.get("title") or card_id, "origin": header.get("origin") or "import",
+                     "tags": {name: values for name, values in tags.items() if isinstance(values, list)},
+                     "relations": relations,
+                     "sections": [{"name": name, "body": text.strip("\n")} for name, text, _ in sections],
+                     "raw": raw, "header": header, "used": False})
+
+
+def fit_card(card, budget=ANSWER_BYTES):
+    """A card answer within ``budget`` bytes as the worker frame counts them (1.0.6 second review #3).
+
+    A card that fits is answered as it is. Otherwise its parsed header (the page does not show it) is left out, then
+    the section bodies are cut in order, each to what is left, and the answer says so: ``cut`` (the characters of the
+    whole bodies) and ``file`` (``cards/<id>.md``, which the page offers to open in full). When even the title, tags,
+    relations and raw files leave no room, ``stripped`` is set and only the id, title and file are answered."""
+    if size(card) <= budget:
+        return card
+    whole = sum(len(section["body"]) for section in card["sections"])
+    card = dict(card, header={}, cut=whole, file="cards/" + card["id"] + ".md")
+    if size(card) <= budget:
+        return card
+    sections = card["sections"]
+    card["sections"] = [dict(section, body="") for section in sections]
+    left = budget - size(card)
+    if left < 0:
+        stripped = {"id": card["id"], "title": card["title"], "origin": card.get("origin"), "stripped": True,
+                    "file": card["file"]}
+        if "used" in card:
+            stripped["used"] = card["used"]
+        return stripped
+    for index, section in enumerate(sections):
+        body = cut_text(section["body"], left + 2)  # the empty body ("", 2 bytes) is counted already
+        card["sections"][index]["body"] = body
+        left -= size(body) - 2
+        if left <= 0:
+            break
+    return card
 
 
 def card_job(job, host, request):
@@ -181,9 +213,9 @@ def card_job(job, host, request):
             if r["locator"]:
                 item["locator"] = r["locator"]
             raw.append(item)
-        return {"id": card_id, "title": row["title"], "origin": row["origin"], "tags": tags,
-                "relations": relations, "sections": sections, "raw": raw,
-                "header": header}
+        return fit_card({"id": card_id, "title": row["title"], "origin": row["origin"], "tags": tags,
+                         "relations": relations, "sections": sections, "raw": raw,
+                         "header": header})
     finally:
         index.close()
 
