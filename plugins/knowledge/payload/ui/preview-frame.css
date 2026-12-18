@@ -1,0 +1,7 @@
+/* The sandboxed frame of 1 原始資料 → 預覽 for an HTML file (preview.js). The file's own styles are not applied; these
+   keep it readable. Adapted from OEP's document preview (apps/web/src/document-preview.js). */
+body { margin: 1rem; font: 15px/1.55 system-ui, sans-serif; color: #1b2630; background: white; overflow-wrap: anywhere; }
+img { max-width: 100%; height: auto; }
+table { max-width: 100%; border-collapse: collapse; }
+th, td { padding: .3em .55em; border: 1px solid #cbd5e1; text-align: start; }
+pre { white-space: pre-wrap; }

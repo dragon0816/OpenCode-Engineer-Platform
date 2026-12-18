@@ -149,6 +149,61 @@ dialog.help { max-inline-size: min(760px, 94vw); }
 .test-summary { font-size: var(--text-lg); font-weight: 600; }
 .checks li { color: var(--muted); }
 
+/* 1.0.5: 1 原始資料 in two panes, the file list on the left and the chosen file on the right (預覽 / 原始碼). */
+main:has(.raw-panes) { max-width: 1400px; }
+.raw-panes { display: grid; grid-template-columns: minmax(260px, 2fr) minmax(0, 3fr); gap: var(--space-3); align-items: start; }
+.raw-panes > section { margin-bottom: 0; min-width: 0; }
+.raw-panes #raw-files-block { max-block-size: 80vh; overflow: auto; }
+.preview-pane { position: sticky; top: 0; min-height: 320px; }
+.select-row[aria-current="true"] { background: var(--selected); }
+.raw-show { font-weight: 600; }
+.segmented { display: inline-flex; flex-wrap: wrap; }
+.segmented > button { border-radius: 0; }
+.segmented > button:first-child { border-start-start-radius: var(--radius-control); border-end-start-radius: var(--radius-control); }
+.segmented > button:last-child { border-start-end-radius: var(--radius-control); border-end-end-radius: var(--radius-control); }
+.segmented > button + button { margin-inline-start: -1px; }
+.segmented > button[aria-pressed="true"] { background: var(--selected); border-color: var(--focus); font-weight: 700; }
+.preview-actions { justify-content: space-between; margin-bottom: var(--space-2); }
+.preview-body { min-width: 0; }
+.preview-body .raw-body { max-block-size: 70vh; }
+.html-preview { display: block; inline-size: 100%; block-size: 70vh; border: 1px solid var(--line); border-radius: var(--radius-control); background: white; }
+.preview-image { display: block; max-inline-size: 100%; max-block-size: 70vh; margin-inline: auto; border: 1px solid var(--line); background: white; }
+.preview-markdown { max-block-size: 70vh; overflow: auto; }
+/* The PDF controls and paper, adapted from OEP's PDF preview styles (apps/web/src/style.css .pdf-*). */
+.pdf-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.pdf-view > .pdf-controls { justify-content: space-between; margin-bottom: var(--space-1); }
+.pdf-controls button { min-width: 2rem; padding: var(--space-1) var(--space-2); }
+.pdf-controls [aria-pressed="true"] { background: var(--selected); }
+.pdf-page-index { width: 4rem; padding: var(--space-1); }
+.pdf-page-count, .pdf-zoom-value { min-width: 2rem; text-align: center; font-variant-numeric: tabular-nums; }
+.pdf-scroll { max-block-size: 70vh; overflow: auto; padding: 8px; background: var(--canvas); border: 1px solid var(--line); border-radius: var(--radius-control); }
+.pdf-paper { position: relative; width: max-content; margin-inline: auto; background: white; }
+.pdf-paper canvas { display: block; }
+
+/* 1.0.5: 4 產出知識庫 → 資料庫內容. */
+.edition-views { margin-bottom: var(--space-3); }
+.db-panes { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 4fr); gap: var(--space-3); align-items: start; }
+.db-list h3, .db-query h3, .db-main h3 { font-size: var(--text-base); margin: 0 0 var(--space-2); }
+.db-tables li { margin-bottom: var(--space-1); }
+.db-table { display: flex; justify-content: space-between; gap: var(--space-2); inline-size: 100%; text-align: start; }
+.db-table[aria-current="true"] { background: var(--selected); border-color: var(--focus); font-weight: 700; }
+.db-table-name { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.db-query { margin-top: var(--space-4); border-top: 1px solid var(--line); padding-top: var(--space-3); }
+.db-query textarea { inline-size: 100%; font-family: ui-monospace, monospace; }
+.table-scroll { overflow: auto; max-block-size: 60vh; border: 1px solid var(--line); border-radius: var(--radius-control); }
+table.rows { border-collapse: collapse; font-size: var(--text-sm); min-inline-size: 100%; }
+table.rows th, table.rows td { border-bottom: 1px solid var(--line); padding: var(--space-1) var(--space-2); text-align: start; vertical-align: top; }
+table.rows td { min-inline-size: 6ch; max-inline-size: 48ch; }
+table.rows td .cell { max-block-size: 9em; overflow: auto; overflow-wrap: break-word; white-space: pre-wrap; }
+table.rows thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+table.rows th button.sort { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--text); white-space: nowrap; }
+.pager { margin-top: var(--space-2); align-items: center; }
+
+@media (max-width: 900px) {
+  .raw-panes, .db-panes { grid-template-columns: 1fr; }
+  .preview-pane { position: static; }
+}
+
 @media (max-width: 640px) {
   .panel.wide { grid-template-columns: 1fr; }
   .kbs thead { display: none; }

@@ -1,7 +1,8 @@
 // The read-only card panel (design §1, 1.0.1 item J): the card's title, its tags and relations as chips (a relation
 // opens the related card), its sections as safe Markdown (markdown.js builds DOM nodes, never HTML), and its raw
 // files. 並排查看原文 shows the raw file's text rendition next to the card with the card's Evidence quotes marked;
-// when there is no rendition the raw file opens in OEP's document preview (nav.open target 'repo-file').
+// when there is no rendition the raw file opens in OEP's document preview (nav.open target 'repo-file'). 1.0.5:
+// 在原始資料中查看 opens the raw file in 1 原始資料's two-pane preview (preview.js).
 import { fill, h } from './dom.js';
 import { describe } from './errors.js';
 import { t } from './i18n.js';
@@ -113,6 +114,9 @@ function cardView(kb, card) {
         item.locator ? h('span', { class: 'muted' }, ' · ' + item.locator) : null, ' ',
         h('button', { type: 'button', class: 'link', dataset: { side: item.sha256 }, onclick: () => showSide(kb, item, quotes[String(item.n ?? index + 1)] ?? []) },
           t('card.viewRaw')), ' ',
+        // 1.0.5: the raw file in 1 原始資料's preview (預覽 / 原始碼).
+        app.showRaw ? [h('button', { type: 'button', class: 'link', dataset: { show: item.sha256 }, onclick: () => app.showRaw(kb, item) },
+          t('card.showRaw')), ' '] : null,
         h('button', { type: 'button', class: 'link', dataset: { path: item.path }, onclick: () => void openRaw(kb, item.path) }, t('card.openFile')),
         h('span', { class: 'muted sha' }, ' · SHA-256 ' + String(item.sha256 ?? '').slice(0, 12) + '…'))))) : null,
   ];

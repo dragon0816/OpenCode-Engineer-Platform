@@ -6,15 +6,17 @@
 // repository (selection.json): unselected raw files are not made into cards, unselected cards are left out of the
 // index the agent tools read. There is no review step: a card that passes the check is accepted and committed.
 import { exportCsv, exportJson, newId, scoreOf, testPanel } from './bench.js';
-import { closeCard, openCard, rawTextView } from './card.js';
+import { closeCard, openCard } from './card.js';
+import { databaseState, databaseView } from './database.js';
 import { confirm, dialog, downloadExampleSkill, pick, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
 import { $, bytes, fill, h, when } from './dom.js';
 import { describe, helperReason, processorName, rejection, testError } from './errors.js';
 import { openHelp } from './help.js';
+import { emptyPane, previewPane, stopPreviewLoad } from './preview.js';
 import { locale, t } from './i18n.js';
 import { run } from './runs.js';
 import { CoreError } from './core.js';
-import { app, benchHistory, forgetLast, kbSettings, rememberBench, rememberLast, rememberSettings, rememberSummaries } from './state.js';
+import { app, benchHistory, forgetBench, forgetLast, kbSettings, rememberBench, rememberLast, rememberSettings, rememberSummaries } from './state.js';
 
 // What the first job of each run or page job gets staged from the repository (design §6.2 jobs.start repo.stage).
 // Later jobs of a run stage what the worker names in next.stage.
@@ -63,7 +65,10 @@ function fresh(id) {
     error: null,
     note: null,
     pushError: null,
+    /** 1.0.5: the raw file in the right pane of 1 原始資料: { sha, name, path, mode: 'preview' | 'source' }. */
     rawList: null, rawError: null, rawPreview: null, storeResult: null,
+    /** The last view chosen in the right pane (預覽 or 原始碼); kept when the pane is closed and another file opens. */
+    previewMode: 'preview',
     /** Fetched text renditions by sha256 (預覽), so drawing the screen again starts no new raw-text job. */
     rawTexts: new Map(),
     cardList: null, cardError: null,
@@ -72,6 +77,8 @@ function fresh(id) {
     showRejected: false,
     filters: { tags: {}, title: '', related: null, relation: '' },
     browse: null, cards: [], next: null, browseError: null,
+    /** 1.0.5 ④: 'cards' (the cards agents read) or 'db' (資料庫內容), and the database viewer's state for one index. */
+    editionView: 'cards', db: null,
     generation: 0,
     settingsState: null,
     skillState: null,
@@ -85,7 +92,7 @@ function fresh(id) {
 const testRuns = new Map();
 /** What a new visit of the same knowledge base keeps from the visit before (everything else is loaded again). */
 const carried = ['tab', 'picks', 'processor', 'stages', 'storeResult', 'rawTexts', 'edits', 'verify', 'filters', 'showRejected',
-  'error', 'note', 'pushError', 'questionEdit'];
+  'error', 'note', 'pushError', 'questionEdit', 'rawPreview', 'previewMode', 'editionView'];
 
 const repo = () => app.repos.find(item => item.id === view?.id);
 // A stage, an index rebuild or a save of 名稱與說明 (app.busy) is going on for the open knowledge base.
@@ -99,6 +106,7 @@ const tabsOf = kb => [...stageKeys.filter(key => key !== 'push' || kb.remote), '
 
 export async function openKb(root, id) {
   closeCard();
+  stopPreviewLoad();
   // Every visit gets its own state object, so work that started on an earlier visit (and is still awaiting) never
   // draws on this one: still(v) is false for it. Back on the same knowledge base, the person's choices and the stage
   // row are kept; its lists are loaded again (a run that ended after ← may have changed them).
@@ -131,7 +139,7 @@ export function rerenderKb() {
   fill(view.root,
     h('header', { class: 'screen-head' },
       h('div', {},
-        h('button', { type: 'button', class: 'link back', id: 'back', onclick: () => { view.controller?.abort(); void app.showList(); } }, t('kb.back')),
+        h('button', { type: 'button', class: 'link back', id: 'back', onclick: () => { view.controller?.abort(); stopPreviewLoad(); void app.showList(); } }, t('kb.back')),
         h('h1', { id: 'kb-title' }, kb.title),
         kb.about ? h('p', { class: 'muted about' }, kb.about) : null,
         skillLine(kb)),
@@ -165,6 +173,8 @@ function stageRow(kb) {
     if (view.tab === name) return;
     view.tab = name;
     closeCard();
+    // A preview load uses the page's jobs; it stops when the person leaves 原始資料 (its ranges are kept).
+    stopPreviewLoad();
     rerenderKb();
     $(`tab-${name}-button`)?.focus();
     void loadTab();
@@ -334,8 +344,8 @@ function rawPanel() {
       h('div', { class: 'actions' }, pickButtons('raw')),
       h('div', { class: 'actions' }, runButton('raw', () => runRawStage(), view.picks.raw.length ? '' : t('raw.needPick'))),
       stored?.rejected?.length ? rejectedList('raw-rejected', stored.rejected, Number(stored.rejectedTotal ?? stored.rejected.length)) : null),
-    selectionList('raw'),
-    view.rawPreview ? rawPreview() : null,
+    // 1.0.5: the files on the left (選用 and state), the chosen file on the right (預覽 / 原始碼).
+    h('div', { class: 'raw-panes', id: 'raw-panes' }, selectionList('raw'), rawPreview()),
   ];
 }
 
@@ -360,14 +370,52 @@ async function runRawStage({ push = true } = {}) {
   return still(v);
 }
 
+/** The right pane of 1 原始資料 (preview.js). The file's size and state come from the list when it has the file. */
 function rawPreview() {
-  const preview = view.rawPreview;
-  return h('section', { class: 'step', id: 'raw-preview', 'aria-labelledby': 'raw-preview-title' },
-    h('div', { class: 'panel-head' }, h('h2', { id: 'raw-preview-title' }, t('raw.previewTitle', { name: preview.name })),
-      h('button', { type: 'button', id: 'raw-preview-close', class: 'close', 'aria-label': t('card.rawClose'),
-        onclick: () => { view.rawPreview = null; rerenderKb(); } }, '✕')),
-    rawTextView(view.id, { sha256: preview.sha, path: preview.path, name: preview.name }, [], view.rawTexts));
+  const chosen = view.rawPreview;
+  if (!chosen) return emptyPane();
+  const listed = view.rawList?.raw?.find(item => item.sha256 === chosen.sha);
+  const item = { sha256: chosen.sha, path: listed?.path ?? chosen.path, name: listed?.name ?? chosen.name, bytes: listed?.bytes ?? chosen.bytes };
+  const v = view;
+  return previewPane(view.id, item, chosen, {
+    cache: view.rawTexts,
+    onMode: mode => {
+      if (!still(v)) return;
+      v.rawPreview = { ...v.rawPreview, mode };
+      v.previewMode = mode;
+      $('raw-preview')?.replaceWith(rawPreview());
+      $(`preview-mode-${mode}`)?.focus();
+    },
+    onClose: () => {
+      stopPreviewLoad();
+      v.rawPreview = null;
+      $('raw-preview')?.replaceWith(rawPreview());
+      $(`raw-show-${chosen.sha.slice(0, 16)}`)?.focus();
+    },
+  });
 }
+
+/** Shows one raw file in the right pane of 1 原始資料 (a file in the list, or a raw file a card cites). */
+function showRaw(item, mode) {
+  const v = view;
+  if (!v) return;
+  if (v.rawPreview?.sha !== item.sha256) stopPreviewLoad();
+  v.rawPreview = { sha: item.sha256, name: item.name || String(item.path ?? '').replace(/^raw\//, ''), path: item.path, bytes: item.bytes,
+    mode: mode ?? v.previewMode ?? 'preview' };
+  if (v.tab !== 'raw') {
+    v.tab = 'raw';
+    closeCard();
+    rerenderKb();
+    void loadTab();
+  } else {
+    for (const row of document.querySelectorAll('.select-row[aria-current]')) row.removeAttribute('aria-current');
+    document.querySelector(`[data-preview="${item.sha256}"]`)?.closest('.select-row')?.setAttribute('aria-current', 'true');
+    $('raw-preview')?.replaceWith(rawPreview());
+  }
+  $('raw-preview')?.scrollIntoView({ block: 'nearest' });
+}
+// The card panel's raw files open here too (card.js 在原始資料中查看).
+app.showRaw = (kb, item) => { if (view?.id === kb && app.screen === 'kb') showRaw(item, 'preview'); };
 
 // ---- 選用 lists (raw files in 1, cards in 2) ----
 
@@ -391,7 +439,8 @@ function selectionList(kind) {
       else edits[key(item)] = box.checked;
       $(`${kind}-save`)?.replaceWith(saveButton(kind));
     });
-    return h('li', { class: used(item) ? 'select-row' : 'select-row unused' },
+    return h('li', { class: used(item) ? 'select-row' : 'select-row unused',
+      'aria-current': kind === 'raw' && view.rawPreview?.sha === item.sha256 ? 'true' : null },
       h('label', { class: 'inline' }, box, h('span', { class: 'visually-hidden' }, t('select.label'))),
       kind === 'raw' ? rawRow(item) : cardRow(item));
   }));
@@ -411,14 +460,11 @@ function saveButton(kind) {
 
 function rawRow(item) {
   const state = !item.converted ? t('raw.noText') : item.processed ? t('raw.processed', { count: item.cards ?? 0 }) : t('raw.pending');
+  // 1.0.5: the name opens the file in the right pane (every file, also one without readable text: a scan shows as it is).
   return h('span', { class: 'select-main' },
-    h('span', { class: 'card-title' }, item.name),
-    h('span', { class: 'muted' }, [bytes(Number(item.bytes)), state].filter(Boolean).join(' · ')),
-    item.converted ? h('button', { type: 'button', class: 'link', dataset: { preview: item.sha256 }, onclick: () => {
-      view.rawPreview = { sha: item.sha256, name: item.name, path: item.path };
-      rerenderKb();
-      $('raw-preview')?.scrollIntoView({ block: 'nearest' });
-    } }, t('raw.preview')) : null);
+    h('button', { type: 'button', class: 'link card-title raw-show', id: `raw-show-${item.sha256.slice(0, 16)}`, dataset: { preview: item.sha256 },
+      'aria-label': t('raw.showLabel', { name: item.name }), onclick: () => showRaw(item) }, item.name),
+    h('span', { class: 'muted' }, [bytes(Number(item.bytes)), state].filter(Boolean).join(' · ')));
 }
 
 function cardRow(item) {
@@ -732,8 +778,32 @@ function editionPanel(kb) {
       last ? h('p', { id: 'edition-changed', class: 'muted' }, t('edition.changed', { text: lastLine(last) })) : null,
       stale ? h('p', { class: 'warning' }, t('status.needsIndex')) : null,
       h('div', { class: 'actions' }, runButton('edition', () => runEditionStage()))),
-    browseBlock(),
+    editionViews(),
+    view.editionView === 'db' ? databaseBlock() : browseBlock(),
   ];
+}
+
+/** 1.0.5: ④ shows either the cards (as agents find them) or 資料庫內容 (the index's tables, read-only). */
+function editionViews() {
+  const choose = name => () => {
+    if (view.editionView === name) return;
+    view.editionView = name;
+    rerenderKb();
+    $(`edition-view-${name}`)?.focus();
+  };
+  const button = (name, label) => h('button', { type: 'button', id: `edition-view-${name}`, 'aria-pressed': String(view.editionView === name),
+    onclick: choose(name) }, label);
+  return h('div', { class: 'segmented edition-views', role: 'group', 'aria-label': t('edition.views') },
+    button('cards', t('edition.viewCards')), button('db', t('edition.viewDb')));
+}
+
+function databaseBlock() {
+  const v = view;
+  if (v.browseError && !v.browse) return h('section', { class: 'step', id: 'db-view' }, h('p', { class: 'error', role: 'alert' }, describe(v.browseError).text));
+  if (!v.browse) return h('section', { class: 'step', id: 'db-view' }, h('p', { class: 'muted', role: 'status' }, t('page.loading')));
+  // One state per index: after a stage rebuilt it, the tables and pages are read again.
+  if (!v.db || v.db.builtFrom !== v.browse.builtFrom) v.db = databaseState(v.browse.builtFrom);
+  return databaseView({ kb: v.id, state: v.db, still: () => still(v) && v.tab === 'edition' && v.editionView === 'db' });
 }
 
 /** ④ 執行此階段: make the edition agents read match the latest commit (the index is rebuilt only when it is older). */
@@ -1539,6 +1609,8 @@ async function remove() {
     // The last 測試 run of this session belongs to the deleted knowledge base (a new one may reuse the id).
     testRuns.delete(kb.id);
     await forgetLast(kb.id);
+    // Its remembered 測試 scores too (1.0.5): otherwise a new knowledge base with the same id shows the old history.
+    await forgetBench(kb.id);
     view = null;
     await app.showList();
   } catch (error) { fail(error); }

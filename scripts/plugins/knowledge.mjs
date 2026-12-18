@@ -3,7 +3,7 @@
 // (it needs pypdfium2, the worker's declared dependency), else `python` on PATH.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { packPlugin } from './package.mjs';
@@ -11,8 +11,26 @@ import { packPlugin } from './package.mjs';
 const source = fileURLToPath(new URL('../../plugins/knowledge/', import.meta.url));
 export const knowledgeArtifact = 'plugins/Knowledge.oepapp';
 
+// 1.0.5: the page's own PDF preview runs OEP's pinned pdf.js (package.json pdfjs-dist), copied into ui/vendor/pdfjs/
+// before packing, as the frozen Applications' page build does (scripts/plugins/application-ui.mjs). The folder is not
+// committed (.gitignore); the fake host (tests/e2e/knowledge-page-host.ts) copies it the same way.
+const pdfjsFiles = [['build/pdf.min.mjs', 'pdf.min.mjs'], ['build/pdf.worker.min.mjs', 'pdf.worker.min.mjs']];
+export function vendorPdfjs() {
+  const from = fileURLToPath(new URL('../../node_modules/pdfjs-dist/', import.meta.url));
+  const to = join(source, 'payload', 'ui', 'vendor', 'pdfjs');
+  mkdirSync(to, { recursive: true });
+  for (const [file, name] of pdfjsFiles) {
+    const target = join(to, name);
+    const data = readFileSync(join(from, file));
+    let same = false;
+    try { same = readFileSync(target).equals(data); } catch { /* not copied yet */ }
+    if (!same) copyFileSync(join(from, file), target);
+  }
+  return to;
+}
+
 // manifest.json carries the page's ui block and the agent tools; the packer lists every payload file (ui/ included).
-export const packKnowledgePlugin = () => packPlugin(source);
+export const packKnowledgePlugin = () => { vendorPdfjs(); return packPlugin(source); };
 
 export function testKnowledgePlugin() {
   const python = process.env.OEP_PYTHON || 'python';

@@ -16,6 +16,8 @@ export const app = {
   showKb: async () => {},
   refreshRepos: async () => [],
   restart: async () => {},
+  /** 1.0.5: opens a raw file a card cites in 1 原始資料's preview (kb.js sets it): (kbId, { sha256, path, name }). */
+  showRaw: null,
 };
 
 // viewer.* keeps 64 text values of at most 4 KiB (UTF-8) for each person (APPLICATION_SELF_CONTAINED_UI §2.5); a long
@@ -81,6 +83,14 @@ export async function rememberBench(id, entry) {
     if (!longest || value[longest].length <= 1) { delete value[Object.keys(value).find(key => key !== id) ?? longest]; continue; }
     value[longest] = value[longest].slice(0, -1);
   }
+  await app.core.call('viewer.set', { key: 'bench', value: JSON.stringify(value) }).catch(() => {});
+}
+
+/** Forgets a knowledge base's 測試 scores (1.0.5): a new knowledge base with the same id starts with no history. */
+export async function forgetBench(id) {
+  if (!Object.hasOwn(benchRuns, id)) return;
+  delete benchRuns[id];
+  const value = { ...benchRuns };
   await app.core.call('viewer.set', { key: 'bench', value: JSON.stringify(value) }).catch(() => {});
 }
 
