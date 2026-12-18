@@ -54,6 +54,7 @@ app.showList = async () => {
 
 app.showKb = async id => {
   app.screen = 'kb';
+  app.listError = null;
   app.current = id;
   await openKb($('app'), id);
 };

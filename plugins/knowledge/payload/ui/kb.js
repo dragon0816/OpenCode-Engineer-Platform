@@ -5,7 +5,7 @@
 // marked and stops the automatic run; what earlier stages did stays. 選用 (per raw file and per card) is kept in the
 // repository (selection.json): unselected raw files are not made into cards, unselected cards are left out of the
 // index the agent tools read. There is no review step: a card that passes the check is accepted and committed.
-import { exportCsv, exportJson, newId, scoreOf, testPanel } from './bench.js';
+import { exportCsv, exportJson, newId, questionsProgress, scoreOf, testPanel } from './bench.js';
 import { closeCard, openCard } from './card.js';
 import { databaseState, databaseView } from './database.js';
 import { confirm, dialog, downloadExampleSkill, pick, pickSkill, serviceBox, serviceConnected } from './dialogs.js';
@@ -24,11 +24,13 @@ const firstStage = {
   store: ['kb.json', 'skill/'],
   generate: ['kb.json', 'skill/', 'selection.json', '.index/'],
   cards: ['kb.json', 'skill/'],
-  skill: ['kb.json', 'skill/'],
+  // 1.0.6: a Skill change also works on the raw files still waiting for cards (kbapp/chain.py pending_raw).
+  skill: ['kb.json', 'skill/', 'selection.json', '.index/'],
   // Everything the index build reads (kbapp/pageops.py INDEX_STAGE), so it is one job: OEP starts at most 20 jobs a
   // minute for a page, and the stage tabs already use several.
   index: ['kb.json', 'skill/', 'cards/', 'raw/', '.index/', 'selection.json'],
-  browse: ['.index/'],
+  // 1.0.6: the browse after every change also brings the question set's first page (no job of its own for 測試).
+  browse: ['.index/', 'questions.json'],
   rawList: ['kb.json', 'selection.json', '.index/index.sqlite'],
   cardList: ['cards/', 'selection.json'],
   verify: ['kb.json', 'skill/', 'cards/', '.index/index.sqlite'],
@@ -72,6 +74,8 @@ function fresh(id) {
     /** Fetched text renditions by sha256 (預覽), so drawing the screen again starts no new raw-text job. */
     rawTexts: new Map(),
     cardList: null, cardError: null,
+    /** 1.0.6: the last ② run of this visit (per-file outcomes), shown in 2 擷取卡片. */
+    ingestResult: null,
     edits: { raw: {}, cards: {} },
     verify: null,
     showRejected: false,
@@ -84,6 +88,8 @@ function fresh(id) {
     skillState: null,
     /** 測試: the question set ({ questions, total, skipped }), the open editor, the last run (also kept per KB below). */
     questions: null, questionsError: null, questionsNote: null, questionEdit: null,
+    /** 1.0.6: what the question set is doing ('loading' | 'saving' | 'importing') and a wait for a job start, in seconds. */
+    questionsWork: null, waitSeconds: null,
     testRun: testRuns.get(id) ?? null,
   };
 }
@@ -92,7 +98,7 @@ function fresh(id) {
 const testRuns = new Map();
 /** What a new visit of the same knowledge base keeps from the visit before (everything else is loaded again). */
 const carried = ['tab', 'picks', 'processor', 'stages', 'storeResult', 'rawTexts', 'edits', 'verify', 'filters', 'showRejected',
-  'error', 'note', 'pushError', 'questionEdit', 'rawPreview', 'previewMode', 'editionView'];
+  'error', 'note', 'pushError', 'questionEdit', 'rawPreview', 'previewMode', 'editionView', 'ingestResult'];
 
 const repo = () => app.repos.find(item => item.id === view?.id);
 // A stage, an index rebuild or a save of 名稱與說明 (app.busy) is going on for the open knowledge base.
@@ -102,9 +108,23 @@ const busy = () => Boolean(view?.progress || view?.auto || (view && app.busy.has
  * await: ← 知識庫 or another knowledge base must never be drawn over by a run that ends later.
  */
 const still = v => Boolean(v) && view === v && app.screen === 'kb';
-const tabsOf = kb => [...stageKeys.filter(key => key !== 'push' || kb.remote), 'settings'];
+// 1.0.6: 6 推送 is always there; for a knowledge base only on this computer it offers 放到知識服務.
+const tabsOf = () => [...stageKeys, 'settings'];
+
+let watchingWaits = false;
+/** 1.0.6: a job that waits for OEP's start limit shows the wait next to the question set (the run line has its own). */
+function watchWaits() {
+  if (watchingWaits || typeof app.core?.onWaiting !== 'function') return;
+  watchingWaits = true;
+  app.core.onWaiting(seconds => {
+    if (!view) return;
+    view.waitSeconds = seconds === 0 ? null : seconds ?? -1;
+    if (app.screen === 'kb' && view.tab === 'test') $('questions-progress')?.replaceWith(questionsProgress(view));
+  });
+}
 
 export async function openKb(root, id) {
+  watchWaits();
   closeCard();
   stopPreviewLoad();
   // Every visit gets its own state object, so work that started on an earlier visit (and is still awaiting) never
@@ -136,6 +156,7 @@ export function rerenderKb() {
   const kb = repo();
   if (!view || !kb) { void app.showList(); return; }
   if (!tabsOf(kb).includes(view.tab)) view.tab = 'raw';
+  settleStages(view);
   fill(view.root,
     h('header', { class: 'screen-head' },
       h('div', {},
@@ -202,6 +223,23 @@ function stageRow(kb) {
     h('button', { type: 'button', class: 'button-primary', id: 'run-all', disabled: busy(), onclick: () => void runAll() }, t('stage.runAll')));
 }
 
+/**
+ * 1.0.6 (field test: after 全部自動執行 tab 3 still said 進行中 and tab 4 said 「0 張卡片」 while the index had 6 cards;
+ * they were right only after switching tabs): the tab labels are brought up to date at the end of every stage and run.
+ * Once no work is going on, no stage is left 進行中; the counts come from what was loaded last.
+ */
+export function settleStages(v, { finished = false } = {}) {
+  if (!v) return;
+  if (finished && !v.progress && !v.auto && !app.busy.has(v.id)) {
+    for (const key of stageKeys) if (v.stages[key].state === 'current') v.stages[key] = { state: 'done', text: v.stages[key].text };
+  }
+  const counts = v.browse?.counts;
+  if (counts && ['idle', 'done'].includes(v.stages.edition.state)) v.stages.edition.text = t('stage.cards', { count: counts.cards ?? 0 });
+  if (v.rawList && v.stages.raw.state === 'idle') v.stages.raw.text = t('stage.rawCount', { count: v.rawList.total ?? 0 });
+  if (v.cardList && v.stages.ingest.state === 'idle') v.stages.ingest.text = t('stage.cards', { count: v.cardList.total ?? 0 });
+  if (v.questions && v.stages.test.state === 'idle') v.stages.test.text = t('test.count', { count: v.questions.questions?.length ?? 0 });
+}
+
 function setStage(key, state, text) {
   if (!view.stages[key]) return;
   view.stages[key] = { state, text: text ?? (state === 'current' ? view.stages[key].text : '') };
@@ -222,7 +260,7 @@ function runButton(key, action, reason = '') {
 function progressBlock() {
   if (!view.progress) return h('section', { id: 'progress', hidden: true });
   const step = view.progress;
-  const text = step.waiting ? t('run.waiting')
+  const text = step.waiting ? (step.seconds ? t('run.waitingFor', { seconds: step.seconds }) : t('run.waiting'))
     : step.phase === 'helper' ? t('run.helper', { helper: processorName(view.processor), index: step.index, total: step.total, name: step.label })
       : Number.isFinite(step.percent) ? t('run.percent', { label: step.label, percent: step.percent }) : t('run.working', { label: step.label });
   return h('section', { id: 'progress', class: 'progress', role: 'status', 'aria-live': 'polite' },
@@ -428,7 +466,9 @@ function selectionList(kind) {
   const key = item => kind === 'raw' ? item.sha256 : item.id;
   const used = item => key(item) in edits ? edits[key(item)] : item.used !== false;
   let body;
-  if (error) body = h('p', { class: 'error', role: 'alert', id: `${kind}-list-error` }, describe(error).text);
+  // A failed list waits for 再試一次 (1.0.6, review B2); it is read again only on that or on opening the tab again.
+  if (error) body = h('div', { class: 'db-failed' }, h('p', { class: 'error', role: 'alert', id: `${kind}-list-error` }, describe(error).text),
+    h('button', { type: 'button', id: `${kind}-list-retry`, onclick: () => void (kind === 'raw' ? loadRaw() : loadCardList()) }, t('action.retry')));
   else if (!list) body = h('p', { class: 'muted', role: 'status' }, t('page.loading'));
   else if (!items.length) body = h('p', { class: 'empty', id: `${kind}-empty` }, kind === 'raw' ? t('raw.none') : t('ingest.none'));
   else body = h('ul', { class: 'select-list', id: `${kind}-list` }, items.map(item => {
@@ -541,10 +581,71 @@ function ingestPanel() {
         h('button', { type: 'button', class: 'link', id: 'ingest-settings', onclick: () => { view.tab = 'settings'; rerenderKb(); $('settings-processor')?.focus(); } },
           t('ingest.change'))),
       h('div', { class: 'actions' }, runButton('ingest', () => runIngestStage(), reason)),
-      helperWarning()),
+      helperWarning(),
+      ingestResult()),
     selectionList('cards'),
   ];
 }
+
+/** The last ② run (this visit, else the remembered one) when it made cards: generate, a Skill change or a raw run. */
+function lastIngest() {
+  if (view.ingestResult) return view.ingestResult;
+  const last = app.lastRuns.get(view.id);
+  return last && ['generate', 'skill', 'raw'].includes(last.kind) && Array.isArray(last.files) ? last : null;
+}
+
+/** ingest outcome counts of a run summary: { accepted, rejected, empty }. */
+export function ingestCounts(summary) {
+  const files = Array.isArray(summary?.files) ? summary.files : [];
+  return {
+    accepted: Number(summary?.accepted ?? 0) + Number(summary?.updated ?? 0),
+    rejected: Number(summary?.rejectedTotal ?? summary?.rejected?.length ?? 0),
+    empty: Number(summary?.emptyTotal ?? files.filter(item => item.outcome === 'empty').length),
+  };
+}
+
+const shownFiles = 20;
+
+/**
+ * 1.0.6 (field test: stage 2 said only 「完成 · N 張卡片」): what the last extraction did, in stage 2 itself — accepted,
+ * rejected and empty counts, a link to the reasons in 3, and one short line per raw file.
+ */
+function ingestResult() {
+  const summary = lastIngest();
+  if (!summary) return null;
+  const counts = ingestCounts(summary);
+  const files = Array.isArray(summary.files) ? summary.files : [];
+  const fileLine = item => {
+    switch (item.outcome) {
+      case 'cards': return t('ingest.file.cards', { count: Number(item.cards ?? 0) });
+      case 'empty': return t('ingest.file.empty');
+      default: {
+        const why = item.reason ? rejection(item.reason) : t('reason.other');
+        return Number(item.refused ?? 0) ? t('ingest.file.refused', { count: Number(item.refused), reason: why }) : t('ingest.file.rejected', { reason: why });
+      }
+    }
+  };
+  const more = Number(summary.filesTotal ?? files.length) - Math.min(files.length, shownFiles);
+  return h('div', { id: 'ingest-result', class: 'ingest-result' },
+    h('h3', { id: 'ingest-result-title' }, t('ingest.resultTitle')),
+    h('p', { id: 'ingest-counts' }, t('ingest.counts', counts), counts.rejected ? ' ' : null,
+      counts.rejected ? h('button', { type: 'button', class: 'link', id: 'ingest-reasons', onclick: () => {
+        view.tab = 'merge';
+        view.showRejected = true;
+        closeCard();
+        rerenderKb();
+        $('rejected')?.scrollIntoView({ block: 'nearest' });
+        $('tab-merge-button')?.focus();
+      } }, t('ingest.reasonsLink')) : null),
+    files.length ? h('ul', { class: 'plain ingest-files', id: 'ingest-files' }, files.slice(0, shownFiles).map(item =>
+      h('li', { dataset: { outcome: item.outcome ?? '' } },
+        h('span', { class: 'name' }, String(item.name ?? '')), ' · ',
+        h('span', { class: item.outcome === 'cards' ? 'muted' : 'reason' }, fileLine(item))))) : null,
+    more > 0 ? h('p', { class: 'muted' }, t('ingest.moreFiles', { count: more })) : null);
+}
+
+/** Whether the knowledge base uses the built-in general Skill (then 改用內建通用 Skill is not offered). */
+const usesBuiltin = () => view.browse?.skill?.name === 'General (built-in)';
 
 async function runIngestStage({ push = true } = {}) {
   const helper = helperState();
@@ -567,12 +668,17 @@ async function runIngestStage({ push = true } = {}) {
     return true;
   }
   const made = Number(summary.accepted ?? 0) + Number(summary.updated ?? 0);
+  v.ingestResult = { ...summary, kind: 'generate' };
   // Raw files were waiting but the model or helper wrote no card at all: a failed stage 2, and 全部自動執行 stops.
   if (!summary.commit && !made && !Number(summary.rejectedTotal ?? summary.rejected?.length ?? 0)) {
     setStage('ingest', 'failed', t('stage.cards', { count: 0 }));
     // The place step marked stage 3 running; nothing reached it.
     setStage('merge', 'idle');
-    v.error = { code: 'cards-none' };
+    // 1.0.6: every file came back empty — the AI found nothing the Skill asks for (the field case: a datasheet Skill
+    // on research notes). Said plainly, with 改用內建通用 Skill 重新擷取 unless that Skill is the one in use.
+    const files = Array.isArray(summary.files) ? summary.files : [];
+    v.error = files.length && files.every(item => item.outcome === 'empty')
+      ? { code: 'cards-empty', params: { builtin: usesBuiltin() } } : { code: 'cards-none' };
     await rememberLast(v.id, { ...summary, kind: 'generate', at: new Date().toISOString(), processor });
     await afterChange();
     return false;
@@ -707,6 +813,24 @@ export function lastLine(last) {
   }
 }
 
+/**
+ * ④'s 「和前一版相比」 line (1.0.6: it put the 上一次 line after its own label, 「和前一版相比：上一次：4 張接受…」). One
+ * sentence per kind of change, without repeating a label.
+ */
+export function editionChange(last) {
+  const accepted = Number(last.accepted ?? 0) + Number(last.updated ?? 0);
+  const rejected = Number(last.rejectedTotal ?? last.rejected?.length ?? 0);
+  switch (last.kind) {
+    case 'undo': return t('edition.changedUndo');
+    case 'pull': return last.changed === false ? t('edition.changedNone') : t('edition.changedPull');
+    case 'skill': return t('edition.changedSkill', { accepted, rejected, removed: Number(last.removedTotal ?? last.removed?.length ?? 0) });
+    case 'store': return Number(last.stored?.length ?? 0) ? t('edition.changedStore', { stored: Number(last.stored.length) }) : t('edition.changedNone');
+    default:
+      if (accepted) return t('edition.changedRun', { accepted, rejected });
+      return rejected ? t('edition.changedRejected', { rejected }) : t('edition.changedNone');
+  }
+}
+
 function lastBlock(kb) {
   const last = app.lastRuns.get(kb.id);
   const blocked = undoBlocked(kb, busy());
@@ -775,7 +899,7 @@ function editionPanel(kb) {
       h('h2', { id: 'edition-title' }, t('edition.title')),
       h('p', { class: 'muted' }, t('edition.hint')),
       kb.head ? h('p', { id: 'edition-line' }, t('edition.line', { time: when(kb.head.time, locale()), cards: counts?.cards ?? 0, raw: counts?.raw ?? 0 })) : h('p', { id: 'edition-line' }, t('edition.none')),
-      last ? h('p', { id: 'edition-changed', class: 'muted' }, t('edition.changed', { text: lastLine(last) })) : null,
+      last ? h('p', { id: 'edition-changed', class: 'muted' }, editionChange(last)) : null,
       stale ? h('p', { class: 'warning' }, t('status.needsIndex')) : null,
       h('div', { class: 'actions' }, runButton('edition', () => runEditionStage()))),
     editionViews(),
@@ -803,7 +927,9 @@ function databaseBlock() {
   if (!v.browse) return h('section', { class: 'step', id: 'db-view' }, h('p', { class: 'muted', role: 'status' }, t('page.loading')));
   // One state per index: after a stage rebuilt it, the tables and pages are read again.
   if (!v.db || v.db.builtFrom !== v.browse.builtFrom) v.db = databaseState(v.browse.builtFrom);
-  return databaseView({ kb: v.id, state: v.db, still: () => still(v) && v.tab === 'edition' && v.editionView === 'db' });
+  // Review S7: a load of an older index (its state replaced after a rebuild) never draws over the new one.
+  const db = v.db;
+  return databaseView({ kb: v.id, state: db, still: () => still(v) && v.db === db && v.tab === 'edition' && v.editionView === 'db' });
 }
 
 /** ④ 執行此階段: make the edition agents read match the latest commit (the index is rebuilt only when it is older). */
@@ -812,7 +938,9 @@ async function runEditionStage() {
   // A message left by an earlier stage would otherwise stay and hide why this one failed.
   v.error = null;
   setStage('edition', 'current');
-  await loadBrowse({ reset: true });
+  // 全部自動執行 has just read the index of this commit (1.0.6: one job less, OEP starts at most 20 a minute).
+  const head = repo()?.head?.id;
+  if (!(v.auto && v.browse && !v.browseError && head && v.browse.builtFrom === head)) await loadBrowse({ reset: true });
   if (!still(v)) return false;
   if (v.browseError || !v.browse) {
     setStage('edition', 'failed', '');
@@ -914,17 +1042,23 @@ function testTab(kb) {
  * v.questionsError set: the tab then shows the error and 重新載入題庫, and every button that changes the set stays
  * disabled, so a partial list can never be saved. Resolves true when the full set is loaded.
  */
-async function loadQuestions() {
+async function loadQuestions(first = null) {
   const kb = repo();
   const v = view;
   if (!kb) return false;
+  // 1.0.6: say what is going on (and how long OEP makes the page wait) instead of a bare 載入中….
+  v.questionsWork ??= 'loading';
+  if (still(v) && v.tab === 'test') $('questions-progress')?.replaceWith(questionsProgress(v));
   try {
     const questions = [];
     let cursor = null;
     let skipped = 0;
     let total = 0;
+    let given = first;
     do {
-      const { result } = await app.core.job({ input: { op: 'questions', cursor }, repo: { id: kb.id, stage: firstStage.questions } });
+      // The first page may have come with the browse job (1.0.6): no job of its own.
+      const result = given ?? (await app.core.job({ input: { op: 'questions', cursor }, repo: { id: kb.id, stage: firstStage.questions } })).result;
+      given = null;
       if (!Array.isArray(result?.questions) || !Number.isFinite(Number(result?.total))) {
         throw new CoreError('run-invalid', 'The question set did not arrive in full.');
       }
@@ -942,8 +1076,22 @@ async function loadQuestions() {
     v.questions = null;
     v.questionsError = error;
   }
+  if (v.questionsWork === 'loading') v.questionsWork = null;
   if (still(v)) rerenderKb();
   return !v.questionsError;
+}
+
+/** The question set's first page that came with a browse answer (1.0.6): the whole set when it fits, else a load. */
+async function adoptQuestions(v, set) {
+  if (!set || !Array.isArray(set.questions)) return;
+  if (!set.next && set.questions.length === Number(set.total)) {
+    v.questions = { questions: set.questions, skipped: Number(set.skipped ?? 0) };
+    v.questionsError = null;
+    return;
+  }
+  // A large set: read the rest now when 測試 is open, otherwise when it opens.
+  v.questions = null;
+  if (v.tab === 'test') await loadQuestions(set);
 }
 
 /**
@@ -955,11 +1103,15 @@ async function saveQuestions(changes, note, { closes = null } = {}) {
   const v = view;
   if (!v.questions) return false;
   const before = { ...v.stages.test };
+  // 1.0.6: 儲存題目 says at once that it is saving (the field test saw nothing until 儲存題庫… ended).
+  v.questionsWork = 'saving';
+  v.questionsNote = null;
   const result = await stageWork('test', t('run.questions'), async (signal, kb) => {
     const { result: saved } = await app.core.job({ input: { op: 'questions-save', changes, expectedHead: kb.head?.id ?? null },
       repo: { id: kb.id, stage: firstStage.questionsSave } }, { signal });
     return saved;
   });
+  v.questionsWork = null;
   if (!still(v)) return false;
   // Saving the questions is not a test run: the stage keeps what it showed.
   v.stages.test = before;
@@ -995,11 +1147,13 @@ async function importQuestions() {
   if (!picked || !still(v)) return;
   // Reading a file is not a test run: the stage keeps what it showed.
   const before = { ...v.stages.test };
+  v.questionsWork = 'importing';
   const read = await stageWork('test', t('run.importQuestions'), async (signal, kb) => {
     const { result } = await app.core.job({ input: { op: 'questions-import', expectedHead: kb.head?.id ?? null }, picks: [picked.handle],
       repo: { id: kb.id, stage: firstStage.questionsSave } }, { signal });
     return result;
   });
+  v.questionsWork = null;
   if (!still(v)) return;
   v.stages.test = before;
   if (!read) { rerenderKb(); return; }
@@ -1008,8 +1162,7 @@ async function importQuestions() {
   v.questionsNote = [Number(read.found ?? 0) ? t('test.imported', { count: added }) : t('test.importNone'),
     skipped ? t('test.importSkipped', { count: skipped }) : ''].filter(Boolean).join(' ');
   if (!read.changed) { rerenderKb(); return; }
-  // The set is read again in pages (afterChange loads the open tab's list).
-  v.questions = null;
+  // The set comes again with the browse that follows (1.0.6); the list shown meanwhile is the one before the import.
   if (!await afterChange()) return;
   await pushAfterRun();
   if (still(v)) $('questions-note')?.focus();
@@ -1140,6 +1293,15 @@ async function runTestStage({ auto = false } = {}) {
 // ---- 推送 ----
 
 function pushPanel(kb) {
+  // 1.0.6: a knowledge base only on this computer gets the tab too, with 放到知識服務 (repo.remote create). An old
+  // knowledge service answers with the plain 「公司知識服務的版本較舊…」 message (errors.js).
+  if (!kb.remote) {
+    return h('section', { class: 'step', id: 'push', 'aria-labelledby': 'push-title' },
+      h('h2', { id: 'push-title' }, t('push.title')),
+      h('p', { id: 'push-local' }, t('push.onlyHere')),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'button-primary', id: 'push-publish', disabled: busy(), onclick: () => void publish() }, t('menu.publish'))));
+  }
   const last = kbSettings(kb.id).lastPush;
   return h('section', { class: 'step', id: 'push', 'aria-labelledby': 'push-title' },
     h('h2', { id: 'push-title' }, t('push.title')),
@@ -1246,11 +1408,12 @@ async function runAll() {
     if (still(v) && current?.remote) {
       if (kbSettings(current.id).autoPush === false) setStage('push', 'skipped');
       else await pushNow({ automatic: true });
-    }
+    } else if (still(v)) setStage('push', 'skipped', t('stage.localOnly'));
     if (still(v) && testFailure && !v.error) v.error = testFailure;
     if (still(v) && !v.error && !v.pushError) v.note = t('stage.allDone');
   } finally {
     v.auto = false;
+    settleStages(v, { finished: true });
     if (still(v)) rerenderKb();
   }
 }
@@ -1273,6 +1436,8 @@ async function afterChange({ reindex = false } = {}) {
   await loadBrowse({ reset: true });
   if (!still(v)) return false;
   await loadTab();
+  settleStages(v, { finished: true });
+  if (still(v)) rerenderKb();
   return still(v);
 }
 
@@ -1353,7 +1518,7 @@ async function loadBrowse({ reset = false, rebuilt = false } = {}) {
   const related = v.filters.related ? { card: v.filters.related.card, type: v.filters.relation || '' } : null;
   try {
     const { result } = await app.core.job({
-      input: { op: 'browse', tags, title: v.filters.title, related, cursor: reset ? null : v.next, head: kb.head?.id ?? null },
+      input: { op: 'browse', tags, title: v.filters.title, related, cursor: reset ? null : v.next, head: kb.head?.id ?? null, questions: reset },
       repo: { id: kb.id, stage: firstStage.browse },
     });
     if (generation !== v.generation || !still(v)) return;
@@ -1365,6 +1530,8 @@ async function loadBrowse({ reset = false, rebuilt = false } = {}) {
     }
     v.browse = result;
     v.browseError = null;
+    if (reset) await adoptQuestions(v, result.questionSet);
+    if (!still(v)) return;
     v.cards = reset ? result.cards ?? [] : [...v.cards, ...result.cards ?? []];
     v.next = result.next ?? null;
     if (v.stages.edition.state === 'idle') v.stages.edition.text = editionText();
@@ -1408,7 +1575,8 @@ function errorBlock(error) {
     action === 'pull' ? button('error-pull', t('menu.pull'), () => void pull()) : null,
     action === 'connect' ? button('error-connect', t('service.connect'), () => void connectService()) : null,
     action === 'helper' ? button('error-recheck', t('helper.recheck'), () => { view.error = null; void loadHelpers(true); }) : null,
-    action === 'git' ? button('error-git', t('git.help'), () => openHelp('git')) : null];
+    action === 'git' ? button('error-git', t('git.help'), () => openHelp('git')) : null,
+    action === 'builtin' ? button('error-builtin', t('ingest.useBuiltin'), () => { view.error = null; view.tab = 'ingest'; void runSkill(null, t('run.builtin')); }) : null];
 }
 
 function fail(error) {
@@ -1539,15 +1707,19 @@ async function changeSkill() {
   box.open(choose);
 }
 
-/** 更換 Skill: every raw file again with the new Skill (a ② run that also passes through ③). */
-async function runSkill(handle) {
+/**
+ * 更換 Skill: every raw file again with the new Skill (a ② run that also passes through ③). Without a handle the built-in
+ * general Skill is used (1.0.6 改用內建通用 Skill 重新擷取).
+ */
+async function runSkill(handle, label = t('run.skill')) {
   const processor = view.processor;
   const v = view;
-  const summary = await stageWork('ingest', t('run.skill'), (signal, kb) => runChain('skill', kb, signal, { picks: [handle], processor, label: t('run.skill') }));
+  const summary = await stageWork('ingest', label, (signal, kb) => runChain('skill', kb, signal, { picks: handle ? [handle] : [], processor, label }));
   if (!still(v)) return;
   if (!summary) { await afterChange(); return; }
   setStage('ingest', 'done', t('stage.cards', { count: Number(summary.accepted ?? 0) + Number(summary.updated ?? 0) }));
   setStage('merge', summary.commit ? 'done' : 'failed', checkedText(summary));
+  v.ingestResult = { ...summary, kind: 'skill' };
   await rememberLast(v.id, { ...summary, kind: 'skill', at: new Date().toISOString(), processor });
   v.showRejected = Boolean(summary.rejected?.length || summary.removed?.length);
   // Every raw file was redone: stage 1's counts of cards per raw file and stage 2's cards changed.
@@ -1594,8 +1766,12 @@ async function publish() {
     return {};
   });
   if (!still(v)) return;
-  if (done) v.note = t('service.published');
+  if (done) {
+    v.note = t('service.published');
+    setStage('push', 'done', '');
+  }
   await afterChange();
+  if (done && still(v) && v.tab === 'push') $('push-title')?.focus();
 }
 
 async function remove() {

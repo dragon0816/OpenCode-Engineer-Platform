@@ -9,8 +9,10 @@ export const app = {
   summaries: new Map(),
   /** Per knowledge base, the last run's summary (kept with viewer.* so it survives a reload). */
   lastRuns: new Map(),
-  /** Knowledge bases with a run or index rebuild going on: id → 'run' | 'index'. */
+  /** Knowledge bases with a run or index rebuild going on: id → 'create' (1.0.6) | 'run' | 'index'. */
   busy: new Map(),
+  /** 1.0.6: why the last 新增知識庫 did not create a knowledge base (shown on the list). */
+  listError: null,
   current: null,
   showList: async () => {},
   showKb: async () => {},
@@ -41,9 +43,17 @@ export async function rememberLast(id, summary) {
   fitted.skippedTotal = summary.skippedTotal ?? skipped.length;
   fitted.skipped = skipped.slice(0, 10);
   delete fitted.index;
-  while (size(fitted) > viewerLimit && (fitted.rejected.length || fitted.removed.length)) {
-    if (fitted.rejected.length >= fitted.removed.length) fitted.rejected.pop();
-    else fitted.removed.pop();
+  // 1.0.6: the per-file outcomes of a ② run; the counts stay whole when the list is cut.
+  if (Array.isArray(summary.files)) {
+    fitted.filesTotal = summary.filesTotal ?? summary.files.length;
+    fitted.emptyTotal = summary.emptyTotal ?? summary.files.filter(item => item?.outcome === 'empty').length;
+    fitted.files = summary.files.slice(0, 20);
+  }
+  while (size(fitted) > viewerLimit && (fitted.rejected.length || fitted.removed.length || fitted.files?.length)) {
+    if (fitted.files?.length > 5) fitted.files.pop();
+    else if (fitted.rejected.length >= fitted.removed.length && fitted.rejected.length) fitted.rejected.pop();
+    else if (fitted.removed.length) fitted.removed.pop();
+    else fitted.files.pop();
   }
   app.lastRuns.set(id, fitted);
   await app.core.call('viewer.set', { key: 'last:' + id, value: JSON.stringify(fitted) }).catch(() => {});

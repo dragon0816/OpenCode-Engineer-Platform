@@ -105,6 +105,11 @@ export function describe(error, { test = error?.scope === 'test' } = {}) {
     case 'text-unavailable': return { text: t('card.rawMissing') };
     case 'cards-rejected': return { text: t('error.cardsRejected') };
     case 'cards-none': return { text: t('error.cardsNone') };
+    // 1.0.6: every raw file came back empty; 'builtin' offers 改用內建通用 Skill 重新擷取 (not when it is in use).
+    case 'cards-empty': return params.builtin ? { text: t('error.cardsEmptyBuiltin') } : { text: t('error.cardsEmpty'), action: 'builtin' };
+    // 1.0.6: a 5 測試 answer that was empty or only a placeholder (「Your answer.」).
+    case 'answer-empty': return { text: t('test.error.answerEmpty') };
+    case 'answer-placeholder': return { text: t('test.error.answerPlaceholder') };
     default: return { text: t('error.other', { code: shortCode(error?.code) }) };
   }
 }

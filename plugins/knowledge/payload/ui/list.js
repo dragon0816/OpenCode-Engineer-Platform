@@ -10,6 +10,7 @@ import { app, rememberSummaries } from './state.js';
 /** The row status of a knowledge base: what a non-engineer needs to know, in one or two words. */
 export function statusText(repo) {
   const busy = app.busy.get(repo.id);
+  if (busy === 'create') return t('status.creating');
   if (busy === 'run') return t('status.running');
   if (busy === 'index') return t('status.indexing');
   const summary = app.summaries.get(repo.id);
@@ -26,7 +27,7 @@ const count = (repo, key) => {
 function row(repo) {
   return h('tr', { dataset: { kb: repo.id } },
     h('th', { scope: 'row' },
-      h('button', { type: 'button', class: 'link', onclick: () => void app.showKb(repo.id) }, repo.title),
+      h('button', { type: 'button', class: 'link', disabled: app.busy.get(repo.id) === 'create', onclick: () => void app.showKb(repo.id) }, repo.title),
       repo.remote ? h('small', { class: 'badge' }, t('list.onService')) : null,
       repo.about ? h('div', { class: 'muted about' }, repo.about) : null),
     h('td', { class: 'number' }, count(repo, 'cards')),
@@ -44,6 +45,7 @@ export function renderList(root) {
         h('button', { type: 'button', class: 'button-primary', id: 'new-kb', onclick: () => void createDialog() }, t('list.new')),
         h('button', { type: 'button', id: 'clone-kb', onclick: () => void cloneDialog() }, t('list.clone')),
         h('button', { type: 'button', id: 'help', 'aria-label': t('help.open'), onclick: () => openHelp('start') }, t('help.button')))),
+    app.listError ? h('p', { class: 'error', role: 'alert', id: 'list-error' }, app.listError) : null,
     repos.length ? h('table', { class: 'kbs', 'aria-labelledby': 'list-title' },
       h('thead', {}, h('tr', {},
         h('th', { scope: 'col' }, t('list.name')), h('th', { scope: 'col', class: 'number' }, t('list.cards')),
@@ -135,22 +137,30 @@ async function createDialog() {
     submit.disabled = true;
     const title = name.value.trim();
     const id = newId(title);
-    let created = false;
     try {
       await app.core.call('repo.create', { id, title, about: about.value.trim() });
-      created = true;
-      app.busy.set(id, 'run');
-      await run(app.core, { kb: id, input: { op: 'run', kind: 'create', id, title, about: about.value.trim() }, picks: skill ? [skill.handle] : [], processor: 'gateway' });
     } catch (error) {
-      app.busy.delete(id);
-      if (created) await app.core.call('repo.delete', { id }).catch(() => {});
       problem.hidden = false;
       problem.textContent = describe(error).text;
       update();
       return;
     }
-    app.busy.delete(id);
+    // 1.0.6 (field test: the dialog closed, the list showed nothing for about 10 s, then the KB opened by itself): the
+    // new knowledge base is in the list at once as 建立中… while its first commit is made, then it opens.
+    app.busy.set(id, 'create');
+    app.listError = null;
     box.close();
+    await app.refreshRepos().catch(() => {});
+    if (app.screen === 'list') renderList($('app'));
+    try {
+      await run(app.core, { kb: id, input: { op: 'run', kind: 'create', id, title, about: about.value.trim() }, picks: skill ? [skill.handle] : [], processor: 'gateway' });
+    } catch (error) {
+      app.busy.delete(id);
+      await app.core.call('repo.delete', { id }).catch(() => {});
+      app.listError = t('list.createFailed', { name: title, reason: describe(error).text });
+      if (app.screen === 'list') await app.showList();
+      return;
+    }
     let serviceError = null;
     if (remote.checked) {
       try {
@@ -160,7 +170,10 @@ async function createDialog() {
       }
       catch (error) { serviceError = error; }
     }
-    await app.refreshRepos();
+    app.busy.delete(id);
+    await app.refreshRepos().catch(() => {});
+    // Opened only while the person still looks at the list (they may have opened another knowledge base meanwhile).
+    if (app.screen !== 'list') return;
     await app.showKb(id);
     if (serviceError) $('kb-error')?.replaceChildren(t('create.serviceFailed', { reason: describe(serviceError).text }));
     if (serviceError) $('kb-error')?.removeAttribute('hidden');

@@ -74,6 +74,19 @@ export function testPanel(ctx) {
   ];
 }
 
+/**
+ * 1.0.6 (field test: 載入中… for 30–60 s, and no sign of 儲存題目 until it ended): what the question set is doing now,
+ * and how long OEP makes the page wait for a job start when it does.
+ */
+export function questionsProgress(view) {
+  const work = view.questionsWork ?? (view.questions || view.questionsError ? null : 'loading');
+  if (!work) return h('p', { id: 'questions-progress', hidden: true });
+  const text = { loading: t('test.loading'), saving: t('test.saving'), importing: t('test.importing') }[work] ?? t('test.loading');
+  const wait = view.waitSeconds ? ' ' + t('run.waitingFor', { seconds: view.waitSeconds }) : view.waitSeconds === -1 ? ' ' + t('run.waiting') : '';
+  return h('p', { id: 'questions-progress', class: 'progress-line muted', role: 'status', 'aria-live': 'polite' },
+    h('span', { class: 'spinner', 'aria-hidden': 'true' }), ' ', text + wait);
+}
+
 function questionsBlock(ctx) {
   const { view } = ctx;
   const list = view.questions;
@@ -86,7 +99,7 @@ function questionsBlock(ctx) {
       h('p', {}, describe(view.questionsError, { test: true }).text), h('p', {}, t('test.loadFailed')),
       h('button', { type: 'button', id: 'questions-reload', disabled: ctx.busy(), onclick: ctx.reload }, t('test.reload')));
   }
-  else if (!list) body = h('p', { class: 'muted', role: 'status' }, t('page.loading'));
+  else if (!list) body = null; // questionsProgress says it is loading
   else if (!items.length) body = h('p', { class: 'empty', id: 'questions-empty' }, t('test.empty'));
   else body = h('ol', { class: 'questions', id: 'question-list' }, items.map(item => h('li', { class: 'question-row', dataset: { question: item.id } },
     h('span', { class: 'question-text' }, item.query),
@@ -107,6 +120,7 @@ function questionsBlock(ctx) {
       h('button', { type: 'button', id: 'questions-export-json', disabled: !items.length, onclick: () => ctx.exportQuestions('json') }, t('test.exportJson')),
       h('button', { type: 'button', id: 'questions-export-csv', disabled: !items.length, onclick: () => ctx.exportQuestions('csv') }, t('test.exportCsv'))),
     h('p', { class: 'muted', id: 'questions-import-hint' }, t('test.importHint')),
+    questionsProgress(view),
     view.questionsNote ? h('p', { class: 'ok', role: 'status', id: 'questions-note' }, view.questionsNote) : null,
     editing && list ? editor(ctx) : null,
     body);
@@ -158,7 +172,8 @@ function editor(ctx) {
     matches,
     state,
     h('div', { class: 'actions' },
-      h('button', { type: 'submit', class: 'button-primary', id: 'question-save', disabled: ctx.busy() || !view.questions }, t('test.save')),
+      h('button', { type: 'submit', class: 'button-primary', id: 'question-save', disabled: ctx.busy() || !view.questions },
+        view.questionsWork === 'saving' ? t('test.savingButton') : t('test.save')),
       h('button', { type: 'button', id: 'question-cancel', onclick: () => { view.questionEdit = null; ctx.rerender(); $('question-new')?.focus(); } }, t('action.cancel'))));
   form.addEventListener('submit', event => {
     event.preventDefault();

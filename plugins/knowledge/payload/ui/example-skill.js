@@ -1,11 +1,15 @@
 // The example Skill 「下載範例 Skill」 saves (item C of Knowledge 1.0.1): a valid, commented SKILL.md for a synthetic
 // domain (product datasheets). kbapp tests check that it follows the Skill contract exactly.
-export const exampleSkillName = 'SKILL.md';
+// 1.0.6 (field test): it was used as is on research notes and the AI rightly made no card at all. The file name and
+// its first lines now say that it is only for product datasheets and should be adapted first.
+export const exampleSkillName = '範例Skill-產品規格書專用-請先改寫.md';
 
 export const exampleSkill = `---
-# 範例 Skill：產品規格書（datasheet）。這一段夾在兩行 --- 之間，是給程式看的設定；全部都可以刪掉。
-# 以 # 開頭的行是說明，不影響處理。
-name: 產品規格書
+# 這是「產品規格書（datasheet）」專用的範例 Skill，只適合整理產品規格書。
+# 要用在其他資料（例如研究筆記、會議紀錄、操作手冊），請先依照你的資料改寫下面的設定和說明；
+# 不確定怎麼寫時，建立知識庫時不要選 Skill，系統會使用內建的通用 Skill。
+# 這一段夾在兩行 --- 之間，是給程式看的設定；以 # 開頭的行是說明，不影響處理。
+name: 產品規格書（範例）
 description: 把產品規格書整理成卡片，每張卡片回答一個產品的一個主題。
 card-format: oep.card/1
 # 標籤：卡片可以用來篩選的欄位。required: true 表示每張卡片都要有；

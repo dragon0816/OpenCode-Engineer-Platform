@@ -30,11 +30,27 @@ export function asCoreError(error) {
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'timed-out']);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// OEP's bridge starts at most 20 jobs a minute for a page (apps/web/src/app-bridge-host.js bridgeRates). 1.0.6 (field
+// test: stage 5 showed 載入中… for 30–60 s after 全部自動執行): the page keeps its own log of starts, so a wait says
+// how long it lasts instead of looking stuck.
+export const startLimit = { count: 20, windowMs: 60_000 };
+
+/** Seconds until the next job may start, from the times of this page's recent starts (0 when one may start now). */
+export function startWait(starts, now = Date.now(), limit = startLimit) {
+  const recent = starts.filter(time => now - time < limit.windowMs);
+  if (recent.length < limit.count) return 0;
+  return Math.max(1, Math.ceil((recent[recent.length - limit.count] + limit.windowMs - now) / 1000));
+}
+
 export function createCore(oep) {
   const watching = new Map();
   oep.on('job.update', update => watching.get(update?.id)?.(update));
   oep.on('job.error', data => watching.get(data?.id)?.({ id: data.id, state: 'failed', error: 'job-stream-failed' }));
   let queue = Promise.resolve();
+  const starts = [];
+  /** Listeners of waits for a job start: fn(seconds) while waiting, fn(0) when the job started. */
+  const waiting = new Set();
+  const tellWaiting = seconds => { for (const listener of waiting) { try { listener(seconds); } catch { /* a view gone */ } } };
 
   async function call(method, params = {}) {
     try { return await oep.call(method, params); }
@@ -45,18 +61,26 @@ export function createCore(oep) {
   async function startAndWait(spec, { onProgress, signal } = {}) {
     let job;
     // Another Application's job can hold OEP's slots for a moment; the page waits for one instead of failing.
+    let waited = false;
     for (;;) {
       signal?.throwIfAborted();
       try {
         job = await oep.call('jobs.start', { worker: WORKER, ...spec });
+        starts.push(Date.now());
+        while (starts.length > startLimit.count * 2) starts.shift();
         break;
       } catch (error) {
         const failure = asCoreError(error);
         if (failure.code !== 'runtime-busy' && failure.code !== 'bridge-busy') throw failure;
-        onProgress?.({ waiting: true });
-        await pause(1500);
+        // How long, from the page's own starts; unknown (null) when the slots are held by other work.
+        waited = true;
+        const seconds = failure.code === 'bridge-busy' ? startWait(starts) || null : null;
+        onProgress?.({ waiting: true, seconds });
+        tellWaiting(seconds);
+        await pause(seconds && seconds > 2 ? Math.min(seconds * 1000 - 500, 5000) : 1500);
       }
     }
+    if (waited) tellWaiting(0);
     const done = Promise.withResolvers();
     const settle = update => {
       if (update.percent !== undefined) onProgress?.({ percent: update.percent });
@@ -92,5 +116,11 @@ export function createCore(oep) {
     return next;
   }
 
-  return { call, job, oep };
+  /** fn(seconds | null | 0): a job waits for its start (seconds known, or null when OEP is busy), 0 when it started. */
+  function onWaiting(listener) {
+    waiting.add(listener);
+    return () => waiting.delete(listener);
+  }
+
+  return { call, job, oep, onWaiting };
 }
