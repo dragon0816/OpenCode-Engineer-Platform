@@ -4465,8 +4465,9 @@ Design: [DATA_APPLICATIONS](design/DATA_APPLICATIONS.md). No product code.
 
 Design: [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.md), with
 [KNOWLEDGE_TELEGRAM_INTAKE](design/KNOWLEDGE_TELEGRAM_INTAKE.md). No product code.
-- [x] Merge the Knowledge Telegram (G1–G5) and data-apps (B1–B5) core proposals into I1–I6; record owner decisions.
+- [x] Merge the Knowledge Telegram (G1–G5) and data-apps (B1–B5) core proposals into I1–I6 (I7 added later); record owner decisions.
 - [ ] Gemini review of the merged design.
-- [ ] 1.0.67 implementation (≈ 14.5 h): pending field fixes; core I1–I6 with tests; Knowledge Telegram intake (next
+- [x] Owner revision (2026-12-18): background runs use the KB's 預設處理方式; add I7 helper tasks without the page.
+- [ ] 1.0.67 implementation (≈ 16.5 h): pending field fixes; core I1–I7 with tests; Knowledge Telegram intake (next
   free Knowledge version, expected 1.0.7); review round; build; owner field test.
 - [ ] Not pushed, not merged to `main`.

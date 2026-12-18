@@ -9544,3 +9544,28 @@ resolutions:
   test); about 34.5 h in all.
 - **Still open (owner, confirm):** app connections rather than core connectors for tokens; that retiring 業務訪談
   leaves existing assistants as they are. Knowledge Telegram ships as the next free Knowledge version (expected 1.0.7).
+
+## 2026-12-18 · Background Knowledge runs use the KB's processor; helper tasks without the page (branch `t3/apps-intake-design`)
+
+Supersedes the "Gateway model only" item of the entry 「Shared app intake and unattended jobs」 above (owner, same day).
+
+- **Decision (owner).** A Knowledge Telegram background run uses the KB's own 預設處理方式 from 設定, the same setting the
+  page uses: the Gateway model by default, or Claude Code, Codex or any helper the app supports.
+  *Why:* the person chose that processor for the KB; a background run that silently used another model would give
+  different cards. *Rejected:* Gateway only (the earlier decision; ignores the KB's setting).
+- **New shared interface I7, helper tasks without the page (designer).** `next.helpers: [{ helper, prompt, inputs }]`
+  with exactly the parameters of the page call `helpers.run`; core runs them in order through the same host path as the
+  page (`appHelperRun`), then starts the next job with `input.helperRuns` and the helper output handles staged. Same
+  sandbox and credentials model as page-driven helper runs (the person's own signed-in helper, a run folder with a copy
+  of the staged inputs only, no repository, app data or OEP credentials). No new approval gate and no time or turn
+  limit. *Why:* it reuses the existing page split (prepare job → helper runs → next job) unchanged, so the Knowledge
+  worker keeps one code path. *Rejected:* `helpers.run` as a worker call inside a job (the job would hold the slot while
+  waiting and the Knowledge chain would need a second path); helpers only with the page open (the owner wants them in
+  the background).
+- **Missing or signed-out helper (owner).** Core stops the run at once: the run ends `failed` with `helper-missing` or
+  `helper-signed-out` (the page shows a notice with its existing helper fix action), and a plain reply goes to the run's
+  conversations. No silent fallback to the Gateway model, and no waiting for a sign-in; later items start a new run.
+  *Rejected:* falling back to the Gateway (different results without the person knowing); parking the run until the
+  helper is ready (could wait forever).
+- **Estimates.** I7 adds about 2 h (core 1.5 h, app 0.5 h): shared core 9 h, Knowledge Telegram app 5.5 h, 1.0.67
+  ≈ 16.5 h; 1.0.68 ≈ 13 h; 1.0.69 ≈ 7 h; about 36.5 h in all.

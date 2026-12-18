@@ -12,9 +12,10 @@ Ships in **OEP 1.0.67** (core) with the next free Knowledge version after 1.0.6 
 
 A dedicated Telegram bot, bound to Knowledge in 設定, feeds a generic intake rule. Each item gets a short receipt. Items
 for the same knowledge base that arrive within 10 s of each other form **one** background run. The run drives the
-worker's existing chain on the Gateway model through stage 4, or stage 5 when the KB has questions. A KB linked to the
+worker's existing chain through stage 4, or stage 5 when the KB has questions, with the KB's own 預設處理方式: the
+Gateway model by default, or Claude Code, Codex or another supported helper (I7). A KB linked to the
 knowledge service ends as 「待推送」; a local KB ends as 「已完成」. One Telegram message gives the result and links to the
-page. This is **not app-only**: it needs the generic core interfaces I1–I6 of
+page. This is **not app-only**: it needs the generic core interfaces I1–I7 of
 [APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md) in OEP 1.0.67, shared with the data apps. None of
 them names Knowledge.
 
@@ -39,15 +40,17 @@ Defined once in [APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.
 | Interface | Knowledge use | Was |
 | --- | --- | --- |
 | I1 App bots and intake routing | 設定 binds the bot (`bots.bind`) and saves the target KB (`intake.settings`); the rule accepts `text`, so plain text becomes a raw note and the bot is intake-only (`/` commands still reach it) | G1 |
-| I2 Unattended jobs | intake and stage jobs run without the page, Gateway only, with no time limit; they wait for the slot instead of parking | G2 |
+| I2 Unattended jobs | intake and stage jobs run without the page, with no time limit; they wait for the slot instead of parking | G2 |
 | I3 Chain and queue | `next { key: "kb:<id>", quiet: 10, repo, outputs: ["$self"], label }`; items merge while queued | G2, G3 |
 | I4 Replies | per-item receipt and one final message per run | G4 |
 | I5 Links fetched at intake | `match.fetch: true`: a link becomes the raw file | G5 |
 | I6 Job list and holds | the page shows background progress and holds `kb:<id>` during its own runs | G3 `defer`, `telegram/<kb>.json` progress |
+| I7 Helper tasks without the page | a KB set to Claude Code, Codex or another helper runs its helper steps in the background, as the page does | new (revision 1 had Gateway only) |
 
 Changed from revision 1: no time limit at all (the 630 s timeout goes, per owner policy); `defer` and the page marker
 file with its 15-minute staleness are replaced by page holds (I6); the assistant selection uses the shared binding table
-instead of `intake.assistants` / `intake.assign`; G5 is in.
+instead of `intake.assistants` / `intake.assign`; G5 is in; background runs use the KB's 預設處理方式, so helpers run
+through the new I7 (owner decision, replacing "Gateway only").
 
 ## 4. The Knowledge app (expected 1.0.7)
 
@@ -72,9 +75,12 @@ instead of `intake.assistants` / `intake.assign`; G5 is in.
   - Returns `next { key: "kb:<id>", quiet: 10, input: { op: "run", kind: "telegram" }, repo: { id, stage: [kb.json, skill/] }, outputs: ["$self"], label: "1 原始資料" }`.
 - **Chain `kind: telegram` (`chain.py`).**
   - It reuses the existing steps: store the raw files from the staged outputs (convert … → place_raw, stage 1);
-    generate … → place (stage 2); verify → index (stage 3); summary (stage 4); `ask` for each question on the Gateway
-    model (stage 5, only when `questions.json` has questions; a low score never fails the run). Each `next` carries the
-    stage `label`.
+    generate … → place (stage 2); verify → index (stage 3); summary (stage 4); `ask` for each question (stage 5, only
+    when `questions.json` has questions; a low score never fails the run). Each `next` carries the stage `label`.
+  - The processor is the KB's 預設處理方式 from 設定 (staged `kb.json`), the same one the page uses. Gateway: the jobs call
+    `models.generate` as today. A helper: the existing `helper-prepare` job returns `next { helpers: [one entry per
+    part], input: { op: "place", … } }` (I7), and the placing job reads `helperRuns` as the page's run would hand them
+    over.
   - The worker also writes `telegram/<kb>.json` in the app's data folder with the stage marks, file names, counts and
     error, so the page can draw the stage row after the run. Live state comes from `jobs.list`.
   - The last job returns the final `reply`. For a linked KB it also posts the owner event.
@@ -93,8 +99,8 @@ instead of `intake.assistants` / `intake.assign`; G5 is in.
 
 ## 5. Answers to the six questions
 
-1. **App-only or core?** Core, in OEP 1.0.67: the shared I1–I6 (§3). An intake job can already call the Gateway model.
-   It cannot write a repository, chain jobs, run long or wait for the slot.
+1. **App-only or core?** Core, in OEP 1.0.67: the shared I1–I7 (§3). An intake job can already call the Gateway model.
+   It cannot write a repository, chain jobs, run helpers, run long or wait for the slot.
 2. **Targeting.** One target KB per bound bot, saved in 設定 「接收 Telegram 資料」 (I1).
    - Rejected: a Telegram command (`/kb 名稱`). It is more to learn and to type on a phone, captions would need
      parsing, and a mistyped name would need a refusal path.
@@ -103,6 +109,9 @@ instead of `intake.assistants` / `intake.assign`; G5 is in.
      - Linked KB: 「「範例知識庫」已處理 3 個檔案：新增 12 張卡片，退回 1 個（原因在頁面）。測試 8/10 題相符。待推送：請開啟頁面檢查後按「推送」。」
      - Local KB: 「「範例知識庫」已處理 3 個檔案：新增 12 張卡片。已完成，可在頁面查看。」
      - Failure: 「「範例知識庫」在「2 擷取卡片」停止：Gateway 模型無法使用。收到的檔案已放在「1 原始資料」。請開啟頁面重試。」
+     - Helper missing or signed out (sent by core, I7): 「無法使用 Codex（未登入），處理已停止。收到的檔案已放在「1 原始資料」。請在 OEP 登入後，到頁面重試。」
+       The page shows the same notice with its existing helper fix action. There is no fallback to the Gateway model and
+       no waiting for a sign-in.
 3. **The `bi` assistant.** Knowledge does not use it, and I1 never binds it. The owner makes a dedicated assistant (for
    example 「知識庫收件」) with its own bot, using the existing new-assistant and Telegram flow, and picks it in 設定.
    - The legacy inbox (KB 1.2.x / BI on the 「BI」 bot) keeps running unchanged while both are installed. The bots differ,
@@ -111,7 +120,7 @@ instead of `intake.assistants` / `intake.assign`; G5 is in.
      items saved, never dropped, while the app is disabled, then resumed on enable; the target chosen once, not per
      item.
    - Parts not copied: review, approval, schedules and `/supplement`.
-4. **Unattended runs.** Gateway model only. Progress goes to the page (`jobs.list`, stage marks), not to Telegram: no
+4. **Unattended runs.** The KB's 預設處理方式: Gateway by default, or a helper through I7. Progress goes to the page (`jobs.list`, stage marks), not to Telegram: no
    chatter between the receipt and the end. Failures go to both. Handoff to push (linked KB only): 「待推送」 on stage 6,
    the page notice, the owner event and the final Telegram message with the page link.
 5. **Concurrency.** See the shared rules in APP_INTAKE_AND_UNATTENDED_JOBS, "How a page in progress and a background run
@@ -122,20 +131,23 @@ instead of `intake.assistants` / `intake.assign`; G5 is in.
 ## 6. Test plan
 
 **Automated** (synthetic data only, never the real bot):
-- **Core.** The shared I1–I6 tests (APP_INTAKE_AND_UNATTENDED_JOBS), on the fake Telegram HTTP server in
+- **Core.** The shared I1–I7 tests (APP_INTAKE_AND_UNATTENDED_JOBS), on the fake Telegram HTTP server in
   `tests/e2e/plugins.test.ts` with a synthetic app: routing to bound bots only, `bi` not bindable, text to a text rule
   vs. to the conversation, a missing repository parks as `settings`; a follow-up stages the repository and `$self`;
   a job past 630 s on a fake clock; a burst of 5 items gives 1 run; a hold delays a run and ends on page close; restart
   behaviour; one final reply per conversation, no duplicates, the generic reply on a crash; a fetched link becomes a
-  file and a failed fetch stays a link.
+  file and a failed fetch stays a link; I7 runs fake helpers in order and hands their outputs on, and a missing or
+  signed-out helper ends the run with the reply and no fallback.
 - **App.** Python tests on `fakecore`:
   - The `kind: telegram` chain: 3 synthetic files → raw commit, cards, index, questions answered by a fake Gateway;
     linked KB → 待推送, local KB → 已完成 with no 待推送.
   - A failure in stage 2 keeps the raw files and names the stage.
   - A text item becomes a `.md` file; a failed fetch becomes a `.url` note.
+  - A KB set to a helper: `helper-prepare` returns `next.helpers`, and the placing job accepts the fake `helperRuns`.
 - **E2E.** `tests/e2e/knowledge-telegram.test.ts`: real core, real worker, fake Telegram and a fake Gateway. Three
   documents arrive in one burst. Expect 3 receipts and 1 final message. The page-browser test sees stages 1–5 done and
-  6 待推送, then pushes to a fake service; a second run on a local KB ends 已完成.
+  6 待推送, then pushes to a fake service; a second run on a local KB ends 已完成; a third run on a KB set to a fake helper
+  goes through I7, and a fourth with the helper signed out stops with the reply.
 
 **Field test (owner, company test PC, own bot).** Add this to the standing integration list.
 1. Install OEP 1.0.67 and the matching Knowledge.
@@ -154,19 +166,21 @@ instead of `intake.assistants` / `intake.assign`; G5 is in.
 
 | Part | Time |
 | --- | --- |
-| Shared core I1–I6 with tests (APP_INTAKE_AND_UNATTENDED_JOBS) | 7.5 h |
-| App worker chain | 1.5 h |
+| Shared core I1–I7 with tests (APP_INTAKE_AND_UNATTENDED_JOBS) | 9 h |
+| App worker chain (incl. the helper path through I7) | 2 h |
 | App 設定, banner, holds, 待推送 / 已完成 | 1.5 h |
 | App tests | 1 h |
 | E2E | 1 h |
 
-Total: **about 12.5 h of agent time** (core 7.5 h + app 5 h). Core and app run in parallel after the I3 contract is
-fixed, about 7 h of wall clock. The 1.0.67 release total (with the pending field fixes, review and build) is in
+Total: **about 14.5 h of agent time** (core 9 h + app 5.5 h); helpers in the background added about 2 h. Core and app
+run in parallel after the I3 and I7 contracts are fixed, about 8 h of wall clock. The 1.0.67 release total (with the pending field fixes, review and build) is in
 DATA_APPLICATIONS §7.
 
 ## 8. Owner decisions (2026-12-18) and open questions
 
-Decided (see `docs/DECISIONS.md`): background runs use the Gateway model only; plain text is stored as a raw note and
+Decided (see `docs/DECISIONS.md`): background runs use the KB's 預設處理方式 (Gateway by default, or Claude Code, Codex
+or another supported helper; this replaces the earlier "Gateway only"), and a missing or signed-out helper stops the
+run with a plain reply and a page notice; plain text is stored as a raw note and
 the bot is intake-only (`/` commands still reach it); links are fetched at intake; the quiet time is 10 s; a local KB
 ends 已完成 with no push stage; nothing is pushed from the background.
 

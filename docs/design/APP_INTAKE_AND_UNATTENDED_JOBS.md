@@ -10,6 +10,8 @@ This is the one place where the core interfaces shared by two designs are define
 Both documents now point here and no longer define their own versions. Owner decisions of 2026-12-18 are recorded in
 `docs/DECISIONS.md` (「Shared app intake and unattended jobs」).
 
+Revision 2 (2026-12-18): adds I7, helper tasks without the page, replacing "Gateway only" for background runs.
+
 Policy for everything below: simplicity first; no new approval or permission gate; no time or turn limit on work; user
 content is never validated or refused (a check may only park an item and ask, never drop it). Examples are synthetic.
 
@@ -64,7 +66,8 @@ the cards rule; the visits bot has no intake rule, so its text stays a conversat
 - It may use every worker call that its permissions allow: `models.generate` (Gateway), `documents.ocr`,
   `data.read`/`data.write`, `repo.read`/`repo.apply` when staged (I3), and from 1.0.68 `records.*`, from 1.0.69
   `network.request`.
-- `helpers.run` (Claude Code, Codex) is **not** offered: background work uses the Gateway model only (owner decision).
+- Helper tasks (Claude Code, Codex or any helper the app supports) run through I7, the same way the page runs them.
+  The Gateway model stays the default; which processor a run uses is the app's own setting.
 - **No time limit.** The 630 s intake timeout is removed, and the host adds no total time or turn limit. A job ends when
   the worker returns, fails, is cancelled (I6 `jobs.cancel`) or OEP shuts down.
 - **No busy parking.** If the app's single job slot is taken, the job waits for it (the way agent tools already wait on
@@ -76,7 +79,7 @@ the cards rule; the visits bot has no intake rule, so its text stays a conversat
 **Manifest.** Nothing new. The app's existing worker, permissions and intake rules apply.
 
 **Security.** Same scope as any worker job: own app data, own repositories when staged, no network beyond the app's
-declared permissions, no helpers, no repository push (push is not a worker call).
+declared permissions, helpers only through I7, no repository push (push is not a worker call).
 
 **Used by.** Both designs: Knowledge's intake and stage jobs; the cards worker; in 1.0.69 the schedules of the
 development board and website apps.
@@ -159,6 +162,36 @@ needed or granted.
 `jobs.list` shows a run for that key. Data apps: the 變更紀錄 tab can show background runs; the records store's
 person-wins rule and undo handle concurrent writes, so they set no hold.
 
+### I7. Helper tasks without the page
+
+**Contract.**
+- Today the page runs helper tasks: a worker job writes the prompt and input parts to `out/`, the page calls
+  `helpers.run` once per part, and passes the helpers' output handles to the next job. I7 lets core play the page's part
+  in an unattended run.
+- `next` may carry `helpers: [{ helper, prompt, inputs }]`, where each entry has exactly the parameters of the page call
+  `helpers.run` (`inputs.repo` of the app's own repositories, `inputs.outputs` of this run's outputs).
+- Core runs the entries one after another through the same host path as the page call (`appHelperRun`), then starts
+  the `next` job. That job gets `input.helperRuns: [{ index, output, files } | { index, code, params }]`, and every
+  helper output handle is staged for it like `outputs`.
+- A single task that ends `helper-failed` is reported in `helperRuns`; the app decides what that means, as the page does
+  today.
+- **Missing or signed out.** If the chosen helper is `helper-missing` or `helper-signed-out`, core stops the whole run
+  at once: the run ends `failed` with that code in `jobs.list` (the page shows a notice), and core sends a plain reply
+  to the run's conversations, for example 「無法使用 Claude Code（未登入），處理已停止。請在 OEP 登入後，到應用程式頁重試。」. Core
+  never falls back to another processor and never keeps the run waiting for a sign-in. Items that arrive later start a
+  new run as usual.
+- No time or turn limit, as in I2.
+
+**Manifest.** Nothing new: an app that may call `helpers.run` from its page may ask for helpers in `next`.
+
+**Security.** The same sandbox and credentials model as page-driven helper runs: the helper runs under the person's own
+signed-in helper account, in a run folder that holds only a copy of the staged inputs; it gets no repository, no app
+data and no OEP credentials; its files come back as a new output handle. No new approval gate; using a helper is the
+person's own processor choice in the app's settings.
+
+**Used by.** Knowledge Telegram: a KB whose 預設處理方式 is Claude Code or Codex runs 2 擷取卡片 (and 5 測試, when its
+answers use a helper) through I7. The data apps do not use it in 1.0.68.
+
 ### How a page in progress and a background run interact
 
 1. The app's single job slot means a page job and a background job never run at the same moment (existing).
@@ -187,7 +220,7 @@ person-wins rule and undo handle concurrent writes, so they set no hold.
 | Choosing the bot | G1: `intake.assistants` / `intake.assign` in the app page | B1 + A6: route to bots bound in `app_bots`; bot templates | One binding table in 1.0.67 (I1) with `bots.list/bind/unbind`; rule settings via `intake.settings`. Templates (`bots.create`) come in 1.0.68 on the same table. One bot may bind to several apps. |
 | Plain text | Stored as a raw note; bot becomes intake-only | Goes to the bot's conversation | Per rule: text goes to an intake rule only if a bound app's rule accepts `text`; otherwise to the conversation. `/` commands always reach the bot. |
 | Time limit | Keep each job's timeout; 630 s starts at job start | No time limit; remove 630 s | No time limit (owner policy). Cancel and shutdown end a job. |
-| Helpers | Not offered | `helpers.run` offered | Not offered: background is Gateway-only (owner decision). |
+| Helpers | Not offered | `helpers.run` offered | Offered through I7 (owner decision, revised 2026-12-18): Gateway by default, the app's chosen helper otherwise; same sandbox as the page; a missing or signed-out helper stops the run with a reply, no fallback. As a result step in `next`, not a worker call, so the existing page split (prepare job → helper runs → next job) is reused. |
 | Chaining | Result `next` followed by core | `jobs.enqueue` call | Result `next` only (I3): it is the existing page-chain contract, runs only after success, and needs no second API. `jobs.enqueue` is dropped. |
 | Queue | Durable queue, key, merge, 10 s quiet, `defer` | None (enqueue starts at once) | Durable queue with `key` and `quiet` (I3); Knowledge uses 10 s. `defer` is replaced by page holds (I6). |
 | Repo access | Staged by `next.repo`, own repos only | Every worker call incl. `repo.*` | Staged by `next.repo` with the `jobs.start` check (I3); no push from workers. |
@@ -207,8 +240,9 @@ person-wins rule and undo handle concurrent writes, so they set no hold.
 | I4 replies | 0.5 h |
 | I5 link fetch | 0.5 h |
 | I6 `jobs.list/cancel/hold`, event | 0.5 h |
+| I7 helper tasks without the page, with tests | 1.5 h |
 | Core tests (fake Telegram transport, fake clock, synthetic app) | 1.5 h |
-| **Total** | **7.5 h** |
+| **Total** | **9 h** |
 
 Release totals are in [DATA_APPLICATIONS §7](DATA_APPLICATIONS.md#7-estimate-ai-agent-time-no-human-buffers) and
 [KNOWLEDGE_TELEGRAM_INTAKE §7](KNOWLEDGE_TELEGRAM_INTAKE.md#7-estimate-ai-agent-time).

@@ -5,7 +5,7 @@ Design · 2026-12-18 · revision 2 · first drafted on `t3/data-apps-design` (ba
 Owner request of 2026-12-17 (four data apps, agent and bot writes, dogfooding, "OEP grows with the user").
 The intake-routing and unattended-job interfaces it shares with Knowledge Telegram
 ([KNOWLEDGE_TELEGRAM_INTAKE](KNOWLEDGE_TELEGRAM_INTAKE.md)) are defined once in
-[APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md) as I1–I6 and ship in OEP 1.0.67 (§3).
+[APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md) as I1–I7 and ship in OEP 1.0.67 (§3).
 
 ## 0. Recommendation in one paragraph
 
@@ -24,7 +24,7 @@ record edit are too heavy, and records need field-level merges.
 
 ## 1. Core changes by OEP version
 
-**1.0.67: the pending field fixes (`t3/1066-field-fixes`), the shared core interfaces I1–I6 (§3) and Knowledge
+**1.0.67: the pending field fixes (`t3/1066-field-fixes`), the shared core interfaces I1–I7 (§3) and Knowledge
 Telegram intake.** Nothing app-specific from this design ships yet, but the bot binding table, unattended jobs and
 replies that the data apps need are in place.
 
@@ -75,13 +75,13 @@ replies that the data apps need are in place.
 
 Today an intake rule pins `assistant: <agent id>` at pack time, which an app author cannot know. Intake runs with a
 630 s timeout and may ask a choice question in chat. Revision 1 proposed B1–B5 here; they are now merged with the
-Knowledge Telegram design's G1–G5 into I1–I6 of [APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md),
+Knowledge Telegram design's G1–G5 into I1–I7 of [APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md),
 which ship in **OEP 1.0.67**:
 
 | Was | Now | What the data apps use it for |
 | --- | --- | --- |
 | B1 route by binding | I1 App bots and intake routing (`app_bots`, `bots.list/bind/unbind`, `intake.settings`) | The cards bot's photos go to the cards rule. The visits app has no intake rule, so text to its bot stays a conversation that writes through tools |
-| B2 unattended job | I2 Unattended jobs (no time limit, slot wait, `out/`) | The cards worker; schedules in 1.0.69. **Changed:** `helpers.run` is not offered; background work is Gateway-only (owner decision) |
+| B2 unattended job | I2 Unattended jobs (no time limit, slot wait, `out/`) | The cards worker; schedules in 1.0.69. Helpers run through I7 (a result step, same sandbox as the page); the data apps do not need them in 1.0.68 |
 | B3 `jobs.enqueue` | I3 result `next` with a durable queue | **Dropped** as a call: chaining is the result's `next`, the same contract as the page chain |
 | B4 `intake.reply` | I4 result field `reply`; `jobs.list` is I6 | 「已建立 範例人物（範例科技）· 可在名片頁修改或撤銷」 |
 | B5 `oep_app_submit` | A8, in 1.0.68 | "存這張名片" in the main chat |
@@ -177,7 +177,7 @@ tokens only in the secure dialog when this app is built.
 
 - **Core unit tests**: records CRUD, query and aggregate, `uniqueKey` merge, person wins, history, undo per revision
   and per batch, undo after a later change, soft delete and purge. Grants (a write tool without `can_write` is
-  answered `runtime-forbidden`). The shared I1–I6 tests (1.0.67, see APP_INTAKE_AND_UNATTENDED_JOBS) cover bot binding,
+  answered `runtime-forbidden`). The shared I1–I7 tests (1.0.67, see APP_INTAKE_AND_UNATTENDED_JOBS) cover bot binding,
   routing, unattended jobs past 630 s, chains, replies and holds; 1.0.68 adds `bots.create`, `oep_app_submit`, the
   default main-agent grant and turning it off, and a split of a merged card. Schedules on a fake clock cover skip-while-running and missed-at-start. Connections use a
   fake token `tok-SYNTHETIC-0000`, which must never appear in worker env, frames, results, logs or the page, plus a
@@ -210,10 +210,10 @@ Telegram; this design's earlier B1–B5 line (2 h) is now inside it.
 | Step | Time |
 | --- | --- |
 | Pending field fixes (`t3/1066-field-fixes`): merge and gates | 0.5 h |
-| Shared core I1–I6 with tests | 7.5 h |
-| Knowledge Telegram app (worker chain, 設定, page, app tests, E2E) | 5 h |
+| Shared core I1–I7 with tests (I7 helper tasks without the page: 1.5 h) | 9 h |
+| Knowledge Telegram app (worker chain incl. the helper path, 設定, page, app tests, E2E) | 5.5 h |
 | Review round (Gemini) and fixes, 1.0.67 build | 1.5 h |
-| **1.0.67 total** | **≈ 14.5 h** (about 8 h wall clock: core and app in parallel after the I3 contract) |
+| **1.0.67 total** | **≈ 16.5 h** (about 9 h wall clock: core and app in parallel after the I3 and I7 contracts) |
 
 **OEP 1.0.68**
 
@@ -240,12 +240,12 @@ Telegram; this design's earlier B1–B5 line (2 h) is now inside it.
 | Review round and fixes, 1.0.69 build | 1 h |
 | **1.0.69 total** | **≈ 7 h** |
 
-**All three releases: ≈ 34.5 h of agent time.**
+**All three releases: ≈ 36.5 h of agent time.**
 
 ## 8. Owner decisions (2026-12-18) and open questions
 
 Decided (see `docs/DECISIONS.md`):
-- Release split: 1.0.67 = field fixes, shared core I1–I6, Knowledge Telegram; 1.0.68 = records store, write tools,
+- Release split: 1.0.67 = field fixes, shared core I1–I7, Knowledge Telegram; 1.0.68 = records store, write tools,
   bot templates, SDK, template, Skill, 名片 1.0.0, 拜訪記錄 1.0.0; 1.0.69 = schedules, connections, 開發看板, 官網資訊.
 - The main agent gets read and write to every data app on install; it can be turned off on the Agents page.
 - The 拜訪記錄 bot replaces the built-in 業務訪談 bot; old Sales notes are not migrated.
