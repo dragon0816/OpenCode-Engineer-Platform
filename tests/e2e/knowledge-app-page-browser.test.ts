@@ -1676,3 +1676,45 @@ test('1.0.6 second review #10: stage 2 shows each file\'s outcome right after it
   assert.equal(gaps.length, 3);
   for (const gap of gaps) assert.ok(gap >= 0 && gap < 40, 'the outcome follows the name: ' + gaps.join(', '));
 });
+
+test('1.0.6 re-check: 取消 while jobs.start is still answering cancels the job, and the next query runs', async () => {
+  await openDatabase();
+  await click('#db-tab-query');
+  await ready(`Boolean(document.querySelector('#db-sql'))`);
+  await fake(`fake.startDelay = 600`);
+  const before = await fake<number>(`fake.calls.filter(call => call.method === 'jobs.cancel').length`);
+  await type('#db-sql', 'SELECT id FROM cards /* hold */');
+  await click('#db-run');
+  // jobs.start has been asked and not answered yet.
+  for (let tries = 0; tries < 100 && !await fake<boolean>(`fake.calls.some(call => call.method === 'jobs.start' && String(call.params.input?.sql).includes('/* hold */'))`); tries += 1) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(await fake(`fake.jobs.size`), 0, 'the start is still pending');
+  await click('#db-query-cancel');
+  await ready(`${text('#db-query-error')} === '已取消，知識庫沒有改變。'`, 10_000);
+  assert.equal(await fake(`fake.calls.filter(call => call.method === 'jobs.cancel').length`), before + 1, 'jobs.cancel was sent');
+  await fake(`fake.startDelay = 0`);
+  await type('#db-sql', 'SELECT id, title FROM cards');
+  await click('#db-run');
+  await ready(`${text('#db-query-note')} === '結果（1–3）'`, 10_000);
+  assert.equal(await fake(`fake.jobs.size`), 0, 'the held query is not left running');
+});
+
+test('1.0.6 re-check: a cancel ends the wait for a busy start at once', async () => {
+  await open();
+  const [code, ms] = await frame.evaluate<[string, number]>(`(async () => {
+    const { createCore } = await import('./core.js');
+    const oep = { on() {}, async call(method) {
+      if (method === 'jobs.start') throw Object.assign(new Error('busy'), { code: 'runtime-busy' });
+      return null;
+    } };
+    const core = createCore(oep);
+    const controller = new AbortController();
+    const began = performance.now();
+    setTimeout(() => controller.abort(), 100);
+    const error = await core.job({ input: { op: 'summary' } }, { signal: controller.signal }).then(() => null, error => error);
+    return [error?.name ?? String(error), performance.now() - began];
+  })()`);
+  assert.equal(code, 'AbortError');
+  assert.ok(ms < 800, 'ended in ' + Math.round(ms) + ' ms, not after the 1.5 s pause');
+});

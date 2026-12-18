@@ -355,7 +355,9 @@ export function createFake() {
       if (!state?.ready) throw refusal('helper-failed', { helper, failure: 'unavailable', reason: state?.reason ?? 'missing' });
       return { output: nextId('helper-out'), files: [{ path: 'card.md', bytes: 100 }] };
     },
-    'jobs.start': ({ input, picks = [], repo }) => {
+    'jobs.start': async ({ input, picks = [], repo }) => {
+      // fake.startDelay: ms before OEP answers jobs.start (a cancel can come meanwhile).
+      if (fake.startDelay) await pause(fake.startDelay);
       const id = nextId('job');
       fake.jobs.set(id, { input, picks, repo, watched: false });
       return { id, state: 'running', percent: 0 };

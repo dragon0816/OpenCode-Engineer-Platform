@@ -29,6 +29,13 @@ export function asCoreError(error) {
 
 const terminal = new Set(['succeeded', 'failed', 'cancelled', 'timed-out']);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+/** pause(ms), ended at once when `signal` aborts (the loop after it then stops with the abort). */
+const pauseUnless = (ms, signal) => new Promise(resolve => {
+  if (signal?.aborted) { resolve(); return; }
+  const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal?.addEventListener('abort', done, { once: true });
+});
 
 // OEP's bridge starts at most 20 jobs a minute for a page (apps/web/src/app-bridge-host.js bridgeRates). 1.0.6 (field
 // test: stage 5 showed 載入中… for 30–60 s after 全部自動執行): the page keeps its own log of starts, so a wait says
@@ -78,7 +85,7 @@ export function createCore(oep) {
           const seconds = failure.code === 'bridge-busy' ? startWait(starts) || null : null;
           onProgress?.({ waiting: true, seconds });
           tellWaiting(seconds);
-          await pause(seconds && seconds > 2 ? Math.min(seconds * 1000 - 500, 5000) : 1500);
+          await pauseUnless(seconds && seconds > 2 ? Math.min(seconds * 1000 - 500, 5000) : 1500, signal);
         }
       }
     } finally {
@@ -102,6 +109,8 @@ export function createCore(oep) {
     watching.set(job.id, settle);
     const abort = () => { void oep.call('jobs.cancel', { id: job.id }).catch(() => {}); };
     signal?.addEventListener('abort', abort, { once: true });
+    // Cancelled while jobs.start was still answering: the listener came too late, so cancel the job now.
+    if (signal?.aborted && !terminal.has(job.state)) abort();
     try {
       settle(job);
       if (!terminal.has(job.state)) await call('jobs.watch', { id: job.id });
