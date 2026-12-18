@@ -9888,3 +9888,39 @@ Gemini re-checked `8583f2d` with no blockers and two should-fix items. This entr
 - **Tool-job allowlist (designer).** A11 adds `connections.list` beside `network.request` and `data.read`/`data.write`
   to the list `runtime.ts:1403` enforces.
 - **Estimates.** Unchanged (inside the C2–C3, A11 and app lines).
+
+## 2026-12-18 · Test Solution 卡片 `oep.testsolution` 1.0.0: design (branch `t3/testsolution-app`, from `main` `e2081dc`)
+
+Design only: [TESTSOLUTION_APP](design/TESTSOLUTION_APP.md). The company ingest kit is described generically; it and its
+output never enter this repository, and every fixture is synthetic.
+
+- **Owner decisions (2026-12-18).** Name 「Test Solution 卡片」, id `oep.testsolution`, version 1.0.0. Gaps = built-in
+  generic, rule-driven checks (required fields per type, placeholder markers, no source link, dead wikilinks, forbidden
+  name characters, stale `updated` dates, per-type fill rates), with the rules file supplied by the kit and never kept
+  here, plus AI judgement in conversation over read-only agent tools. An AI helper (Claude Code or Codex) follows the
+  configured SKILL.md; the app pre-converts HTML and images to text. Export leaves sources out by default
+  (「包含原始檔案」 unchecked) and never exports an LLM config file.
+- **Storage: one app repository per workspace, in the package layout (designer).** `tools/ sources/ seed_draft/ seed/
+  docs/ BI/` plus `skills/` and `testsolution.json`; derived `.index/` uncommitted. The kit is copied into the
+  workspace, so a workspace is self-contained and exports as it is. *Why:* the 1.0.66 agent tools and grants are
+  repository-based; Git gives one-commit runs and undo. *Rejected:* plain app data (no history or agent tools); a
+  remembered kit folder path (`files.pick` handles end with the page grant, `runtime.ts:1559-1561`).
+- **Kit tools run in the app's worker, the helper only drafts (designer; owner to confirm, Q1).** The worker runs each
+  configured tool step in-process with `runpy` on a working copy, then commits the diff once. *Why:* helpers cannot run
+  commands today (Claude Code: `Bash`/`PowerShell` disallowed, `external-cli.ts:455`; Codex: no promise of Python or
+  the kit libraries), while the worker is sandboxed and deterministic. *Rejected:* a helper command mode (new security
+  surface).
+- **The app converts all four input types (designer, Q3).** The kit's converter calls `pdftotext`, a second process the
+  worker Job does not allow (`plugin-job.py:287-288`). The converter is copied from Knowledge (apps are self-contained).
+- **Lenient everywhere (owner policy).** No input, card, Skill or rules file is refused; problems become findings or
+  log lines. The check-vault result is shown, never blocking. No time limit anywhere; every wait is cancellable.
+- **Tool names `oep_testsolution_*` (designer, Q2).** *Why:* the 1.0.68 rule `oep_<last id segment>_*` (DATA_APPLICATIONS
+  A4). *Rejected:* `oep_ts_*` (renamed or grandfathered later). Answers ≤ 64 KiB of JSON per page, paged, no count
+  limit.
+- **Core gaps (designer).** 1.0.67: T1 `helpers.run` output types (only `.md` today, `external-delegations.ts:316-318`;
+  workaround `.csv.md`), T4 optional worker dependencies (all required at install today, `python.ts:51-66`), T5 no
+  page-job timeout (1–600 s today, `package.ts:322-323`, `runtime.ts:481`), T6 `files.export` for large exports
+  (`ui.download` is page bytes ≤ 16 MiB, `app-bridge-host.js:6`), T7 UTF-8 mode workers. 1.0.68: A6 bot templates and
+  A12 Telegram tools for a dedicated bot. *Rejected:* targeting 1.0.66 only (no export with sources, kit libraries
+  unusable, 600 s per kit step).
+- **Estimate (AI-agent time).** ≈ 33.5 h: core ≈ 8.5 h, app ≈ 25 h; critical path ≈ 15 h.

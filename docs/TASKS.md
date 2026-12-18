@@ -4549,3 +4549,19 @@ Design: [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.m
 - [ ] 1.0.67 implementation (≈ 16.5 h): pending field fixes; core I1–I7 with tests; Knowledge Telegram intake (next
   free Knowledge version, expected 1.0.7); review round; build; owner field test.
 - [ ] Not pushed, not merged to `main`.
+
+## Test Solution 卡片 `oep.testsolution` 1.0.0 (2026-12-18, branch `t3/testsolution-app`)
+
+Design: [TESTSOLUTION_APP](design/TESTSOLUTION_APP.md). Phase 1 = design only; no product code. The company kit and
+its output never enter this repository; fixtures are synthetic.
+- [x] Design: workspaces as app repositories in the package layout, settings with tool steps, conversion by the app,
+  helper drafting with review and approve, kit tools in the worker, lenient card index, generic gap rules, five
+  read-only `oep_testsolution_*` tools, split viewer, export with 「包含原始檔案」, core gaps T1–T9, tests, estimate.
+- [ ] Owner answers to TESTSOLUTION_APP §13 (Q1 who runs the kit tools, Q2 tool names, Q3 conversion, Q4 export
+  contents, Q5 target version, Q6 Gateway processor).
+- [ ] Independent review of the design (Gemini), then revision.
+- [ ] Core for OEP 1.0.67: T1 `helpers.run` output types, T4 optional worker dependencies, T5 no page-job timeout,
+  T6 `files.export`, T7 UTF-8 workers (≈ 8.5 h with tests).
+- [ ] App 1.0.0 (≈ 25 h): S0 spike, A1–A8 of §12; owner field test with the real kit on the company test PC only.
+- [ ] 1.0.68: dedicated bot through A6 bot templates and A12 Telegram tools.
+- [ ] Not pushed, not merged to `main`.
