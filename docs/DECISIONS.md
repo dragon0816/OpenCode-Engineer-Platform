@@ -10056,3 +10056,149 @@ lock rule and the estimate of the previous entry; everything else there stands.
   PowerShell chooser.
 - **Estimate (AI-agent time).** ≈ 54.5 h: core ≈ 18.5 h (C1 8 h, C2 10.5 h), S0 1.5 h, app ≈ 34.5 h; critical path
   ≈ 21 h.
+
+## 2026-12-18 · Several maintainers of one Knowledge KB: merge on pull, AI-merged cards (branch `t3/kb-merge-design`)
+
+Design: [KNOWLEDGE_MULTI_MAINTAINER](design/KNOWLEDGE_MULTI_MAINTAINER.md). Core in OEP 1.0.67, app in Knowledge
+1.0.8 (with the Telegram intake). Supersedes "pull is fast-forward only" in KNOWLEDGE_PIPELINE_APP §3.5 for callers
+that ask for a merge.
+
+- **Owner decision: several people may maintain the same KB** through the knowledge service. One KB per domain stays
+  the documented simple option, because agents already query every granted KB.
+- **Owner decision: card conflicts are merged by AI with a merge Skill.** A default merge Skill ships with the app; a
+  KB may override it with `skill/merge.md` (versioned and pushed). 設定 shows which one is used, with 使用預設 and
+  上傳自訂合併 Skill. A file that does not read as text falls back to the default silently (no validation).
+  - The AI gets the ancestor, mine, theirs, the processing Skill and the merge Skill, and returns one card. That card
+    goes through the normal card check; a failure falls back to 保留我的 / 保留對方的 / 兩者都保留.
+  - The AI runs on the KB's processing route (Gateway, Claude Code or Codex) through the existing chain runner.
+  - AI results are applied with no approval step. The page lists them afterwards with a four-pane view and
+    改用我的 / 改用對方的 (a new `Kind: merge-fix` commit). The merge commit lists every resolution as a trailer.
+  - Cancel keeps the cards finished so far in the pending merge; 取消合併 drops everything.
+- **File-level three-way merge with Git plumbing (designer).** A temporary index, `commit-tree` with two parents, and
+  one `reset --keep` checkout. The KB's working folder and HEAD are never half-merged; the open merge lives in core's
+  repository record and two `refs/oep/merge/*` refs. *Rejected:*
+  - `git merge` in the working folder (a crash or conflict leaves a dirty KB that every change refuses);
+  - a temporary worktree (a second copy on disk, long paths, clean-up);
+  - `git merge-tree` line merging (Git 2.38 or newer, and well-formed but wrong card or JSON merges);
+  - rebase (it rewrites the commits that undo and `Run:` refer to).
+- **Non-card conflicts use fixed rules (designer, owner question 3).**
+  - `selection.json`: three-way set merge;
+  - `kb.json`: per field, theirs on a double change, and `skillRaw` follows the Skill;
+  - `skill/*.md`: theirs;
+  - `questions.json`: per question id;
+  - `.gitignore`: union;
+  - other paths: theirs.
+
+  Each can be switched afterwards.
+- **An open merge blocks nothing (designer).** Imports, undo and Telegram background commits continue. At commit
+  time core recomputes against the current HEAD and reuses resolutions whose blobs still match.
+- **Undo (designer).** 撤銷上一次 stays import-only, so it is unavailable right after a merge. There is no
+  「回到合併前」 in 1.0.8 (owner question 2), because a Git merge revert makes later pulls skip the other side's changes.
+- **Maintainer trailers (designer, owner question 1).** Core adds `Maintainer: <service member>` to commits on linked
+  KBs, and merges list `Maintainers-Ours` / `Maintainers-Theirs`. The author stays the app identity.
+- **Knowledge service: no change.** A merge push is a fast-forward. The existing secret scan (new objects only), the
+  size bounds and the history retention apply unchanged.
+- **Estimate.** ≈ 15.5 h AI-agent time: core ≈ 5.5 h, app ≈ 8 h, integration and review ≈ 2 h. Without the AI merge it
+  would be ≈ 12 h.
+
+## 2026-12-18 · Knowledge multi-maintainer design, revision 2: owner answers and review fixes (branch `t3/kb-merge-design`)
+
+This entry adds to the previous one; where they differ, this one wins. It covers the owner's answers to
+KNOWLEDGE_MULTI_MAINTAINER §15 and the Gemini review of `dbf0f60` (changes requested). Each review item was checked
+against the code first.
+
+- **Owner answers (all as recommended):**
+  1. Core writes `Maintainer:` trailers, omitted cleanly when disconnected or connected to another `serviceId`.
+  2. No 「回到合併前」 in 1.0.8.
+  3. Non-card conflicts take theirs, with 改用我的 afterwards.
+  4. One helper run per conflicted card.
+  5. A refused auto-push falls back to merge-then-push and stops only for manual picks.
+- **Recovery only under the repository lock (review).** `list`/`view` run without `serialize`
+  (`repositories.ts:213-241`). They only read, and start the recovery through `serialize` when `merge.commit` is set;
+  every serialized change runs it first.
+- **A failed checkout is never finalized (review).** If `reset --keep` throws, `mergeCommit` restores ours, clears
+  `merge.commit`, keeps the resolutions and returns `repo-failed`.
+- **Merge staging uses the merged tree (review).** It stages `in/merge/tree/kb.json` and `skill/` from the provisional
+  merged tree, so a theirs-only Skill change is used. It also stages `in/merge/raw-sha256.json` with full SHA-256
+  values, because `check_card` needs 64 hex (`card.py:26`, `:208`) and raw names carry a prefix only. Core hashes only
+  blobs missing from its own blob-id map; it never opens the app's index. Staging can be scoped by path.
+- **Per-call cancellation is part of 1.0.67 (review; owner policy).** Today `repo.remote` gets no request signal
+  (`http.ts:249-262`), the frame forwards calls with the unmount signal only (`app-frame.js:379`), and the page passes
+  none (`kb.js:1337`, `:1371`, `runs.js:67`). The fix adds a bridge `cancel` message, one controller per forwarded call,
+  the HTTP close signal for `repo.remote` and `repo.clone`, and the page wiring. *Rejected:* keeping "a pull runs to its
+  end", against the policy that every wait can be cancelled.
+- **Helper AI merge, one card per round trip (review).** `merge-prepare-one → helper → merge-place-one`, so a cancel or
+  one failed run loses no finished card (`runs.js:60-69` places only after all tasks). Optional helper tasks turn a
+  failure into a per-card fallback.
+- **Gateway details (review).** Fences are unwrapped; `finish: length` falls back unchecked; `origin` is kept;
+  `model-unavailable` and `call-budget` pause with 「繼續 AI 合併」; `host.budget.near(calls=2, …)` is used.
+- **Hint, not gate (review).** 「可能有遺漏內容」 is shown when a merged card drops a cited SHA-256 or shrinks under 70 %.
+  It is applied anyway, listed first and opened. 改為兩者都保留 is added after the merge.
+- **Raw duplicates corrected (review, verified).** The index build does not fail: `place.py:90` dedups by SHA-256, and
+  `index.py:119-123` resolves citations by SHA-256. The real gap is `oep_kb_read_raw { path }` on the dropped alias
+  (`tools.py:252`). It is fixed with an additive `raw_alias` index table.
+- **Smaller (review).**
+  - Stale locks are removed in recovery, abort and every new merge build (`clearCheckoutLocks` covers only source
+    checkouts, `git.ts:162-170`).
+  - Merge bases: 0 means no base staged; 2 or more use `merge-base O T` for display, all bases for detection, and
+    theirs (or an empty base for set merges) when the bases disagree. `base` is always `string[]`.
+  - `.index/` paths are dropped from the merge index.
+  - `repo.resolve` is split by caller, and `job.merge` is stored.
+  - `merge-view` panes are cut like `fit_card` with 「已截斷」.
+  - Page kind cases cover `merge` and `merge-fix`.
+  - The auto-push loop retries only after a pull advanced, and reindexes each round.
+  - 「未記錄」 is defined.
+  - The `update-index` deletion format and `commit-tree` stdin are stated.
+- **Estimate.** ≈ 21.5 h (core ≈ 9.5 h, app ≈ 10 h, integration and review ≈ 2 h), up from 15.5 h. Without the AI merge
+  it would be ≈ 16.5 h.
+
+## 2026-12-18 · Knowledge multi-maintainer design, revision 3: re-check fixes (branch `t3/kb-merge-design`)
+
+The Gemini re-check of `0edbaba` requested changes. Every item was checked against the code and taken. This entry
+adds to the two above; where they differ, this one wins.
+
+- **Cancel reaches the page (blocker).**
+  - Today `ui/core.js` `call` passes no options to `oep.call` (`:62-65`), and `asCoreError` (`:21-28`) turns an
+    `AbortError` into `CoreError('20')`. So `kb.js:305` and the `optional` helper rule would miss a cancel.
+  - Fix: `call(method, params, options)` forwards `signal`; `AbortError` maps to `cancelled`; one `isCancel` check is
+    used everywhere. A cancelled optional helper run ends the run and never becomes a per-card fallback.
+- **`basesDiffer` (blocker).** Only the display base is staged, so core flags a conflict whose bases differ (two or
+  more bases, differing in mode, blob or presence). `merge-rules` checks the flag before using the base.
+- **`jobs.start` stays off the HTTP close list.** It answers at once (`runtime.ts:1544`); staging and hashing run under
+  `job.signal` (`runtime.ts:506`) and are cancelled through `jobs.cancel` (`ui/core.js:108-113`).
+- **Pause ends the chain.** A paused merge returns `summary` with `paused`, never a `next`, because `runs.js:53-55`
+  runs any `next`. 「繼續 AI 合併」 passes the fallback paths as `skip`.
+  - Helper `helper-missing`, `helper-signed-out` and unavailable `helper-failed` pause too (`runtime.ts:1365-1368`).
+- **Helper staging bounded.** `merge-place-one` returns `next.outputs: []`, and `merge-prepare-one` passes only the
+  previous place output, so each place job stages at most three handles (`runs.js:58-59`, `chain.py:105-118`).
+- **Streaming hash.** `GitRunner.run` buffers stdout up to 96 MiB (`git.ts:19`, `:207-218`). The new
+  `GitRunner.hashBlob` pipes `cat-file blob` into SHA-256, and the blob map is written atomically because staging runs
+  outside `serialize`.
+- **Nits.**
+  - The `merge: { id, paths? }` shape is used everywhere.
+  - The view has `finishing`; opening such a KB waits in `repo.mergeStatus` under the lock.
+  - Maintainer ranges are `O --not <all bases>`, or whole sides with no base.
+  - 兩者都保留 ids are cut to fit 80 characters (`card.py:32-33`), and the `id:` line is rewritten without
+    `check_card`.
+  - `merge-fix` has its own `undoBlocked` text.
+- **Estimate.** ≈ 22.5 h (+1 h: cancel mapping, streaming hash, pause summary, `basesDiffer`, tests).
+
+## 2026-12-18 · Knowledge multi-maintainer design, revision 4: helper pause keeps error params (branch `t3/kb-merge-design`)
+
+The Gemini re-check of `7ea5e72` found no blockers, and one should-fix item was partly fixed. This entry adds to the
+three above. Where it differs (the `helperFailed: <code>` and `paused: <code>` shapes), this one wins.
+
+- **Helper pause keeps the error's params.** `runtime.ts:1367-1368` folds every failure except `missing` and
+  `signed-out` into `helper-failed`; `failure` and `reason` live only in `params`.
+  - `runs.js` passes `helperFailed: { code, params }`.
+  - `merge-place-one` pauses on `helper-missing`, `helper-signed-out`, and `helper-failed` with
+    `params.failure === 'unavailable'`. Every other `helper-failed` is a per-card fallback.
+  - The summary carries `paused: { code, params }`, and the page passes it to `describe()` (`ui/errors.js`).
+- **`merge` is taken on entry.** `runs.js` `run()` takes `merge` beside `kb` and `stage` (`ui/runs.js:40-42`), so
+  `merge-rules` already has `job.merge`. `next.merge` may give only `paths`; `runs.js` fills in `id`.
+- **Fallbacks accumulate** per `mergeId` across resume rounds, merged by path, and `skip` lists all of them.
+- **The merge chain checks `mergeId`, not HEAD.** A `kind: 'merge'` chain does not check `expectedHead` the way other
+  chains do (`ui/kb.js:321`, `kbapp/chain.py:157-158`), because §5.2 commits such as Telegram's may move HEAD during it
+  and `mergeCommit` recomputes. It checks only that `mergeId` is still the open merge (`in/merge.json`,
+  `repo.resolve` → `repo-changed`).
+- **Estimate.** Unchanged, ≈ 22.5 h.

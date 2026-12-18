@@ -4580,4 +4580,28 @@ its output never enter this repository; fixtures are synthetic.
 - [ ] App 1.0.0 (≈ 36 h incl. S0): S0 spike, A1–A8 of §12; owner field test with the real kit on the company test PC
   only.
 - [ ] 1.0.68: dedicated bot through A6 bot templates and A12 Telegram tools.
-- [ ] Not pushed, not merged to `main`.
+- [x] Design approved by the Gemini re-check of revision 5 and merged to `main` (2026-12-18).
+
+## Several maintainers of one Knowledge KB, OEP 1.0.67 + Knowledge 1.0.8 (2026-12-18, branch `t3/kb-merge-design`)
+
+Design: [KNOWLEDGE_MULTI_MAINTAINER](design/KNOWLEDGE_MULTI_MAINTAINER.md); decision in DECISIONS 2026-12-18
+「Several maintainers of one Knowledge KB」. No product code.
+- [x] Design: file-level three-way merge on pull (no half-merged working tree), merge state, cancel and crash
+  recovery, push flow 「先取得更新再推送」, undo and history, knowledge service checked (no change), core calls, app
+  page, worker, help text, older-core fallback, tests, estimate.
+- [x] Owner addition (2026-12-18): card conflicts merged by AI with a default or per-KB merge Skill (`skill/merge.md`),
+  applied without approval, reviewed afterwards with 改用我的 / 改用對方的; fallback to manual when the card check fails.
+- [x] Owner answers to §15 (2026-12-18, all as recommended).
+- [x] Gemini review of `dbf0f60` (changes requested) and revision 2 fixes: serialized recovery and failed-checkout
+  restore, merged-tree and full SHA-256 staging, per-call cancellation core fix, helper merge one card per round trip,
+  Gateway details, raw alias correction, locks, merge bases, `.index/`, sizes, page cases.
+- [x] Gemini re-check of revision 2 (changes requested) and revision 3 fixes: page cancel mapping in `ui/core.js`,
+  `basesDiffer`, `jobs.start` cancel via `jobs.cancel`, paused summary with `skip`, helper pause and bounded staging,
+  streaming `hashBlob` with an atomic map, nits.
+- [x] Gemini re-check of revision 3 (no blockers) and revision 4 fixes: helper pause keeps `{ code, params }`, `merge`
+  taken on entry, fallbacks accumulate, merge chain checks `mergeId` instead of HEAD.
+- [x] Gemini re-check of revision 4: approved (2026-12-18).
+- [ ] Core in OEP 1.0.67 (≈ 10 h incl. per-call cancellation and tests 1–10k).
+- [ ] Knowledge 1.0.8 with the Telegram intake (≈ 10.5 h incl. tests 11–30); integration gate with two data folders
+  and a local kb-server (≈ 2 h incl. review). Total ≈ 22.5 h.
+- [x] Design merged to `main` (2026-12-18).
