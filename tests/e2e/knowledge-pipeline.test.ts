@@ -512,7 +512,7 @@ test('stage jobs on real core: a header-less Skill, store, raw-list, select, gen
       const schema = await job({ op: 'db-schema', table: 'raw' }, ['.index/index.sqlite']);
       assert.deepEqual(schema.columns.find((column: Json) => column.name === 'path'), { name: 'path', type: 'TEXT', notnull: true, default: null, pk: 1 }); // a STRICT table's primary key is NOT NULL
       assert.match(schema.sql, /^CREATE TABLE raw/);
-      const plan = await job({ op: 'db-query', sql: 'SELECT path FROM raw WHERE sha256 = ?1', explain: true }, ['.index/index.sqlite']);
+      const plan = await job({ op: 'db-query', sql: "SELECT path FROM raw WHERE sha256 = 'x'", explain: true }, ['.index/index.sqlite']);
       assert.equal(plan.explain, true);
       assert.ok(plan.columns.includes('detail'));
       assert.equal(tables.tables.find((table: Json) => table.name === 'sqlite_schema').helper, true);
