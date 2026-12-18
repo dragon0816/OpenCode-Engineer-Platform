@@ -21,7 +21,7 @@ let bridge;
 
 const handlers = {
   'host.info': () => ({ bridge: bridgeVersion, locale: $('locale').value, theme: theme(),
-    application: { id: 'oep.knowledge', version: '1.0.5' }, page: { id: 'oep.knowledge.page', title: 'Knowledge' },
+    application: { id: 'oep.knowledge', version: '1.0.6' }, page: { id: 'oep.knowledge.page', title: 'Knowledge' },
     permissions: {}, methods: bridgeMethods(handlers, runtimeMethods), preview: true }),
   'ui.ready': () => { document.body.dataset.ready = ''; $('state').textContent = 'Page ready'; return { ok: true }; },
   'ui.title': ({ title }) => { document.title = String(title); return null; },

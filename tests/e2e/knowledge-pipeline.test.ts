@@ -508,6 +508,14 @@ test('stage jobs on real core: a header-less Skill, store, raw-list, select, gen
       assert.equal((await job({ op: 'db-query', sql: 'DELETE FROM raw' }, ['.index/index.sqlite'])).failed.kind, 'write');
       assert.equal((await job({ op: 'db-query', sql: "ATTACH DATABASE 'x.db' AS x" }, ['.index/index.sqlite'])).failed.kind, 'write');
       assert.equal((await job({ op: 'db-query', sql: 'SELECT 1; SELECT 2' }, ['.index/index.sqlite'])).failed.kind, 'multiple');
+      // 1.0.6: 結構 and 說明 (EXPLAIN QUERY PLAN) in the real worker; helper tables are marked.
+      const schema = await job({ op: 'db-schema', table: 'raw' }, ['.index/index.sqlite']);
+      assert.deepEqual(schema.columns.find((column: Json) => column.name === 'path'), { name: 'path', type: 'TEXT', notnull: false, default: null, pk: 1 });
+      assert.match(schema.sql, /^CREATE TABLE raw/);
+      const plan = await job({ op: 'db-query', sql: 'SELECT path FROM raw WHERE sha256 = ?1', explain: true }, ['.index/index.sqlite']);
+      assert.equal(plan.explain, true);
+      assert.ok(plan.columns.includes('detail'));
+      assert.equal(tables.tables.find((table: Json) => table.name === 'sqlite_schema').helper, true);
       assert.equal((await job({ op: 'db-tables' }, ['.index/index.sqlite'])).tables.find((table: Json) => table.name === 'raw').rows, 3);
     } finally { await at.adapter.close(); }
   });
@@ -740,7 +748,7 @@ test('Knowledge 1.0.0 beside the legacy Knowledge-Base 1.2.21 and BI Knowledge 1
   const { core } = await knowledgePage(at);
   const installed = await at.json(await at.request('/api/applications')) as Json[];
   assert.deepEqual(installed.map(plugin => [plugin.id, plugin.version, plugin.status]).sort(),
-    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.5', 'enabled']]);
+    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.6', 'enabled']]);
   // Each opens its own page; Knowledge works with its own repositories while the legacy apps are installed.
   for (const [id, page, digest] of [['oep.kb-sources', 'oep.kb-sources.build', verifyPackage(kb.bytes).digest],
     ['oep.bi-knowledge', 'oep.bi-knowledge.build', verifyPackage(bi).digest]]) {

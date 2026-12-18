@@ -78,7 +78,7 @@ function syntheticPng() {
 export const syntheticHtml = `<!doctype html><html><head><meta charset="utf-8"><title>X100 overview</title>
 <style>h1 { color: red; }</style>
 <script>parent.postMessage('kb-html-script-ran', '*'); document.title = 'script ran';</script></head>
-<body><h1>X100 overview</h1><p onclick="parent.postMessage('kb-html-click-ran', '*')">Synthetic overview of the fictional X100 bench instrument.</p>
+<body onload="parent.postMessage('kb-html-body-ran', '*')" style="background: red" class="synthetic-body"><h1>X100 overview</h1><p onclick="parent.postMessage('kb-html-click-ran', '*')">Synthetic overview of the fictional X100 bench instrument.</p>
 <table><thead><tr><th>Property</th><th>Value</th></tr></thead><tbody><tr><td>Calibration interval</td><td>18 months</td></tr></tbody></table>
 <p><a href="https://example.com/x100">Example link</a> <img src="https://example.com/remote.png" alt="remote"></p>
 <form action="https://example.com/submit"><input name="q"></form><iframe src="https://example.com/"></iframe></body></html>`;
@@ -188,7 +188,7 @@ export function createFake() {
       cards: { columns: ['id', 'format', 'origin', 'title', 'path', 'summary', 'body'], rows: cards.map(item =>
         [item.id, 'oep.card/1', item.origin, item.title, `cards/${item.id}.md`, item.sections?.[0]?.body ?? '', (item.sections ?? []).map(section => section.body).join('\n\n')]) },
       raw: { columns: ['path', 'sha256', 'bytes', 'media_type', 'text_chars'], rows: [...state.raw.values()].map(item =>
-        [item.path, item.sha256, item.bytes ?? 2048, /\.pdf$/.test(item.name) ? 'application/pdf' : 'text/plain', /blank/.test(item.name) ? null : 1200]) },
+        [item.path, item.sha256, item.bytes ?? 2048, /\.pdf$/.test(item.name) ? 'application/pdf' : 'text/plain', /blank|x200/.test(item.name) ? null : 1200]) },
       tags: { columns: ['id', 'name', 'value'], rows: tags },
       card_tags: { columns: ['card_id', 'tag_id'], rows: cards.flatMap(item => Object.entries(item.tags ?? {}).flatMap(([name, values]) =>
         values.map(value => [item.id, tags.find(tag => tag[1] === name && tag[2] === value)[0]]))) },
@@ -202,7 +202,7 @@ export function createFake() {
   /** The fake's read-only SQL: SELECT <columns | *> FROM <table> [LIMIT n]; anything that would write is refused as SQLite would. */
   const writes = new Set(['INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'CREATE', 'DROP', 'ALTER', 'ATTACH', 'DETACH', 'PRAGMA',
     'VACUUM', 'REINDEX', 'ANALYZE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'END']);
-  function fakeQuery(kb, sql) {
+  function fakeQuery(kb, sql, explain) {
     const text = String(sql ?? '').trim();
     if (!text) return { failed: { kind: 'empty', message: '' } };
     if (/;\s*\S/.test(text)) return { failed: { kind: 'multiple', message: 'You can only execute one statement at a time.' } };
@@ -211,6 +211,12 @@ export function createFake() {
     // not know (a typo such as SELEC) is a syntax error.
     if (writes.has(word)) return { failed: { kind: 'write', message: 'not authorized', statement: word } };
     if (word !== 'SELECT' && word !== 'WITH') return { failed: { kind: 'sql', message: 'near "' + text.split(/\s+/)[0] + '": syntax error' } };
+    // 1.0.6: a recursive query without an end stops at the worker's step budget (review S6).
+    if (/recursive/i.test(text)) return { failed: { kind: 'slow', message: 'interrupted' } };
+    if (explain) {
+      const from = /\bfrom\s+(\w+)/i.exec(text)?.[1] ?? 'cards';
+      return { columns: ['id', 'parent', 'notused', 'detail'], rows: [[2, 0, 0, 'SCAN ' + from]], shown: 1, more: false, cap: 500, explain: true, cut: false };
+    }
     const match = /^select\s+(.+?)\s+from\s+(\w+)(?:\s+limit\s+(\d+))?\s*;?$/i.exec(text);
     if (!match) return { failed: { kind: 'sql', message: 'near "' + text.split(/\s+/).slice(-1)[0] + '": syntax error' } };
     const table = indexTables(kb)[match[2]];
@@ -359,6 +365,12 @@ export function createFake() {
   };
 
   // ---- the fake worker (app A's jobs, as the page sees them) ----
+  /** fake.dbFailures: { op: count } — the next database loads of an op that fail (review B2: they wait for 重試). */
+  function dbFails(op) {
+    const left = fake.dbFailures?.[op] ?? 0;
+    if (left > 0) fake.dbFailures[op] = left - 1;
+    return left > 0;
+  }
   function runJob(job) {
     const { input, picks, repo } = job;
     if (fake.jobFailure && fake.jobFailure.op === (input.op === 'run' ? input.kind : input.op)) {
@@ -390,7 +402,9 @@ export function createFake() {
       }
       case 'raw-list': {
         const rows = [...head(kb).raw.values()].sort((a, b) => a.path.localeCompare(b.path)).map(item => ({
-          sha256: item.sha256, path: item.path, name: item.path.replace(/^raw\/[0-9a-f]{12,64}-/, '').replace(/^raw\//, ''), bytes: item.bytes ?? 2048 + item.name.length * 100,
+          // fake.unknownSizes: the index has no size (review N8: unknown, never 0).
+          sha256: item.sha256, path: item.path, name: item.path.replace(/^raw\/[0-9a-f]{12,64}-/, '').replace(/^raw\//, ''),
+          bytes: fake.unknownSizes ? null : item.bytes ?? 2048 + item.name.length * 100,
           converted: !/blank/i.test(item.name), chars: 1200, processed: kb.skillRaw.includes(item.sha256),
           cards: [...head(kb).cards.values()].filter(entry => entry.raw?.some(source => source.sha256 === item.sha256)).length,
           used: !kb.selection.raw.has(item.sha256) }));
@@ -440,11 +454,30 @@ export function createFake() {
       }
       case 'db-tables': {
         if (!kb.indexHead) return workerFailure('index-unavailable');
-        return { builtFrom: kb.indexHead, tables: Object.entries(indexTables(kb)).sort(([a], [b]) => a.localeCompare(b))
-          .map(([name, table]) => ({ name, rows: table.rows.length, columns: table.columns })) };
+        if (dbFails('db-tables')) return workerFailure('model-unavailable');
+        // 1.0.6: sqlite_schema first, marked as a helper table like SQLite's own (kbapp/dbview.py).
+        return { builtFrom: kb.indexHead, tables: [
+          { name: 'sqlite_schema', rows: Object.keys(indexTables(kb)).length, columns: ['type', 'name', 'tbl_name', 'rootpage', 'sql'], helper: true },
+          ...Object.entries(indexTables(kb)).sort(([a], [b]) => a.localeCompare(b))
+            .map(([name, table]) => ({ name, rows: table.rows.length, columns: table.columns, helper: false }))] };
+      }
+      case 'db-schema': {
+        if (!kb.indexHead) return workerFailure('index-unavailable');
+        if (dbFails('db-schema')) return workerFailure('model-unavailable');
+        const table = indexTables(kb)[input.table];
+        if (!table) return { failed: { kind: 'table', message: 'no such table: ' + input.table } };
+        const types = { bytes: 'INTEGER', text_chars: 'INTEGER', tag_id: 'INTEGER', resolved: 'INTEGER' };
+        const keyed = ['cards', 'raw', 'tags', 'meta'].includes(input.table);
+        return { table: input.table, columns: table.columns.map((name, index) => ({ name, type: types[name] ?? (name === 'id' && input.table === 'tags' ? 'INTEGER' : 'TEXT'),
+          notnull: name !== 'text_chars', default: name === 'resolved' ? '1' : null, pk: index === 0 && keyed ? 1 : 0 })),
+          sql: `CREATE TABLE ${input.table} (${table.columns.join(', ')}) STRICT`,
+          indexes: input.table === 'card_tags' ? [{ name: 'card_tags_tag', unique: false, origin: 'c', columns: ['tag_id'], sql: 'CREATE INDEX card_tags_tag ON card_tags (tag_id)' }] : [] };
       }
       case 'db-rows': {
         if (!kb.indexHead) return workerFailure('index-unavailable');
+        if (dbFails('db-rows')) return workerFailure('model-unavailable');
+        // fake.dbStripped: the answer as dispatch._fit cuts one too large for the worker frame (no columns or rows).
+        if (fake.dbStripped) { fake.dbStripped = false; return { table: input.table, total: 3, columnsCount: 7, rowsCount: 3, details: 'result.json' }; }
         const table = indexTables(kb)[input.table];
         if (!table) return { failed: { kind: 'table', message: 'no such table: ' + input.table } };
         const page = fake.dbPage ?? 50;
@@ -456,7 +489,8 @@ export function createFake() {
       }
       case 'db-query': {
         if (!kb.indexHead) return workerFailure('index-unavailable');
-        return fakeQuery(kb, input.sql);
+        if (dbFails('db-query')) return workerFailure('model-unavailable');
+        return fakeQuery(kb, input.sql, input.explain);
       }
       case 'raw-text': {
         const item = head(kb).raw.get(input.sha256);
@@ -641,15 +675,22 @@ export function createFake() {
     }
     if (input.expectedHead && input.expectedHead !== head(kb).id) return workerFailure('repo-changed');
     const cards = new Map(head(kb).cards);
-    const summary = { kind: 'generate', accepted: 0, updated: 0, rejected: [], removed: [], ocr: 0 };
+    const summary = { kind: 'generate', accepted: 0, updated: 0, rejected: [], removed: [], ocr: 0, files: [] };
     for (const item of chosen) {
       kb.skillRaw.push(item.sha256);
+      const outcome = { sha256: item.sha256, name: item.name, cards: 0, refused: 0, outcome: 'empty' };
+      summary.files.push(outcome);
       // The model wrote no card for this file (nothing refused, nothing made).
       if (/empty/i.test(item.name)) continue;
-      if (/bad/i.test(item.name)) { summary.rejected.push({ name: slug(item.name) + '.md', code: 'tag-required', params: { tag: 'topic' } }); continue; }
+      if (/bad/i.test(item.name)) {
+        summary.rejected.push({ name: slug(item.name) + '.md', code: 'tag-required', params: { tag: 'topic' }, sha256: item.sha256 });
+        Object.assign(outcome, { refused: 1, outcome: 'rejected', reason: { code: 'tag-required', params: { tag: 'topic' } } });
+        continue;
+      }
       const id = slug(item.name);
       if (cards.has(id)) summary.updated++;
       else summary.accepted++;
+      Object.assign(outcome, { cards: 1, outcome: 'cards' });
       cards.set(id, card(id, stem(item.name).replace(/[-_]/g, ' '), { product: ['X100'], topic: ['specifications'] }, 'skill', [{ n: 1, ...item, locator: 'p. 1' }]));
     }
     if (summary.accepted || summary.updated) {
@@ -666,10 +707,24 @@ export function createFake() {
     const summary = { accepted: 0, updated: 0, rejected: [], removed: [], ocr: 0 };
     const names = pickNames(picks);
     if (input.kind === 'skill') {
-      kb.skill.name = slug(names[0] ?? 'new-skill');
+      // Like the worker (1.0.6): a Skill change with no Skill picked uses the built-in general Skill, which finds
+      // cards in files the old Skill left empty.
+      const builtin = !names.length;
+      kb.skill.name = builtin ? 'General (built-in)' : slug(names[0]);
       for (const [id, item] of cards) {
         if (item.origin === 'skill') { summary.accepted++; continue; }
         if (/legacy|x200/.test(id)) { cards.delete(id); summary.removed.push({ id, title: item.title, code: 'tag-value', params: { tag: 'topic', value: item.tags.topic?.[0] ?? '' } }); }
+      }
+      summary.files = [];
+      for (const sha256 of kb.skillRaw) {
+        const item = raw.get(sha256);
+        if (!item) continue;
+        if (builtin && /empty/i.test(item.name) && !cards.has(slug(item.name))) {
+          cards.set(slug(item.name), card(slug(item.name), stem(item.name).replace(/[-_]/g, ' '), { topic: ['general'] }, 'skill', [{ n: 1, ...item, locator: 'p. 1' }]));
+          summary.accepted++;
+        }
+        const count = [...cards.values()].filter(entry => entry.raw?.some(source => source.sha256 === sha256)).length;
+        summary.files.push({ sha256, name: item.name, cards: count, refused: 0, outcome: count ? 'cards' : 'empty' });
       }
     } else {
       for (const name of names) {
@@ -719,10 +774,17 @@ export function createFake() {
       for (const item of all) for (const value of item.tags[name] ?? []) counts.set(value, (counts.get(value) ?? 0) + 1);
       return { name, values: [...counts].map(([value, count]) => ({ value, count })) };
     });
-    return { builtFrom: kb.indexHead, skill: { name: kb.skill?.name ?? '' }, counts: { cards: all.length, raw: state.raw.size }, vocabulary,
+    const result = { builtFrom: kb.indexHead, skill: { name: kb.skill?.name ?? '' }, counts: { cards: all.length, raw: state.raw.size }, vocabulary,
       relations: ['part-of', 'see-also'],
       cards: matched.slice(start, start + page).map(({ id, title, tags }) => ({ id, title, tags })),
       next: start + page < matched.length ? String(start + page) : null };
+    // 1.0.6: the question set's first page rides along with the browse (kbapp/pageops.py browse_job).
+    if (input.questions && !fake.questionsFail) {
+      const questions = kb.questions ?? [];
+      const size = fake.questionPage ?? 50;
+      result.questionSet = { questions: clone(questions.slice(0, size)), total: questions.length, skipped: 0, next: size < questions.length ? String(size) : null };
+    }
+    return result;
   }
 
   /** jobs.watch: the job runs once watched, reports progress and its end as job.update events. */

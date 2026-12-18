@@ -161,10 +161,12 @@ test('a new knowledge base needs no Skill: the built-in Skill is used, and the e
   await ready(`!document.querySelector('#create-submit').disabled`);
   assert.equal(await read('#create-skill-state'), '未選擇：使用內建的通用 Skill');
   await click('#create-example');
-  await ready(`${text('#create-skill-state')}.startsWith('已下載範例 SKILL.md')`);
+  await ready(`${text('#create-skill-state')}.startsWith('已下載「產品規格書」範例 Skill')`);
   const saved = await fake<{ name: string; type: string; text: string }>(`fake.downloads.at(-1)`);
-  assert.equal(saved.name, 'SKILL.md');
-  assert.match(saved.text, /^---\n# /);
+  // 1.0.6: the download name and the first lines say it is for product datasheets only and should be adapted.
+  assert.equal(saved.name, '範例Skill-產品規格書專用-請先改寫.md');
+  assert.match(saved.text, /^---\n# 這是「產品規格書（datasheet）」專用的範例 Skill/);
+  assert.match(saved.text, /請先依照你的資料改寫/);
   assert.match(saved.text, /\ncard-format: oep\.card\/1\n/);
   // Any file is taken as it is (1.0.1, item A): nothing is checked, the dialog only names it.
   await fake(`fake.picks.push({ names: ['notes-without-header.txt'] })`);
@@ -181,9 +183,9 @@ test('a new knowledge base needs no Skill: the built-in Skill is used, and the e
   await ready(`${text('#kb-skill')} === 'Skill：內建通用 Skill · 未使用自訂標籤'`);
   await ready(`Boolean(document.querySelector('#raw-empty'))`);
   assert.equal(await read('#raw-empty'), '還沒有原始資料。');
-  // A knowledge base only on this computer has no 推送 stage.
+  // 1.0.6: 推送 is always there; a knowledge base only on this computer is offered 放到知識服務 there.
   assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#stages [role=tab]')].map(item => item.id)`),
-    ['tab-raw-button', 'tab-ingest-button', 'tab-merge-button', 'tab-edition-button', 'tab-test-button', 'tab-settings-button']);
+    ['tab-raw-button', 'tab-ingest-button', 'tab-merge-button', 'tab-edition-button', 'tab-test-button', 'tab-push-button', 'tab-settings-button']);
   await tab('merge');
   assert.equal(await read('#last-line'), '還沒有處理過資料。');
   assert.equal(await frame.dom('document.querySelector("#undo").disabled'), true);
@@ -696,11 +698,22 @@ test('stage 2: raw data the AI makes no card from is a failed stage that stops �
   assert.equal(await stageState('raw'), 'done');
   assert.equal(await stageState('merge'), 'idle');
   assert.equal(await stageState('edition'), 'idle');
-  assert.equal(await read('#kb-error'), 'AI 沒有從這些原始資料做出任何卡片，知識庫沒有改變。請檢查 Skill 或原始資料的內容，或換一種處理方式後再執行。');
+  // 1.0.6: the plain reason, the per-file result and one click to the built-in general Skill.
+  assert.equal(await read('#kb-error'), 'AI 認為這些原始資料裡沒有 Skill 要的內容。 改用內建通用 Skill 重新擷取');
   assert.notEqual(await read('#kb-note'), '全部階段都完成了。');
   assert.ok(!await fake(`fake.calls.some(call => call.method === 'jobs.start' && call.params.input.op === 'verify')`), 'stage 3 did not run');
-  // With nothing pending, stage 2 says so and is done.
   await tab('ingest');
+  assert.equal(await read('#ingest-counts'), '0 張卡片接受 · 0 張退回 · 1 個檔案沒有內容');
+  assert.equal(await read('#ingest-files'), 'empty-notes.pdf · 沒有 Skill 要的內容');
+  await screenshot('E1-stage2-all-empty');
+  // 改用內建通用 Skill 重新擷取 runs 更換 Skill with nothing picked: the built-in Skill makes the card.
+  await click('#error-builtin');
+  await ready(`document.querySelector('#tab-ingest-button').dataset.state === 'done' && !document.querySelector('#kb-error')?.textContent`, 30_000);
+  const change = await fake<{ input: { kind: string }; picks: unknown[] }>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.kind === 'skill').at(-1).params`);
+  assert.deepEqual(change.picks, []);
+  assert.equal(await fake(`fake.kb('example-instruments').skill.name`), 'General (built-in)');
+  assert.match(await read('#ingest-files'), /empty-notes.pdf · 1 張卡片/);
+  // With nothing pending, stage 2 says so and is done.
   await click('#run-ingest');
   await ready(`${text('#kb-note')} === '沒有新的原始資料需要擷取。'`, 30_000);
   assert.equal(await stageState('ingest'), 'done');
@@ -1165,69 +1178,365 @@ test('1.0.5 stage 1 preview: a large file loads in ranges after 載入預覽 and
   assert.ok(reads.length <= 5, JSON.stringify(reads));
 });
 
-test('1.0.5 ④ 資料庫內容: tables with row counts, sorted and paged rows, a read-only query, refused writes in plain words', async () => {
+
+// ---- Knowledge 1.0.6 ④ 資料庫內容, in the style of sqlite-web (owner request) and the 1.0.5 review fixes ----
+
+/** Opens ④ → 資料庫內容 of Example instruments and waits for the table list. */
+async function openDatabase(setup = '') {
   await open();
-  await fake(`fake.dbPage = 2`);
+  if (setup) await fake(setup);
   await openKb('Example instruments');
   await tab('edition');
   await click('#edition-view-db');
-  await ready(`document.querySelectorAll('#db-tables [data-table]').length === 6`, 30_000);
-  assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#db-tables [data-table]')].map(item => item.textContent)`),
-    ['card_tags6 列', 'cards3 列', 'meta3 列', 'raw2 列', 'relations2 列', 'tags5 列']);
+  await ready(`document.querySelectorAll('#db-tables [data-table]').length > 0`, 30_000);
+}
+const tableNames = () => frame.dom<string[]>(`[...document.querySelectorAll('#db-tables [data-table]')].map(item => item.textContent)`);
+const jobCount = (op: string) => fake<number>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === ${q(op)}).length`);
+const gridColumn = (id: string, column: string) => frame.dom<string[]>(`(() => {
+  const heads = [...document.querySelectorAll('#${id} thead th')].map(item => item.querySelector('button')?.dataset.sort ?? item.textContent);
+  return [...document.querySelectorAll('#${id} tbody tr')].map(row => row.children[heads.indexOf(${q(column)})]?.textContent);
+})()`);
+
+test('1.0.6 ④ 資料庫內容: the table list filters, hides helper tables, and the tabs 結構 | 內容 show structure and a striped grid', async () => {
+  await openDatabase(`fake.dbPage = 2`);
+  // Helper tables (sqlite_schema) are hidden until 顯示輔助表格.
+  assert.deepEqual(await tableNames(), ['card_tags', 'cards', 'meta', 'raw', 'relations', 'tags']);
+  assert.equal(await frame.dom(`document.querySelector('#db-filter').placeholder`), '表格名稱…');
+  await click('#db-helpers');
+  await ready(`document.querySelectorAll('#db-tables [data-table]').length === 7`);
+  assert.equal((await tableNames())[0], 'sqlite_schema');
+  await click('#db-helpers');
+  await ready(`document.querySelectorAll('#db-tables [data-table]').length === 6`);
+  // The filter narrows the list in the page (no job per keystroke).
+  const tablesJobs = await jobCount('db-tables');
+  await type('#db-filter', 'TAG');
+  await ready(`document.querySelectorAll('#db-tables [data-table]').length === 2`);
+  assert.deepEqual(await tableNames(), ['card_tags', 'tags']);
+  await type('#db-filter', 'nothing-like-this');
+  await ready(`${text('#db-tables')} === '沒有符合的資料表。'`);
+  await type('#db-filter', '');
+  assert.equal(await jobCount('db-tables'), tablesJobs);
+
+  // 內容 is the first tab; the first table is chosen at once.
+  await ready(`document.querySelector('#db-tab-content').getAttribute('aria-selected') === 'true' && Boolean(document.querySelector('#db-rows table'))`, 30_000);
+  assert.equal(await read('#db-table-title'), 'card_tags · 6 列');
+  await click('#db-tables [data-table="raw"]');
+  await ready(`document.querySelector('#db-tables [aria-current="true"]')?.dataset.table === 'raw' && Boolean(document.querySelector('#db-rows table'))`, 30_000);
+  // NULL is a small label, numbers are right-aligned.
+  await click('#db-rows [data-sort="path"]');
+  await ready(`document.querySelector('#db-rows th[aria-sort]')?.getAttribute('aria-sort') === 'ascending'`, 30_000);
+  assert.equal(await frame.dom(`document.querySelectorAll('#db-rows td.null .db-null').length`), 1);
+  assert.equal(await frame.dom(`document.querySelector('#db-rows td.null').textContent`), 'NULL');
+  assert.ok(await frame.dom(`[...document.querySelectorAll('#db-rows td.num')].every(cell => getComputedStyle(cell).textAlign === 'end' || getComputedStyle(cell).textAlign === 'right')`));
+  assert.notEqual(await frame.dom(`getComputedStyle(document.querySelector('#db-rows tbody tr:nth-child(2)')).backgroundColor`),
+    await frame.dom(`getComputedStyle(document.querySelector('#db-rows tbody tr:nth-child(1)')).backgroundColor`), 'striped rows');
+
+  // Sorting and the pager « ‹ 第 x / y 頁 › ».
   await click('#db-tables [data-table="cards"]');
-  await ready(`Boolean(document.querySelector('#db-rows table'))`, 30_000);
-  const titles = () => frame.dom<string[]>(`(() => {
-    const heads = [...document.querySelectorAll('#db-rows thead th')].map(item => item.querySelector('button').dataset.sort);
-    return [...document.querySelectorAll('#db-rows tbody tr')].map(row => row.children[heads.indexOf('title')].textContent);
-  })()`);
+  await ready(`document.querySelector('#db-tables [aria-current="true"]')?.dataset.table === 'cards' && Boolean(document.querySelector('#db-rows table'))`, 30_000);
   await click('#db-rows [data-sort="title"]');
   await ready(`document.querySelector('#db-rows th[aria-sort]')?.getAttribute('aria-sort') === 'ascending'`, 30_000);
-  assert.deepEqual(await titles(), ['X100 calibration interval', 'X100 front panel overview']);
-  assert.equal(await read('#db-rows-range'), '第 1–2 列，共 3 列');
-  await click('#db-rows-next');
-  await ready(`${text('#db-rows-range')} === '第 3–3 列，共 3 列'`, 30_000);
-  assert.deepEqual(await titles(), ['X200 safety notes']);
+  assert.deepEqual(await gridColumn('db-rows', 'title'), ['X100 calibration interval', 'X100 front panel overview']);
+  assert.equal(await read('#db-rows-pager-page'), '第 1 / 2 頁');
+  assert.equal(await frame.dom(`document.querySelector('#db-rows-pager-first').disabled && document.querySelector('#db-rows-pager-previous').disabled`), true);
+  await click('#db-rows-pager-next');
+  await ready(`${text('#db-rows-pager-page')} === '第 2 / 2 頁'`, 30_000);
+  assert.deepEqual(await gridColumn('db-rows', 'title'), ['X200 safety notes']);
+  assert.equal(await frame.dom(`document.querySelector('#db-rows-pager-last').disabled`), true);
+  await click('#db-rows-pager-first');
+  await ready(`${text('#db-rows-pager-page')} === '第 1 / 2 頁' && Boolean(document.querySelector('#db-rows table'))`, 30_000);
+  // A page seen before is drawn from the cache: no job.
+  const rowJobs = await jobCount('db-rows');
+  await click('#db-rows-pager-next');
+  await ready(`${text('#db-rows-pager-page')} === '第 2 / 2 頁' && Boolean(document.querySelector('#db-rows table'))`, 30_000);
+  assert.equal(await jobCount('db-rows'), rowJobs);
   await click('#db-rows [data-sort="title"]');
   await ready(`document.querySelector('#db-rows th[aria-sort]')?.getAttribute('aria-sort') === 'descending'`, 30_000);
-  assert.deepEqual(await titles(), ['X200 safety notes', 'X100 front panel overview'], 'descending, back on the first page');
-  assert.match(await read('#db-rows th[aria-sort]'), /title ↓/);
-  await screenshot('B1-edition-database-table');
+  assert.deepEqual(await gridColumn('db-rows', 'title'), ['X200 safety notes', 'X100 front panel overview'], 'descending, back on the first page');
+  // Long text is one line with the value in a tooltip; a click shows all of it.
+  const body = `document.querySelector('#db-rows tbody tr td:nth-child(7)')`;
+  assert.ok((await frame.dom<string>(`${body}.title`)).length > 20);
+  assert.equal(await frame.dom(`getComputedStyle(${body}).whiteSpace`), 'nowrap');
+  await frame.dom(`document.querySelector('#db-view').scrollIntoView({ block: 'start' })`);
+  await screenshot('D2-database-content');
+  await frame.dom(`${body}.click()`);
+  assert.equal(await frame.dom(`getComputedStyle(${body}).whiteSpace`), 'pre-wrap');
 
-  // A read-only query: its rows in the same table, sorted in the page.
-  await type('#db-sql', 'SELECT id, title FROM cards');
-  await click('#db-run');
-  await ready(`${text('#db-query-note')} === '共 3 列。'`, 30_000);
+  // 結構: the columns (name, type, not null, default, pk), the CREATE statement and the indexes.
+  await click('#db-tables [data-table="card_tags"]');
+  await click('#db-tab-structure');
+  await ready(`Boolean(document.querySelector('#db-structure table'))`, 30_000);
+  assert.deepEqual(await frame.dom(`[...document.querySelectorAll('#db-structure thead th')].map(item => item.textContent)`), ['name', 'type', 'not null', 'default', 'pk']);
+  assert.deepEqual(await frame.dom(`[...document.querySelectorAll('#db-structure tbody tr')].map(row => row.children[0].textContent + ' ' + row.children[1].textContent)`),
+    ['card_id TEXT', 'tag_id INTEGER']);
+  assert.equal(await read('#db-create'), 'CREATE TABLE card_tags (card_id, tag_id) STRICT');
+  assert.match(await read('#db-indexes'), /card_tags_tag \(tag_id\)/);
+  const schemaJobs = await jobCount('db-schema');
+  await click('#db-tab-content');
+  await click('#db-tab-structure');
+  await ready(`Boolean(document.querySelector('#db-structure table'))`);
+  assert.equal(await jobCount('db-schema'), schemaJobs, 'a structure seen before starts no job');
+  await frame.dom(`document.querySelector('#db-view').scrollIntoView({ block: 'start' })`);
+  await screenshot('D1-database-structure');
+  // The tabs work with the arrow keys.
+  await frame.dom(`document.querySelector('#db-tab-structure').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+  await ready(`document.querySelector('#db-tab-content').getAttribute('aria-selected') === 'true' && document.activeElement.id === 'db-tab-content'`);
+  assert.deepEqual(await unlabelled(), []);
+  await fake(`fake.dbPage = null`);
+});
+
+test('1.0.6 ④ 資料庫內容 查詢: history with Shift+↑/↓, examples, 表格定義, export JSON and CSV, 說明, copy a row, refused writes', async () => {
+  await openDatabase();
+  await click('#db-tab-query');
+  await ready(`Boolean(document.querySelector('#db-sql'))`);
+  assert.equal(await read('#db-query-title'), '查詢');
+  assert.equal(await read('#db-sql-hint'), 'Shift + ↑/↓ 切換最近執行過的查詢');
+  assert.equal(await frame.dom(`document.querySelector('#db-export-csv').disabled`), true);
+  const runQuery = async (sql: string) => {
+    await type('#db-sql', sql);
+    await click('#db-run');
+    await ready(`!document.querySelector('#db-query-running') && Boolean(document.querySelector('#db-query-note, #db-query-error'))`, 30_000);
+  };
+  await runQuery('SELECT id, title FROM cards');
+  assert.equal(await read('#db-query-note'), '結果（1–3）');
+  assert.deepEqual(await gridColumn('db-query-rows', 'id'), ['x100-calibration-interval', 'x100-front-panel', 'x200-safety-notes']);
+  // Sorting a result is done in the page.
+  const queryJobs = await jobCount('db-query');
   await click('#db-query-rows [data-sort="id"]');
   await click('#db-query-rows [data-sort="id"]');
   await ready(`document.querySelector('#db-query-rows th[aria-sort]')?.getAttribute('aria-sort') === 'descending'`);
-  assert.equal(await read('#db-query-rows tbody tr td'), 'x200-safety-notes');
-  await frame.dom(`document.querySelector('#db-query-title').scrollIntoView({ block: 'start' })`);
-  await screenshot('B2-edition-database-query');
-  // At most N rows come back; the page says it shows the first N.
-  await fake(`fake.queryCap = 2`);
-  await click('#db-run');
-  await ready(`${text('#db-query-note')} === '顯示前 2 列（最多顯示 2 列）。'`, 30_000);
+  assert.equal(await jobCount('db-query'), queryJobs);
+  await runQuery('SELECT * FROM meta');
+  assert.equal(await read('#db-query-note'), '結果（1–3）');
 
-  // Writes, ATTACH and several statements are refused; SQLite's errors are plain text.
+  // Shift + ↑ / ↓ walks the queries run before.
+  const key = (name: string) => frame.dom(`document.querySelector('#db-sql').dispatchEvent(new KeyboardEvent('keydown', { key: ${q(name)}, shiftKey: true, bubbles: true, cancelable: true }))`);
+  await type('#db-sql', '');
+  await key('ArrowUp');
+  assert.equal(await frame.dom(`document.querySelector('#db-sql').value`), 'SELECT * FROM meta');
+  await key('ArrowUp');
+  assert.equal(await frame.dom(`document.querySelector('#db-sql').value`), 'SELECT id, title FROM cards');
+  await key('ArrowUp');
+  assert.equal(await frame.dom(`document.querySelector('#db-sql').value`), 'SELECT id, title FROM cards', 'stays at the oldest');
+  await key('ArrowDown');
+  assert.equal(await frame.dom(`document.querySelector('#db-sql').value`), 'SELECT * FROM meta');
+  await key('ArrowDown');
+  assert.equal(await frame.dom(`document.querySelector('#db-sql').value`), '');
+
+  // 「SQL 說明」 puts an example in the box (it does not run it).
+  await choose('#db-examples', '2');
+  await ready(`document.querySelector('#db-sql').value.startsWith('SELECT g.name, g.value, COUNT(*) AS cards')`);
+  // ± 表格定義 shows the chosen table's columns next to the box.
+  await click('#db-definition-toggle');
+  await ready(`Boolean(document.querySelector('#db-definition li'))`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#db-definition h4').textContent`), 'card_tags');
+  assert.equal(await frame.dom(`document.querySelector('#db-definition-toggle').getAttribute('aria-pressed')`), 'true');
+
+  // 匯出 JSON / CSV: the current result; the CSV starts with a BOM.
+  await runQuery('SELECT id, title FROM cards');
+  await click('#db-export-json');
+  await ready(`${text('#db-export-note')} === '已匯出。'`);
+  const json = await fake<{ name: string; type: string; text: string }>(`fake.downloads.at(-1)`);
+  assert.equal(json.name, 'example-instruments-query.json');
+  assert.deepEqual(JSON.parse(json.text)[0], { id: 'x100-calibration-interval', title: 'X100 calibration interval' });
+  const downloads = await fake<number>(`fake.downloads.length`);
+  await click('#db-export-csv');
+  for (let tries = 0; tries < 100 && await fake<number>(`fake.downloads.length`) === downloads; tries++) await delay(50);
+  const csv = await fake<{ name: string; type: string; text: string; head: number[] }>(`fake.downloads.at(-1)`);
+  assert.equal(csv.name, 'example-instruments-query.csv');
+  assert.deepEqual(csv.head, [0xef, 0xbb, 0xbf]);
+  assert.equal(csv.text.replace(/^﻿/, '').split('\r\n')[0], 'id,title');
+
+  // Copy a row: tab-separated.
+  // The clipboard is stubbed in the page's own world (frame.dom runs in an isolated one).
+  await frame.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { window.copiedRow = value; } } })`);
+  await click('#db-query-rows tbody tr .db-copy');
+  await ready(`document.querySelector('#db-query-rows tbody tr .db-copy').title === '已複製'`);
+  assert.equal(await frame.evaluate(`window.copiedRow`), 'x100-calibration-interval\tX100 calibration interval');
+  await frame.dom(`document.querySelector('#db-query-title').scrollIntoView({ block: 'start' })`);
+  await screenshot('D3-database-query');
+
+  // 說明: EXPLAIN QUERY PLAN of the statement.
+  await click('#db-explain');
+  await ready(`${text('#db-query-note')} === '查詢計畫（1–1）'`, 30_000);
+  assert.equal(await fake(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'db-query').at(-1).params.input.explain`), true);
+  assert.deepEqual(await gridColumn('db-query-rows', 'detail'), ['SCAN cards']);
+
+  // Writes, ATTACH, several statements and a runaway query are refused in plain words.
   const refused = async (sql: string, message: string) => {
-    await type('#db-sql', sql);
-    await click('#db-run');
-    await ready(`${text('#db-query-error')} === ${q(message)}`, 30_000);
+    await runQuery(sql);
+    assert.equal(await read('#db-query-error'), message);
   };
   await refused('DELETE FROM cards', '資料庫只能讀取：這個查詢（DELETE）會改動資料或使用不允許的指令，所以沒有執行。');
   await refused("ATTACH DATABASE 'other.db' AS other", '資料庫只能讀取：這個查詢（ATTACH）會改動資料或使用不允許的指令，所以沒有執行。');
   await refused('SELECT id FROM cards; DELETE FROM cards', '一次只能執行一個查詢，請把多個查詢分開執行。');
-  await refused('SELECT * FROM nowhere', '查詢沒有成功：no such table: nowhere');
-  // A typo is SQLite's syntax error, not a refused write.
   await refused('SELEC title FROM cards', '查詢沒有成功：near "SELEC": syntax error');
-  await frame.dom(`document.querySelector('#db-query-title').scrollIntoView({ block: 'start' })`);
-  await screenshot('B3-edition-database-refused');
+  await refused('WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n', '查詢太久，已停止。請縮小查詢範圍後再試。');
   assert.equal(await fake(`fake.head('example-instruments').kind`), 'import', 'nothing changed');
-  assert.deepEqual(await unlabelled(), []);
-  // The cards view is one click away; the database view is kept for this visit.
+  // At most N rows come back; the page says it shows the first N.
+  await fake(`fake.queryCap = 2`);
+  await runQuery('SELECT id FROM cards');
+  assert.equal(await read('#db-query-more'), '只顯示前 2 列（最多顯示 2 列）。');
+  await fake(`fake.queryCap = null`);
+  // The query and its history stay for this knowledge base when the cards view is opened and closed.
   await click('#edition-view-cards');
   await ready(`Boolean(document.querySelector('#card-list'))`, 30_000);
   await click('#edition-view-db');
+  await ready(`Boolean(document.querySelector('#db-sql'))`, 30_000);
+  assert.equal(await frame.dom(`document.querySelector('#db-sql').value`), 'SELECT id FROM cards');
+  assert.deepEqual(await unlabelled(), []);
+});
+
+test('1.0.6 review B1/B2: a failed or oversized database load waits for 重試 and never loads again by itself', async () => {
+  await open();
+  await fake(`fake.dbFailures = { 'db-tables': 1 }`);
+  await openKb('Example instruments');
+  await tab('edition');
+  await click('#edition-view-db');
+  await ready(`Boolean(document.querySelector('#db-tables-retry'))`, 30_000);
+  const tablesJobs = await jobCount('db-tables');
+  // Drawing again (another view and back) does not start the load again.
+  await click('#edition-view-cards');
+  await click('#edition-view-db');
+  await ready(`Boolean(document.querySelector('#db-tables-retry'))`);
+  await delay(300);
+  assert.equal(await jobCount('db-tables'), tablesJobs);
+  await click('#db-tables-retry');
+  await ready(`document.querySelectorAll('#db-tables [data-table]').length === 6 && Boolean(document.querySelector('#db-rows table'))`, 30_000);
+  // A page of rows that failed: 重試 only.
+  await fake(`fake.dbFailures = { 'db-rows': 1 }`);
+  await click('#db-tables [data-table="meta"]');
+  await ready(`Boolean(document.querySelector('#db-retry'))`, 30_000);
+  const rowJobs = await jobCount('db-rows');
+  await click('#db-tab-structure');
+  await ready(`Boolean(document.querySelector('#db-structure table'))`, 30_000);
+  await click('#db-tab-content');
+  await ready(`Boolean(document.querySelector('#db-retry'))`);
+  await delay(300);
+  assert.equal(await jobCount('db-rows'), rowJobs);
+  // An answer that came back without its rows (too large for the worker frame) is said in plain words.
+  await fake(`fake.dbStripped = true`);
+  await click('#db-retry');
+  await ready(`${text('#db-rows-error p')} === '這次的結果太大，沒辦法一次顯示。請縮小查詢範圍，或選比較少的欄位。'`, 30_000);
+  await click('#db-retry');
   await ready(`Boolean(document.querySelector('#db-rows table'))`, 30_000);
-  await fake(`fake.dbPage = null; fake.queryCap = null`);
+  assert.deepEqual(await gridColumn('db-rows', 'key'), ['format', 'built_from', 'skill_name']);
+});
+
+// ---- Knowledge 1.0.6 (field test) ----
+
+test('1.0.6 stage 2 says what the extraction did: counts, one line per file, a link to the reasons; ④ says what changed', async () => {
+  await open();
+  await openKb('Example instruments');
+  await fake(`fake.picks.push({ names: ['good-notes.pdf', 'bad-notes.pdf', 'empty-notes.pdf'] })`);
+  await click('#raw-files');
+  await click('#run-raw');
+  await ready(`${text('#kb-note')}.startsWith('已存入 3 個檔案')`, 30_000);
+  await tab('ingest');
+  await click('#run-ingest');
+  await ready(`Boolean(document.querySelector('#ingest-counts')) && document.querySelector('#progress')?.hidden !== false`, 30_000);
+  assert.match(await read('#ingest-counts'), /^1 張卡片接受 · 1 張退回 · 1 個檔案沒有內容/);
+  assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#ingest-files li')].map(item => item.textContent)`), [
+    'good-notes.pdf · 1 張卡片',
+    'bad-notes.pdf · 1 張卡片都被退回：缺少必填標籤 topic',
+    'empty-notes.pdf · 沒有 Skill 要的內容',
+  ]);
+  assert.equal(await stageState('ingest'), 'done');
+  await screenshot('E2-stage2-summary');
+  // The result stays when the person comes back to stage 2.
+  await tab('raw');
+  await tab('ingest');
+  assert.match(await read('#ingest-counts'), /^1 張卡片接受/);
+  await click('#ingest-reasons');
+  await ready(`document.querySelector('#tab-merge-button').getAttribute('aria-selected') === 'true' && Boolean(document.querySelector('#rejected li'))`);
+  // ④: 和前一版相比 once, without a second label.
+  await tab('edition');
+  await ready(`Boolean(document.querySelector('#edition-changed'))`, 30_000);
+  const changed = await read('#edition-changed');
+  assert.equal(changed, '和前一版相比：1 張卡片加入或更新，1 張退回。');
+  assert.doesNotMatch(changed, /上一次/);
+});
+
+test('1.0.6 stage 6 is always there: a local knowledge base offers 放到知識服務, an old server says so plainly', async () => {
+  await open();
+  await openKb('Example instruments');
+  assert.equal(await frame.dom(`Boolean(document.querySelector('#tab-push-button'))`), true);
+  // 全部自動執行 marks 推送 as only on this computer, and no stage is left showing as running.
+  await click('#run-all');
+  await ready(`document.querySelector('#progress')?.hidden !== false && ${text('#tab-push-button')}.includes('只在這台電腦')`, 60_000);
+  assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#stages [role=tab]')].filter(item => item.dataset.state === 'current').map(item => item.id)`), []);
+  await tab('push');
+  assert.equal(await read('#push-local'), '這個知識庫目前只存在這台電腦。放到知識服務後，同事也能複製使用，之後的變更都可以推送上去。');
+  await screenshot('E3-stage6-local');
+  // A server from before repositories: the plain outdated message.
+  await fake(`fake.remoteRefusal = { code: 'service-unavailable', params: { issue: 'service-protocol' } }`);
+  await click('#push-publish');
+  await ready(`${text('#kb-error')}.startsWith('公司知識服務的版本較舊')`, 30_000);
+  assert.equal(await fake(`fake.kb('example-instruments').remote`), null);
+  await click('#push-publish');
+  await ready(`${text('#kb-note')} === '已放到知識服務。之後可以在「推送」分頁推送或取得更新。'`, 30_000);
+  assert.equal(await fake(`fake.kb('example-instruments').remote.repositoryId`), 'svc-example-instruments');
+  assert.equal(await stageState('push'), 'done');
+  assert.ok(!await frame.dom(`Boolean(document.querySelector('#push-local'))`), 'linked now: the push panel');
+});
+
+test('1.0.6 a new knowledge base is in the list at once as 建立中…', async () => {
+  await open();
+  await fake(`fake.jobDelay = 600`);
+  await click('#new-kb');
+  await ready(`document.querySelector('#create-dialog')?.open`);
+  await type('#create-name', 'Example sensors');
+  await click('#create-submit');
+  await ready(`[...document.querySelectorAll('#kb-rows tr')].some(row => row.textContent.includes('Example sensors') && row.textContent.includes('建立中…'))`, 10_000);
+  assert.equal(await frame.dom(`[...document.querySelectorAll('#kb-rows button')].find(button => button.textContent === 'Example sensors').disabled`), true);
+  await ready(`${text('#kb-title')} === 'Example sensors'`, 30_000);
+  await fake(`fake.jobDelay = 60`);
+});
+
+test('1.0.6 stage 5: the question set comes with the knowledge base (no separate load) and saving says so', async () => {
+  await open();
+  await seedQuestions(questionSet);
+  await openKb('Example instruments');
+  await tab('test');
+  await ready(`document.querySelectorAll('#question-list li').length === 4`, 30_000);
+  assert.equal(await fake(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'questions').length`), 0);
+  const browse = await fake<{ questions?: boolean }>(`fake.calls.filter(call => call.method === 'jobs.start' && call.params.input.op === 'browse').at(-1).params.input`);
+  assert.equal(browse.questions, true);
+  await seedQuestions([]);
+});
+
+test('1.0.6 review S4/S5/N8/N9: body attributes are dropped, two loads of one file share its bytes, an unknown size waits, 再試一次 loads at once', async () => {
+  await open();
+  const files = await fake<{ sha256: string; path: string; name: string }[]>(`fake.addPreviewFiles()`);
+  await fake(`fake.unknownSizes = true`);
+  await openKb('Example instruments');
+  // N8: a file whose size the index does not know is not taken as 0 bytes: it waits for 載入預覽.
+  await showFile('x100-response-chart.png');
+  await ready(`${text('#preview-large')} === '預覽要先讀取整個檔案。載入預覽' || ${text('#preview-large')} === '預覽要先讀取整個檔案。'`);
+  assert.equal(await fake(`fake.byteReads.length`), 0);
+  // N9: when the first range fails, 再試一次 loads again at once (not back to 載入預覽).
+  await fake(`fake.jobFailure = { op: 'raw-bytes', code: 'raw-missing' }`);
+  await click('#preview-load');
+  await ready(`${text('#preview-error')} === '讀不到這個檔案，它可能已經不在知識庫裡。'`, 30_000);
+  await click('#preview-retry');
+  await ready(`Boolean(document.querySelector('#preview-image'))`, 30_000);
+  assert.ok(!await frame.dom(`Boolean(document.querySelector('#preview-large'))`));
+  // S4: the HTML frame's body carries none of the file's body attributes.
+  await showFile('x100-overview.html');
+  await click('#preview-load');
+  await ready(`Boolean(document.querySelector('#preview-html'))`, 30_000);
+  const srcdoc = await frame.dom<string>(`document.querySelector('#preview-html').srcdoc`);
+  assert.match(srcdoc, /<body><h1>X100 overview<\/h1>/);
+  assert.doesNotMatch(srcdoc, /onload|background: red|synthetic-body|postMessage/);
+  // S5: two loads of the same file at once both resolve to its bytes (the second never rebuilds it from nothing).
+  const pdf = files.find(file => file.name === 'x100-datasheet.pdf')!;
+  const loads = await frame.evaluate<[number, number, boolean, boolean]>(`(async () => {
+    const bytes = await import('./rawbytes.js');
+    const item = ${JSON.stringify({ sha256: pdf.sha256, path: pdf.path })};
+    const [a, b] = await Promise.all([bytes.loadBytes('example-instruments', item), bytes.loadBytes('example-instruments', item)]);
+    return [a.length, b.length, a.some(value => value !== 0), b.some(value => value !== 0)];
+  })()`);
+  assert.equal(loads[0], loads[1]);
+  assert.ok(loads[0] > 0);
+  assert.deepEqual(loads.slice(2), [true, true]);
 });
