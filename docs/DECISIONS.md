@@ -9924,3 +9924,50 @@ output never enter this repository, and every fixture is synthetic.
   A12 Telegram tools for a dedicated bot. *Rejected:* targeting 1.0.66 only (no export with sources, kit libraries
   unusable, 600 s per kit step).
 - **Estimate (AI-agent time).** ≈ 33.5 h: core ≈ 8.5 h, app ≈ 25 h; critical path ≈ 15 h.
+
+## 2026-12-18 · Test Solution 卡片: owner answers and revision 2 after the Gemini review (branch `t3/testsolution-app`)
+
+Design: [TESTSOLUTION_APP](design/TESTSOLUTION_APP.md) revision 2. Where this entry differs from the previous one, this
+entry wins.
+
+- **Owner answers (2026-12-18), all open questions resolved.** Gaps = built-in generic rule checks (rules file from the
+  kit) plus AI conversation. The AI helper drafts the CSVs; the app worker runs the kit tools with `runpy`. Export
+  excludes `sources/` by default (checkbox to include), never the LLM config, and includes `skills/` and
+  `testsolution.json`. Target OEP 1.0.67 with **no 1.0.66 preview**; the dedicated bot comes in 1.0.68. Tool names
+  `oep_testsolution_*`; the app converts all input types; no Gateway drafting in 1.0.0. Standing policy restated: no
+  time limits except the 2 s launcher force-exit and the 180 s Antigravity download stall guard; cancel and shutdown
+  always abort waits; no validation or refusal of user content; no new gates.
+- **Kit libraries come from the bundled Python data pack (designer, review B1, Option A).** Installed OEP's embeddable
+  Python has no pip and `pythonFiles` (`python.ts:53`, `-I`) sees neither the data pack nor SearXNG's site-packages, so a
+  "please install PyYAML" message is impossible. The pack already holds python-docx, lxml, typing-extensions, openpyxl,
+  et-xmlfile and defusedxml; PyYAML is added from the pinned SearXNG wheels (`fromSearxng`); python-pptx, Pillow and
+  XlsxWriter are new pinned wheels through `compliance.mjs`. A build check enforces the `Requires-Dist` closure. App
+  workers opt in with `pythonWorkers[].libraries: ["data-pack"]`, staged by `stageLibraries` with only the needed
+  top-level entries. A missing pack is a log line, never an install gate. *Rejected:* optional manifest dependencies
+  (revision 1; unsatisfiable on installed OEP); offline wheel import through `python-env.ts` (each person would have to
+  find and import wheels).
+- **T5 is complete (designer, review B2).** `timeoutMs: 0` allowed (`package.ts:322-323`); no `setTimeout` at 0
+  (`runtime.ts:481`); the 30 s `startTimeoutMs` removed (`runtime.ts:177,470,509`); `OEP_PLUGIN_TIMEOUT='0'`
+  (`python.ts:266`); the wrapper treats 0 as unlimited (`plugin-job.py:417`); the 12 s dependency inspection timeout
+  (`python.ts:54`) removed. Cancel and shutdown still end jobs.
+- **T6 export is an async core job (designer, review B3).** Save IPC in `desktop-channel.ts` with no timer, and the
+  120 s timers of `pick-folder` (`desktop-channel.ts:97`) and the reference picker (`reference-picker.ts:16`) removed.
+  The copy is a job of kind `export` (progress, `jobs.cancel`, job events); the zip is streamed with `fflate` `Zip`,
+  never `zipSync`; `exclude` globs are defined; `.git/` and `.index/` are always excluded. *Rejected:* one long
+  request/response (`http.ts:244-263`, no progress, abort only for listed methods).
+- **Kit runner hardening (designer, review B4 and S1).** `TEMP`/`TMP` point at `out/_tmp/` (user TEMP is write-denied,
+  `bootstrap.py:42-45`); per-step restore of argv, cwd, `sys.path`, streams, environment, logging and kit modules; fd 1
+  and 2 redirected with `os.dup2` during a step because JSON-RPC frames use stdout (`python.ts:264`); paths pre-checked
+  against `repositoryPath` rules; a failed step persists `.index/runs/<run>.log` with a message-less `repo.apply` and
+  returns `{ ok: false, failedStep, exitCode, log }` normally, because the scratch folder is deleted (`python.ts:366`).
+  `os._exit` remains a documented residual risk.
+- **Smaller (designer).** New tool `oep_testsolution_read_source` (paged by `repo.read`); automatic index rebuild when
+  `built_from` ≠ HEAD (after undo, on open, on stages ③–⑤); a prepare job renames file names the helper copy refuses
+  (`external-copy.ts:17`) and cuts parts to ≤ 16 MiB (20 MiB per file, `attachments.ts:14`); `sources/` staged only for
+  the link step, size-then-hash diff; wikilinks kept in one table cell; duplicate names resolve to the first path in
+  code-point order; the card list is paged (≤ 128 KiB per page) because of `RESULT_BYTES`; `excludeAlways` on package
+  import too. **T10 (new, 1.0.67):** Claude Code drops `WebSearch`/`WebFetch` in the staged-run profile, matching Codex
+  (`external-cli.ts:54-59,430-431`).
+- **Estimate (AI-agent time).** ≈ 46 h: core ≈ 12.5 h (C1 7 h, C2 5.5 h), S0 1.5 h, app ≈ 32 h (page 9.5 h); critical
+  path ≈ 17 h. The reviewer suggested 40–44 h; the difference is T5's wrapper work, T10, the prepare job and the sixth
+  tool.

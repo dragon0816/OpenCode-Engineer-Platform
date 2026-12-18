@@ -4557,11 +4557,17 @@ its output never enter this repository; fixtures are synthetic.
 - [x] Design: workspaces as app repositories in the package layout, settings with tool steps, conversion by the app,
   helper drafting with review and approve, kit tools in the worker, lenient card index, generic gap rules, five
   read-only `oep_testsolution_*` tools, split viewer, export with 「包含原始檔案」, core gaps T1–T9, tests, estimate.
-- [ ] Owner answers to TESTSOLUTION_APP §13 (Q1 who runs the kit tools, Q2 tool names, Q3 conversion, Q4 export
-  contents, Q5 target version, Q6 Gateway processor).
-- [ ] Independent review of the design (Gemini), then revision.
-- [ ] Core for OEP 1.0.67: T1 `helpers.run` output types, T4 optional worker dependencies, T5 no page-job timeout,
-  T6 `files.export`, T7 UTF-8 workers (≈ 8.5 h with tests).
-- [ ] App 1.0.0 (≈ 25 h): S0 spike, A1–A8 of §12; owner field test with the real kit on the company test PC only.
+- [x] Owner answers to TESTSOLUTION_APP §13 (2026-12-18): worker runs kit tools, helper drafts; `oep_testsolution_*`;
+  app converts all types; export adds `skills/` and `testsolution.json`; OEP 1.0.67, no 1.0.66 preview; no Gateway
+  drafting.
+- [x] Gemini review of `bbb6478` (changes requested) and revision 2: data-pack libraries (T4), complete T5, async
+  streaming `files.export` (T6), kit runner hardening, `read_source` tool, auto index rebuild, helper-copy limits,
+  viewer fixes, T10, estimate ≈ 46 h.
+- [ ] Gemini re-check of revision 2.
+- [ ] Core for OEP 1.0.67: T1 `helpers.run` output types, T4 Python data pack for app workers (PyYAML, python-pptx,
+  Pillow, XlsxWriter, closure check), T5 no job timers, T6 `files.export`, T7 UTF-8 workers, T10 helper web tools
+  aligned (≈ 12.5 h with tests).
+- [ ] App 1.0.0 (≈ 33.5 h incl. S0): S0 spike, A1–A8 of §12; owner field test with the real kit on the company test PC
+  only.
 - [ ] 1.0.68: dedicated bot through A6 bot templates and A12 Telegram tools.
 - [ ] Not pushed, not merged to `main`.

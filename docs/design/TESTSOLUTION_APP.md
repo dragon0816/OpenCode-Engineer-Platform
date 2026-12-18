@@ -1,8 +1,8 @@
 # Test Solution 卡片 Application (`oep.testsolution` 1.0.0)
 
-Design · 2026-12-18 · revision 1 (phase 1: design only, no product code) · branch `t3/testsolution-app` (from `main`
-`e2081dc`) · target **OEP 1.0.67** with five small generic core changes (§11), a partial preview on 1.0.66. Next step: an
-independent review, then implementation.
+Design · 2026-12-18 · revision 2 (owner decisions of 2026-12-18 and the Gemini review of `bbb6478`; phase 1: design
+only, no product code) · branch `t3/testsolution-app` (from `main` `e2081dc`) · target **OEP 1.0.67** with generic
+core changes T1, T4–T7 and T10 (§11); no 1.0.66 preview (owner). Next step: a re-check, then implementation.
 
 ## 0. Summary
 
@@ -10,21 +10,23 @@ independent review, then implementation.
   by following a company **ingest kit** the person loads into the app: agent instructions (`skills/<name>/SKILL.md`),
   Python tools (`tools/*.py`) and docs. The kit is company-internal; it is never in this repository. Everything here
   describes it generically, and every test uses a synthetic kit with invented types (§10).
-- **Split of work (designer, §4).** The app converts every input to text itself. A helper (Claude Code or Codex,
-  through the existing `helpers.run`) follows the chosen `SKILL.md` and **drafts**. The kit's own deterministic Python
-  tools (ingest, link sources, check vault, type list and templates) run **inside the app's sandboxed worker**, not in
-  the helper: today's helpers cannot run commands (§11 T2), and the worker can. The person approves the drafts before
-  anything becomes a card.
-- **Storage (§2).** One Git repository per **workspace**, laid out exactly like the export package (`tools/ sources/
-  seed_draft/ seed/ docs/ BI/`, plus `skills/`). The kit lives *inside* the workspace, so a workspace is self-contained,
-  versioned, and exported as it is. An existing package folder can be imported as a new workspace.
-- **Gaps (§6).** Deterministic findings from generic, rule-driven checks (rules file from the kit), stored in the index
-  and exposed through read-only agent tools; the agent reads findings and cards and explains in conversation what is
-  missing.
+- **Split of work (owner, 2026-12-18).** The app converts every input to text itself. A helper (Claude Code or Codex,
+  through the existing `helpers.run`) follows the chosen `SKILL.md` and **drafts the CSVs**. The kit's own
+  deterministic Python tools (ingest, link sources, check vault, type list and templates) run **inside the app's
+  sandboxed worker with `runpy`**. The person approves the drafts before anything becomes a card.
+- **Storage (§2).** One Git repository per **workspace**, laid out like the export package (`tools/ sources/
+  seed_draft/ seed/ docs/ BI/`, plus `skills/` and `testsolution.json`). The kit lives inside the workspace, so a
+  workspace is self-contained and exported as it is. An existing package folder can be imported as a new workspace.
+- **Gaps (§6, owner).** Built-in generic rule checks (rules file from the kit) stored in the index and exposed through
+  read-only agent tools, plus AI judgement in conversation.
 - **Viewer (§8).** Card list | card in one split container (the Knowledge 1.0.7 `split.js` pattern), 預覽 / 原始碼,
   safe Markdown, clickable wikilinks, dead links styled.
-- **Export (§9).** Folder or zip with the six top folders; sources excluded unless 「包含原始檔案」 is ticked; LLM
-  config files never exported; consistency report and the kit's check-vault result shown, never blocking.
+- **Export (§9, owner).** Folder or zip with the six top folders plus `skills/` and `testsolution.json`; sources
+  excluded unless 「包含原始檔案」 is ticked; LLM config files never exported; consistency report and the kit's
+  check-vault result shown, never blocking.
+- **Owner policy applied throughout.** No time limit anywhere (the only time limits in OEP stay the 2 s launcher
+  force-exit and the 180 s Antigravity download stall guard); cancel and shutdown always abort a wait; no user content
+  is validated or refused; no new gate.
 
 Terms: **app** = `oep.testsolution`; **core** = OEP; **kit** = the configured ingest kit; **workspace** = one card
 collection (one repository); **worker** = the app's Python worker (per job, existing sandbox: AppContainer, Job object
@@ -44,24 +46,31 @@ press of a stage's 執行, ending in at most one commit.
 
 Stage tabs follow Knowledge 1.0.1+ (a stage row that is also the tab navigation; each stage has its own 執行; a
 separate ⚙ 設定 button in the header). Every stage shows progress (`progress.emit` percent and a line of text), a log
-(the last run's log lines, kept in `.index/runs/<run>.log`), and 停止 while anything runs. **No time limit anywhere**
-(owner policy): every wait takes the cancel signal and nothing times out (core change T5, §11).
+(the run's log, kept in `.index/runs/<run>.log`, also for failed runs, §4.4), and 停止 while anything runs. No wait
+has a timer (core T5, T6, §11); every wait takes the cancel signal.
 
 | Stage | What the person does | What happens |
 | --- | --- | --- |
 | ① 原始資料 | 選擇檔案… / 選擇資料夾… (`files.pick`), list of sources with type, size, conversion state, 移除 | A worker run stores each file as `sources/<hash8>-<name>.<ext>`, updates `sources/_map.csv`, converts it to text (§4.1) and commits once (`Kind: import`, undoable) |
 | ② 執行工具包 | Choose sources (default: not yet drafted), the helper, 執行; then review the drafts and 核准全部 / 核准選取 / 捨棄; then 匯入卡片 | Helper drafts (§4.2) → review (§4.3) → promote, ingest, link sources, check vault through the kit tools in the worker (§4.4), one commit |
-| ③ 檢視卡片 | Filter by type, search, pick a card; 預覽 / 原始碼 | §7 |
+| ③ 檢視卡片 | Filter by type, search, pick a card; 預覽 / 原始碼 | §8 |
 | ④ 缺口 | Findings grouped by rule and type, fill-rate table per type; clicking a finding opens the card in the split | §6; 重新檢查 rebuilds the index and findings |
-| ⑤ 匯出 | Folder or zip, 「包含原始檔案」 (unchecked), 匯出 | §9 |
+| ⑤ 匯出 | Folder or zip, 「包含原始檔案」 (unchecked), 匯出, 停止 | §9 |
 | ⚙ 設定 | Kit, Skill, tool steps, gap rules, helper, conversion | §3 |
 
 Other actions in a `⋯` menu: 撤銷上一次 (core `repo.revert`, only while HEAD is this OEP's import commit), 重建索引,
 開啟資料夾 (`nav.open` repo-folder), 重新命名, 刪除工作區.
 
-**Nothing is refused (owner policy, 2026-12-18).** Inputs of any type are stored; a file the app cannot convert is kept
-with an empty rendition and a note. A malformed card, rules file or Skill is used as far as it parses, with defaults for
-the rest; problems become gap findings or log lines, never a blocked stage.
+**Index freshness (Knowledge 1.0.7 auto-index rule).** The page compares `summary.json` `built_from` with HEAD from
+`repo.list` and starts an index rebuild job by itself when they differ: after 撤銷上一次 (`repo.revert`), when a
+workspace is opened, and when ③, ④ or ⑤ is entered. This also repairs an index left behind by a run interrupted between
+its commit and its index write (§4.4 step 3). While it runs, the stage shows 「索引更新中…」 and the old index keeps
+answering.
+
+**Nothing is refused (owner policy).** Inputs of any type are stored; a file the app cannot convert is kept with an
+empty rendition and a note. A malformed card, rules file or Skill is used as far as it parses, with defaults for the
+rest; problems become gap findings or log lines, never a blocked stage. The only things not stored are those core
+cannot physically store (a file name Git or Windows cannot hold, §4.4), and those are listed, not silently dropped.
 
 ## 2. Storage
 
@@ -91,12 +100,12 @@ seed/<batch>/<type>_<hash8>.csv  approved drafts (§4.3)
 BI/<TypeFolder>/<name>.md  the cards
 BI/_Templates/             optional, from the kit
 .index/                    never committed (core rule): index.sqlite, summary.json, text/<hash8>.md,
-                           schema/ (type list and templates from the kit), runs/<run>.log
+                           schema/ (type list and templates from the kit), runs/<run>.log, check.json
 ```
 
 - **Sources in Git.** About 730 MB of binaries is fine for a local repository (stored once, deduplicated by content,
-  never pushed: this app has no knowledge-service sync in 1.0.0). S0 measures `repo.apply` and a commit of a
-  700 MB synthetic tree (§12).
+  never pushed: this app has no knowledge-service sync in 1.0.0). S0 measures `repo.apply` and a commit of a 700 MB
+  synthetic tree (§12).
 - **hash8.** For a new file, `hash8` is the first 8 hex characters of a hash of its bytes. The kit defines which hash;
   `testsolution.json` `hash` holds it (`sha256` default, also `sha1`, `md5`). On package import the app recomputes the
   three for the sources and keeps the one that matches the existing names (deterministic auto-detection; no question).
@@ -109,16 +118,20 @@ BI/_Templates/             optional, from the kit
 - **新增工作區**: name and 說明（給 AI）; then 「工具包從哪裡來」: 選擇工具包資料夾… (`files.pick { kind: folder }`) or
   從工作區複製 (another workspace's `skills/ tools/ docs/ BI/_Templates/` and `testsolution.json`). One run copies them in
   and commits (`Kind: kit`).
-- **匯入現有卡片包…**: pick a folder with the package layout (the example layout). The app copies every top folder it
-  finds into a new workspace in one commit (`Kind: import`), derives `testsolution.json` defaults (§3.2), detects
-  `hash`, builds the index and findings. Partial packages (cards only, no tools) are accepted: stages that need the kit
-  then say 「這個工作區還沒有工具包」 with a button to load one.
+- **匯入現有卡片包…**: pick a folder with the package layout. The app copies every top folder it finds into a new
+  workspace in one commit (`Kind: import`), derives `testsolution.json` defaults (§3.2), detects `hash`, builds the index
+  and findings. Partial packages (cards only, no tools) are accepted: stages that need the kit then say
+  「這個工作區還沒有工具包」 with a button to load one.
+- **`excludeAlways` applies to every copy into a workspace**: kit load, 更新工具包, 從工作區複製 and 匯入現有卡片包
+  (default `*llm_config*`, `*.env`, `*secret*`, matched case-insensitively on the file name; §9.2 glob rules). Skipped
+  files are listed in the run log. *Why:* such a file may hold a key, the worker has no network so the kit's own model
+  calls cannot work anyway, and a stored key would trip the helper secret check later.
 - **更新工具包**: same pick, replaces `skills/ tools/ docs/` in one commit (`Kind: kit`); cards are untouched.
 - **刪除工作區**: `repo.delete` (removes its grants too).
 
 Large picks: `jobs.start` copies a picked folder into the job's `in/picks/` (Knowledge design §6.2.1), and the worker
-writes it to `out/repo/` for `repo.apply`. Each job copies at most as much as fits its run; the import continues in
-the next job with the rest (the Knowledge chain pattern, `next`), and only the last job commits.
+writes it to `out/repo/` for `repo.apply`. With no job timer (T5) one job may copy everything; the worker still reports
+progress per file and stops at a file boundary on cancel.
 
 ## 3. Settings (⚙ 設定)
 
@@ -126,23 +139,26 @@ the next job with the rest (the Knowledge chain pattern, `next`), and only the l
 
 | Setting | Kept in | Notes |
 | --- | --- | --- |
-| Kit (load / update / copy from workspace) | the workspace (`skills/ tools/ docs/`) | §2.3. Files whose name matches `excludeAlways` (default `*llm_config*`, `*.env`, `*secret*`) are not copied in |
+| Kit (load / update / copy from workspace) | the workspace (`skills/ tools/ docs/`) | §2.3, with `excludeAlways` |
 | Skill to follow | `testsolution.json` `skill` | dropdown of `skills/*/SKILL.md`; default the only one, or the first alphabetically |
-| Schema tool | `schemaTool` | the tool that answers `--list-types` and `--emit-templates DIR`; default: the first `tools/*.py` whose `--help` text (run in the worker) mentions both options |
+| Schema tool | `schemaTool` | the tool that answers `--list-types` and `--emit-templates DIR`; default: the first `tools/*.py` whose `--help` text (run in the kit worker) mentions both options |
 | Tool steps | `steps[]` | below |
 | Gap rules file | `gapRules` | default: the first of `docs/gap-rules.{yaml,yml,json}`, `gap-rules.*` at the root; none = built-in defaults (§6.1) |
 | Hash for new sources | `hash` | §2.2 |
+| Exclusions | `excludeAlways` | §2.3, §9.2 |
 | Helper | page viewer value (per computer) | `helpers.list`; like Knowledge's 預設處理方式 |
 | Conversion | `convert` | OCR language and mode for `documents.ocr` (`auto` default) |
 
 `testsolution.json` (format `oep.testsolution/1`) is committed so a workspace and its export carry their own pipeline;
-the helper choice is per computer because helpers are signed in per computer.
+the helper choice is per computer because helpers are signed in per computer. Drafting uses a helper only; there is no
+Gateway-model processor in 1.0.0 (owner).
 
 ### 3.2 Tool steps
 
 ```json
 { "format": "oep.testsolution/1", "skill": "skills/example/SKILL.md", "schemaTool": "tools/schema.py",
   "hash": "sha256", "gapRules": "docs/gap-rules.yaml",
+  "excludeAlways": ["*llm_config*", "*.env", "*secret*"],
   "steps": [
     { "role": "promote", "script": "tools/promote.py", "args": ["--batch", "{batch}"], "enabled": false },
     { "role": "ingest",  "script": "tools/ingest.py",  "args": ["--seed", "seed/{batch}", "--vault", "BI"] },
@@ -151,7 +167,7 @@ the helper choice is per computer because helpers are signed in per computer.
 ```
 
 - Roles: `promote` (optional; when disabled the app writes `seed/<batch>/` itself, §4.3), `ingest`, `link`, `check`.
-  (The kit's `convert` and `triage` steps are replaced by the app's conversion and the helper, §4.)
+  The kit's `convert` and `triage` steps are replaced by the app's conversion and the helper (owner, §4).
 - `args` placeholders: `{root}` (the working tree), `{batch}` (the batch id, `YYYYMMDD-HHMM`), `{templates}`
   (`.index/schema/templates`). Paths are relative to `{root}`, which is also the working directory.
 - **Defaults on load** (no question asked): each `tools/*.py` whose file name contains a role word (`promote`, `ingest`,
@@ -160,46 +176,65 @@ the helper choice is per computer because helpers are signed in per computer.
 
 ## 4. Ingest flow
 
-### 4.1 Conversion (stage ①, the app's own code)
+### 4.1 Conversion (stage ①, the app's own code; owner: the app converts all input types)
 
 The worker converts each source to `.index/text/<hash8>.md` with a converter copied from Knowledge
 (`plugins/knowledge/payload/kbapp/convert/`: PDF text layer with `pypdfium2`, OCR fallback per page through
 `documents.ocr`; PPTX/DOCX/XLSX with the standard library; HTML with `html.parser`; PNG/JPEG through `documents.ocr`).
 Apps are self-contained, so the code is copied into this app's payload, not imported across apps.
 
-- Every input gets text: HTML (the kit has no HTML reader), images (the kit's vision module is missing) and also PDF
-  and PPTX. The kit's convert tool is **not** run: it calls the external `pdftotext` program, and a worker may not start
-  a second process (`scripts/windows/plugin-job.py:287-288`, one process per Job).
+- Every input gets text: HTML (the kit has no HTML reader), images (the kit's vision module is missing), PDF and PPTX.
+  The kit's convert tool is not run: it calls the external `pdftotext` program, and a worker may not start a second
+  process (`scripts/windows/plugin-job.py:287-288`, one process per Job).
 - Legacy `.ppt` (binary) has no standard-library reader: stored, rendition empty with the note 「舊版 PPT 請另存為 PPTX」;
   the helper still gets the file name. Nothing refused.
 - OCR follows the call's per-job bounds (120 pages, 8 image-model pages, Knowledge §6.2); long scans continue in the next
   job at a page boundary.
-- The rendition starts with a header line (`<!-- source: sources/<hash8>-<file> · pages: n · ocr: k -->`) so the
-  helper can cite the source file name the cards will link to.
+- The rendition starts with a header line (`<!-- source: sources/<hash8>-<file> · pages: n · ocr: k -->`) so the helper
+  and the agent can cite the source file the cards link to.
 
 ### 4.2 Drafting (stage ②, helper)
 
-For each selected source, the page calls `helpers.run`:
+**Prepare job.** Before the helper runs of a batch, one worker job (`op: prepare`) builds the helper's read-only kit
+bundle into `out/files/` (an output handle), so it respects every limit of the helper copy:
 
-- **Prompt** (the app's `prompts/draft.md`, English): follow `SKILL.md`; you cannot run commands, the app has already
-  run the tools the Skill names and their results are attached (type list, templates); write the drafts the Skill
-  describes for this one source; write CSV files only as `seed_draft/<hash8>/<type>.csv.md` and one
-  `manifest.csv.md` with the `batch_manifest.csv` rows for this source; leave fields you cannot fill from the source
-  empty (the gap checks find them).
-- **Inputs** (repository paths and output handles only, existing rules): `skills/<chosen>/` (whole folder), `docs/`
-  except the gap rules file and large binaries, `.index/schema/` (type list and templates, produced by a worker job that
-  runs `schemaTool --list-types` and `--emit-templates`), and `.index/text/<hash8>.md` (staged as
-  `repo/dot-index/text/<hash8>.md`, helper copies take no dot names). Never `tools/` (not needed; and an LLM config
-  with a key would trip the secret check `blockedExternalText`, `runs/external-sources.ts:23`).
-- **Size.** One run's inputs stay under the helper input limit (40 MiB, `runs/external-sources.ts:27`); a rendition that
-  does not fit is sent in consecutive parts, one run each (Knowledge §2.4), and their outputs are merged per type.
-- **Output.** `helpers.run` returns only `.md` files today (`runs/external-delegations.ts:316-318`). On 1.0.66 the app
-  asks for `<name>.csv.md` and strips the `.md`; with core T1 (§11) it asks for `.csv` directly. A following worker job
-  writes them to `seed_draft/<hash8>/` and merges the manifest rows into `seed_draft/batch_manifest.csv` (rows of that
-  `hash8` replaced). Drafts are committed at once (`Kind: draft`), so nothing is lost if the page closes.
+- It copies `skills/<chosen>/` and `docs/` (minus the gap rules file and `excludeAlways` matches), plus
+  `.index/schema/` (type list and templates, from a kit-worker job running `schemaTool --list-types` and
+  `--emit-templates`).
+- **Names the helper copy refuses are renamed, never dropped.** `ExternalCopy` refuses `AGENTS.md`, `CLAUDE.md`,
+  `GEMINI.md`, `.claude*`, `.env`, `mcp.json`, `auth.json`, `config.toml`, `hooks.json`, `credentials*`, `secrets*`,
+  `*.pem`, `*.pfx`, `*.key` (`runs/external-copy.ts:17`) and `blockedExternalName` refuses similar names
+  (`runs/external-sources.ts:22`). The prepare job prefixes such a name with `kit-` (`docs/AGENTS.md` →
+  `docs/kit-AGENTS.md`; a key-like extension gets `.txt` appended) and writes a `RENAMED.md` list so the helper knows.
+  Dot-leading segments become `dot-` as core already does.
+- **Path count.** `helpers.run` takes at most 256 paths per input (`plugins/runtime.ts:1330`, `:1347`). The bundle is
+  passed as one handle (all its files), so the path cap does not apply to its file count; the rendition part is a
+  second, single-path input.
+- **File size.** Every staged file is at most 20 MiB (`maxUpload`, `runs/attachments.ts:14`, checked in
+  `runs/external-copy.ts:33`), and one run's inputs at most 40 MiB (`runs/external-sources.ts:27`). The prepare job
+  splits any bundle file and every rendition into **parts of at most 16 MiB** at a paragraph boundary; a rendition with
+  several parts is drafted in one helper run per part and the outputs are merged per type. A single paragraph larger
+  than 16 MiB is cut at a line boundary (never refused).
+
+**Helper runs.** For each selected source (and part), the page calls `helpers.run`:
+
+- **Prompt** (the app's `prompts/draft.md`, English): follow `SKILL.md`; you cannot run commands, the app runs the tools
+  the Skill names and their results are attached (type list, templates); write the drafts the Skill describes for this
+  one source; write each CSV as `seed_draft/<hash8>/<type>.csv` and one `manifest.csv` with the `batch_manifest.csv`
+  rows for this source; leave fields you cannot fill from the source empty (the gap checks find them).
+- **Inputs:** the bundle handle and `{ handle, paths: [<part>] }` of the rendition output. Never `tools/`.
+- **Output.** With core T1 (§11) the call asks for `outputTypes: ['csv']`. A following worker job writes the CSVs to
+  `seed_draft/<hash8>/` and merges the manifest rows into `seed_draft/batch_manifest.csv` (rows of that `hash8`
+  replaced). Drafts are committed at once (`Kind: draft`), so nothing is lost if the page closes.
 - Helper failures use the existing typed codes (`helper-missing`, `helper-signed-out`, `helper-failed` with `failure`);
   the stage shows them per source and continues with the next. 停止 cancels the current run (the page's client signal).
-- Background drafting without the page (APP_INTAKE I7 `next.helpers`) is possible later; 1.0.0 drafts from the page.
+- **Web access differs by helper (documented, aligned by T10).** App helper runs use the staged-run profile
+  `purpose: 'bi-conversion'` (`runs/external-delegations.ts:245`). For Codex that turns off web search and leaves out
+  MCP servers (`runs/external-cli.ts:430-431`, `runs/external-executor.ts:674-689`). For Claude Code it leaves out MCP
+  (`--safe-mode`, `mcp__*` denied) but keeps `WebSearch` and `WebFetch` in its tool list
+  (`runs/external-cli.ts:54`), blocking only private addresses (`claudeWebDeny`, `:55-59`). Core T10 removes
+  `WebSearch` and `WebFetch` from Claude Code's tools in this profile, so both helpers draft from the staged material
+  only and company text never goes into a web query.
 
 ### 4.3 Review and approve (stage ②)
 
@@ -209,45 +244,65 @@ The kit has a human approve step; the app makes it a review list:
   of the CSV in the split (list | table). Rows have checkboxes, all ticked by default.
 - **核准全部**, **核准選取** (the ticked files and, inside them, the ticked rows), **捨棄** (moves drafts out of
   `seed_draft/` in the commit; undoable).
-- Approval creates batch `{batch}` and writes `seed/{batch}/<type>_<hash8>.csv` with the approved rows. If the
-  `promote` step is enabled, the kit tool does this instead (with the kit's own guards) on a working tree containing
-  only the approved drafts.
+- Approval creates batch `{batch}` and writes `seed/{batch}/<type>_<hash8>.csv` with the approved rows. If the `promote`
+  step is enabled, the kit tool does this instead (with the kit's own guards) on a working tree containing only the
+  approved drafts.
 - No validation of the drafts by the app; the kit's tools guard what becomes a card (schema fields only, enums, numbers
   verbatim, evidence grade cap) in the next step.
 
 ### 4.4 Kit tools in the worker (stage ②, 匯入卡片)
 
-One worker run, `op: kit`, for the approved batch:
+One job of the **kit worker** `oep.testsolution.kit` (`op: kit`) for the approved batch:
 
 1. **Working tree.** The job stages `testsolution.json`, `tools/`, `docs/`, `skills/`, `BI/`, `seed/{batch}/`,
-   `seed_draft/batch_manifest.csv` and `sources/` (`jobs.start { repo: { id, stage } }`); the worker copies them to
-   `out/work/` (staged inputs are read-only; the kit writes in place).
-2. **Each enabled step in order** (`promote` if enabled, `ingest`, `link`, `check`): the worker runs
-   `runpy.run_path(script, run_name="__main__")` with `sys.argv = [script, *args]`, the working directory and
-   `sys.path[0]` set to the working tree, `sys.stdout`/`sys.stderr` redirected to the run log, `SystemExit` caught (its
-   code is the step's exit code), and any other exception logged with its traceback. A non-zero exit of `ingest` or
-   `link` stops the run (the log says why; nothing is committed); `check` exiting 1 is a **result**, not a failure:
-   its log and exit code are saved to `.index/check.json` and shown in ② and ⑤ (owner: shown, never blocking).
-3. **Commit.** The worker compares `out/work/` with the staged tree and writes changed and new files to `out/repo/`
-   and removals to `out/repo.remove`, then `repo.apply { expectedHead, message }` (`Kind: import`, so 撤銷上一次
-   works). Then it builds the index and findings (§5, §6) and writes them with a message-less `repo.apply` (only
-   `.index/` may change).
+   `seed_draft/batch_manifest.csv`, and `sources/` **only when the `link` step is enabled** (otherwise
+   `sources/_map.csv` alone). The worker copies them to `out/work/` (staged inputs are read-only; the kit writes in
+   place). It also creates `out/_tmp/`.
+2. **Each enabled step in order** (`promote` if enabled, `ingest`, `link`, `check`), with per-step isolation:
+   - **Before:** save `sys.argv`, `os.getcwd()`, `sys.path`, `sys.stdout`, `sys.stderr`, a copy of `os.environ`, the
+     set of `sys.modules` keys, and `tempfile.tempdir`. Set `sys.argv = [script, *args]`, the working directory and
+     `sys.path[0]` to the working tree, `TEMP`/`TMP`/`TMPDIR` and `tempfile.tempdir` to `out/_tmp/` (the user's TEMP is
+     write-denied in the AppContainer, `workers/plugins/bootstrap.py:42-45`), `PYTHONUTF8=1` in `os.environ` (for any
+     child-free code that reads it; real UTF-8 mode comes from T7), and redirect `sys.stdout`/`sys.stderr` to the step
+     log.
+   - **File descriptor 1.** The worker's JSON-RPC frames go over the process's standard output (`stdio` pipes,
+     `plugins/python.ts:263-264`). Python-level prints are caught by the redirect above, but C extensions or
+     `os.write(1, …)` would write straight into the frame stream. The runner makes no core call during a step, so it
+     saves fd 1 and fd 2 with `os.dup`, points them at the step log with `os.dup2` for the step, and restores them
+     afterwards (`try/finally`), before the next `progress.emit`.
+   - **Run:** `runpy.run_path(script, run_name="__main__")`. `SystemExit` is caught (its code is the step's exit code);
+     any other exception is logged with its traceback (exit code 1).
+   - **After (finally):** restore everything saved; `logging.shutdown()` and remove handlers the step added to the root
+     logger; remove from `sys.modules` every module whose file lies under the working tree (`tools.*` and the kit's own
+     helpers), so the next step imports fresh code; empty `out/_tmp/`.
+   - **Residual risk, documented:** a kit tool that calls `os._exit` or crashes the interpreter ends the worker at once;
+     the job then fails with core's generic error, and that step's log is lost (the scratch folder is removed,
+     `plugins/python.ts:366`). The page says 「工具包程式直接結束了 Python，沒有留下紀錄」 and names the step. A tool that
+     starts a subprocess fails with a Python error in its log (one process per Job).
+   - A non-zero exit of `promote`, `ingest` or `link` stops the run; `check` exiting 1 is a **result**, not a failure:
+     its log and exit code go to `.index/check.json` and are shown in ② and ⑤ (owner: shown, never blocking).
+3. **Path pre-check, then commit.** The worker compares `out/work/` with the staged tree by size first and by content
+   hash only when sizes are equal (copies do not keep modification times reliably). Every changed or new path is checked
+   in Python against the same rules as core's `repositoryPath` (`plugins/repositories.ts:51-59`: at most 32 segments of
+   ≤ 255 characters, no control or `<>:"\|?*` characters, no trailing space or dot, no Windows device names, no `.git`
+   names). Paths that fail are not written and are listed in the log as 「這些檔名無法存進工作區」 with the reason; the
+   rest go to `out/repo/` and removals to `out/repo.remove` (`out/_tmp/` never), then `repo.apply { expectedHead,
+   message }` (`Kind: import`, so 撤銷上一次 works). Then the index and findings are built (§5, §6) and written with a
+   message-less `repo.apply` (only `.index/` may change).
+4. **Failed runs keep their log.** When a step stops the run, the worker writes `.index/runs/<run>.log` to `out/repo/`,
+   applies it with a message-less `repo.apply` (allowed: only `.index/`, no commit), and **returns normally** with
+   `{ ok: false, failedStep, exitCode, log: <last 32 KiB> }` (exit 0). The page shows it; nothing is committed. *Why:*
+   a raised error would end the job with core's generic code, and the scratch folder with any log is deleted at
+   `plugins/python.ts:366`.
 
-- **Libraries.** The kit's tools need YAML, Excel, Word and PowerPoint libraries. A worker sees only dependencies its
-  manifest declares, copied from OEP's Python 3.12 (`plugins/python.ts:22-60`), and a missing one today fails the
-  install (`validatePythonDependencies`, `python.ts:63-66`). The app therefore has **two workers**: `oep.testsolution.
-  worker` (no dependency besides `pypdfium2`, as Knowledge) for everything else, and `oep.testsolution.kit` that runs
-  steps and declares the kit libraries as **optional** (core T4, §11). A missing library becomes the step log line
-  「工具包需要 Python 套件 yaml：請在 OEP 使用的 Python 安裝 PyYAML」, never an install failure.
-- **UTF-8.** The kit needs `PYTHONUTF8=1` on Windows. UTF-8 mode cannot be switched on inside a running interpreter;
-  core T7 (§11) starts the kit worker in UTF-8 mode. On 1.0.66 the runner falls back to patching `open`'s default
-  encoding for the step (best effort, logged).
-- **One process.** A kit tool that starts a subprocess fails in the worker (one process per Job); the step log shows
-  the Python error. This is why conversion is the app's (§4.1).
-- **Time.** The kit tools are opaque, so a step cannot be split across jobs. The kit worker declares no timeout
-  (core T5, §11); 停止 (`jobs.cancel`) ends it.
+- **Libraries (core T4, §11).** The kit's tools need YAML, Word, PowerPoint and Excel libraries. The kit worker opts
+  in to the libraries OEP bundles in its Python data pack, staged through the existing `stageLibraries`
+  (`plugins/python.ts:187-199`). When a library is still missing (for example a developer checkout without the pack), the
+  import fails inside the step and the log says 「這台 OEP 沒有內建 Python 套件 yaml」; nothing is gated at install.
+- **UTF-8.** The kit needs UTF-8 mode on Windows; core T7 starts the kit worker with `-X utf8`.
+- **Time.** No timer (core T5); 停止 (`jobs.cancel`) and shutdown end the job.
 - **Sandbox.** The kit's code runs with exactly the worker sandbox: no network, no files outside its job folder, one
-  process, 768 MB. It is the person's own code running on their computer with less access than they have.
+  process, 768 MB. It is the person's own code running on their own computer with less access than they have.
 
 ## 5. Card model and index
 
@@ -258,8 +313,10 @@ One worker run, `op: kit`, for the approved batch:
   `YYYY-MM-DD` kept as strings. Nothing outside the subset is refused: an unparsed line is kept as raw text and becomes
   a `front-matter` finding.
 - `type` = the `type` key (expected first; a card without it gets the folder name as type and a finding).
-- **Primary key = basename** (`BI/<Folder>/<name>.md` → `name`); duplicates across folders are kept and reported
-  (`duplicate-name`).
+- **Primary key = basename** (`BI/<Folder>/<name>.md` → `name`).
+- **Duplicate names resolve deterministically.** When two folders hold the same basename, a wikilink to it resolves to
+  the card whose path sorts first (code-point order of the full path); every holder gets a `duplicate-name` finding
+  naming the others, and the viewer marks the link 「同名卡片 2 張」 with a choice.
 - Body: `## ` sections by line (outside code fences). Wikilinks are found in front matter values and body text
   (`[[name]]`, `[[name|label]]`, `[[name#section]]` → `name`).
 - `source_docs` entries resolve against `sources/` by exact file name (extension included).
@@ -272,7 +329,7 @@ CREATE TABLE cards (name TEXT NOT NULL, path TEXT PRIMARY KEY, type TEXT NOT NUL
   updated TEXT, confidence TEXT, bytes INTEGER NOT NULL, front TEXT NOT NULL, body TEXT NOT NULL) STRICT;
 CREATE TABLE fields (path TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (path, key, ord)) STRICT;            -- list values one row each; links without the brackets
-CREATE TABLE links (path TEXT NOT NULL, target TEXT NOT NULL, place TEXT NOT NULL, resolved INTEGER NOT NULL) STRICT;
+CREATE TABLE links (path TEXT NOT NULL, target TEXT NOT NULL, place TEXT NOT NULL, resolved_path TEXT) STRICT;
 CREATE TABLE sources (file TEXT PRIMARY KEY, hash8 TEXT, bytes INTEGER, text_chars INTEGER) STRICT;
 CREATE TABLE card_sources (path TEXT NOT NULL, file TEXT NOT NULL, resolved INTEGER NOT NULL) STRICT;
 CREATE TABLE types (type TEXT PRIMARY KEY, folder TEXT, cards INTEGER NOT NULL, declared TEXT NOT NULL) STRICT;
@@ -286,9 +343,10 @@ CREATE VIRTUAL TABLE card_text USING fts5(name, body);   -- when the worker's SQ
 `types.declared` holds the fields the kit's templates declare for the type (from `.index/schema/`), so fill rates count
 declared fields that no card uses yet. Scale: about 1,200 cards and 5 MB build in seconds (Knowledge measured a few
 thousand cards). `summary.json` (title, about, types with counts, finding counts by rule, `built_from`) feeds the list
-tool. Staleness: tools compare `built_from` with HEAD and say which commit they answer for (Knowledge §4).
+tool. Staleness: tools compare `built_from` with the HEAD core passes and say which commit they answer for; the page
+rebuilds as in §1.
 
-## 6. Gaps
+## 6. Gaps (owner: built-in generic rule checks plus AI conversation)
 
 ### 6.1 The gap rules file (from the kit; never in this repository)
 
@@ -321,44 +379,44 @@ types:
 | `dead-link` | a wikilink whose target basename is no card |
 | `name-chars` | the basename contains a `forbiddenNameChars` character |
 | `stale` | `updatedField` older than `staleDays` before the index build date, or not a date |
-| `duplicate-name` | the same basename in two folders |
+| `duplicate-name` | the same basename in two folders (§5.1) |
 | `front-matter` / `no-type` / `rules` | parse leniency notes (§5.1, §6.1) |
 
 Plus **statistics**: per type, card count and per declared or observed field the fill rate (`filled/total`).
 
-Findings are computed during the index build (§4.4 step 3, 重新檢查, and after import), in the same job, and stored
-in `findings`; they are data, never a gate.
+Findings are computed during the index build (§4.4 step 3, 重新檢查, the automatic rebuild of §1, and after import), in
+the same job, and stored in `findings`; they are data, never a gate. The checks run in the main worker, which has no
+library dependency.
 
 ### 6.3 AI judgement in conversation
 
 The agent calls `oep_testsolution_gaps` and `oep_testsolution_stats`, reads the cards concerned with
-`oep_testsolution_read`, and explains in its own words what is missing and what to add (for example: three cards of a
-type lack the interface field, and the source deck on page 4 seems to state it). The tool descriptions say so; the app
-adds no model call of its own for gaps.
+`oep_testsolution_read`, reads the converted source text with `oep_testsolution_read_source`, and explains in its own
+words what is missing and what to add (for example: three cards of a type lack the interface field, and the source deck
+on page 4 seems to state it). The tool descriptions say so; the app adds no model call of its own for gaps.
 
-## 7. Agent tools (read-only)
+## 7. Agent tools (read-only; owner: `oep_testsolution_*`)
 
-Names follow the 1.0.68 rule `oep_<last segment of the app id>_*` (DATA_APPLICATIONS A4), so they need no rename
-later; 1.0.66 accepts them too (`^oep_[a-z\d]+(?:_[a-z\d]+){1,6}$`). The owner's example names (`oep_ts_*`) would have
-to be renamed in 1.0.68 (open question Q2).
+Names follow the 1.0.68 rule `oep_<last segment of the app id>_*` (DATA_APPLICATIONS A4); 1.0.66 and 1.0.67 accept
+them too (`^oep_[a-z\d]+(?:_[a-z\d]+){1,6}$`).
 
 | Tool | Repository | Stage | Input | Output |
 | --- | --- | --- | --- | --- |
 | `oep_testsolution_list` | `{ granted: true }` | `.index/summary.json` | `cursor?` | workspaces: `id, title, about, cards, types: [{ type, cards }], findings: { <rule>: n }, built_from` |
 | `oep_testsolution_search` | `{ argument: "workspace" }` | `.index/index.sqlite` | `workspace`, `type?`, `fields?: { <key>: [values] }` (all keys match, any value), `text?` (words in name or body), `cursor?` | cards: `name, type, path, updated`, the matching field values, a 200-character snippet |
-| `oep_testsolution_read` | `{ argument: "workspace" }` | `.index/index.sqlite` | `workspace`, `name` or `path`, `cursor?` | front matter (parsed), body page, links out (resolved or not), links in, its findings |
+| `oep_testsolution_read` | `{ argument: "workspace" }` | `.index/index.sqlite` | `workspace`, `name` or `path`, `cursor?` | front matter (parsed), body page, links out (resolved or not), links in, its findings, its `source_docs` with their `hash8` |
+| `oep_testsolution_read_source` | `{ argument: "workspace" }` | `.index/index.sqlite` | `workspace`, `file` (a `sources/` file name) or `hash8`, `cursor?` | the converted text `.index/text/<hash8>.md` from that position, read with `repo.read` byte ranges (as `oep_kb_read_raw`); `next` when more remains; the OCR markers kept |
 | `oep_testsolution_gaps` | `{ argument: "workspace" }` | `.index/index.sqlite` | `workspace`, `type?`, `rule?`, `card?`, `cursor?` | findings `{ rule, severity, card, type, field, detail }` plus counts by rule and type |
 | `oep_testsolution_stats` | `{ argument: "workspace" }` | `.index/index.sqlite` | `workspace`, `type?` | per type: cards, fields with `filled/total`, lowest-filled fields first |
 
 - Every schema has `additionalProperties: false`; core validates it (Ajv) before any job.
 - **Size limits are bytes, never time or count.** Each answer's JSON is at most **64 KiB** (as the worker frame encodes
   it, the Knowledge `PAGE_BYTES`), well under the 256 KiB frame; anything longer comes in pages with `next`. A card body
-  longer than a page is cut at a line boundary. No row or call count limit.
-- Tool jobs only read: they may call `repo.read` and `progress.emit` (core rule, `runtime.ts:1403`).
+  or source text longer than a page is cut at a line boundary. No row or call count limit.
+- Tool jobs only read: they may call `repo.read` and `progress.emit` (core rule, `plugins/runtime.ts:1403`).
 - **Who gets them.** Any assistant granted a workspace on the Agents page: Gateway conversations (main agent included)
-  and Claude Code / Codex helper turns through the helper MCP bridge (OEP 1.0.66). A **dedicated bot**: on the web, an
-  assistant with a grant works on 1.0.66; on Telegram it needs A12 (1.0.68, application tools on Telegram); creating
-  it from the app needs A6 bot templates (1.0.68) (§11).
+  and Claude Code / Codex helper turns through the helper MCP bridge. A **dedicated bot** (owner: 1.0.68): on Telegram
+  it needs A12 (application tools on Telegram), and creating it from the app needs A6 bot templates (§11).
 
 ## 8. Viewer (stage ③, also used by ④)
 
@@ -369,44 +427,72 @@ to be renamed in 1.0.68 (open question Q2).
   scrolling on its own; with nothing selected the list takes the full width.
 - The right pane has **預覽 | 原始碼** (a two-button segmented control; the choice is remembered). 原始碼 shows the file
   text in a `<pre>` (text nodes only).
-- **Rendering is safe**: Knowledge's `markdown.js` (DOM nodes and text only, no HTML strings; raw HTML in a card shows
-  as text). Front matter is shown as a field table above the body.
+- **Rendering is safe**: Knowledge's `markdown.js`, copied (DOM nodes and text only, no HTML strings; raw HTML in a card
+  shows as text). Front matter is shown as a field table above the body.
+- **Wikilinks inside tables.** The copied `tableCells` (`plugins/knowledge/payload/ui/markdown.js:106-115`) splits a row
+  on every `|`, which would break `[[name|label]]` across two cells. The copy adds `\[\[[^\]\n]*\]\]` as an atomic token
+  ahead of the other alternatives, so a wikilink stays in one cell (test with a table row holding `[[a|b]]`).
 - **Wikilinks** become buttons that open the target card in the same pane (history: Alt+← returns); a dead link is
-  styled as dead (dashed underline, 「找不到卡片」 tooltip) and is not a button. Links in front matter values work the same.
+  styled as dead (dashed underline, 「找不到卡片」 tooltip) and is not a button; a duplicate-name target follows §5.1.
+  Links in front matter values work the same.
 - **Dataview blocks** (` ```dataview `) render as code blocks, never executed.
 - `source_docs` entries open the source in OEP's read-only preview (`nav.open { target: 'repo-file' }`, CSP
-  `default-src 'none'; sandbox` for HTML), and missing ones are styled dead.
-- Performance: the list is virtualised over 1,200+ rows (only visible rows drawn); a card is read on selection with a
-  `read` worker job from the index (no full reload).
+  `default-src 'none'; sandbox` for HTML); missing ones are styled dead.
+- **Large lists.** A job result above 192 KiB is spilled to a file by the Knowledge dispatch rule (`RESULT_BYTES`,
+  `plugins/knowledge/payload/kbapp/dispatch.py:37`), and every result must fit the 256 KiB frame. The list therefore
+  comes in **pages of rows** from a `list` job (`cursor`, each page's JSON ≤ 128 KiB, about 1,000 short rows), and the
+  page fetches the next page as the person scrolls; rows are drawn virtually (only visible rows). A card is read on
+  selection with a `read` job from the index.
 
 ## 9. Export (stage ⑤)
 
-- **Format: both.** 匯出到資料夾 (a new folder named `<workspace>-<date>`) or 匯出為 ZIP (one file, same layout inside).
-  Folder is the default (the kit works on folders; a zip of 730 MB of sources is slow to open on Windows).
-- **Layout:** `tools/ sources/ seed_draft/ seed/ docs/ BI/`, plus `skills/` and `testsolution.json` (needed to run the
-  kit again; open question Q4). `.index/` and `.git/` never.
+### 9.1 What is exported (owner)
+
+- **Format: both.** 匯出到資料夾 (default; the kit works on folders) or 匯出為 ZIP.
+- **Layout:** `tools/ sources/ seed_draft/ seed/ docs/ BI/`, plus **`skills/` and `testsolution.json`** (owner, so the
+  package can be imported again and the kit re-run). `.git/` and `.index/` never (core rule, §9.2).
 - **「包含原始檔案」, unchecked by default.** Unticked: `sources/` holds only `_map.csv`. Ticked: all sources.
-- **Never exported:** files matching the exclusion list (default `*llm_config*`, `*.env`, `*secret*`, editable in ⚙),
-  even if the import skipped nothing (a file added by hand in the folder).
-- **Consistency report** (computed from the index and shown in ⑤ before and after export; never blocking): every
-  card's `source_docs` resolves in `sources/` (only when sources are included); `batch_manifest.csv` rows match the
-  drafts in `seed_draft/` both ways; the latest check-vault result (§4.4) with 重新執行檢查.
-- **How the bytes move:** core T6 (§11): the page calls `files.export`, core shows the save dialog and copies straight
-  from the repository (no frame, no worker staging), with progress and 停止. On 1.0.66 the only route is
-  `ui.download` of bytes the page holds (16 MiB per message, `apps/web/src/app-bridge-host.js:6`): the preview offers a
-  zip without sources when it fits, and says 「含原始檔案的匯出需要 OEP 1.0.67」 otherwise.
+- **Never exported:** `excludeAlways` matches (`*llm_config*`, `*.env`, `*secret*`, editable in ⚙), even for a file
+  added to the folder by hand after import.
+- **Consistency report** (computed from the index, shown in ⑤ before and after export, never blocking): every card's
+  `source_docs` resolves in `sources/` (only when sources are included); `batch_manifest.csv` rows match the drafts in
+  `seed_draft/` both ways; the latest check-vault result (§4.4) with 重新執行檢查.
+
+### 9.2 How the bytes move (core T6)
+
+The page calls `files.export { repo: { id, paths, exclude }, format: 'folder' | 'zip', name }`:
+
+1. Core opens the host's save dialog (T6 adds the IPC, §11) and returns `{ id, state: 'running' }` at once, or
+   `{ cancelled: true }`.
+2. The copy runs as a **core job of kind `export`** in the app's existing job table, so the page uses the unchanged
+   `jobs.status`, `jobs.cancel` and job event stream (percent by bytes, current file). No timer; `jobs.cancel`, page
+   close, app disable or uninstall and shutdown abort it. On abort or failure the partial folder or zip is deleted.
+3. **Folder:** files are copied straight from the repository folder with streams. A target folder that already exists
+   gets `-2`, `-3`, … (no overwrite, no question).
+4. **ZIP:** a **streaming** writer (`fflate` `Zip` with `ZipPassThrough` for already-compressed files and `ZipDeflate`
+   for text, piped to a file write stream with back-pressure; the abort signal ends the stream). Never `zipSync`.
+5. The repository is read under its per-repository lock (`plugins/repositories.ts:161`), so no commit interleaves with
+   the copy.
+
+**`exclude` semantics.** A list of globs over repository paths (`/` separators), matched case-insensitively: `*` matches
+within one segment, `**` across segments, `?` one character; a pattern without `/` matches the file name at any depth;
+a pattern ending in `/` matches a folder and everything below it. Core **always** excludes `.git/` and `.index/`
+whatever the list says. The app sends `excludeAlways` plus `sources/**` with `!sources/_map.csv` when 「包含原始檔案」
+is unticked (a leading `!` re-includes a path, last match wins).
 
 ## 10. Security
 
 - **Public repository.** The real kit, its schema values, card types, rules file and output never enter this
   repository. Fixtures (`plugins/testsolution/tests/fixtures/`) are a synthetic kit: invented types (`widget`,
   `fixture-plan`, `test-step`), invented fields and names, a tiny `tools/schema.py` with `--list-types` and
-  `--emit-templates`, `ingest.py`, `link_sources.py`, `check_vault.py` written for the tests, `skills/example/SKILL.md`,
-  `docs/gap-rules.yaml`, and generated PDF/PPTX/PNG/HTML samples. `npm run scan` stays at 0 hits.
+  `--emit-templates`, `ingest.py`, `link_sources.py`, `check_vault.py` written for the tests (one of them imports
+  `yaml`, one writes to `tempfile`, one prints from C via `os.write(1, …)`, one exits 1), `skills/example/SKILL.md`,
+  `docs/gap-rules.yaml`, a `docs/AGENTS.md` (rename test), a `tools/llm_config.yaml` with a fake key (exclusion test),
+  and generated PDF/PPTX/PNG/HTML samples. `npm run scan` stays at 0 hits.
 - **Sandboxing as core provides it.** Kit tools and all app code run in the worker sandbox (§4.4); helpers run in their
-  existing sandboxed copy with only staged inputs, no MCP and no search (`runs/external-delegations.ts:208-212`), and
-  their output is limited to the files they write under `output/`. The app holds no network permission
-  (`modelBroker` for the OCR image-model fallback only, as Knowledge).
+  existing sandboxed copy with only staged inputs and no MCP, and with T10 no web tools; their output is limited to
+  the files they write under `output/`. The app holds no network permission (`modelBroker` only for the OCR image-model
+  fallback, as Knowledge).
 - **Secrets.** LLM config files are not imported, never staged for helpers, never exported; the helper secret check
   stays. The app never sees credentials.
 - **HTML sources** are converted as text (`html.parser`, no script execution) and previewed only through core's
@@ -415,86 +501,170 @@ to be renamed in 1.0.68 (open question Q2).
 
 ## 11. Core gaps and the version plan
 
-What works on **OEP 1.0.66 as is**: workspaces as repositories (`repo.*`), picks and staging, conversion with
-`documents.ocr`, helper drafting (with the `.csv.md` workaround), one-commit runs and undo, read-only agent tools for
-Gateway and helper turns, the split viewer, the read-only preview, `ui.download` for small exports.
+**Target (owner): OEP 1.0.67**, `oepCompatibility: ">=1.0.67 <2.0.0"`; no 1.0.66 preview. The dedicated bot follows in
+1.0.68.
 
-| # | Gap (today, file:line) | Proposed core change | OEP | Needed for |
-| --- | --- | --- | --- | --- |
-| T1 | `helpers.run` keeps only `output/**/*.md` (`runs/external-delegations.ts:316-318`; prompt at `:311-312`) | `helpers.run { outputTypes?: ['md','csv','json','txt'] }`, default `['md']`; the prompt names the allowed types | 1.0.67 | clean CSV drafts (workaround exists) |
-| T2 | Helpers cannot run commands: Claude Code gets `--disallowedTools Bash PowerShell` (`runs/external-cli.ts:455`); Codex runs `--sandbox workspace-write` with no promise of Python or the kit libraries (`:435`) | **None proposed**: kit tools run in the worker (§4.4). A helper "may run `python tools/*.py`" mode would be a new security surface (open question Q1) | — | — |
-| T3 | Worker Job allows one process (`scripts/windows/plugin-job.py:287-288`) | None: the app converts itself (§4.1) | — | — |
-| T4 | Worker dependencies are all required: checked at install (`plugins/python.ts:63-66`), and a missing one fails every job (`python.ts:51-60`, `python-dependencies`) | `pythonWorkers[].dependencies[].optional: true`: skipped at install and staging when absent; `in/staging.json` gains `missingDependencies`. Also drop the 12 s `timeout` of the dependency inspection (`python.ts:54`, owner time-guard policy) | 1.0.67 | kit tools that import YAML/Excel/Word/PowerPoint libraries |
-| T5 | Page jobs have a manifest timeout of 1–600 s (`plugins/package.ts:322-323`, armed at `plugins/runtime.ts:481`); the 2026-12-18 decision removed it only for apps with connections, and `helpers.run`'s 600 s cap (`runs/external-delegations.ts:36,304-306`) is already planned for removal in 1.0.67 | `timeoutMs: 0` (or omitted with a new manifest flag) = no timer, `OEP_PLUGIN_TIMEOUT=0`, for any app's page jobs; `jobs.cancel` ends them (owner: 「時間的限制都拿掉」) | 1.0.67 | opaque kit steps, large imports and exports |
-| T6 | No way to save a large result: `ui.download` takes bytes from the page, at most 16 MiB per message (`apps/web/src/app-bridge-host.js:6`, `apps/web/src/app-frame.js:182-190`) | Page call `files.export { repo: { id, paths, exclude? }, outputs?, format: 'folder' \| 'zip', name }`: host save dialog, core copies or zips from the app's own repository and output handles, `.git` refused, progress events, cancellable, no time limit | 1.0.67 | export with sources |
-| T7 | Workers do not run in Python UTF-8 mode (no `-X utf8` / `PYTHONUTF8` in `plugins/python.ts` or `scripts/windows/plugin-job.py`) | `pythonWorkers[].utf8: true` starts that worker with `-X utf8` | 1.0.67 | kit tools on Windows |
-| T8 | Telegram turns get no application tools (`telegram/service.ts:48`, `main.ts:824`) | **A12**, already planned | 1.0.68 | dedicated bot on Telegram |
-| T9 | No way for an app to create its own bot | **A6** bot templates, already planned (Skill: 「Test Solution 缺口顧問」) | 1.0.68 | one-click dedicated bot |
-| — | `files.pick` handles live only for the page grant (`plugins/runtime.ts:1559-1561`) | None: the kit is copied into the workspace (§2.3) | — | — |
-| — | Tool-call wait of about 79 s on the agent bridges (`opencode/broker-mcp.ts:184`) | None here; its planned removal after 1.0.68 also covers these tools | later | — |
+| # | Gap (today, file:line) | Core change | OEP |
+| --- | --- | --- | --- |
+| T1 | `helpers.run` keeps only `output/**/*.md` (`runs/external-delegations.ts:316-318`; prompt at `:311-312`) | `helpers.run { outputTypes?: ['md','csv','json','txt'] }`, default `['md']`; the prompt names the allowed types; the filter regex is built from them | 1.0.67 |
+| T2 | Helpers cannot run commands (Claude Code: `Bash`, `PowerShell` disallowed, `runs/external-cli.ts:455`; Codex: `workspace-write`, `:435`) | **None** (owner: the worker runs the kit tools) | — |
+| T3 | Worker Job allows one process (`scripts/windows/plugin-job.py:287-288`) | **None** (owner: the app converts all input types) | — |
+| T4 | Kit libraries are not reachable by app workers (below) | Python data pack for app workers (below) | 1.0.67 |
+| T5 | Job timers (below) | No timer at `timeoutMs: 0`, start timer removed (below) | 1.0.67 |
+| T6 | No save of large results (below) | `files.export` with save IPC, export jobs, streaming ZIP (below) | 1.0.67 |
+| T7 | Workers do not run in UTF-8 mode (no `-X utf8` or `PYTHONUTF8` in `plugins/python.ts`, `scripts/windows/plugin-job.py`) | `pythonWorkers[].utf8: true` starts that worker with `-X utf8` | 1.0.67 |
+| T8 | Telegram turns get no application tools (`telegram/service.ts:48`, `main.ts:824`) | **A12**, already planned | 1.0.68 |
+| T9 | No way for an app to create its own bot | **A6** bot templates, already planned (template 「Test Solution 缺口顧問」) | 1.0.68 |
+| T10 | Claude Code keeps `WebSearch`/`WebFetch` in the staged-run profile while Codex turns web search off (`runs/external-cli.ts:54-59`, `:430-431`) | In `purpose: 'bi-conversion'` runs Claude Code gets the tool list without `WebSearch,WebFetch` | 1.0.67 |
+| — | `files.pick` handles live only for the page grant (`plugins/runtime.ts:1559-1561`) | None: the kit is copied into the workspace (§2.3) | — |
+| — | Tool-call wait of about 79 s on the agent bridges (`opencode/broker-mcp.ts:184`) | None here; its planned removal after 1.0.68 also covers these tools | later |
 
-**Plan.** Ship `oep.testsolution` 1.0.0 with `oepCompatibility: ">=1.0.67 <2.0.0"` once T1, T4–T7 are in 1.0.67
-(core ≈ 8.5 h, §12). A preview build for 1.0.66 is possible with: drafts via `.csv.md`, kit steps limited to tools that
-need only the standard library, a 600 s limit per kit step, and exports without sources under 16 MiB. The dedicated
-Telegram bot and its template follow in 1.0.68 (A12, A6), with no app change beyond a `botTemplates` entry.
+### T4 — Kit libraries for app workers (Option A: the bundled Python data pack)
+
+**Facts.** Installed OEP's `OEP_PYTHON` is the embeddable `vendor/python` (no pip). `pythonFiles` runs it with `-I`
+(`plugins/python.ts:53`), so it sees only the base site-packages, not `vendor/python-data` or the SearXNG
+site-packages; its `inspect` (`:29-45`) copies one distribution's own files and does not follow `Requires-Dist`. So a
+manifest dependency on a library OEP does not bundle can never be satisfied on an installed OEP, and telling the person
+to install a package is impossible. The release already builds a **data pack** (`scripts/release/python-data.mjs`,
+pinned in `config/runtime.pin.json` `pythonData`), today used by the builder sandbox through `stageLibraries`
+(`runs/python-sandbox.ts:206`, `plugins/python.ts:187-199`). It already holds `python-docx`, `lxml`,
+`typing-extensions`, `openpyxl`, `et-xmlfile` and `defusedxml` (`wheels` plus `fromBase` and `fromSearxng`), and
+**PyYAML** is already a pinned, licence-checked SearXNG wheel.
+
+**Change.**
+- `config/runtime.pin.json` `pythonData`: add `PyYAML` to `fromSearxng` (no new download); add pinned wheels for
+  `python-pptx` (MIT), `Pillow` (HPND / MIT-CMU), `XlsxWriter` (BSD-2-Clause). They pass `compliance.mjs` and the licence
+  categories of `runs/python-env.ts:26-28` (HPND and BSD are permissive). `noticeText` collects their licence texts.
+- **Transitive closure is checked at build time.** A new release check reads each pack wheel's `Requires-Dist`
+  (without extras and environment markers that do not apply to Windows CPython 3.12) and fails the build if a required
+  distribution is not in the pack. Today's closure: `python-pptx` → `Pillow`, `XlsxWriter`, `lxml`,
+  `typing-extensions`; `python-docx` → `lxml`, `typing-extensions`; `openpyxl` → `et-xmlfile`; `PyYAML` → none.
+- **Opt-in by the app worker.** Manifest `pythonWorkers[].libraries: ["data-pack"]` (only that value in 1.0.67). Core
+  passes `libraries: [defaultDataPack()]` (`runs/python-env.ts:122-124`) to `runPythonJob`, staged read-only by
+  `stageLibraries` with `libraryEntries` limited to the top-level folders and `.dist-info` of the non-numeric packages
+  (`yaml`, `docx`, `pptx`, `PIL`, `xlsxwriter`, `lxml`, `typing_extensions`, `openpyxl`, `et_xmlfile`, `defusedxml`),
+  so `numpy` and `pandas` are not copied for every job. Nothing is validated at install: a missing pack (developer
+  checkout) only means the import fails in the step's log with the module name.
+- Also removed per owner policy: the 12 s `timeout` of the dependency inspection (`plugins/python.ts:54`).
+
+### T5 — No timer on app jobs (complete list)
+
+| Place | Today | Change |
+| --- | --- | --- |
+| `plugins/package.ts:322-323` | `timeoutMs` 1,000–600,000, default 120,000 | `0` accepted and means none |
+| `plugins/runtime.ts:481` | `setTimeout(... 'timed-out', worker.timeoutMs)` | not armed when `timeoutMs` is 0 |
+| `plugins/runtime.ts:177`, `:470`, `:509` | 30 s `startTimeoutMs` | removed for every job (as decided for I2, DECISIONS 2026-12-18 "No time guards left on app paths") |
+| `plugins/python.ts:266` | `OEP_PLUGIN_TIMEOUT = timeoutMs + 5000` (0 would become 5,000) | `'0'` when `timeoutMs` is 0 |
+| `scripts/windows/plugin-job.py:417` | kills when `elapsed ≥ timeout` (0 would kill at once) | `timeout > 0 and elapsed ≥ timeout` |
+
+Cancel keeps working through the existing paths: `jobs.cancel` aborts the controller, the stop file is written, and the
+wrapper's `stopped()` and owner-exit checks (`plugin-job.py:417`) end the Job. Tests use a fake clock to prove no timer
+fires and that cancel ends a running step. The `helpers.run` 600 s cap removal is already in the 1.0.67 plan.
+
+### T6 — `files.export`
+
+- **Save IPC.** `apps/launcher/src/desktop-channel.ts` gains `save-folder` (choose a parent folder) and `save-file`
+  (save-as `.zip`) messages with **no timer**. The existing `pick-folder` 120 s timer (`desktop-channel.ts:97`) and the
+  reference picker's 120 s `timeout` (`runs/reference-picker.ts:16`) are removed too (owner policy); a dialog wait
+  ends by the person, page close or shutdown.
+- **Async with progress and cancel.** Today a page call is one request and response (`plugins/http.ts:244-263`), and
+  only a few methods get the client's abort signal. `files.export` returns at once after the dialog; the copy is an
+  export job (§9.2) on the job table, so progress and cancel reuse `jobs.status`, `jobs.cancel` and the job event
+  stream. The dialog itself is awaited with the client signal (`files.export` joins the abort-wired list at
+  `http.ts:249`).
+- **Streaming ZIP** with `fflate` `Zip` into a file stream, honouring the signal (§9.2); `.git/` and `.index/` always
+  excluded; the `exclude` glob rules of §9.2.
+- Permission: the existing `dataScope: "plugin-workspace"` (own repositories only); no new gate.
+
+**What works on OEP 1.0.66 as is** (no change needed): workspaces as repositories, picks and staging, conversion with
+`documents.ocr`, helper runs, one-commit runs and undo, read-only agent tools for Gateway and helper turns, the split
+viewer and the read-only preview.
 
 ## 12. Tests and estimate
 
 **App tests** (Python, in `plugins/testsolution/tests/`, run by the app's build; fake core as Knowledge's
 `fakecore.py`): front matter parser on every kit form (flow lists, quoted wikilinks, link lists, dates, unparsed lines
-kept); basename keys and duplicates; wikilink extraction (`|label`, `#section`); every gap rule with and without a rules
-file, defaults, unknown keys ignored; fill rates with declared-but-unused fields; index build and staleness; each tool's
-paging at the 64 KiB boundary; converter (PDF text layer, scanned PDF and PNG through a fake `documents.ocr`, PPTX,
-HTML with scripts as text, `.ppt` kept with a note); hash detection on import; tool runner (`argv`, working directory,
-stdout capture, `SystemExit` codes, exception tracebacks, missing optional library message, check exit 1 is a result);
-diff to `out/repo/` and `repo.remove`; draft merge and manifest row replacement; approve all and some rows; export
-inclusion and exclusion lists and the consistency report.
+kept); basename keys and deterministic duplicate resolution; wikilink extraction (`|label`, `#section`); every gap rule
+with and without a rules file, defaults, unknown keys ignored; fill rates with declared-but-unused fields; index build,
+staleness and the automatic rebuild triggers; each tool's paging at the 64 KiB boundary, `read_source` across a
+`repo.read` range boundary; converter (PDF text layer, scanned PDF and PNG through a fake `documents.ocr`, PPTX, HTML
+with scripts as text, `.ppt` kept with a note); hash detection on import; `excludeAlways` on every import path; prepare
+job (renames of refused names, 16 MiB parts, `RENAMED.md`); tool runner (`argv`, working directory, `TEMP` in
+`out/_tmp`, stdout and fd 1 capture, `SystemExit` codes, tracebacks, missing-library log line, state restored and
+`tools.*` modules pruned between two steps, check exit 1 as a result); failed step returns `ok: false` with the log
+persisted under `.index/runs/`; path pre-check listing unstorable names; size-then-hash diff; draft merge and manifest
+row replacement; approve all and some rows; table cell with `[[a|b]]`; list paging; export inclusion and exclusion and
+the consistency report.
 
-**Core tests** (T1, T4–T7): `outputTypes` filter and default; optional dependency absent at install and in a job, present
-case unchanged; no timer with `timeoutMs: 0` on a fake clock and cancel ending the job; `files.export` folder and zip,
-`.git` refused, exclusions, cancel mid-copy, no frame bytes; worker started with `-X utf8` reads a UTF-8 file with the
-default encoding.
+**Core tests:** T1 `outputTypes` filter and default; T4 data-pack opt-in staging only the listed entries, import of
+`yaml`, `pptx`, `docx` in a worker job, absent pack leaves the job running, build-time `Requires-Dist` closure check
+fails on a missing dependency, compliance inventory lists the new wheels; T5 on a fake clock no timer at `timeoutMs: 0`
+(runtime, wrapper environment, wrapper loop), no start timer, cancel and shutdown end the job; T6 save IPC without timer,
+export folder and streaming zip of a 1 GB synthetic tree with flat memory, `.git/` and `.index/` always excluded, glob
+rules, cancel mid-copy deletes the partial output, `jobs.status` progress; T7 `-X utf8`; T10 Claude Code arguments
+without web tools in the staged-run profile.
 
 **End to end** (synthetic kit, real core): create a workspace from the fixture kit, add one source of each type, draft
-with a fake helper, approve some rows, run the kit steps, see cards, findings and stats; the main agent (fake Gateway
-model) and a fake Claude Code helper call the five tools with a grant; import the synthetic package folder; export with
-and without sources and check that `tools/llm_config.yaml` is absent; undo the last import. **Browser:** the stage tabs,
-the split (drag, keys, persisted ratio, equal heights), 預覽/原始碼, wikilink click and dead link style, in en and zh-TW.
-**Release gates:** `test:plugins`, the app's tests, `lint`, `typecheck`, `npm test`, `npm run scan` 0 hits.
+with a fake helper, approve some rows, run the kit steps, see cards, findings and stats; a failing step shows its log;
+the main agent (fake Gateway model) and a fake Claude Code helper call the six tools with a grant; import the synthetic
+package folder; export with and without sources and check that `tools/llm_config.yaml`, `.git/` and `.index/` are absent
+and `skills/` and `testsolution.json` present; undo the last import and see the index rebuild. **Browser:** the stage
+tabs, the split (drag, keys, persisted ratio, equal heights), 預覽/原始碼, wikilink click and dead link style, the list
+past 2,000 rows, in en and zh-TW. **Release gates:** `test:plugins`, the app's tests, compliance, `lint`, `typecheck`,
+`npm test`, `npm run scan` 0 hits.
 
-**Estimate** (AI-agent hours, no buffers):
+**Estimate** (AI-agent hours, no buffers; revised after the review):
 
 | Step | Work | Code h | Test h |
 | --- | --- | --- | --- |
-| S0 | Spike: stage and `repo.apply` 700 MB of synthetic sources; a synthetic kit tool via `runpy` in the sandbox | 0.5 | 0.5 |
-| C1 | Core T1, T4, T5, T7 | 2 | 1.5 |
-| C2 | Core T6 `files.export` | 2 | 1 |
-| A1 | Front matter parser, card model, index, summary | 2 | 1 |
+| S0 | Spike: stage, diff and `repo.apply` 730 MB of synthetic sources (staging copy, worker copy, commit); a synthetic kit tool via `runpy` with the data pack | 1 | 0.5 |
+| C1 | Core T1, T4 (pins, closure check, opt-in staging), T5 (complete), T7, T10 | 4.5 | 2.5 |
+| C2 | Core T6: save IPC and picker timers, export jobs, streaming zip, globs | 3.5 | 2 |
+| A1 | Front matter parser, card model, index, summary, automatic rebuild | 2.5 | 1 |
 | A2 | Gap rules and checks, fill rates | 1.5 | 1 |
-| A3 | Converter (copied) plus HTML/PNG/`.ppt` notes, hash detection, workspace import, kit load | 1.5 | 1 |
-| A4 | Kit tool runner and the `op: kit` run (working tree, steps, diff, commit) | 2 | 1 |
-| A5 | Helper drafting, draft merge, review and approve, promote | 2 | 1 |
-| A6 | Five agent tools with paging | 1 | 1 |
-| A7 | Page: stages, ⚙ 設定, split viewer, safe Markdown with wikilinks, gaps view, export view, help, en/zh-TW | 5 | 1.5 |
+| A3 | Converter (copied) plus HTML/PNG/`.ppt` notes, hash detection, workspace import, kit load with exclusions | 1.5 | 1 |
+| A4 | Kit runner with per-step isolation, fd 1 handling, TEMP, path pre-check, diff, failed-run logs | 3 | 1.5 |
+| A5 | Prepare job, helper drafting, draft merge, review and approve, promote | 2.5 | 1 |
+| A6 | Six agent tools with paging | 1.5 | 1 |
+| A7 | Page: stages, ⚙ 設定, split viewer, safe Markdown with wikilinks and table fix, paged virtual list, gaps view, export view, help, en/zh-TW | 7.5 | 2 |
 | A8 | Synthetic kit fixtures, end to end, independent review round and fixes, build entry | 1 | 2.5 |
-| **Total** | | **20.5** | **13** |
+| **Total** | | **30** | **16** |
 
-**≈ 33.5 agent-hours** (core ≈ 8.5 h, app ≈ 25 h). Order: S0 first; then core (C1, C2) and app (A1–A6) in parallel,
-A7 against a fake core; then A8. Critical path ≈ 15 h.
+**≈ 46 agent-hours** (core ≈ 12.5 h, S0 1.5 h, app ≈ 32 h). The reviewer suggested 40–44 h; this is slightly higher
+because T5's wrapper and start-timer work, T10, the prepare job and the sixth tool were added in this revision. Order:
+S0 first; then core (C1, C2) and app (A1–A6) in parallel, A7 against a fake core; then A8. Critical path ≈ 17 h.
 
-## 13. Open questions for the owner (each with a recommendation)
+## 13. Owner decisions (2026-12-18, all resolved)
 
-- **Q1. Who runs the kit's Python tools?** The owner asked for the helper to run them. Today's helpers cannot run
-  commands (T2). *Recommended:* the app's worker runs them (deterministic, sandboxed, works for Claude Code and Codex
-  alike, no new security surface); the helper only drafts. *Alternative:* a new core helper mode that allows
-  `python tools/*.py` (security review, and the helper's own Python would need the kit libraries).
-- **Q2. Tool names.** *Recommended:* `oep_testsolution_*` (matches the 1.0.68 naming rule; no rename later).
-  *Alternative:* `oep_ts_*` as in the request, renamed or grandfathered in 1.0.68.
-- **Q3. Conversion of PDF and PPTX.** *Recommended:* the app converts all four types (the kit's converter needs
-  `pdftotext`, a second process the worker may not start). *Alternative:* none practical in the sandbox.
-- **Q4. Export contents beyond the six folders.** *Recommended:* also export `skills/` and `testsolution.json`, so the
-  package can be imported again and the kit re-run. *Alternative:* the six folders only.
-- **Q5. Target version.** *Recommended:* app 1.0.0 on OEP 1.0.67 with T1, T4–T7 (≈ 8.5 h core), dedicated Telegram bot
-  in 1.0.68. *Alternative:* a limited preview on 1.0.66 first (§11).
-- **Q6. Gateway model as a drafting processor.** *Recommended:* not in 1.0.0 (the owner chose helpers); add it later
-  with `models.generate` like Knowledge if helpers are unavailable on some PCs.
+- **Q1 — Who runs the kit's Python tools. Resolved:** the AI helper drafts the CSVs; the app worker runs the kit tools
+  with `runpy` (§4.4).
+- **Q2 — Tool names. Resolved:** `oep_testsolution_*` (§7).
+- **Q3 — Conversion. Resolved:** the app converts all input types (§4.1).
+- **Q4 — Export contents. Resolved:** `sources/` excluded by default with the 「包含原始檔案」 checkbox; the LLM config
+  never; `skills/` and `testsolution.json` included (§9.1).
+- **Q5 — Target version. Resolved:** OEP 1.0.67, no 1.0.66 preview; the dedicated bot in 1.0.68 (§11).
+- **Q6 — Gateway drafting. Resolved:** not in 1.0.0 (§3.1).
+- **Gaps. Resolved:** built-in generic rule checks with the rules file from the kit, plus AI conversation (§6).
+- **Policy (owner, standing).** No time limits anywhere except the 2 s launcher force-exit and the 180 s Antigravity
+  download stall guard; cancel and shutdown always abort waits; never validate or refuse user content; no new gates.
+
+## 14. Review of 2026-12-18 (Gemini, "Changes requested" on `bbb6478`)
+
+Each item was checked against the code at `e2081dc` before it was accepted.
+
+| Item | Verdict | Where |
+| --- | --- | --- |
+| B1 Python packages on installed OEP | Confirmed (`python.ts:29-60`, `runtime.pin.json`). Option A chosen; PyYAML, python-docx, lxml, typing-extensions, openpyxl, et-xmlfile and defusedxml are already in or beside the pack, so only python-pptx, Pillow and XlsxWriter are new; closure checked at build | §4.4, §11 T4 |
+| B2 `timeoutMs: 0` incomplete | Confirmed (`python.ts:266`, `plugin-job.py:417`, `runtime.ts:177,470,509`) | §11 T5 |
+| B3 `files.export` | Confirmed (`desktop-channel.ts:97`, `reference-picker.ts:16`, `http.ts:244-263`); export is a job, streaming zip, glob rules | §9.2, §11 T6 |
+| B4 TEMP and lost logs | Confirmed (`bootstrap.py:42-45`, `python.ts:366`) | §4.4 steps 2 and 4 |
+| S1 runpy isolation | Accepted; fd 1 risk confirmed (`python.ts:263-264`, stdio pipes); `os._exit` documented as residual | §4.4 step 2 |
+| S2 source reading | Accepted: `oep_testsolution_read_source` | §6.3, §7 |
+| S3 stale index | Accepted: automatic rebuild | §1 |
+| S4 helper limits | Confirmed (`attachments.ts:14`, `external-copy.ts:17,33`, `runtime.ts:1330`); prepare job | §4.2 |
+| S5 double copy of sources | Accepted: staged only for `link`; size-then-hash diff; S0 benchmark | §4.4, §12 |
+| S6 viewer | Confirmed (`markdown.js:106-115`, `dispatch.py:37`) | §5.1, §8 |
+| S7 estimate | Accepted, ≈ 46 h | §12 |
+| N1 `excludeAlways` on package import | Accepted | §2.3 |
+| N2 `open` patching misses `pathlib` | Moot: the 1.0.66 preview and its patch are dropped (owner) | — |
+| N3 web access differs by helper | Confirmed (`external-cli.ts:54-59,430-431`); documented and aligned by T10 | §4.2, §11 |
