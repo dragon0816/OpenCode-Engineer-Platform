@@ -38,6 +38,11 @@ Header rules (a strict YAML subset):
 - `raw`: one or more entries with `sha256` (64 lowercase hex characters) and an optional one-line `locator` (at most
   100 characters).
 
-Sections: a line `## <name>` at the start of a line outside code fences. First `## Summary` (1–2,000 characters),
-then `## Evidence` (only `>` quote blocks separated by blank lines; each block's last line ends with `[raw n]` or
-`[raw n, <locator>]`), then the Skill's sections in the Skill's order. No other `##` sections; `###` is content.
+Sections: a line `## <name>` at the start of a line outside code fences. The order is fixed, always:
+
+1. `## Summary` (1–2,000 characters).
+2. `## Evidence`: only `>` quote blocks separated by blank lines; each block's last line ends with `[raw n]` or
+   `[raw n, <locator>]`, where `n` is the number of the raw file in the header's `raw` list (1 for the first).
+3. the Skill's sections, in the Skill's order.
+
+No other `##` sections; `###` is content. `## Evidence` never comes after a Skill section.

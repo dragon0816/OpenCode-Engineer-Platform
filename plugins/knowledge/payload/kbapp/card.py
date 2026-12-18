@@ -257,6 +257,125 @@ def _check_sections(body, skill, raw_count, reasons):
     return result
 
 
+# ---- 1.0.6: normalising what models often get slightly wrong ---------------------------------------------------------
+# Field test: cards were refused because `## Evidence` came after a Skill section, or because a citation was written
+# `[Raw 1]`, `(raw 1, p. 3)`, `[raw1]` or on its own line. When the content is there, the card is rewritten into the
+# exact format (still oep.card/1) instead of being refused; only content that is really missing refuses a card.
+SECTION_ALIASES = {"summary": "Summary", "摘要": "Summary", "重點": "Summary",
+                   "evidence": "Evidence", "依據": "Evidence", "證據": "Evidence", "引文": "Evidence", "出處": "Evidence"}
+# [raw 1], [Raw1], (raw 1, p. 3), [raw: 2 p. 4], [raw, p. 3], [raw]; never "(raw material)".
+LOOSE_CITE = re.compile(r"[\[(（]\s*raw\s*[:#]?\s*(?:([0-9]+)\s*(?:[,;:，；、]?\s*([^\])）\n]*?))?"
+                        r"|[,;:，；、]\s*([^\])）\n]*?))?\s*[\])）]", re.I)
+TITLE_LINE = re.compile(r"#{1,6}(?:\s.*)?")
+LIST_MARK = "-–—* "
+
+
+def _section_name(name, skill):
+    """The declared section a heading means (case, a trailing colon and the Chinese names of Summary and Evidence
+    do not matter), or None."""
+    plain = name.strip().rstrip(":：").strip()
+    declared = [section.name for section in skill.sections]
+    if plain in ("Summary", "Evidence") or plain in declared:
+        return plain
+    folded = plain.casefold()
+    if folded in SECTION_ALIASES:
+        return SECTION_ALIASES[folded]
+    for section in declared:
+        if section.casefold() == folded:
+            return section
+    return None
+
+
+def _evidence_ok(text, raw_count):
+    reasons = []
+    _check_evidence(text, raw_count, reasons)
+    return not reasons
+
+
+def _strip_cites(line):
+    line = LOOSE_CITE.sub("", line)
+    line = re.sub(r"[ \t]+([.。,，;；])?[ \t]*$", lambda match: match.group(1) or "", line).rstrip()
+    return re.sub(r"([.。!！?？])[.。]$", r"\1", line)  # "Q. [raw 1]." leaves "Q.." otherwise
+
+
+def normalize_evidence(text, raw_count):
+    """``text`` (the Evidence section) in the exact format, or None when a citation cannot be resolved without
+    guessing (several raw files and no usable number)."""
+    blocks = []
+    current = None
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            current = None
+            continue
+        bare = stripped.lstrip(LIST_MARK)
+        if not stripped.startswith(">") and current is not None and LOOSE_CITE.fullmatch(bare):
+            current.append(bare)  # the citation on its own line under the quote
+            continue
+        content = stripped[1:].lstrip() if stripped.startswith(">") else stripped
+        if current is None:
+            current = []
+            blocks.append(current)
+        current.append(content)
+    if not blocks:
+        return None
+    result = []
+    for block in blocks:
+        number = locator = None
+        for match in LOOSE_CITE.finditer("\n".join(block)):
+            number, locator = match.group(1), (match.group(2) or match.group(3) or "").strip()
+        if number is None and raw_count == 1:
+            number = "1"
+        if number is None or not 1 <= int(number) <= raw_count:
+            return None
+        lines = [_strip_cites(line) for line in block]
+        while lines and not lines[-1]:
+            lines.pop()
+        if not lines:
+            lines = [""]
+        cite = f"[raw {int(number)}, {locator}]" if locator else f"[raw {int(number)}]"
+        lines[-1] = (lines[-1] + " " + cite).strip()
+        result.append("\n".join(("> " + line) if line else ">" for line in lines))
+    return "\n\n".join(result)
+
+
+def normalize_body(body, skill, raw_count):
+    """The card body with its sections in the required order (Summary, Evidence, then the Skill's sections in the
+    Skill's order), known headings spelled as declared and the citations in the exact form. The body is returned
+    unchanged when it already conforms, and when a fix would need a guess (an undeclared or repeated section, text
+    before the first section next to a Summary, a citation that names no raw file): the check then says why."""
+    preamble, sections = split_sections(body)
+    named = []
+    for name, text, _ in sections:
+        canonical = _section_name(name, skill)
+        if canonical is None or canonical in [item[0] for item in named]:
+            return body
+        named.append((canonical, text))
+    changed = any(name != original for (name, _), (original, _, _) in zip(named, sections))
+    if preamble.strip():
+        kept = [line for line in preamble.split("\n") if not TITLE_LINE.fullmatch(line.strip())]
+        if "\n".join(kept).strip():
+            if "Summary" in [name for name, _ in named]:
+                return body
+            named.insert(0, ("Summary", "\n".join(kept)))  # the summary written without its heading
+        changed = True  # a title line above the sections only repeats the header's title: it is dropped
+    order = ["Summary", "Evidence"] + [section.name for section in skill.sections]
+    ordered = sorted(named, key=lambda item: order.index(item[0]))
+    changed = changed or [name for name, _ in ordered] != [name for name, _ in named]
+    texts = []
+    for name, text in ordered:
+        if name == "Evidence" and not _evidence_ok(text, raw_count):
+            fixed = normalize_evidence(text, raw_count)
+            if fixed is not None:
+                text = "\n" + fixed + "\n"
+                changed = True
+        texts.append((name, text))
+    if not changed:
+        return body
+    parts = [f"## {name}\n" + text.strip("\n") + "\n" for name, text in texts]
+    return ("\n" if body.startswith("\n") else "") + "\n".join(parts)
+
+
 def check_card(data, file_name, skill, known_raw):
     """Check one card file against the format and the Skill.
 
@@ -289,6 +408,9 @@ def check_card(data, file_name, skill, known_raw):
     relations = _check_relations(header.get("relations"), card_id, skill, reasons)
     raw = _check_raw(header.get("raw"), known_raw, reasons)
     raw_count = len(header["raw"]) if isinstance(header.get("raw"), list) else 0
+    # 1.0.6: section order, heading spelling and citation variants are fixed rather than refused; the card that is
+    # stored is the normalised one (Card.body).
+    body = normalize_body(body, skill, raw_count)
     sections = _check_sections(body, skill, raw_count, reasons)
     if reasons:
         return None, reasons
