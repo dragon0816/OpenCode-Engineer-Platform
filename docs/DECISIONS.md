@@ -9932,3 +9932,54 @@ that ask for a merge.
   size bounds and the history retention apply unchanged.
 - **Estimate.** ≈ 15.5 h AI-agent time: core ≈ 5.5 h, app ≈ 8 h, integration and review ≈ 2 h. Without the AI merge it
   would be ≈ 12 h.
+
+## 2026-12-18 · Knowledge multi-maintainer design, revision 2: owner answers and review fixes (branch `t3/kb-merge-design`)
+
+This entry adds to the previous one; where they differ, this one wins. It covers the owner's answers to
+KNOWLEDGE_MULTI_MAINTAINER §15 and the Gemini review of `dbf0f60` (changes requested). Each review item was checked
+against the code first.
+
+- **Owner answers (all as recommended):**
+  1. Core writes `Maintainer:` trailers, omitted cleanly when disconnected or connected to another `serviceId`.
+  2. No 「回到合併前」 in 1.0.8.
+  3. Non-card conflicts take theirs, with 改用我的 afterwards.
+  4. One helper run per conflicted card.
+  5. A refused auto-push falls back to merge-then-push and stops only for manual picks.
+- **Recovery only under the repository lock (review).** `list`/`view` run without `serialize`
+  (`repositories.ts:213-241`). They only read, and start the recovery through `serialize` when `merge.commit` is set;
+  every serialized change runs it first.
+- **A failed checkout is never finalized (review).** If `reset --keep` throws, `mergeCommit` restores ours, clears
+  `merge.commit`, keeps the resolutions and returns `repo-failed`.
+- **Merge staging uses the merged tree (review).** It stages `in/merge/tree/kb.json` and `skill/` from the provisional
+  merged tree, so a theirs-only Skill change is used. It also stages `in/merge/raw-sha256.json` with full SHA-256
+  values, because `check_card` needs 64 hex (`card.py:26`, `:208`) and raw names carry a prefix only. Core hashes only
+  blobs missing from its own blob-id map; it never opens the app's index. Staging can be scoped by path.
+- **Per-call cancellation is part of 1.0.67 (review; owner policy).** Today `repo.remote` gets no request signal
+  (`http.ts:249-262`), the frame forwards calls with the unmount signal only (`app-frame.js:379`), and the page passes
+  none (`kb.js:1337`, `:1371`, `runs.js:67`). The fix adds a bridge `cancel` message, one controller per forwarded call,
+  the HTTP close signal for `repo.remote` and `repo.clone`, and the page wiring. *Rejected:* keeping "a pull runs to its
+  end", against the policy that every wait can be cancelled.
+- **Helper AI merge, one card per round trip (review).** `merge-prepare-one → helper → merge-place-one`, so a cancel or
+  one failed run loses no finished card (`runs.js:60-69` places only after all tasks). Optional helper tasks turn a
+  failure into a per-card fallback.
+- **Gateway details (review).** Fences are unwrapped; `finish: length` falls back unchecked; `origin` is kept;
+  `model-unavailable` and `call-budget` pause with 「繼續 AI 合併」; `host.budget.near(calls=2, …)` is used.
+- **Hint, not gate (review).** 「可能有遺漏內容」 is shown when a merged card drops a cited SHA-256 or shrinks under 70 %.
+  It is applied anyway, listed first and opened. 改為兩者都保留 is added after the merge.
+- **Raw duplicates corrected (review, verified).** The index build does not fail: `place.py:90` dedups by SHA-256, and
+  `index.py:119-123` resolves citations by SHA-256. The real gap is `oep_kb_read_raw { path }` on the dropped alias
+  (`tools.py:252`). It is fixed with an additive `raw_alias` index table.
+- **Smaller (review).**
+  - Stale locks are removed in recovery, abort and every new merge build (`clearCheckoutLocks` covers only source
+    checkouts, `git.ts:162-170`).
+  - Merge bases: 0 means no base staged; 2 or more use `merge-base O T` for display, all bases for detection, and
+    theirs (or an empty base for set merges) when the bases disagree. `base` is always `string[]`.
+  - `.index/` paths are dropped from the merge index.
+  - `repo.resolve` is split by caller, and `job.merge` is stored.
+  - `merge-view` panes are cut like `fit_card` with 「已截斷」.
+  - Page kind cases cover `merge` and `merge-fix`.
+  - The auto-push loop retries only after a pull advanced, and reindexes each round.
+  - 「未記錄」 is defined.
+  - The `update-index` deletion format and `commit-tree` stdin are stated.
+- **Estimate.** ≈ 21.5 h (core ≈ 9.5 h, app ≈ 10 h, integration and review ≈ 2 h), up from 15.5 h. Without the AI merge
+  it would be ≈ 16.5 h.

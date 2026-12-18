@@ -1,6 +1,7 @@
 # Knowledge: several maintainers of one knowledge base (design)
 
-Status: design, revision 1 (2026-12-18). Docs only; no product code. Core ships in **OEP 1.0.67**, the app side in
+Status: design, revision 2 (2026-12-18). Revision 2 records the owner's answers (§15) and resolves the Gemini review of
+`dbf0f60` (list in DECISIONS 2026-12-18 「Knowledge multi-maintainer design, revision 2」). Docs only; no product code. Core ships in **OEP 1.0.67**, the app side in
 **Knowledge 1.0.8** (together with the Telegram intake of [KNOWLEDGE_TELEGRAM_INTAKE](KNOWLEDGE_TELEGRAM_INTAKE.md)).
 Base: [KNOWLEDGE_PIPELINE_APP](KNOWLEDGE_PIPELINE_APP.md) (cited as "pipeline §n"). App: `plugins/knowledge`
 (`oep.knowledge`). Knowledge service: `apps/kb-server`.
@@ -64,19 +65,32 @@ theirs T (the service's fetched `main`); "absent" counts as a value:
 | T = B (only ours changed it) | O |
 | otherwise | a **conflict**: `both-modified`, `both-added` (absent in B), `modified-deleted` or `deleted-modified` |
 
-- **Merge base.** This uses `git merge-base --all O T`. With more than one base (a criss-cross after several people
-  merged), a side counts as "unchanged" only if it equals the path in **every** base. Such a case can produce an
-  extra conflict but can never pick the wrong version silently.
+- **Merge bases.** Core runs `git merge-base --all O T` and keeps the list as `base: string[]` everywhere (record,
+  view, `lastMerge`).
+  - **One base:** the usual case.
+  - **Several bases** (a criss-cross after several people merged): a side counts as "unchanged" only if it equals
+    the path in **every** base. This can produce an extra conflict but never picks the wrong version silently. The
+    **display base** is `git merge-base O T` (Git's single best base); it is what the panes and the AI see as the
+    ancestor.
+  - **No base** (unrelated histories, for example two KBs that were each created locally and then pointed at the same
+    service KB): every path present on both sides with different content is `both-added`, and `in/merge/base/` is
+    not staged.
+  - **Rules (§4.2) when the bases disagree on a path:** the set merges (`selection.json`, `questions.json`) use an
+    empty base, so nothing is dropped; every other rule takes theirs.
 - **No rename detection.** Card ids are file names, so a rename is a delete plus an add.
 - **Commands** (all through `AppRepositories.run`, `apps/adapter/src/plugins/repositories.ts`, which already pins
   `--work-tree` and the git dir):
+  - before anything else, the stale-lock clean-up of §5.4 (a new merge index always starts empty);
   - `diff --raw -z --no-renames B O` and `diff --raw -z --no-renames B T` list the changed paths;
   - `read-tree O` into a temporary index `.git/oep-merge.index`;
-  - `update-index -z --index-info` applies the theirs-only changes and the resolutions (§5);
+  - `update-index -z --index-info` applies the theirs-only changes and the resolutions (§5). An addition or change is
+    `<mode> <blob>\t<path>`; a deletion is `0 0000000000000000000000000000000000000000\t<path>`;
+  - **`.index/` is dropped**: every `.index/…` entry from either side is removed from the temporary index, so a
+    `.index/` pushed by some tool outside OEP is never tracked and never collides with the local, untracked one;
   - `write-tree`;
-  - `commit-tree <tree> -p O -p T -F -`;
+  - `commit-tree <tree> -p O -p T`, with the message on standard input (the existing `input` option of `run`);
   - `reset -q --keep <merge commit>` moves HEAD and updates the changed files in one step. The tree was checked clean
-    before the merge started; `.index/` is untracked and stays.
+    before the merge started; `.index/` is untracked and stays. If the reset fails, §5.4 "Failed checkout" applies.
 - **GitRunner change.** One new option, `indexFile`, which sets `GIT_INDEX_FILE` in the child environment. Today the
   environment is a fixed allow-list (`apps/adapter/src/knowledge-git/git.ts:20`, options at `git.ts:57-58`). Nothing
   else changes in `GitRunner`. Page-initiated Git calls keep having no timeout (`git.ts:220`: a timeout applies only to
@@ -113,7 +127,9 @@ theirs T (the service's fetched `main`); "absent" counts as a value:
   fails, or the model returns nothing usable, the card falls back to the manual choice: 保留我的 / 保留對方的 /
   兩者都保留.
 - **`modified-deleted` and `deleted-modified`.** No AI. The fixed rule is to **keep the modified card**, so nothing
-  is lost. The person can switch to 改用對方的 afterwards (§6), which deletes the card again.
+  is lost. The person can switch afterwards (§6) to the side that deleted it:
+  - for `modified-deleted` (theirs deleted it), 改用對方的 deletes the card;
+  - for `deleted-modified` (I deleted it), 改用我的 deletes the card.
 - **兩者都保留 (manual only).** It is sensible for `both-added`, where two people made different cards that the
   Skill happened to give the same id. For `both-modified` it creates near-duplicates, so the page says so.
   Mechanics:
@@ -124,11 +140,17 @@ theirs T (the service's fetched `main`); "absent" counts as a value:
   - `selection.json` exclusions of the old id stay with theirs.
 - **Raw files.** A raw file never conflicts in practice. The same SHA-256 under two different names (A imported
   `x.pdf`, B imported the same bytes as `y.pdf`) gives two paths with the same content and **no conflict**. Git stores
-  that blob once. Knowledge 1.0.8 must still change the index build. Today `raw.sha256` is `UNIQUE`
-  (`plugins/knowledge/payload/kbapp/index.py:36`), so such a rebuild would fail. The rebuild must keep one row per
-  SHA-256 (the first path in sort order) and resolve card citations by SHA-256. A true path collision with different
-  content needs equal 48-bit prefixes and equal stems. It is handled like any other non-card file: theirs wins, and
-  改用我的 is available afterwards.
+  that blob once.
+  - *Corrected in revision 2:* the index build does **not** fail. `raw_inventory` keeps one entry per SHA-256
+    (`setdefault`, `kbapp/place.py:90`), and card citations are resolved by SHA-256 (`kbapp/index.py:119-123`), so
+    `raw.sha256 UNIQUE` (`index.py:36`) holds.
+  - The real gap is the dropped alias. A card header written on the other computer names its own `path`, and
+    `oep_kb_read_raw { path }` looks only in `raw` (`kbapp/tools.py:252`), so it answers `raw-not-found` for that
+    path. Knowledge 1.0.8 adds an index table `raw_alias (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL) STRICT`
+    holding every raw path. It is additive, and the index stays rebuildable. `read_raw` by path falls back to
+    `raw_alias` and answers with the canonical row.
+  - A true path collision with different content needs equal 48-bit prefixes and equal stems. It is handled like any
+    other non-card file: theirs wins, and 改用我的 is available afterwards.
 
 ### 4.2 Non-card files: fixed rules (no AI, no question)
 
@@ -145,7 +167,8 @@ afterwards (§6).
 | any other path | Whole file, theirs wins. |
 
 Why theirs wins: it is already shared with everyone else, so taking it leaves the fewest people surprised. The
-person who pulled is the one looking at the result and can switch back in one click.
+person who pulled is the one looking at the result and can switch back in one click. The owner confirmed this on
+2026-12-18 (§15 question 3). When the merge bases disagree on a path, the rules of §3.1 apply.
 
 ### 4.3 The merge Skill
 
@@ -176,7 +199,7 @@ person who pulled is the one looking at the result and can switch back in one cl
   open. The record is written atomically with temp-and-rename (`repositories.ts`, `writeRecord`).
 
   ```text
-  merge: { id, started, base: [ids], ours, theirs,
+  merge: { id, started, base: [ids], displayBase: id | null, ours, theirs,
            conflicts: [{ path, kind, base?, ours?, theirs? }],          // blob ids; absent side omitted
            resolutions: { <path>: { ours?, theirs?, choice, blob?, add?: { <path>: blob }, by, detail?, at } },
            commit? }                                                    // set just before the final checkout
@@ -213,31 +236,74 @@ resolution that still matches. There is one merge per repository at a time.
   each card with `repo.resolve` as soon as it is checked (§9.2), so finished cards are stored in the pending merge and
   nothing reaches the KB. Remaining cards show the manual choices and 「繼續 AI 合併」. The person can still 取消合併
   to drop everything. This choice wastes no model calls and never leaves the KB half-merged.
-- **Fetch.** The fetch is cancellable as today (`signal` through `withService`, `repos.ts:80-87`). Merging and
-  committing are local Git calls that take the same signal.
+- **Fetch, push and helper waits: a core fix in 1.0.67.** *Corrected in revision 2:* today the page's 停止 cannot
+  abort these calls.
+  - `repo.remote` gets no request signal at all. The HTTP route wires the connection close only for `helpers.run`,
+    `repo.service`, `repo.serviceList` and the BI calls (`apps/adapter/src/plugins/http.ts:249-262`; its comment says a
+    clone, push or pull "runs to its end").
+  - The frame forwards every call with the frame's unmount signal only (`apps/web/src/app-frame.js:379`).
+  - The page's `pull()` and `pushNow()` (`ui/kb.js:1337-1338`, `:1371-1372`) and the chain's `helpers.run`
+    (`ui/runs.js:67`) pass no signal.
+
+  That already breaks the owner's "every wait can be cancelled" policy, so the fix is part of this work (§9.6). Merging
+  and committing are local Git calls that take the same signal.
 
 ### 5.4 Crash and shutdown recovery
 
-- **Before `merge.commit` is set.** Nothing changed in the KB. On the next open, the page sees `merge` in
-  `repo.list` and shows the merge screen again.
-- **`merge.commit` set, HEAD not yet moved** (crash before or during the final `reset --keep`). On the next serialized
-  call for that repository, core finishes it with `reset -q --hard <merge.commit>` (keeping `.index/`) and clears
-  `merge`. This is safe because the tree was checked clean right before the commit was built. A hand edit made in the
-  folder after the crash would be overwritten; the folder is for looking only (pipeline §3.3).
-- **HEAD equals `merge.commit`.** The merge finished. Core clears `merge`.
-- A leftover `.git/index.lock` is removed by `GitRunner`'s existing lock clean-up after a killed Git.
+**Recovery runs only under the repository's lock.** `AppRepositories.list` calls `view()` for every record without
+`serialize()` (`repositories.ts:213-241`), and that must stay lock-free.
+
+- **Normal path.** `view()` and `list()` only read. When a record has `merge.commit` set, `view()` reports the merge
+  as `finishing` and starts the recovery through `this.serialize(plugin, id, …)`. Every serialized change of that
+  repository (apply, revert, discard, remote, the merge calls) also runs it first, inside its own lock.
+- **Recovery steps:**
+  - **`merge.commit` not set.** Nothing changed in the KB. The page sees `merge` in `repo.list` and shows the merge
+    screen again.
+  - **`merge.commit` set, HEAD equals `merge.commit`.** The merge finished. Core moves `merge` to `lastMerge` and
+    clears it.
+  - **`merge.commit` set, HEAD equals `merge.ours`.** The crash came before or during the final checkout. Core
+    finishes it with `reset -q --hard <merge.commit>` (keeping `.index/`) and clears `merge`. This is safe because the
+    tree was checked clean right before the commit was built. A hand edit made in the folder after the crash would be
+    overwritten; the folder is for looking only (pipeline §3.3).
+  - **`merge.commit` set, HEAD is neither.** Something else moved HEAD, which cannot happen through OEP. Core clears
+    `merge.commit`, keeps the open merge, and leaves the folder alone. The next `mergeCommit` recomputes (§5.2).
+- **Failed checkout** (for example a file locked on Windows). `mergeCommit` sets `merge.commit`, and then
+  `reset --keep` throws while HEAD is still not `merge.commit`. In that case `mergeCommit`, still inside its lock:
+  1. runs `reset -q --hard <merge.ours>`, keeping `.index/`;
+  2. clears `merge.commit`, keeping the open merge and its resolutions;
+  3. returns `repo-failed`.
+
+  Recovery therefore never finalizes a merge whose checkout failed. If step 1 fails too, `merge.commit` is cleared
+  anyway, and the dirty tree is reported by the next change as `repo-dirty`, with 捨棄資料夾中的手動修改 (pipeline
+  §3.3).
+- **Stale locks.** `GitRunner.clearCheckoutLocks` acts only for the source service's checkouts
+  (`apps/adapter/src/knowledge-git/git.ts:162-170`), not for `AppRepositories`. Recovery, `mergeAbort` and the start of
+  every merge build therefore remove:
+  - `.git/index.lock`;
+  - `.git/oep-merge.index` and `.git/oep-merge.index.lock`;
+  - `*.lock` under `.git/refs/`.
+
+  This uses the existing `removeGitLocks` (`git.ts:60-70`), exported for this purpose. It runs only inside the
+  repository's lock, so no live Git of OEP holds them.
 
 ## 6. After the merge: review without a gate
 
 - After `repo.mergeCommit`, the page shows 「已合併他人的更新」 with three lists:
-  - **AI 合併的卡片**: each with a four-pane view (共同版本 / 我的 / 對方的 / 合併結果) and two buttons, 改用我的 and
-    改用對方的;
+  - **AI 合併的卡片**: each with a four-pane view (共同版本 / 我的 / 對方的 / 合併結果) and three buttons: 改用我的,
+    改用對方的, and 改為兩者都保留 (the §4.1 rename, as a `merge-fix` commit). A card that the worker flagged
+    「可能有遺漏內容」 (see below) is listed first, with its view already open;
   - **依規則處理**: `kb.json`, `selection.json`, Skill and question-set results, each with 改用我的 / 改用對方的 where it
     applies;
   - **你選擇的**: the manual choices.
 - **An override is an ordinary new commit.** A worker job stages that side's file from the merge commit's parent (§9.3
   `stageAt`), writes it, and commits it with `repo.apply` as `Kind: merge-fix`. 改用對方的 on a `modified-deleted`
   card removes the card.
+- **「可能有遺漏內容」 is a hint, not a gate.** The worker sets it when:
+  - the merged card drops a raw SHA-256 that ours or theirs cited; or
+  - its body is under 70 % of the longer input body, measured in characters after the header.
+
+  The card is still applied. The flag only orders the list and opens the view, and it is stored with the resolution
+  as `detail` (`ai gateway; may-drop`).
 - Nothing waits for this review: the merge is already committed and the index is rebuilt (§10.3).
 - The lists come from core's record `lastMerge` (§9.4), so they survive restarts and later commits. They stay until
   the next merge.
@@ -247,9 +313,11 @@ resolution that still matches. There is one merge per repository at a time.
 - **撤銷上一次 stays import-only** (pipeline §3.3, `repositories.ts:431-456`). A merge commit is `Kind: merge`.
   `repo.mergeCommit` writes the record without `undoable`, so undo is unavailable directly after a merge, as after a
   pull today. An import made after the merge is undoable as usual. The page's existing 「無法撤銷」 note gets the text
-  「上一次變更是合併他人的更新，無法用撤銷上一次還原。」
+  「上一次變更是合併他人的更新，無法用撤銷上一次還原。」 `undoBlocked`, `lastLine` and `editionChange`
+  (`ui/kb.js:794-839`) gain cases for `merge` (「已合併他人的更新」) and `merge-fix` (「已改用另一方的版本」); neither is
+  undoable.
 - **Kinds.** The app's `KINDS` (`plugins/knowledge/payload/kbapp/commit.py:13`) gains `merge` and `merge-fix`.
-- **No 「回到合併前」 button in 1.0.8** (recommendation; owner question 2):
+- **No 「回到合併前」 button in 1.0.8** (owner, 2026-12-18; §15 question 2):
   - the per-card overrides of §6 cover the common case;
   - reverting a merge in Git (`revert -m 1`) marks the other side's changes as already merged, so a later 取得更新
     would **not** bring them back, which would surprise everyone;
@@ -276,15 +344,22 @@ resolution that still matches. There is one merge per repository at a time.
 
 - **Authors of both sides.** Today every commit's author is the app identity `Knowledge <oep.knowledge@oep.invalid>`
   (`repositories.ts:402`, pipeline §6.2.1), so Git alone cannot tell who did what. From 1.0.67:
-  - core appends `Maintainer: <member>` to every commit it makes on a repository **that has a service remote**
-    (`apply`, `revert`, merge). `<member>` is the knowledge-service member name of this OEP's connection
-    (`repo.service` status `username`); local-only KBs get no trailer;
+  - core appends `Maintainer: <member>` to commits it makes on a repository **that has a service remote** (`apply`,
+    `revert`, merge), with `git interpret-trailers` on the message before the commit;
+  - **lookup:** `AppRepositories` has no service connection, so the runtime passes it an optional resolver
+    `maintainer(record) => string | undefined`. That resolver returns the connection's `username` only when a
+    connection exists **and** its `serviceId` equals `record.remote.serviceId`
+    (`ServiceConnection.current()`, as `repos.ts:102` reads it). In every other case (no remote, signed out,
+    disconnected, another service, or a lookup that throws) it returns nothing, and the commit is made without the
+    trailer. A missing name never fails or delays a commit, including the unattended Telegram intake commits;
   - the merge commit lists the distinct `Maintainer` values of `B..O` and `B..T` as `Maintainers-Ours` and
-    `Maintainers-Theirs`. Commits from before 1.0.67 count as 「未記錄」;
+    `Maintainers-Theirs`. **「未記錄」** is shown (and written as `unrecorded`) in a list when at least one commit of
+    that side carries no `Maintainer` trailer. That covers commits from before 1.0.67 and commits made while
+    disconnected. A side whose commits all lack it shows only 「未記錄」;
   - the author stays the app identity, so nothing that reads authors today changes.
 
   The service already records who pushed (`apps/kb-server/src/receive.ts:32`, `GITEA_PUSHER_NAME`); this puts the same
-  name into the KB's own history (owner question 1).
+  name into the KB's own history (owner, 2026-12-18; §15 question 1).
 
 ## 8. Push
 
@@ -294,10 +369,14 @@ resolution that still matches. There is one merge per repository at a time.
   - **merged with no conflicts, or only rule and AI resolutions that passed the check:** commit, then push at once;
   - **conflicts left for the person:** stop on the merge screen. After 完成合併, the page pushes, because the person
     asked for a push.
-- **A race.** If the push is refused again because someone pushed in between, the page repeats pull-merge-push.
-  There is no retry count and no time limit: each round is visible as progress, and 停止 ends it.
+- **A race.** If the push is refused again because someone pushed in between, the page repeats pull-merge-push, but
+  only while the pull actually **advanced** (`state` is `fast-forward` or `merged`). A pull that returns `current` or
+  `ahead` while the push is still refused stops the loop and shows the refusal, because repeating it would change
+  nothing. Every advancing round triggers the index rebuild (§10.3) before the next push. There is no retry count and
+  no time limit: each round is visible as progress, and 停止 ends it (§9.6).
 - **跑完自動推送 / 全部自動執行** (`pushAfterRun`, `ui/kb.js:1322`): a non-fast-forward refusal runs the same
-  pull-merge-push without asking. It stops on the merge screen only if a card is left for the person.
+  pull-merge-push without asking. It stops on the merge screen only if a card is left for the person (owner,
+  2026-12-18; §15 question 5).
 - **Background runs never push** (`KNOWLEDGE_TELEGRAM_INTAKE` §4), so they never pull or merge either.
 
 ## 9. Core interface (OEP 1.0.67)
@@ -319,10 +398,19 @@ All new calls are page calls with the existing scope (`dataScope: "plugin-worksp
 
 ### 9.2 `repo.resolve`
 
+The two forms are told apart by the caller, as `repo.apply` (worker) and `repo.revert` (page) are today:
+
+- The worker form is handled in the job branch of the runtime's method switch (`if (job)`, beside `repo.apply` at
+  `runtime.ts:1507`).
+- The page form is handled in the page branch (beside `repo.revert` at `runtime.ts:1569`).
+- Each side refuses the other's shape with `runtime-input`. A worker call from a job without `job.merge` is
+  `runtime-forbidden`.
+
 - **Page form:** `{ id, mergeId, path, choice: 'ours' | 'theirs' }`. Recorded as `by: person`. Choosing a side where
   the path is absent deletes it. Returns the merge view.
 - **Worker form:** `{ mergeId, items: [{ path, by: 'rule' | 'ai', detail? }], add?: [path] }`. This is only for a job
-  started with `repo: { id, merge: mergeId }`. Each item's content is the job's `out/repo/<path>`; a missing file means
+  started with `repo: { id, merge: mergeId }`. `runtime.ts` stores that as `job.merge` beside `job.repo`
+  (`runtime.ts:466`). Each item's content is the job's `out/repo/<path>`; a missing file means
   "delete". `add` lists extra new paths from `out/repo/` (the renamed card of 兩者都保留). An added path that exists in
   ours, theirs or the merged tree is refused with `runtime-input`, so nothing is overwritten silently. Core writes the
   blobs (`hash-object -w`), updates `refs/oep/merge/keep` and stores the resolutions. A resolution may replace an
@@ -331,10 +419,27 @@ All new calls are page calls with the existing scope (`dataScope: "plugin-worksp
 
 ### 9.3 Staging for merge jobs
 
-`jobs.start { repo: { id, stage, merge: mergeId } }` stages, read-only:
+`jobs.start { repo: { id, stage, merge: { id: mergeId, paths? } } }` stages, read-only:
 
-- `in/merge/base/<path>`, `in/merge/ours/<path>` and `in/merge/theirs/<path>` for every conflicted path;
-- `in/merge/files.txt`, the provisional merged tree's paths, so the card check knows every raw file;
+- `in/merge/base/<path>`, `in/merge/ours/<path>` and `in/merge/theirs/<path>` for the conflicted paths. With
+  `paths`, only those paths are staged: a list of paths or folder prefixes such as `["cards/", "kb.json"]`, or one card
+  for `merge-view`. `base/` is left out when the merge has no base (§3.1). The base is the display base.
+- `in/merge/tree/kb.json` and `in/merge/tree/skill/…`: these files **as they are in the provisional merged tree**
+  (theirs-only changes applied, plus the rule resolutions already recorded).
+  - *Revision 2:* `in/repo/` stages ours, so without this a `kb.json`, `skill/SKILL.md` or `skill/merge.md` changed
+    only on theirs would make `merge-cards` use the wrong Skill.
+  - The app's merge chain runs `merge-rules` first, so `merge-cards` sees the Skill files that will be committed.
+- `in/merge/raw-sha256.json`: `{ "<raw path>": "<64 hex>" }` for every `raw/` path of the provisional tree.
+  - `check_card` needs full SHA-256 values (`kbapp/card.py:26`, `:208`), and raw names carry only a prefix of 12 or
+    more hex characters (`kbapp/rawname.py:1-6`).
+  - Core never opens the app's index (pipeline §4), so it cannot reuse the app's raw cache (`kbapp/place.py:60-75`).
+    Instead it keeps its own map from Git blob id to SHA-256 in `repos/<id>.raw-sha256.json`, next to the record. A
+    blob id fixes the bytes, so an entry never goes stale.
+  - Core hashes only the blobs missing from that map, by streaming `git cat-file blob <id>` through SHA-256: on the
+    first merge of a KB that is every raw blob, and afterwards only the new ones, mostly theirs. No raw bytes are
+    copied into the job folder.
+  - Hashing is a cost, not a limit, and it is cancellable with the call's signal. The map is deleted with the
+    repository.
 - `in/merge.json`, the merge view.
 
 The job may call the worker form of `repo.resolve`.
@@ -348,7 +453,9 @@ the existing `repositoryPath` and `.git` checks (pipeline §6.2.1).
 - **`repo.mergeStatus { id }`** returns `{ merge: view | null, lastMerge: summary | null }`.
   - The view is `{ id, started, ours, theirs, conflicts: [{ path, kind, resolution: null | { choice, by, detail? } }],
     counts: { theirs, ours, conflicts, open }, maintainers: { ours: [..], theirs: [..] } }`.
-  - `lastMerge` is `{ commit, parents: [ours, theirs], base, resolutions: [{ path, kind, choice, by, detail? }] }`,
+  - The view also carries `base: string[]` and `displayBase: string | null`, as in the record (§5.1).
+  - `lastMerge` is `{ commit, parents: [ours, theirs], base: string[], displayBase: string | null, resolutions:
+    [{ path, kind, choice, by, detail? }] }`,
     kept in the record after a commit and replaced by the next one.
 - **`repo.list`** entries gain `merge: { id, open } | null`, so the list screen can show 「合併中」.
 - **`repo.mergeCommit { id, mergeId }`**:
@@ -356,7 +463,8 @@ the existing `repositoryPath` and `.git` checks (pipeline §6.2.1).
   - if any path is still open, returns `{ state: 'conflicts', merge }` instead of committing (not an error: the page
     just shows the list);
   - otherwise builds the commit (§3.1, message in §7), sets `merge.commit`, checks it out, moves `merge` to
-    `lastMerge`, drops `undoable`, copies `title`/`about`, and returns `{ state: 'merged', head }`.
+    `lastMerge`, drops `undoable`, copies `title`/`about`, and returns `{ state: 'merged', head }`. A failed
+    checkout restores ours and keeps the open merge (§5.4 "Failed checkout").
 - **`repo.mergeAbort { id }`** returns `{ head }`. It is idempotent and succeeds even with no open merge.
 - **`AppRepositories`.** Recovery (§5.4) runs at the start of every serialized change and of `view`.
   `repo.delete` also removes the merge refs (the folder goes anyway).
@@ -376,7 +484,35 @@ the existing `repositoryPath` and `.git` checks (pipeline §6.2.1).
 - `apps/adapter/src/knowledge-git/git.ts`: the `indexFile` option.
 - `apps/web/src/app-frame.js:11-18`: the method names.
 - `apps/adapter/src/http/messages.ts`: wording.
+- `apps/adapter/src/knowledge-git/git.ts`: export `removeGitLocks` (§5.4).
+- `AppRepositories`: the constructor takes the optional `maintainer` resolver (§7). The runtime builds it from the
+  service connection that `repos.ts` already holds.
 - Pipeline §3.5 and §6.2 point here.
+
+### 9.6 Per-call cancellation (core fix, OEP 1.0.67)
+
+This applies to every long page call, not only to merges.
+
+1. **Bridge** (`apps/app-sdk/lib/app-bridge.js`, its template copy, and the app's copy
+   `plugins/knowledge/payload/ui/app-bridge.js`). Today the page client's `call(method, params)` has no cancel. It gains an optional
+   `{ signal }`; when the signal aborts, the client posts `{ cancel: <call id> }` on the port. This is an additive
+   message under the same bridge MAJOR; an older host ignores it.
+2. **Frame host** (`apps/web/src/app-frame.js:379`, `app-bridge-host.js`). Each forwarded call gets its own
+   `AbortController`, combined with the unmount signal, and `api.call(method, params, signal)` gets that combined
+   signal. A `cancel` message aborts that call's controller, which closes its HTTP request.
+3. **HTTP route** (`apps/adapter/src/plugins/http.ts:249-262`). `repo.remote`, `repo.clone`, `repo.mergeCommit` and
+   the merge-staging `jobs.start` join the list that passes `client.signal` (the response `close` handler) to
+   `runtime.call`. `helpers.run` is already on that list, so step 2 is all it needs.
+   - The route's comment that a clone, push or pull "runs to its end" is replaced: closing the page or pressing 停止
+     ends them.
+   - Disabling the app, uninstalling it and shutting down still end them through `grant.stop`, as today
+     (`runtime.ts:1578`).
+4. **What a cancelled call leaves.** A fetch or push leaves the KB unchanged; Git's own lock clean-up applies. A
+   pull-merge stops before `merge.commit` is set, or completes its commit step under the lock, so the KB is never
+   half-merged. A `helpers.run` stops the helper through the existing `cancelled` failure.
+5. **Page wiring.** `pull()` and `pushNow()` pass the `stageWork` signal (`ui/kb.js:1337`, `:1371`). `runs.js` passes
+   its `signal` to `helpers.run` (`ui/runs.js:67`) and propagates `merge` (and its `paths`) to every chained step's
+   `repo` (`ui/runs.js:70`), as it does `id` and `stage`.
 
 ## 10. App (Knowledge 1.0.8)
 
@@ -389,7 +525,7 @@ the existing `repositoryPath` and `.git` checks (pipeline §6.2.1).
   2. Rule-based paths are resolved at once by the first chain step (§10.2). Their rows show 「依規則處理」.
   3. The AI merge runs for every card conflict, with a progress line 「AI 合併卡片 3 / 12（Gateway）」 and 停止.
   4. Cards that fell back show the title (from the card header; else the id), 我的 vs 對方的, a side-by-side preview
-     (the `merge-view` worker job reads `in/merge/…`), and 保留我的 / 保留對方的 / 兩者都保留. Bulk actions
+     (the `merge-view` worker job reads `in/merge/…`, §10.2), and 保留我的 / 保留對方的 / 兩者都保留. Bulk actions
      「其餘全部保留我的」 and 「其餘全部保留對方的」 are offered for long lists; neither is preselected.
   5. When nothing is open, 完成合併 → `repo.mergeCommit`. With no fallback cards, this happens **automatically**: AI and
      rule results need no approval.
@@ -414,24 +550,52 @@ The merge reuses the page's existing chain runner (`runChain`, `ui/kb.js:317`) w
 
 1. **`merge-rules`**: §4.2 for every non-card conflict, plus the keep-modified rule for card delete conflicts. One
    `repo.resolve` call with `by: rule`.
-2. **`merge-cards`**, Gateway path: one `models.generate` per conflicted card. After each card:
-   - run `check_card` against the Skill that §4.2 left in the merged tree and the raw paths of `in/merge/files.txt`;
-   - call `repo.resolve` (`by: ai`, `detail: gateway`) if the card passed, otherwise record it as a fallback in the job
-     output.
-
-   The job stops near the existing per-job bounds (600 s and 512 calls; pipeline §6.3) and returns `next` with the
-   remaining cards, as `run_generate` does (`kbapp/runner.py:185-271`). On `context-too-long` there is no splitting,
-   because a card is the unit: that card falls back to manual with the reason.
-3. **`merge-cards`**, helper path (Claude Code or Codex): the `prepare` step writes the prompt and one input folder per
-   card (ancestor, mine, theirs, `SKILL.md`, `merge.md`) and returns `next.helpers` with **one helper run per card**,
-   exactly like `prepare_helper` (`kbapp/runner.py:294-330`). The following `place` step checks and resolves as
-   above.
-4. The last job returns `{ open: [paths], fallback: [{ path, reason }] }` for the page.
+2. **`merge-cards`**, Gateway path: one `models.generate` per conflicted card. The job is staged with
+   `merge: { paths: ["cards/"] }` plus `in/merge/tree/` (§9.3). For each card:
+   - **Output handling:**
+     - strip a surrounding fenced code block (```markdown, ```md or ```), as `parse_cards` does
+       (`kbapp/runner.py:68-70`);
+     - **`finish: "length"`**: the output is truncated, so it is never checked. The card falls back to manual with the
+       reason;
+     - **`context-too-long`**: there is no splitting, because a card is the unit. That card falls back too.
+   - **Checking:** run `check_card` against the Skill from `in/merge/tree/skill/SKILL.md` and the full SHA-256 values
+     of `in/merge/raw-sha256.json`.
+   - **Rendering:** a passing card is re-rendered with `origin` kept: `import` if either side's card was `import`,
+     else ours' origin.
+   - **Resolving:** call `repo.resolve` (`by: ai`, `detail: gateway`, plus `; may-drop` when §6 flags it) **at once**,
+     so a cancel keeps it. A failing card is recorded as a fallback in the job output.
+   - **`model-unavailable` or `call-budget`** (the Gateway is down, or the job's call budget is used up) do **not**
+     drop the remaining cards to manual. The job returns `next` with the remaining cards and `pause: true`, and the page
+     shows 「AI 合併暫停：<原因>」 with 「繼續 AI 合併」. `call-budget` is normally avoided earlier: before each card the
+     job checks `host.budget.near(calls=2, seconds=…)` (`kbapp/host.py:42-44`, as `convertjob.py:99` does) and
+     chains to a fresh job.
+   - The job stops near the existing per-job bounds (600 s and 512 calls; pipeline §6.3) and returns `next` with the
+     remaining cards, as `run_generate` does (`kbapp/runner.py:185-271`).
+3. **`merge-cards`**, helper path (Claude Code or Codex): **one card per round trip**, so nothing finished is lost.
+   *Revision 2:* the chain runner runs every helper task of one `next` and only then the following step
+   (`ui/runs.js:60-69`), so one `prepare` for all cards would lose cards 1…n−1 on a cancel or a single failure.
+   - **`merge-prepare-one`** writes the prompt and the inputs for the next open card (ancestor, mine, theirs,
+     `SKILL.md`, `merge.md`) and returns `next.helpers` with exactly one task and `input.step: 'merge-place-one'`.
+     This reuses `prepare_helper`'s staged-input shape (`kbapp/runner.py:294-330`).
+   - **`merge-place-one`** finds that helper's output and checks it exactly as on the Gateway path. It resolves the
+     card at once (`by: ai`, `detail: claude-code` or `codex`), or records the fallback, and returns `next` to
+     `merge-prepare-one` for the following card.
+   - A failed helper run (`helper-failed`) is a fallback for that card only, and the chain moves on. Today any
+     `helpers.run` error ends the whole run (`ui/runs.js:67`). The task therefore carries `optional: true`: `runs.js`
+     catches a helper error for such a task, except `cancelled`, and passes `helperFailed: <code>` in the next step's
+     input instead. 停止 between or
+     during runs keeps every card already resolved.
+4. The last job returns `{ open: [paths], fallback: [{ path, reason }], paused?: reason }` for the page.
 
 Other worker changes:
 
-- `merge-view` (for the preview panes) and `merge-fix` (overrides, §6) jobs;
-- the index change for duplicate raw SHA-256 (§4.1);
+- **`merge-view`** (the preview panes), staged with `merge: { paths: [<one card>] }` or `stageAt` for one card.
+  - Its result must fit the 192 KiB result frame (`kbapp/dispatch.py:37`) inside the 256 KiB bridge frame. Each pane
+    is therefore cut the way `fit_card` cuts a card (`kbapp/pageops.py:146`), with the budget split across the
+    panes, and a cut pane says 「已截斷」.
+  - The whole file stays available through 開啟檔案 (`nav.open repo-file`) once committed.
+- **`merge-fix`** (the overrides of §6), including 改為兩者都保留;
+- the `raw_alias` index table and the `read_raw` path fallback (§4.1);
 - `KINDS` gains `merge` and `merge-fix` (§7).
 
 Every job is cancellable with the page's 停止. There is no new count, size or time limit. Cost is one model call (or
@@ -482,7 +646,7 @@ fast-forward. The service needs no change. Checked against the code:
 | No validation or refusal of user content | The merge Skill is used if it decodes; otherwise the default is used silently. Uploaded merge Skills are not checked. The card check that already applies to every card also applies to merged cards; a failure only falls back to the person's choice and refuses nothing. |
 | No new approval gates | Clean, rule and AI merges are committed without approval. Overrides come afterwards. |
 | No time limits | No timeout is added. Page Git calls keep none (`git.ts:220`). Model and helper calls use the existing paths. |
-| Every wait can be cancelled | Fetch, the AI run and every job can be cancelled with 停止 or shutdown; 取消合併 always works; recovery finishes or keeps a merge after a crash. |
+| Every wait can be cancelled | §9.6 adds per-call cancellation, so fetch, push, clone and helper runs stop on 停止 (today they do not). The AI run and every job stop on 停止 or shutdown, keeping finished cards. 取消合併 always works. Recovery finishes or keeps a merge after a crash, under the repository's lock. |
 
 ## 13. Tests
 
@@ -509,6 +673,24 @@ fast-forward. The service needs no change. Checked against the code:
 8. **Criss-cross.** Two merge bases give a conflict, never a silent choice.
 9. **Older caller.** `repo.remote pull` without `merge` still refuses `repo-diverged` (Knowledge 1.0.6 path).
 10. **Cancel.** A fetch cancelled with the signal leaves no merge record.
+10a. **Failed checkout.** `reset --keep` is made to fail (a test hook that throws, or a file held open on Windows).
+     Check: HEAD is ours, the tree is clean, `merge.commit` is cleared, the resolutions are kept and `repo-failed` is
+     returned. The next `repo.list` does **not** finalize the merge.
+10b. **Recovery under the lock.** A `repo.list` running at the same time as an `apply` never runs a reset outside
+     `serialize`; a `list` with no `merge.commit` takes no lock.
+10c. **Stale locks.** Leftover `.git/index.lock`, `oep-merge.index(.lock)` and `refs/**/*.lock` are removed by
+     recovery, `mergeAbort` and a new merge build.
+10d. **Merge bases.** With no base, all common paths are `both-added` and `in/merge/base/` is absent. With two bases,
+     the display base is `merge-base O T`, and a rule path whose bases disagree takes theirs, or an empty base for the
+     set merges.
+10e. **`.index/` on the service.** A theirs commit that tracks `.index/…` merges without tracking it and without
+     breaking the checkout.
+10f. **Staging.** `in/merge/tree/` holds theirs' `skill/SKILL.md` when only theirs changed it.
+     `in/merge/raw-sha256.json` has full SHA-256 values. A second merge hashes only new blobs.
+10g. **Maintainer resolver.** It returns nothing when disconnected, signed in to another `serviceId`, or when it
+     throws. Commits still succeed without the trailer, and the merge lists 「未記錄」.
+10h. **Per-call cancellation (§9.6).** A bridge `cancel` aborts `repo.remote` push and pull and `helpers.run` through
+     the HTTP close. An older host ignores the message.
 
 **App** (`plugins/knowledge/tests`, fake core and fake model as in the existing app tests):
 
@@ -529,7 +711,19 @@ fast-forward. The service needs no change. Checked against the code:
 19. **Older core.** With `host.info().methods` lacking `repo.mergeCommit`, the page sends no `merge`, shows
     「需要 OEP 1.0.67」, and pull stays fast-forward only.
 20. **Push flow on the page.** Refused push → 「先取得更新再推送」 → merged → pushed. With a fallback card, the page
-    stops on the merge screen and pushes after 完成合併.
+    stops on the merge screen and pushes after 完成合併. A pull that returns `current` while the push is still refused
+    ends the loop. Each advancing round reindexes.
+21. **Gateway details.** A fenced answer is unwrapped and passes. `finish: length` falls back without a check.
+    `model-unavailable` pauses with 「繼續 AI 合併」 and keeps the remaining cards open. `origin` is kept.
+22. **Helper route, one card per round trip.** A cancel after card 2 of 4 keeps cards 1 and 2 resolved. A failed
+    helper run on card 3 falls back for card 3 only, and card 4 still runs.
+23. **「可能有遺漏內容」.** A merged card that drops a cited SHA-256, or shrinks under 70 %, is applied, flagged, listed
+    first and opened.
+24. **`merge-view` size.** Four large panes fit the 192 KiB result with 「已截斷」.
+25. **Alias read.** `oep_kb_read_raw { path }` with the dropped alias of a duplicate SHA-256 answers with the
+    canonical file.
+26. **Page cases.** `undoBlocked`, `lastLine` and `editionChange` handle `merge` and `merge-fix`. On a
+    `deleted-modified` card, 改用我的 deletes it.
 
 **Integration** (release gate for 1.0.67 with Knowledge 1.0.8): two OEP data folders on one test machine against a
 local kb-server, using synthetic cards only. Run tests 1, 2, 5 and 11 end to end, plus a restart during an open merge.
@@ -538,30 +732,35 @@ local kb-server, using synthetic cards only. Run tests 1, 2, 5 and 11 end to end
 
 | Part | Hours |
 | --- | --- |
-| Core: file-level merge, record, recovery, `Maintainer` trailers, `indexFile` | 2.5 |
-| Core: calls (`pull merge`, `resolve` ×2, `mergeStatus`, `mergeCommit`, `mergeAbort`), staging `merge`/`stageAt`, method list | 1.5 |
-| Core tests 1–10 | 1.5 |
-| App: rules, `merge-view`, `merge-fix`, index duplicate SHA-256, `KINDS` | 1.5 |
-| App: AI merge chain (Gateway and helper), default merge Skill, `prompts/merge.md`, check fallback | 2.0 |
-| App: page (merge screen, review lists, push flow, 設定 line, older core), help text | 2.5 |
-| App tests 11–20 | 2.0 |
+| Core: file-level merge, merge bases, `.index/` drop, record, serialized recovery, failed-checkout restore, lock clean-up, `Maintainer` resolver, `indexFile` | 3.5 |
+| Core: calls (`pull merge`, `resolve` split by caller, `mergeStatus`, `mergeCommit`, `mergeAbort`), `job.merge`, staging (`paths`, `tree/`, `raw-sha256.json` with the blob map, `stageAt`), method list | 2.0 |
+| Core: per-call cancellation (bridge cancel message, frame controllers, HTTP route list, SDK and app bridge copies) | 1.5 |
+| Core tests 1–10h | 2.5 |
+| App: rules, `merge-view` with pane cutting, `merge-fix` (incl. 改為兩者都保留), `raw_alias`, `KINDS`, page kind cases | 2.0 |
+| App: AI merge chain (Gateway with pause and budget; helper one card per round trip; `runs.js` `optional` tasks, `merge` propagation and signal), default merge Skill, `prompts/merge.md`, check fallback, 「可能有遺漏內容」 | 3.0 |
+| App: page (merge screen, review lists, push flow and retry rule, 設定 line, older core), help text | 2.5 |
+| App tests 11–26 | 2.5 |
 | Integration run and one review round with fixes | 2.0 |
-| **Total** | **15.5** |
+| **Total** | **21.5** |
 
-Without the AI merge (manual choices only) the total would be about 12 h. The AI merge adds about 3.5 h.
+Revision 1 estimated 15.5 h. The review's additions bring it to 21.5 h, inside Gemini's 18–22 h range:
+- cancellation, +1.5 h;
+- staging and recovery hardening, +1.5 h;
+- the helper per-card flow and Gateway details, +1 h;
+- more tests, +1.5 h;
+- page cases and pane cutting, +0.5 h.
 
-## 15. Open questions for the owner (each with a recommendation)
+Without the AI merge (manual choices only) it would be about 16.5 h.
 
-1. **Member names in the KB's history.** Should core write the service member name into commits (`Maintainer:`
-   trailers) so the merge can name both sides? *Recommended: yes.* Only members of that KB can read its history, and
-   the service already records who pushed. The alternative is anonymous merges ("this computer" / "the service").
-2. **「回到合併前」.** *Recommended: no button in 1.0.8* (§7). Per-card overrides cover the need, and a Git merge revert
-   makes later pulls silently skip the other side's changes. Revisit if field use shows a need.
-3. **Theirs wins for non-card conflicts** (Skill, `kb.json` title/about, questions, unknown files). *Recommended: yes*,
-   with 改用我的 afterwards (§4.2). The alternative, "mine wins", would push one person's settings over everyone
-   else's on the next push.
-4. **Helper route granularity.** One Claude Code / Codex run per conflicted card. *Recommended: yes for 1.0.8.* It is
-   the simplest, shows per-card progress and makes cancel precise. Batching several cards per run is a later
-   optimisation if conflicts turn out to be numerous.
-5. **Automatic pull-merge on 跑完自動推送.** *Recommended: yes* (§8), stopping only for cards left to the person. This is
-   consistent with "no approval for AI merges".
+## 15. Owner answers (2026-12-18)
+
+All five were answered as recommended. Nothing is open.
+
+1. **Member names in the KB's history: yes.** Core writes the `Maintainer:` trailer. It is omitted cleanly when the
+   OEP is disconnected or connected to a different `serviceId` (§7, the resolver).
+2. **「回到合併前」: no button in 1.0.8** (§7). Per-card overrides cover the need, and a Git merge revert makes later
+   pulls skip the other side's changes. This may be revisited if field use shows a need.
+3. **Non-card conflicts take theirs**, with 改用我的 afterwards (§4.2).
+4. **One Claude Code / Codex run per conflicted card** (§10.2, one card per round trip).
+5. **Automatic pull-merge on 跑完自動推送**: the refused auto-push falls back to merge-then-push and stops only for
+   cards left to the person (§8).

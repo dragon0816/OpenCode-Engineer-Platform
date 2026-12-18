@@ -4559,10 +4559,12 @@ Design: [KNOWLEDGE_MULTI_MAINTAINER](design/KNOWLEDGE_MULTI_MAINTAINER.md); deci
   page, worker, help text, older-core fallback, tests, estimate.
 - [x] Owner addition (2026-12-18): card conflicts merged by AI with a default or per-KB merge Skill (`skill/merge.md`),
   applied without approval, reviewed afterwards with 改用我的 / 改用對方的; fallback to manual when the card check fails.
-- [ ] Owner answers to §15 (member names in history, no 回到合併前, theirs wins for non-card files, one helper run per
-  card, automatic pull-merge on 跑完自動推送).
-- [ ] Gemini review of the design.
-- [ ] Core in OEP 1.0.67 (≈ 5.5 h incl. tests 1–10).
-- [ ] Knowledge 1.0.8 with the Telegram intake (≈ 8 h incl. tests 11–20); integration gate with two data folders
-  and a local kb-server (≈ 2 h incl. review).
+- [x] Owner answers to §15 (2026-12-18, all as recommended).
+- [x] Gemini review of `dbf0f60` (changes requested) and revision 2 fixes: serialized recovery and failed-checkout
+  restore, merged-tree and full SHA-256 staging, per-call cancellation core fix, helper merge one card per round trip,
+  Gateway details, raw alias correction, locks, merge bases, `.index/`, sizes, page cases.
+- [ ] Gemini re-check of revision 2.
+- [ ] Core in OEP 1.0.67 (≈ 9.5 h incl. per-call cancellation and tests 1–10h).
+- [ ] Knowledge 1.0.8 with the Telegram intake (≈ 10 h incl. tests 11–26); integration gate with two data folders
+  and a local kb-server (≈ 2 h incl. review). Total ≈ 21.5 h.
 - [ ] Not pushed, not merged to `main`.
