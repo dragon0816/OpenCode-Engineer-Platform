@@ -273,7 +273,15 @@ def questions_job(job, host, request):
         start = max(0, int(request.get("cursor") or 0))
     except (TypeError, ValueError):
         start = 0
-    page, budget = [], LIST_BYTES
+    return question_page(questions, skipped, start, LIST_BYTES)
+
+
+BUNDLED_BYTES = 64 * 1024  # the first page of the set that a browse answer carries (1.0.6), next to its cards
+
+
+def question_page(questions, skipped, start, budget):
+    """``{questions, total, skipped, next}``: the questions from ``start`` within ``budget`` bytes (at least one)."""
+    page = []
     for item in questions[start:]:
         size = _size(item)
         if page and size > budget:

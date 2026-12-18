@@ -9,7 +9,7 @@ import json
 import re
 import uuid
 
-from . import kbmeta, selection
+from . import bench, kbmeta, selection
 from .card import check_card, valid_id
 from .chain import _latest, _mark, _marked, failure, page_reason
 from .commit import message, valid_run
@@ -101,6 +101,12 @@ def browse_job(job, host, request):
         head = request.get("head")
         if head and head != index.built_from:
             result["stale"] = True
+        if request.get("questions"):
+            # 1.0.6 (field test: stage 5 waited 30–60 s for its own jobs): the browse that follows every change also
+            # brings the question set's first page (questions.json is staged with it), so opening 測試 needs no job;
+            # a larger set continues with ``questions`` from ``next``.
+            questions, skipped = bench.load(job.repo)
+            result["questionSet"] = bench.question_page(questions, skipped, 0, bench.BUNDLED_BYTES)
         return result
     except Refusal as refusal:
         return _refused(refusal)
@@ -183,6 +189,7 @@ def card_job(job, host, request):
 
 
 RAW_WINDOW = 40000  # characters of a rendition the side view shows at once (within the worker frame)
+RAW_BYTES = 120 * 1024  # the window as the frame counts it (ASCII-escaped JSON)
 SHA256 = re.compile(r"[0-9a-f]{64}")
 WORD = re.compile(r"\S+")
 
@@ -232,6 +239,9 @@ def raw_text_job(job, host, request):
         newline = text.rfind("\n", 0, start)
         start = newline + 1 if newline >= 0 and start - newline < 500 else start
     window = text[start:start + RAW_WINDOW]
+    # 1.0.6 (review B1): the frame counts JSON with non-ASCII escaped; 40000 CJK characters are 240 KB there.
+    while len(json.dumps(window, ensure_ascii=True)) > RAW_BYTES:
+        window = window[:len(window) * 3 // 4]
     marks = [[begin - start, end - start] for begin, end in ranges
              if begin >= start and end <= start + len(window)]
     return {"sha256": sha, "text": window, "offset": start, "length": len(text), "marks": marks,
@@ -292,13 +302,25 @@ def settings_job(job, host, request):
 LIST_PAGE = 300  # rows of raw-list and card-list per job answer
 
 
+LIST_BYTES = 128 * 1024  # one page as the worker frame counts it (JSON, non-ASCII escaped: a CJK character is 6 bytes)
+
+
 def _page(rows, request):
+    """Rows from ``cursor``: at most LIST_PAGE and LIST_BYTES (1.0.6, review B1: long CJK titles and tags overflowed the
+    192 KiB frame at 300 rows), at least one."""
     try:
         start = max(0, int(request.get("cursor") or 0))
     except (TypeError, ValueError):
         start = 0
-    following = start + LIST_PAGE
-    return rows[start:following], (str(following) if following < len(rows) else None)
+    shown, budget = [], LIST_BYTES
+    for row in rows[start:start + LIST_PAGE]:
+        size = len(json.dumps(row, ensure_ascii=True)) + 2
+        if shown and size > budget:
+            break
+        shown.append(row)
+        budget -= size
+    following = start + len(shown)
+    return shown, (str(following) if following < len(rows) else None)
 
 
 def raw_list_job(job, host, request):
