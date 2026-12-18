@@ -510,7 +510,7 @@ test('stage jobs on real core: a header-less Skill, store, raw-list, select, gen
       assert.equal((await job({ op: 'db-query', sql: 'SELECT 1; SELECT 2' }, ['.index/index.sqlite'])).failed.kind, 'multiple');
       // 1.0.6: 結構 and 說明 (EXPLAIN QUERY PLAN) in the real worker; helper tables are marked.
       const schema = await job({ op: 'db-schema', table: 'raw' }, ['.index/index.sqlite']);
-      assert.deepEqual(schema.columns.find((column: Json) => column.name === 'path'), { name: 'path', type: 'TEXT', notnull: false, default: null, pk: 1 });
+      assert.deepEqual(schema.columns.find((column: Json) => column.name === 'path'), { name: 'path', type: 'TEXT', notnull: true, default: null, pk: 1 }); // a STRICT table's primary key is NOT NULL
       assert.match(schema.sql, /^CREATE TABLE raw/);
       const plan = await job({ op: 'db-query', sql: 'SELECT path FROM raw WHERE sha256 = ?1', explain: true }, ['.index/index.sqlite']);
       assert.equal(plan.explain, true);
