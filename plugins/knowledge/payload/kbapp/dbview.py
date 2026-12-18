@@ -133,7 +133,7 @@ def fit_answer(answer, budget=ANSWER_BYTES):
                     break
             while size(row) + 1 > left and len(row) > 1:
                 row = row[:-1]
-                answer["columnsCut"] = len(answer["columns"])
+                answer.setdefault("columnsCut", len(answer["columns"]))
             if size(row) + 1 <= left:
                 answer["rows"].append(row)
                 answer["columns"] = answer["columns"][:len(row)]

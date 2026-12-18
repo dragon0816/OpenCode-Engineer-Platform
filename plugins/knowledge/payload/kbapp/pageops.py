@@ -146,16 +146,18 @@ def _unindexed_card(job, index, card_id):
 def fit_card(card, budget=ANSWER_BYTES):
     """A card answer within ``budget`` bytes as the worker frame counts them (1.0.6 second review #3).
 
-    A card that fits is answered as it is. Otherwise its parsed header (the page does not show it) is left out, then
-    the section bodies are cut in order, each to what is left, and the answer says so: ``cut`` (the characters of the
-    whole bodies) and ``file`` (``cards/<id>.md``, which the page offers to open in full). When even the title, tags,
-    relations and raw files leave no room, ``stripped`` is set and only the id, title and file are answered."""
+    A card that fits is answered as it is. Otherwise its parsed header (the page does not show it) is left out; when
+    that is enough, nothing else changes. Then the section bodies are cut in order, each to what is left, and the
+    answer says so: ``cut`` (the characters of the whole bodies) and ``file`` (``cards/<id>.md``, which the page offers
+    to open in full). When even the title, tags, relations and raw files leave no room, ``stripped`` is set and only
+    the id, title and file are answered."""
     if size(card) <= budget:
         return card
-    whole = sum(len(section["body"]) for section in card["sections"])
-    card = dict(card, header={}, cut=whole, file="cards/" + card["id"] + ".md")
-    if size(card) <= budget:
+    card = dict(card, header={})
+    if size(card) <= budget:  # the header alone: nothing the page shows was cut
         return card
+    card["cut"] = sum(len(section["body"]) for section in card["sections"])
+    card["file"] = "cards/" + card["id"] + ".md"
     sections = card["sections"]
     card["sections"] = [dict(section, body="") for section in sections]
     left = budget - size(card)

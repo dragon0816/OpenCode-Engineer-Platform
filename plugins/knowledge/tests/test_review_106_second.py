@@ -39,6 +39,18 @@ class FitAnswerRowsTests(unittest.TestCase):
         self.assertFalse(answer["cut"])
 
 
+class ColumnsCutTests(unittest.TestCase):
+    """Re-check: trimming the first row keeps the column count an earlier cut recorded."""
+
+    def test_an_earlier_columns_cut_is_kept(self):
+        names = ["c%05d" % i for i in range(5000)]  # the names alone are too long for the budget
+        row = [10 ** 15 + i for i in range(5000)]  # numbers cannot be shortened: the row is trimmed too
+        answer = dbview.fit_answer({"columns": names, "rows": [row]}, budget=30000)
+        self.assertEqual(answer["columnsCut"], 5000)
+        self.assertLess(len(answer["columns"]), 1500)
+        self.assertEqual(len(answer["rows"][0]), len(answer["columns"]))
+
+
 class CardSizeTests(unittest.TestCase):
     """#3: a card with long CJK sections is answered within the frame, cut and marked, with its file named."""
 
@@ -71,7 +83,9 @@ class CardSizeTests(unittest.TestCase):
         card = pageops.fit_card(self.card([("Summary", CJK * 3000)]))  # with the header (72 KB) it does not fit
         self.assertEqual(card["header"], {})
         self.assertEqual(card["sections"][0]["body"], CJK * 3000)
-        self.assertEqual(card["file"], "cards/probe-card.md")
+        # Re-check: nothing the page shows was cut, so no 「只顯示前面一部分」 notice.
+        self.assertNotIn("cut", card)
+        self.assertNotIn("file", card)
 
     def test_a_card_whose_tags_alone_are_too_large_is_stripped(self):
         tags = {"kind%d" % i: [CJK * 100] for i in range(400)}
