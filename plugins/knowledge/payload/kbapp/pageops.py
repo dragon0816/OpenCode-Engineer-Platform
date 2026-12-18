@@ -16,7 +16,7 @@ from .commit import message, valid_run
 from .header import parse_document
 from .host import HostError
 from .place import existing_cards
-from .rawname import name_prefix
+from .rawname import shown_name
 from .reasons import Refusal, reason
 from .skill import parse_skill
 from .tools import Index, find
@@ -299,15 +299,6 @@ def _page(rows, request):
         start = 0
     following = start + LIST_PAGE
     return rows[start:following], (str(following) if following < len(rows) else None)
-
-
-def shown_name(path):
-    """The stored raw file name as a person reads it: without the hash prefix (raw/<prefix>-stem.ext → stem.ext)."""
-    base = path.rsplit("/", 1)[-1]
-    prefix = name_prefix(path)
-    if prefix and base.startswith(prefix + "-") and len(base) > len(prefix) + 1:
-        return base[len(prefix) + 1:]
-    return base
 
 
 def raw_list_job(job, host, request):

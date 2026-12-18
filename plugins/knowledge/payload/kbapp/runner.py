@@ -91,19 +91,25 @@ def _renditions(job, handles):
     return found
 
 
-def _names(job, handles):
-    names = {}
+def index_names(job):
+    """sha256 -> repository path of the raw files in the staged index (empty without a usable index)."""
+    paths = {}
     index = job.repo / ".index" / "index.sqlite"
     if index.is_file():
         try:
             connection = connect_readonly(index)
             try:
                 for row in connection.execute("SELECT sha256, path FROM raw"):
-                    names[row["sha256"]] = row["path"].rsplit("/", 1)[-1]
+                    paths[row["sha256"]] = row["path"]
             finally:
                 connection.close()
         except Exception:
             pass
+    return paths
+
+
+def _names(job, handles):
+    names = {sha: path.rsplit("/", 1)[-1] for sha, path in index_names(job).items()}
     for handle in handles:
         try:
             state = json.loads((job.output(handle) / "convert.json").read_text(encoding="utf-8"))
@@ -152,8 +158,9 @@ def _skill(job, request):
     """(Skill, the SKILL.md text the model or helper reads): a picked Skill (更換 Skill) as it will be stored, else the
     KB's own. Neither is ever refused."""
     from .place import picked_skill  # place imports this module's neighbours; a late import avoids a cycle
-    if request.get("skill"):
-        skill, data = load_skill(picked_skill(job, request["skill"]), _kb_title(job))
+    if request.get("skill") or request.get("change"):
+        # A Skill change: the picked Skill, or the built-in general Skill when nothing was picked (1.0.6).
+        skill, data = load_skill(picked_skill(job, request.get("skill")), _kb_title(job))
     else:
         data = (job.repo / "skill" / "SKILL.md").read_bytes()
         skill = parse_skill(data, _kb_title(job))

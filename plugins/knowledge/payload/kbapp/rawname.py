@@ -70,3 +70,12 @@ MEDIA_TYPES = {
 def media_type(path):
     ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
     return MEDIA_TYPES.get(ext, "application/octet-stream")
+
+
+def shown_name(path):
+    """The stored raw file name as a person reads it: without the hash prefix (raw/<prefix>-stem.ext → stem.ext)."""
+    base = path.rsplit("/", 1)[-1]
+    prefix = name_prefix(path)
+    if prefix and base.startswith(prefix + "-") and len(base) > len(prefix) + 1:
+        return base[len(prefix) + 1:]
+    return base

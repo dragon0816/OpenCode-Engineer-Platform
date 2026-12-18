@@ -13,6 +13,7 @@ Requests (``op: place``)::
 Staged repository paths: kb.json, skill/, cards/, raw/ and .index/index.sqlite (its raw table saves re-hashing).
 """
 
+import re
 from datetime import datetime, timezone
 
 from . import index, kbmeta
@@ -151,7 +152,24 @@ def _renditions(job, handles):
     return found
 
 
-def _check_all(candidates, skill, known_raw, blocked_ids, rejected):
+SHA_IN_PATH = re.compile(r"(?:^|/)([0-9a-f]{64})(?:/|$)")
+
+
+def source_raw(candidate, known_raw):
+    """The raw file (SHA-256) a produced card came from, or None (1.0.6 per-file outcomes): the first raw file its
+    header cites that is known, else the raw folder of the Gateway output (``cards/<sha256>/…``)."""
+    try:
+        header, _, _ = parse_document(candidate["data"])
+        for item in header.get("raw") or []:
+            if isinstance(item, dict) and item.get("sha256") in known_raw:
+                return item["sha256"]
+    except Refusal:
+        pass
+    match = SHA_IN_PATH.search(candidate["source"])
+    return match.group(1) if match else None
+
+
+def _check_all(candidates, skill, known_raw, blocked_ids, rejected, by_raw=None):
     accepted = {}
     for candidate in candidates:
         card, reasons = check_card(candidate["data"], candidate["file"], skill, known_raw)
@@ -159,10 +177,14 @@ def _check_all(candidates, skill, known_raw, blocked_ids, rejected):
             card, reasons = None, [reason("card-id-duplicate", id=card.id)]
         if card is not None and card.id in blocked_ids:
             card, reasons = None, [reason("card-id-imported", id=card.id)]
+        sha = source_raw(candidate, known_raw) if by_raw is not None else None
         if card is None:
-            rejected.append({"file": candidate["file"], "source": candidate["source"], "reasons": reasons})
+            rejected.append({"file": candidate["file"], "source": candidate["source"], "reasons": reasons, "sha256": sha})
         else:
             accepted[card.id] = card
+        if sha:
+            counts = by_raw.setdefault(sha, {"accepted": 0, "rejected": 0})
+            counts["accepted" if card is not None else "rejected"] += 1
     return accepted
 
 
@@ -205,7 +227,8 @@ def place(job, host, request):
                 keep_import[card_id] = existing
                 blocked.add(card_id)
 
-    accepted = _check_all(candidates, skill, known_raw, blocked, rejected)
+    by_raw = {}
+    accepted = _check_all(candidates, skill, known_raw, blocked, rejected, by_raw)
     host.progress(30)  # the page's stage row: 檢查 is done when the commit is made; 60+ is 建立索引
 
     # Raw files: cited by an accepted card and not yet in the KB are stored under a new safe name.
@@ -241,7 +264,9 @@ def place(job, host, request):
                 removed.append({"id": card_id, "origin": "skill", "title": existing["title"], "reasons": []})
 
     kb_changed = False
-    if path == "skill" and kind == "import":
+    if path == "skill":
+        # The raw files this Skill has worked on (② leaves them out next time). 1.0.6: a Skill change records the
+        # files it ran on too, so files that were still waiting when the Skill changed are not run a second time.
         processed = {sha for sha in run_raw if sha in inventory or sha in cited}
         processed |= {sha for sha in request.get("processed") or [] if sha in inventory}
         before = set(kb["skillRaw"])
@@ -258,6 +283,7 @@ def place(job, host, request):
         "raw": {"stored": [{key: item[key] for key in ("sha256", "name", "path")} for item in stored],
                 "unused": unused},
         "skipped": sorted(set(skipped)),  # names of links not followed (plain strings, as in the run summary)
+        "byRaw": by_raw,  # sha256 -> {accepted, rejected}: the cards each raw file gave (1.0.6 per-file outcomes)
         "committed": False, "head": request.get("head"),
     }
     if kind == "import" and not accepted:

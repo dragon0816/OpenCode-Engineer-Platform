@@ -27,8 +27,9 @@ from .commit import valid_run
 from .convertjob import STATE as CONVERT_STATE, run_convert
 from .kbmeta import load as load_kb
 from .place import init, place, store_raw
+from .rawname import shown_name
 from .reasons import Refusal, reason
-from .runner import STATE as GENERATE_STATE, prepare_helper, raw_list, run_generate
+from .runner import STATE as GENERATE_STATE, index_names, prepare_helper, raw_list, run_generate
 
 MARK = "step.json"
 PLACE_STAGE = ["kb.json", "skill/", "cards/", "raw/", ".index/", "selection.json"]
@@ -194,12 +195,21 @@ def run_step(job, host, request):
         return _next(base, "generate" if processor == "gateway" else "prepare", seq, stage=GENERATE_STAGE, picks=False,
                      counts={"files": len(raw)})
     if step == "start" and kind == "skill":
-        raw = load_kb(job.repo / "kb.json")["skillRaw"]
+        raw = list(load_kb(job.repo / "kb.json")["skillRaw"])
+        # 1.0.6: also the raw files still waiting for cards, so a Skill change after a run that made no card at all
+        # (the Skill did not fit the data) works on them.
+        try:
+            raw += [sha for sha in pending_raw(job) if sha not in raw]
+        except Refusal:
+            pass  # no index yet: only the files the Skill has worked on
         base["raw"] = raw
         stage = ["kb.json", "skill/", ".index/"]
         return _next(base, "generate" if processor == "gateway" else "prepare", seq, stage=stage)
 
-    runner_request = {"run": run, "conversions": marked.get("convert", []), "skill": skill_handle}
+    # change: a Skill change uses the picked Skill, or the built-in general Skill when nothing was picked (1.0.6
+    # 「改用內建通用 Skill 重新擷取」), never the KB's current one.
+    runner_request = {"run": run, "conversions": marked.get("convert", []), "skill": skill_handle,
+                      "change": kind == "skill"}
     if kind in ("skill", "generate"):
         runner_request["raw"] = request.get("raw") or []
     if step == "generate":
@@ -264,7 +274,7 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
     conversions = marked.get("convert", [])
     place_request = {"run": run, "head": head, "cards": cards, "conversions": conversions}
     if kind == "skill":
-        place_request.update(kind="skill", skill=skill_handle)
+        place_request.update(kind="skill", skill=skill_handle, processed=request.get("raw") or [])
     elif kind == "generate":
         place_request.update(kind="import", path="skill", picks=[], processed=request.get("raw") or [])
     else:
@@ -275,7 +285,10 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
 
     rejected = []
     ocr = 0
-    names = {}
+    # Names of the raw files as people gave them: from the index for files already in the KB, from the conversion of
+    # this run for new ones (1.0.5 showed a generate run's refused files by their SHA-256).
+    names = {sha: shown_name(path) for sha, path in index_names(job).items()}
+    converted = []
     latest_convert = _latest(marked, "convert")
     if latest_convert:
         state = json.loads((job.output(latest_convert) / CONVERT_STATE).read_text(encoding="utf-8"))
@@ -283,24 +296,33 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
             names[sha] = entry.get("name", sha)
             if entry.get("status") == "rejected":
                 rejected.append(dict(name=entry["name"], **page_reason(entry["reason"])))
-            elif entry.get("ocrPages"):
-                ocr += 1
+            else:
+                converted.append(sha)
+                if entry.get("ocrPages"):
+                    ocr += 1
+    failed = {}  # sha256 -> reason: raw files the model or helper could not work on
     for handle in marked.get("generate", [])[-1:]:
         try:
             state = json.loads((job.output(handle) / GENERATE_STATE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = {}
         for sha, item in (state.get("rejected") or {}).items():
+            failed[sha] = item
             rejected.append(dict(name=names.get(sha, sha), **page_reason(item)))
     for handle in marked.get("prepare", [])[-1:]:
         try:
             missing = json.loads((job.output(handle) / "prepare.json").read_text(encoding="utf-8"))["missing"]
         except (OSError, ValueError, KeyError):
             missing = []
+        for item in missing:
+            failed[item["sha256"]] = item["reason"]
         rejected += [dict(name=names.get(item["sha256"], item["sha256"]), **page_reason(item["reason"])) for item in missing]
+    refused = {}  # sha256 -> the first reason one of its cards was refused for
     for entry in result["rejected"]:
         first = entry["reasons"][0] if entry["reasons"] else reason("run-invalid", detail="card")
         rejected.append(dict(name=entry["file"], **page_reason(first), reasons=entry["reasons"]))
+        if entry.get("sha256"):
+            refused.setdefault(entry["sha256"], first)
     removed = []
     # The page lists imported cards the new Skill no longer accepts (owner C1). Cards the Skill made are replaced by
     # this run's cards; they are removed in the commit but are not "removed imports".
@@ -309,7 +331,7 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
             continue
         first = entry["reasons"][0] if entry["reasons"] else reason("card-skill-failed", detail="")
         removed.append(dict(id=entry["id"], title=entry.get("title") or entry["id"], **page_reason(first)))
-    return {"summary": {
+    summary = {
         "kind": kind, "commit": result["head"] if result["committed"] else None,
         "accepted": sum(1 for item in result["accepted"] if item["status"] == "new"),
         "updated": sum(1 for item in result["accepted"] if item["status"] == "updated"),
@@ -318,4 +340,30 @@ def _place(job, host, request, kind, run, head, marked, helper_outputs, skill_ha
         # Links and junctions not followed: those core skipped in picked folders (input/staging.json, design §6.2)
         # and those the worker skipped in staged outputs. One shape everywhere: the names.
         "skipped": sorted(set(job.skipped_links()) | set(result.get("skipped") or [])),
-    }}
+    }
+    if kind != "cards":
+        # 1.0.6: what each raw file the model or helper worked on gave: cards, nothing (empty) or only refusals.
+        worked = [sha for sha in (request.get("raw") or converted)]
+        summary["files"] = file_outcomes(worked, names, result.get("byRaw") or {}, failed, refused)
+    return {"summary": summary}
+
+
+def file_outcomes(order, names, by_raw, failed, refused):
+    """[{sha256, name, outcome, cards, refused, reason?}] per raw file, in run order. ``outcome`` is ``cards`` (at
+    least one card accepted), ``rejected`` (the model or helper failed on the file, or every card it gave was refused;
+    ``reason`` says why) or ``empty`` (no card at all: the AI found nothing the Skill asks for)."""
+    files = []
+    for sha in dict.fromkeys(order):
+        counts = by_raw.get(sha) or {}
+        accepted, refusals = int(counts.get("accepted", 0)), int(counts.get("rejected", 0))
+        item = {"sha256": sha, "name": names.get(sha, sha), "cards": accepted, "refused": refusals}
+        if sha in failed:
+            item.update(outcome="rejected", **{"reason": page_reason(failed[sha])})
+        elif accepted:
+            item["outcome"] = "cards"
+        elif refusals:
+            item.update(outcome="rejected", reason=page_reason(refused[sha]) if sha in refused else None)
+        else:
+            item["outcome"] = "empty"
+        files.append(item)
+    return files
