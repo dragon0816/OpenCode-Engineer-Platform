@@ -39,6 +39,14 @@ label.inline { display: inline-flex; align-items: center; gap: var(--space-2); }
 .spinner { inline-size: 1em; block-size: 1em; border: 2px solid var(--line); border-top-color: var(--link); border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 1.0.6: a one-line status with a spinner (stage 5 loading/saving), and the stage 2 per-file result. */
+.progress-line { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-1) 0 var(--space-2); }
+.ingest-result { margin-top: var(--space-3); border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.ingest-result h3 { font-size: var(--text-base); margin: 0 0 var(--space-1); }
+.ingest-files li { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: 2px 0; border-bottom: 1px solid var(--line); }
+.ingest-files .name { font-family: ui-monospace, monospace; font-size: var(--text-sm); overflow-wrap: anywhere; flex: 1 1 16em; }
+.ingest-files [data-outcome="empty"], .ingest-files [data-outcome="rejected"] { color: var(--muted); }
+
 .rejected { list-style: none; margin: var(--space-2) 0 0; padding: 0; }
 .rejected li { display: grid; grid-template-columns: auto minmax(8em, max-content) 1fr; gap: var(--space-2); padding: var(--space-1) 0; }
 .rejected .cross { color: var(--error-text); }
@@ -182,22 +190,60 @@ main:has(.raw-panes) { max-width: 1400px; }
 
 /* 1.0.5: 4 產出知識庫 → 資料庫內容. */
 .edition-views { margin-bottom: var(--space-3); }
-.db-panes { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 4fr); gap: var(--space-3); align-items: start; }
-.db-list h3, .db-query h3, .db-main h3 { font-size: var(--text-base); margin: 0 0 var(--space-2); }
-.db-tables li { margin-bottom: var(--space-1); }
-.db-table { display: flex; justify-content: space-between; gap: var(--space-2); inline-size: 100%; text-align: start; }
-.db-table[aria-current="true"] { background: var(--selected); border-color: var(--focus); font-weight: 700; }
-.db-table-name { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
-.db-query { margin-top: var(--space-4); border-top: 1px solid var(--line); padding-top: var(--space-3); }
-.db-query textarea { inline-size: 100%; font-family: ui-monospace, monospace; }
-.table-scroll { overflow: auto; max-block-size: 60vh; border: 1px solid var(--line); border-radius: var(--radius-control); }
-table.rows { border-collapse: collapse; font-size: var(--text-sm); min-inline-size: 100%; }
-table.rows th, table.rows td { border-bottom: 1px solid var(--line); padding: var(--space-1) var(--space-2); text-align: start; vertical-align: top; }
-table.rows td { min-inline-size: 6ch; max-inline-size: 48ch; }
-table.rows td .cell { max-block-size: 9em; overflow: auto; overflow-wrap: break-word; white-space: pre-wrap; }
-table.rows thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
-table.rows th button.sort { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--text); white-space: nowrap; }
-.pager { margin-top: var(--space-2); align-items: center; }
+/* 1.0.6: in the style of sqlite-web — a table list on the left, 結構 | 內容 | 查詢 on the right, a dense striped grid. */
+main:has(.db-view) { max-width: 1400px; }
+.db-panes { display: grid; grid-template-columns: minmax(170px, 220px) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
+.db-side { display: grid; gap: var(--space-2); position: sticky; top: 0; }
+.db-side input[type="search"] { inline-size: 100%; }
+.db-tables { max-block-size: 60vh; overflow: auto; }
+.db-tables li { margin: 0; }
+.db-table { display: block; inline-size: 100%; text-align: start; border: 0; border-radius: var(--radius-control); background: none; color: var(--link);
+  padding: 2px var(--space-2); font-family: ui-monospace, monospace; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.db-table:hover { background: var(--selected); }
+.db-table[aria-current="true"] { background: var(--selected); color: var(--text); font-weight: 700; box-shadow: inset 3px 0 0 var(--focus); }
+.db-table[data-helper="true"] { color: var(--muted); }
+.db-helpers { font-size: var(--text-sm); border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.db-main { min-width: 0; }
+.db-table-title { font-family: ui-monospace, monospace; font-size: var(--text-lg); margin: 0 0 var(--space-2); }
+.db-table-title .muted { font-family: inherit; font-size: var(--text-sm); font-weight: 400; }
+.db-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--line); margin-bottom: var(--space-3); }
+.db-tabs [role="tab"] { border: 1px solid transparent; border-bottom: 0; border-radius: var(--radius-control) var(--radius-control) 0 0; background: none;
+  margin-bottom: -1px; padding: var(--space-1) var(--space-3); color: var(--link); }
+.db-tabs [role="tab"][aria-selected="true"] { border-color: var(--line); background: var(--surface); color: var(--text); font-weight: 700; }
+.db-main h4 { font-size: var(--text-sm); margin: var(--space-3) 0 var(--space-1); }
+.db-sql-text { margin: 0 0 var(--space-2); padding: var(--space-2); background: var(--code-surface, var(--canvas)); border: 1px solid var(--line);
+  border-radius: var(--radius-control); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.db-indexes li { margin-bottom: var(--space-2); }
+.mono { font-family: ui-monospace, monospace; }
+.db-query-head { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); }
+.db-query-head h3 { margin: 0; font-size: var(--text-base); }
+.db-query-head [aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
+.db-query-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3); align-items: start; margin-top: var(--space-2); }
+.db-query-main textarea { inline-size: 100%; min-block-size: 10em; font-family: ui-monospace, monospace; font-size: var(--text-sm); }
+.db-query-main .actions { align-items: center; }
+.db-definition { min-inline-size: 14em; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-control); font-size: var(--text-sm); }
+.db-definition h4 { margin-top: 0; font-family: ui-monospace, monospace; }
+#db-query-result h4 { font-size: var(--text-base); margin: var(--space-3) 0 var(--space-1); }
+.db-failed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.db-failed p { margin: 0; }
+.table-scroll { overflow: auto; max-block-size: 65vh; border: 1px solid var(--line); border-radius: var(--radius-control); }
+table.db-grid { border-collapse: collapse; font-size: var(--text-sm); min-inline-size: 100%; }
+table.db-grid th, table.db-grid td { border: 1px solid var(--line); padding: 2px var(--space-2); text-align: start; vertical-align: top; }
+table.db-grid tbody tr:nth-child(even) { background: var(--canvas); }
+table.db-grid tbody tr:hover { background: var(--selected); }
+table.db-grid thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; white-space: nowrap; }
+table.db-grid th button.sort { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--link); white-space: nowrap; }
+table.db-grid td.text { max-inline-size: 36ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+table.db-grid td.text.expanded { max-inline-size: 80ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+table.db-grid td.num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.db-grid td.tool, table.db-grid th.tool { inline-size: 1%; padding: 0 2px; }
+.db-copy { border: 0; background: none; padding: 0 var(--space-1); color: var(--muted); }
+.db-copy:hover { color: var(--link); }
+.db-null { display: inline-block; padding: 0 4px; border-radius: 3px; font-size: var(--text-xs); line-height: 1.4; color: var(--error-text); background: var(--error-surface); }
+.db-cut { margin-inline-start: var(--space-1); font-size: var(--text-xs); color: var(--muted); }
+.db-pager { margin-top: var(--space-2); align-items: center; gap: var(--space-1); }
+.db-pager button { min-inline-size: 2rem; padding: var(--space-1) var(--space-2); }
+.db-pager [role="status"] { padding: 0 var(--space-2); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 900px) {
   .raw-panes, .db-panes { grid-template-columns: 1fr; }
