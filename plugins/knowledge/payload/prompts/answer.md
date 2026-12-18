@@ -14,9 +14,10 @@ Rules:
 - List every card you used by its id (the `id` attribute of its `<card>` block).
 - Answer in the language of the question, briefly.
 
-Reply in exactly this form:
+How to write the reply (this describes the form; it is not text to copy):
 
-Found: yes or no
-Cards: the ids of the cards you used, separated by commas, or none
-
-Your answer.
+- The first line is `Found:` followed by `yes` when the cards answer the question, or `no` when they do not.
+- The second line is `Cards:` followed by the ids of the cards you used, separated by commas, or `none`.
+- Then one empty line.
+- Then the answer itself, in your own words, written out in full: the facts from the cards that answer the question, or
+  one sentence saying the cards do not answer it. Never write a placeholder, a label or an instruction in its place.

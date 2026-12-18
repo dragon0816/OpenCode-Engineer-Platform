@@ -95,11 +95,14 @@ class MatchTests(unittest.TestCase):
     def test_parse_answer_forms(self):
         reply = "Found: yes\nCards: `x100-calibration-interval`, gen-1\n\nEvery 18 months."
         self.assertEqual(bench.parse_answer(reply),
-                         {"answer": "Every 18 months.", "cards": ["x100-calibration-interval", "gen-1"], "found": True})
+                         {"answer": "Every 18 months.", "cards": ["x100-calibration-interval", "gen-1"], "found": True,
+                          "problem": None})
         self.assertEqual(bench.parse_answer("```\n**Found:** no\n**Cards:** none\n\nNot in the cards.\n```"),
-                         {"answer": "Not in the cards.", "cards": [], "found": False})
-        self.assertEqual(bench.parse_answer("Just text."), {"answer": "Just text.", "cards": [], "found": True})
-        self.assertEqual(bench.parse_answer(""), {"answer": "", "cards": [], "found": False})
+                         {"answer": "Not in the cards.", "cards": [], "found": False, "problem": None})
+        self.assertEqual(bench.parse_answer("Just text."), {"answer": "Just text.", "cards": [], "found": True,
+                                                                  "problem": None})
+        self.assertEqual(bench.parse_answer(""), {"answer": "", "cards": [], "found": False,
+                                                        "problem": "answer-empty"})
 
     def test_parse_verdict(self):
         self.assertEqual(bench.parse_verdict("YES\nBoth say 18 months."), ("yes", "Both say 18 months."))
@@ -383,6 +386,28 @@ class StageFiveTests(ChainCase):
         self.core.generate = short_model
         result = self.ask(LEGACY[0])["summary"]
         self.assertEqual((result["match"], result["retrieved"]), (True, 1))
+
+    def test_an_echoed_placeholder_or_empty_answer_is_a_failed_answer(self):
+        """1.0.6 field test: answers read literally 「Your answer.」 (the old prompt's last line, copied)."""
+        for reply, code in [("Found: yes\nCards: x100-calibration-interval\n\nYour answer.", "answer-placeholder"),
+                            ("Found: yes\nCards: none\n\n<your answer>", "answer-placeholder"),
+                            ("Found: yes\nCards: x100-calibration-interval\n\n", "answer-empty"),
+                            ("", "answer-empty")]:
+            self.core.generate = lambda system, user, reply=reply: {"content": reply}
+            self.assertEqual(self.ask(LEGACY[0])["error"], code, reply)
+
+    def test_parse_answer_problems(self):
+        self.assertEqual(bench.parse_answer("Found: yes\nCards: a\n\n**Your answer.**")["problem"], "answer-placeholder")
+        self.assertEqual(bench.parse_answer("Found: yes\nCards: a\n\n「答案」")["problem"], "answer-placeholder")
+        self.assertIsNone(bench.parse_answer("Found: yes\nCards: a\n\nYour answer is in card a: 18 months.")["problem"])
+        # A refusal may leave the sentence out: it is still the answer 「the cards do not answer this」.
+        self.assertIsNone(bench.parse_answer("Found: no\nCards: none")["problem"])
+        self.assertEqual(bench.parse_answer("Found: yes\nCards: a")["problem"], "answer-empty")
+
+    def test_the_answer_prompt_has_no_line_to_copy(self):
+        text = bench.prompt("answer.md")
+        self.assertNotIn("Your answer", text)
+        self.assertIn("not text to copy", text)
 
     def test_model_failure_is_a_plain_error_of_this_question(self):
         from kbapp.host import HostError

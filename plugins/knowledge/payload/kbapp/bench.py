@@ -564,10 +564,25 @@ def judge_text(question, answer):
 FIELD = re.compile(r"^\s*[*_`#>\s]*(found|cards)[*_`\s]*\s*[:：]\s*(.*?)\s*$", re.I)
 
 
+# 1.0.6 (field test): the reply form of 1.0.3–1.0.5 ended in the literal line "Your answer.", and models copied it.
+# The prompt now describes the form in words, and a reply whose answer is empty or only a placeholder is a failed
+# answer with a plain reason, never an answer.
+PLACEHOLDERS = {"your answer", "your answer here", "answer", "answer here", "the answer", "your reply", "reply",
+                "insert answer here", "answer goes here", "the answer itself", "你的回答", "您的回答", "回答", "答案",
+                "在此填寫答案", "在這裡寫答案", "你的答案", "您的答案"}
+_WRAP = re.compile(r"^[\s<\[(（「『\"'*_`]+|[\s>\])）」』\"'*_`.。:：!！]+$")
+
+
+def placeholder(answer):
+    """Whether the whole answer is a placeholder (「Your answer.」, ``<your answer>``, ``[答案]`` …)."""
+    return re.sub(r"\s+", " ", _WRAP.sub("", _fold(answer).strip())) in PLACEHOLDERS
+
+
 def parse_answer(text):
-    """{answer, cards, found} from a reply in the answer form. Lenient: without the form, the text is the answer.
-    Only the first ``Found:`` and the first ``Cards:`` line are fields; later ones are part of the answer (1.0.3 let a
-    body line overwrite ``Cards: none``)."""
+    """{answer, cards, found, problem} from a reply in the answer form. Lenient: without the form, the text is the
+    answer. Only the first ``Found:`` and the first ``Cards:`` line are fields; later ones are part of the answer (1.0.3
+    let a body line overwrite ``Cards: none``). ``problem`` is None, or ``answer-empty`` / ``answer-placeholder`` when
+    the reply holds no real answer (1.0.6); a reply that says ``Found: no`` may leave the answer out."""
     text = (text or "").replace("\r\n", "\n").strip()
     fence = re.fullmatch(r"```[a-zA-Z]*\n(.*)\n```", text, re.S)
     if fence:
@@ -586,9 +601,15 @@ def parse_answer(text):
             continue
         body.append(line)
     answer = "\n".join(body).strip()
+    refused = found is False
     if found is None:
         found = bool(answer)
-    return {"answer": answer, "cards": cards, "found": found}
+    problem = None
+    if answer and placeholder(answer):
+        problem = "answer-placeholder"
+    elif not answer and not refused:
+        problem = "answer-empty"
+    return {"answer": answer, "cards": cards, "found": found, "problem": problem}
 
 
 # 1.0.4 (Gemini review of 1.0.3): the verdict is read from the start of the first non-empty line, negatives before
@@ -724,6 +745,8 @@ def ask_job(job, host, request):
                     if error.code != "context-too-long" or not cards:
                         return failure(error.code)
                     cards = cards[:len(cards) // 2]
+            if parsed["problem"]:
+                return failure(parsed["problem"])
             verdict = None
             if question["answer"] and parsed["found"] and question["class"] != "no-evidence":
                 try:
@@ -733,6 +756,8 @@ def ask_job(job, host, request):
             return {"summary": _result(index, question, parsed, len(cards), verdict)}
         if step == "answered":
             parsed = parse_answer(_helper_text(job, helpers))
+            if parsed["problem"]:
+                return failure(parsed["problem"])
             retrieved = int(request.get("retrieved") or 0)
             if question["answer"] and parsed["found"] and question["class"] != "no-evidence":
                 job.write_file("judge.md", judge_text(question, parsed["answer"]))
