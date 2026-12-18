@@ -9983,3 +9983,34 @@ against the code first.
   - The `update-index` deletion format and `commit-tree` stdin are stated.
 - **Estimate.** ≈ 21.5 h (core ≈ 9.5 h, app ≈ 10 h, integration and review ≈ 2 h), up from 15.5 h. Without the AI merge
   it would be ≈ 16.5 h.
+
+## 2026-12-18 · Knowledge multi-maintainer design, revision 3: re-check fixes (branch `t3/kb-merge-design`)
+
+The Gemini re-check of `0edbaba` requested changes. Every item was checked against the code and taken. This entry
+adds to the two above; where they differ, this one wins.
+
+- **Cancel reaches the page (blocker).**
+  - Today `ui/core.js` `call` passes no options to `oep.call` (`:62-65`), and `asCoreError` (`:21-28`) turns an
+    `AbortError` into `CoreError('20')`. So `kb.js:305` and the `optional` helper rule would miss a cancel.
+  - Fix: `call(method, params, options)` forwards `signal`; `AbortError` maps to `cancelled`; one `isCancel` check is
+    used everywhere. A cancelled optional helper run ends the run and never becomes a per-card fallback.
+- **`basesDiffer` (blocker).** Only the display base is staged, so core flags a conflict whose bases differ (two or
+  more bases, differing in mode, blob or presence). `merge-rules` checks the flag before using the base.
+- **`jobs.start` stays off the HTTP close list.** It answers at once (`runtime.ts:1544`); staging and hashing run under
+  `job.signal` (`runtime.ts:506`) and are cancelled through `jobs.cancel` (`ui/core.js:108-113`).
+- **Pause ends the chain.** A paused merge returns `summary` with `paused`, never a `next`, because `runs.js:53-55`
+  runs any `next`. 「繼續 AI 合併」 passes the fallback paths as `skip`.
+  - Helper `helper-missing`, `helper-signed-out` and unavailable `helper-failed` pause too (`runtime.ts:1365-1368`).
+- **Helper staging bounded.** `merge-place-one` returns `next.outputs: []`, and `merge-prepare-one` passes only the
+  previous place output, so each place job stages at most three handles (`runs.js:58-59`, `chain.py:105-118`).
+- **Streaming hash.** `GitRunner.run` buffers stdout up to 96 MiB (`git.ts:19`, `:207-218`). The new
+  `GitRunner.hashBlob` pipes `cat-file blob` into SHA-256, and the blob map is written atomically because staging runs
+  outside `serialize`.
+- **Nits.**
+  - The `merge: { id, paths? }` shape is used everywhere.
+  - The view has `finishing`; opening such a KB waits in `repo.mergeStatus` under the lock.
+  - Maintainer ranges are `O --not <all bases>`, or whole sides with no base.
+  - 兩者都保留 ids are cut to fit 80 characters (`card.py:32-33`), and the `id:` line is rewritten without
+    `check_card`.
+  - `merge-fix` has its own `undoBlocked` text.
+- **Estimate.** ≈ 22.5 h (+1 h: cancel mapping, streaming hash, pause summary, `basesDiffer`, tests).

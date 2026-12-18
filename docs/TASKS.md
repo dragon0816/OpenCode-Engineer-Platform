@@ -4563,8 +4563,11 @@ Design: [KNOWLEDGE_MULTI_MAINTAINER](design/KNOWLEDGE_MULTI_MAINTAINER.md); deci
 - [x] Gemini review of `dbf0f60` (changes requested) and revision 2 fixes: serialized recovery and failed-checkout
   restore, merged-tree and full SHA-256 staging, per-call cancellation core fix, helper merge one card per round trip,
   Gateway details, raw alias correction, locks, merge bases, `.index/`, sizes, page cases.
-- [ ] Gemini re-check of revision 2.
-- [ ] Core in OEP 1.0.67 (≈ 9.5 h incl. per-call cancellation and tests 1–10h).
-- [ ] Knowledge 1.0.8 with the Telegram intake (≈ 10 h incl. tests 11–26); integration gate with two data folders
-  and a local kb-server (≈ 2 h incl. review). Total ≈ 21.5 h.
+- [x] Gemini re-check of revision 2 (changes requested) and revision 3 fixes: page cancel mapping in `ui/core.js`,
+  `basesDiffer`, `jobs.start` cancel via `jobs.cancel`, paused summary with `skip`, helper pause and bounded staging,
+  streaming `hashBlob` with an atomic map, nits.
+- [ ] Gemini re-check of revision 3.
+- [ ] Core in OEP 1.0.67 (≈ 10 h incl. per-call cancellation and tests 1–10k).
+- [ ] Knowledge 1.0.8 with the Telegram intake (≈ 10.5 h incl. tests 11–30); integration gate with two data folders
+  and a local kb-server (≈ 2 h incl. review). Total ≈ 22.5 h.
 - [ ] Not pushed, not merged to `main`.

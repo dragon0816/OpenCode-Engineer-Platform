@@ -1,7 +1,9 @@
 # Knowledge: several maintainers of one knowledge base (design)
 
-Status: design, revision 2 (2026-12-18). Revision 2 records the owner's answers (§15) and resolves the Gemini review of
-`dbf0f60` (list in DECISIONS 2026-12-18 「Knowledge multi-maintainer design, revision 2」). Docs only; no product code. Core ships in **OEP 1.0.67**, the app side in
+Status: design, revision 3 (2026-12-18).
+- Revision 2 records the owner's answers (§15) and resolves the Gemini review of `dbf0f60` (list in DECISIONS
+  2026-12-18 「Knowledge multi-maintainer design, revision 2」).
+- Revision 3 resolves the re-check of `0edbaba` (DECISIONS 「… revision 3」). Docs only; no product code. Core ships in **OEP 1.0.67**, the app side in
 **Knowledge 1.0.8** (together with the Telegram intake of [KNOWLEDGE_TELEGRAM_INTAKE](KNOWLEDGE_TELEGRAM_INTAKE.md)).
 Base: [KNOWLEDGE_PIPELINE_APP](KNOWLEDGE_PIPELINE_APP.md) (cited as "pipeline §n"). App: `plugins/knowledge`
 (`oep.knowledge`). Knowledge service: `apps/kb-server`.
@@ -77,6 +79,11 @@ theirs T (the service's fetched `main`); "absent" counts as a value:
     not staged.
   - **Rules (§4.2) when the bases disagree on a path:** the set merges (`selection.json`, `questions.json`) use an
     empty base, so nothing is dropped; every other rule takes theirs.
+  - **How the worker knows.** Core sets `basesDiffer: true` on a conflict entry, in the record (§5.1), the view (§9.4)
+    and `in/merge.json`, when there are two or more bases and they differ at that path, in mode or blob or because the
+    path is present in only some of them. Only the display base is staged, so `merge-rules` checks the flag before it
+    reads `in/merge/base/<path>`. The AI merge still gets the display base as the ancestor, and the prompt says that it
+    is approximate when the flag is set.
 - **No rename detection.** Card ids are file names, so a rename is a delete plus an add.
 - **Commands** (all through `AppRepositories.run`, `apps/adapter/src/plugins/repositories.ts`, which already pins
   `--work-tree` and the git dir):
@@ -134,8 +141,12 @@ theirs T (the service's fetched `main`); "absent" counts as a value:
   Skill happened to give the same id. For `both-modified` it creates near-duplicates, so the page says so.
   Mechanics:
   - theirs keeps the id;
-  - mine gets the first free id `<id>-2`, `<id>-3`, … across ours, theirs and the merged tree;
-  - the worker rewrites the header `id:` so that `check_card`'s file-name rule (`card.py:402`) holds;
+  - mine gets the first free id `<id>-2`, `<id>-3`, … across ours, theirs and the merged tree. Ids are at most 80
+    characters (`valid_id`, `card.py:32-33`), so the stem is cut first to leave room for the suffix, with any
+    trailing `-` removed so that the id pattern still holds;
+  - the worker rewrites the header `id:` line directly, so that `check_card`'s file-name rule (`card.py:402`) holds.
+    It does **not** run `check_card` on the renamed card: that card was mine and already accepted, and checking it
+    against a Skill that theirs may have changed could refuse a card the person asked to keep;
   - relations of other cards that point to the old id keep pointing at theirs;
   - `selection.json` exclusions of the old id stay with theirs.
 - **Raw files.** A raw file never conflicts in practice. The same SHA-256 under two different names (A imported
@@ -200,7 +211,7 @@ person who pulled is the one looking at the result and can switch back in one cl
 
   ```text
   merge: { id, started, base: [ids], displayBase: id | null, ours, theirs,
-           conflicts: [{ path, kind, base?, ours?, theirs? }],          // blob ids; absent side omitted
+           conflicts: [{ path, kind, base?, ours?, theirs?, basesDiffer? }], // blob ids; absent side omitted
            resolutions: { <path>: { ours?, theirs?, choice, blob?, add?: { <path>: blob }, by, detail?, at } },
            commit? }                                                    // set just before the final checkout
   ```
@@ -315,7 +326,11 @@ resolution that still matches. There is one merge per repository at a time.
   pull today. An import made after the merge is undoable as usual. The page's existing 「無法撤銷」 note gets the text
   「上一次變更是合併他人的更新，無法用撤銷上一次還原。」 `undoBlocked`, `lastLine` and `editionChange`
   (`ui/kb.js:794-839`) gain cases for `merge` (「已合併他人的更新」) and `merge-fix` (「已改用另一方的版本」); neither is
-  undoable.
+  undoable. `undoBlocked` (`ui/kb.js:794-807`) gets an explicit case for each, with its own reason:
+  - `merge`: 「上一次變更是合併他人的更新，無法用撤銷上一次還原。」
+  - `merge-fix`: 「上一次變更是合併後改用另一方的版本，無法用撤銷上一次還原；可在合併清單中再改回。」
+
+  Neither case falls through to the generic `undo.notLatest`.
 - **Kinds.** The app's `KINDS` (`plugins/knowledge/payload/kbapp/commit.py:13`) gains `merge` and `merge-fix`.
 - **No 「回到合併前」 button in 1.0.8** (owner, 2026-12-18; §15 question 2):
   - the per-card overrides of §6 cover the common case;
@@ -352,8 +367,9 @@ resolution that still matches. There is one merge per repository at a time.
     (`ServiceConnection.current()`, as `repos.ts:102` reads it). In every other case (no remote, signed out,
     disconnected, another service, or a lookup that throws) it returns nothing, and the commit is made without the
     trailer. A missing name never fails or delays a commit, including the unattended Telegram intake commits;
-  - the merge commit lists the distinct `Maintainer` values of `B..O` and `B..T` as `Maintainers-Ours` and
-    `Maintainers-Theirs`. **「未記錄」** is shown (and written as `unrecorded`) in a list when at least one commit of
+  - the merge commit lists the distinct `Maintainer` values of each side as `Maintainers-Ours` and
+    `Maintainers-Theirs`. The commits of a side are `git log O --not <every merge base>`, and the same for T. With no
+    base, they are all commits of O and all commits of T. **「未記錄」** is shown (and written as `unrecorded`) in a list when at least one commit of
     that side carries no `Maintainer` trailer. That covers commits from before 1.0.67 and commits made while
     disconnected. A side whose commits all lack it shows only 「未記錄」;
   - the author stays the app identity, so nothing that reads authors today changes.
@@ -409,7 +425,7 @@ The two forms are told apart by the caller, as `repo.apply` (worker) and `repo.r
 - **Page form:** `{ id, mergeId, path, choice: 'ours' | 'theirs' }`. Recorded as `by: person`. Choosing a side where
   the path is absent deletes it. Returns the merge view.
 - **Worker form:** `{ mergeId, items: [{ path, by: 'rule' | 'ai', detail? }], add?: [path] }`. This is only for a job
-  started with `repo: { id, merge: mergeId }`. `runtime.ts` stores that as `job.merge` beside `job.repo`
+  started with `repo: { id, stage, merge: { id: mergeId, paths? } }` (§9.3). `runtime.ts` stores that as `job.merge` beside `job.repo`
   (`runtime.ts:466`). Each item's content is the job's `out/repo/<path>`; a missing file means
   "delete". `add` lists extra new paths from `out/repo/` (the renamed card of 兩者都保留). An added path that exists in
   ours, theirs or the merged tree is refused with `runtime-input`, so nothing is overwritten silently. Core writes the
@@ -438,7 +454,14 @@ The two forms are told apart by the caller, as `repo.apply` (worker) and `repo.r
   - Core hashes only the blobs missing from that map, by streaming `git cat-file blob <id>` through SHA-256: on the
     first merge of a KB that is every raw blob, and afterwards only the new ones, mostly theirs. No raw bytes are
     copied into the job folder.
-  - Hashing is a cost, not a limit, and it is cancellable with the call's signal. The map is deleted with the
+  - **Streaming.** `GitRunner.run` buffers all of stdout up to its 96 MiB `outputLimit` (`git.ts:19`, `:207-218`), so
+    it cannot hash large raw files. A new `GitRunner.hashBlob(gitDir, blobId, signal)` pipes `git cat-file blob <id>`
+    stdout straight into `createHash('sha256')`. It holds no buffer and has no size limit, and it uses the same
+    environment, isolation and cancellation as `run`.
+  - **Atomic map.** Staging runs in the job, outside `serialize`, so `repos/<id>.raw-sha256.json` is written with a
+    temporary file and a rename (as `writeRecord` does). Two stagings at once may each write their own map. The last
+    one wins, and a lost entry only costs one more hash later, because the map is a cache.
+  - Hashing is a cost, not a limit, and it is cancelled with `job.signal` (§9.6 step 3). The map is deleted with the
     repository.
 - `in/merge.json`, the merge view.
 
@@ -451,13 +474,17 @@ the existing `repositoryPath` and `.git` checks (pipeline §6.2.1).
 ### 9.4 Status, commit, abort, records
 
 - **`repo.mergeStatus { id }`** returns `{ merge: view | null, lastMerge: summary | null }`.
-  - The view is `{ id, started, ours, theirs, conflicts: [{ path, kind, resolution: null | { choice, by, detail? } }],
+  - The view is `{ id, started, finishing?: boolean, ours, theirs, conflicts: [{ path, kind, basesDiffer?,
+    resolution: null | { choice, by, detail? } }],
     counts: { theirs, ours, conflicts, open }, maintainers: { ours: [..], theirs: [..] } }`.
   - The view also carries `base: string[]` and `displayBase: string | null`, as in the record (§5.1).
   - `lastMerge` is `{ commit, parents: [ours, theirs], base: string[], displayBase: string | null, resolutions:
     [{ path, kind, choice, by, detail? }] }`,
     kept in the record after a commit and replaced by the next one.
-- **`repo.list`** entries gain `merge: { id, open } | null`, so the list screen can show 「合併中」.
+- **`repo.list`** entries gain `merge: { id, open, finishing? } | null`, so the list screen can show 「合併中」.
+  - `finishing: true` means that `merge.commit` is set and the recovery of §5.4 has been started.
+  - Opening such a KB calls `repo.mergeStatus`. That call runs under the repository lock, so it answers only after the
+    recovery, with `merge: null` and the new `lastMerge`, or with the restored open merge.
 - **`repo.mergeCommit { id, mergeId }`**:
   - recomputes the merge against the current HEAD, reusing the matching resolutions (§5.2);
   - if any path is still open, returns `{ state: 'conflicts', merge }` instead of committing (not an error: the page
@@ -484,7 +511,7 @@ the existing `repositoryPath` and `.git` checks (pipeline §6.2.1).
 - `apps/adapter/src/knowledge-git/git.ts`: the `indexFile` option.
 - `apps/web/src/app-frame.js:11-18`: the method names.
 - `apps/adapter/src/http/messages.ts`: wording.
-- `apps/adapter/src/knowledge-git/git.ts`: export `removeGitLocks` (§5.4).
+- `apps/adapter/src/knowledge-git/git.ts`: export `removeGitLocks` (§5.4), and add the streaming `hashBlob` (§9.3).
 - `AppRepositories`: the constructor takes the optional `maintainer` resolver (§7). The runtime builds it from the
   service connection that `repos.ts` already holds.
 - Pipeline §3.5 and §6.2 point here.
@@ -500,9 +527,13 @@ This applies to every long page call, not only to merges.
 2. **Frame host** (`apps/web/src/app-frame.js:379`, `app-bridge-host.js`). Each forwarded call gets its own
    `AbortController`, combined with the unmount signal, and `api.call(method, params, signal)` gets that combined
    signal. A `cancel` message aborts that call's controller, which closes its HTTP request.
-3. **HTTP route** (`apps/adapter/src/plugins/http.ts:249-262`). `repo.remote`, `repo.clone`, `repo.mergeCommit` and
-   the merge-staging `jobs.start` join the list that passes `client.signal` (the response `close` handler) to
-   `runtime.call`. `helpers.run` is already on that list, so step 2 is all it needs.
+3. **HTTP route** (`apps/adapter/src/plugins/http.ts:249-262`). `repo.remote`, `repo.clone` and `repo.mergeCommit`
+   join the list that passes `client.signal` (the response `close` handler) to `runtime.call`. `helpers.run` is already
+   on that list, so step 2 is all it needs.
+   - **`jobs.start` is not on the list.** It answers at once (`runtime.ts:1544`), and staging, including the merge
+     staging and the raw blob hashing of §9.3, runs afterwards inside the job under `job.signal` (`runtime.ts:506`).
+     The page cancels staging the way it cancels any job: the chain's signal triggers `jobs.cancel`
+     (`ui/core.js:108-113`), which aborts `job.signal`.
    - The route's comment that a clone, push or pull "runs to its end" is replaced: closing the page or pressing 停止
      ends them.
    - Disabling the app, uninstalling it and shutting down still end them through `grant.stop`, as today
@@ -510,9 +541,19 @@ This applies to every long page call, not only to merges.
 4. **What a cancelled call leaves.** A fetch or push leaves the KB unchanged; Git's own lock clean-up applies. A
    pull-merge stops before `merge.commit` is set, or completes its commit step under the lock, so the KB is never
    half-merged. A `helpers.run` stops the helper through the existing `cancelled` failure.
-5. **Page wiring.** `pull()` and `pushNow()` pass the `stageWork` signal (`ui/kb.js:1337`, `:1371`). `runs.js` passes
-   its `signal` to `helpers.run` (`ui/runs.js:67`) and propagates `merge` (and its `paths`) to every chained step's
-   `repo` (`ui/runs.js:70`), as it does `id` and `stage`.
+5. **Page wiring.**
+   - **`ui/core.js`.** Today `call(method, params = {})` passes no options to `oep.call` (`ui/core.js:62-65`).
+     `asCoreError` (`:21-28`) also turns an `AbortError` into `CoreError('20')`, because it reads `DOMException.code`.
+     The fix has three parts:
+     - the call becomes `call(method, params = {}, options)`, which forwards `options` (with `signal`) to `oep.call`;
+     - `asCoreError` maps an error whose `name` is `AbortError` to `CoreError('cancelled')`, before reading any code;
+     - one helper `isCancel(error)` = `error?.name === 'AbortError' || error?.code === 'cancelled'` is used everywhere:
+       by `stageWork` (`ui/kb.js:305`, which today checks only `name`) and by `runs.js`.
+   - **Callers.** `pull()` and `pushNow()` pass the `stageWork` signal (`ui/kb.js:1337`, `:1371`). `runs.js` passes its
+     `signal` to `helpers.run` (`ui/runs.js:67`). An `optional` helper task (§10.2) treats `isCancel` as a cancel of
+     the whole run and never as a per-card `helperFailed`.
+   - **Merge staging.** `runs.js` propagates `repo.merge` (`{ id, paths? }`, the §9.3 shape) to every chained step's
+     `repo` (`ui/runs.js:70`), as it does `id` and `stage`. A step's `next.merge` may narrow `paths`.
 
 ## 10. App (Knowledge 1.0.8)
 
@@ -565,10 +606,17 @@ The merge reuses the page's existing chain runner (`runChain`, `ui/kb.js:317`) w
    - **Resolving:** call `repo.resolve` (`by: ai`, `detail: gateway`, plus `; may-drop` when §6 flags it) **at once**,
      so a cancel keeps it. A failing card is recorded as a fallback in the job output.
    - **`model-unavailable` or `call-budget`** (the Gateway is down, or the job's call budget is used up) do **not**
-     drop the remaining cards to manual. The job returns `next` with the remaining cards and `pause: true`, and the page
-     shows 「AI 合併暫停：<原因>」 with 「繼續 AI 合併」. `call-budget` is normally avoided earlier: before each card the
-     job checks `host.budget.near(calls=2, seconds=…)` (`kbapp/host.py:42-44`, as `convertjob.py:99` does) and
-     chains to a fresh job.
+     drop the remaining cards to manual.
+     - **The chain ends.** The job returns
+       `{ summary: { kind: 'merge', open, fallback, paused: <code> } }` (the shape of step 4). It does not return a
+       `next`, because `runs.js` runs any `next` it gets (`ui/runs.js:53-55`).
+     - **The page** shows 「AI 合併暫停：<原因>」 with 「繼續 AI 合併」. It keeps the `fallback` paths in memory per
+       `mergeId`.
+     - **「繼續 AI 合併」** starts a new merge chain with `input.skip` set to those paths, so cards that already fell
+       back are not run again. Resolved cards are skipped anyway, because they are no longer open in core.
+     - `call-budget` is normally avoided earlier: before each card the job checks
+       `host.budget.near(calls=2, seconds=…)` (`kbapp/host.py:42-44`, as `convertjob.py:99` does) and chains to a
+       fresh job with `next`.
    - The job stops near the existing per-job bounds (600 s and 512 calls; pipeline §6.3) and returns `next` with the
      remaining cards, as `run_generate` does (`kbapp/runner.py:185-271`).
 3. **`merge-cards`**, helper path (Claude Code or Codex): **one card per round trip**, so nothing finished is lost.
@@ -582,10 +630,24 @@ The merge reuses the page's existing chain runner (`runChain`, `ui/kb.js:317`) w
      `merge-prepare-one` for the following card.
    - A failed helper run (`helper-failed`) is a fallback for that card only, and the chain moves on. Today any
      `helpers.run` error ends the whole run (`ui/runs.js:67`). The task therefore carries `optional: true`: `runs.js`
-     catches a helper error for such a task, except `cancelled`, and passes `helperFailed: <code>` in the next step's
-     input instead. 停止 between or
-     during runs keeps every card already resolved.
-4. The last job returns `{ open: [paths], fallback: [{ path, reason }], paused?: reason }` for the page.
+     catches a helper error for such a task, unless `isCancel` (§9.6), and passes `helperFailed: <code>` in the next
+     step's input instead. 停止 between or during runs keeps every card already resolved.
+   - **Helper not usable: pause, don't fall back.** `helper-missing` and `helper-signed-out` (`runtime.ts:1365-1368`),
+     and `helper-failed` with `failure: 'unavailable'`, mean that no card can succeed. `merge-place-one` therefore
+     ends the chain with the paused summary of the Gateway path (`paused: <code>`). The page then shows the helper's
+     fix (安裝 / 登入, as `helper.notReady` does) next to 「繼續 AI 合併」.
+   - **Keeping staging to one card.** `runs.js` accumulates outputs across steps (`ui/runs.js:58-68`), and the chain
+     stages every listed output (`kbapp/chain.py:105-118`).
+     `runs.js` replaces the list when `next.outputs` is given and then appends the finished job's own output (`:58-59`).
+     - **`merge-place-one`** returns `next.outputs: []`, so only its own output (its state: the remaining cards, the
+       fallbacks and `skip`) is passed on.
+     - **`merge-prepare-one`** returns `next.outputs: [<the place output it was staged with>]`, read from
+       `in/staging.json`. Its own prompt output is appended, and then the one helper output.
+
+     So each `merge-place-one` stages at most three handles: the previous state, the prompt and exactly one helper
+     output. The staging never grows with the number of cards.
+4. The last job returns `{ summary: { kind: 'merge', open: [paths], fallback: [{ path, reason }], paused?: code } }`
+   for the page.
 
 Other worker changes:
 
@@ -690,7 +752,14 @@ fast-forward. The service needs no change. Checked against the code:
 10g. **Maintainer resolver.** It returns nothing when disconnected, signed in to another `serviceId`, or when it
      throws. Commits still succeed without the trailer, and the merge lists 「未記錄」.
 10h. **Per-call cancellation (§9.6).** A bridge `cancel` aborts `repo.remote` push and pull and `helpers.run` through
-     the HTTP close. An older host ignores the message.
+     the HTTP close. An older host ignores the message. `jobs.cancel` during merge staging stops the hashing, and no
+     job runs.
+10i. **`basesDiffer`.** In a criss-cross where the bases differ at `selection.json`, the flag is set in the record,
+     the view and `in/merge.json`, and is absent at a path where the bases agree.
+10j. **Streaming hash.** A raw blob larger than 96 MiB hashes correctly through `hashBlob`. The map file is written
+     whole even when two stagings run at once.
+10k. **Maintainer ranges.** With two bases, a commit reachable from one base is not counted. With no base, every
+     commit of each side is counted.
 
 **App** (`plugins/knowledge/tests`, fake core and fake model as in the existing app tests):
 
@@ -722,8 +791,19 @@ fast-forward. The service needs no change. Checked against the code:
 24. **`merge-view` size.** Four large panes fit the 192 KiB result with 「已截斷」.
 25. **Alias read.** `oep_kb_read_raw { path }` with the dropped alias of a duplicate SHA-256 answers with the
     canonical file.
-26. **Page cases.** `undoBlocked`, `lastLine` and `editionChange` handle `merge` and `merge-fix`. On a
-    `deleted-modified` card, 改用我的 deletes it.
+26. **Page cases.** `undoBlocked`, `lastLine` and `editionChange` handle `merge` and `merge-fix`, each with its own
+    `undoBlocked` text. On a `deleted-modified` card, 改用我的 deletes it.
+27. **Cancel is not a failure.** A fake `oep.call` that rejects with an `AbortError` gives `CoreError('cancelled')`.
+    `stageWork` shows it as cancelled. An `optional` helper task that is cancelled ends the run instead of recording
+    `helperFailed`.
+28. **Pause and continue.**
+    - Gateway `model-unavailable` and helper `helper-signed-out` both end the chain with `summary.paused`, never a
+      `next`.
+    - 「繼續 AI 合併」 passes `skip` and does not re-run cards that fell back.
+29. **Helper staging stays small.** Over 5 cards on the helper route, each `merge-place-one` stages at most three
+    handles.
+30. **兩者都保留 at 80 characters.** An 80-character id yields a renamed id within 80 characters that matches the id
+    pattern. The renamed card is not run through `check_card`.
 
 **Integration** (release gate for 1.0.67 with Knowledge 1.0.8): two OEP data folders on one test machine against a
 local kb-server, using synthetic cards only. Run tests 1, 2, 5 and 11 end to end, plus a restart during an open merge.
@@ -735,13 +815,16 @@ local kb-server, using synthetic cards only. Run tests 1, 2, 5 and 11 end to end
 | Core: file-level merge, merge bases, `.index/` drop, record, serialized recovery, failed-checkout restore, lock clean-up, `Maintainer` resolver, `indexFile` | 3.5 |
 | Core: calls (`pull merge`, `resolve` split by caller, `mergeStatus`, `mergeCommit`, `mergeAbort`), `job.merge`, staging (`paths`, `tree/`, `raw-sha256.json` with the blob map, `stageAt`), method list | 2.0 |
 | Core: per-call cancellation (bridge cancel message, frame controllers, HTTP route list, SDK and app bridge copies) | 1.5 |
-| Core tests 1–10h | 2.5 |
+| Core tests 1–10k (incl. streaming `hashBlob`, `basesDiffer`) | 3.0 |
 | App: rules, `merge-view` with pane cutting, `merge-fix` (incl. 改為兩者都保留), `raw_alias`, `KINDS`, page kind cases | 2.0 |
 | App: AI merge chain (Gateway with pause and budget; helper one card per round trip; `runs.js` `optional` tasks, `merge` propagation and signal), default merge Skill, `prompts/merge.md`, check fallback, 「可能有遺漏內容」 | 3.0 |
 | App: page (merge screen, review lists, push flow and retry rule, 設定 line, older core), help text | 2.5 |
-| App tests 11–26 | 2.5 |
+| App tests 11–30 (incl. `ui/core.js` cancel mapping, pause and continue, helper staging) | 3.0 |
 | Integration run and one review round with fixes | 2.0 |
-| **Total** | **21.5** |
+| **Total** | **22.5** |
+
+Revision 3 adds 1 h to revision 2's 21.5 h. The work is the `ui/core.js` cancel mapping, the streaming hash, the
+paused summary, `basesDiffer`, and core tests 10i–10k plus app tests 27–30.
 
 Revision 1 estimated 15.5 h. The review's additions bring it to 21.5 h, inside Gemini's 18–22 h range:
 - cancellation, +1.5 h;
