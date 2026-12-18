@@ -1,10 +1,11 @@
 # Data Applications: core framework, SDK, template, Skill and four apps
 
-Design · 2026-12-18 · revision 1 · branch `t3/data-apps-design` (based on `6828c6d`) · no product code.
+Design · 2026-12-18 · revision 2 · first drafted on `t3/data-apps-design` (based on `6828c6d`); aligned on
+`t3/apps-intake-design` with the Knowledge Telegram design and the owner decisions of 2026-12-18 · no product code.
 Owner request of 2026-12-17 (four data apps, agent and bot writes, dogfooding, "OEP grows with the user").
-Shares one intake-routing and unattended-job interface with the Knowledge Telegram design
-(`t3/knowledge-telegram-design`, `docs/design/KNOWLEDGE_TELEGRAM_INTAKE.md`, not yet written when this was drafted; §3
-is the proposal for both).
+The intake-routing and unattended-job interfaces it shares with Knowledge Telegram
+([KNOWLEDGE_TELEGRAM_INTAKE](KNOWLEDGE_TELEGRAM_INTAKE.md)) are defined once in
+[APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md) as I1–I6 and ship in OEP 1.0.67 (§3).
 
 ## 0. Recommendation in one paragraph
 
@@ -23,10 +24,11 @@ record edit are too heavy, and records need field-level merges.
 
 ## 1. Core changes by OEP version
 
-**1.0.67: nothing from this design.** It ships the planned 1.0.65 field fixes (`t3/1066-field-fixes`) so they are not
-held back.
+**1.0.67: the pending field fixes (`t3/1066-field-fixes`), the shared core interfaces I1–I6 (§3) and Knowledge
+Telegram intake.** Nothing app-specific from this design ships yet, but the bot binding table, unattended jobs and
+replies that the data apps need are in place.
 
-**1.0.68: data framework (cores A and B), SDK, template and Skill, plus 名片 1.0.0 and 拜訪記錄 1.0.0**
+**1.0.68: data framework (core A), agent hand-off, SDK, template and Skill, plus 名片 1.0.0 and 拜訪記錄 1.0.0**
 
 | # | Core change | Kind |
 | --- | --- | --- |
@@ -34,16 +36,17 @@ held back.
 | A2 | Calls (page and worker): `records.query { collection, where?, search?, orderBy?, cursor? }`, `records.get`, `records.aggregate { collection, groupBy, count\|sum, where? }`, `records.put { collection, data, match? }` (create, or merge into the record whose `uniqueKey` or `match` fields agree), `records.update { id, set }`, `records.delete { id }` (soft), `records.history { collection?, id?, batch?, cursor? }`, `records.undo { rev \| batch }`, `records.purge { id }` (page only). Page event `records.changed { collection, ids, actor }` on the existing bridge `on()` | new |
 | A3 | **Person wins**: a field last written by a person (page edit) is never overwritten by an agent, bot, intake or schedule write. The skipped fields are returned as `kept`. The page can still change them, and so can an agent with `records.update { force: true }` when the user asked for it in conversation | new |
 | A4 | **Write agent tools**. `components.agentTools[]` accept `records: { collection, action: query\|get\|put\|update\|delete\|history\|undo }`, and core answers them directly, without a worker. Worker-backed tools may declare `writes: true`, and their tool job may then call `records.*` (still no repository writes, network or Git). Every call is one `batch` with `actor_kind agent\|bot` and the agent id | extend |
-| A5 | **Access grants**: migration `053_agent_app_access (agent_id, plugin_id, can_write)`, separate from `agent_app_reads`, which stays for repositories. On install, the main agent and the app's bound bots get read and write automatically. Other bots get access through the existing Agents page checkboxes (讀取 / 寫入). This is no new gate: it is the 1.0.66 grant model plus one column | extend |
-| A6 | **Dedicated bots from an app**: `components.botTemplates[] { id, name, introduction, instructions, skill }`. Page call `bots.create { template }` creates an ordinary Gateway assistant through the existing agent-template path (`runs/agent-templates.ts`), with the app's Skill, read and write access, and an `app_bots(agent_id, plugin_id)` binding. `bots.list`, `bots.bind { agent }` and `bots.unbind` let the person reuse an existing bot. Linking Telegram uses the existing Telegram page | new |
+| A5 | **Access grants**: migration `agent_app_access (agent_id, plugin_id, can_write)` (next free number), separate from `agent_app_reads`, which stays for repositories. On install, the main agent gets read and write to every data app automatically (owner decision), and the app's bound bots get it too. The owner can turn any of these off, and give other bots access, with the existing Agents page checkboxes (讀取 / 寫入). This is no new gate: it is the 1.0.66 grant model plus one column | extend |
+| A6 | **Bot templates**: `components.botTemplates[] { id, name, introduction, instructions, skill }`. Page call `bots.create { template }` creates an ordinary Gateway assistant through the existing agent-template path (`runs/agent-templates.ts`), with the app's Skill and read and write access, and binds it in the `app_bots` table of I1 (1.0.67). Reusing an existing bot is I1's `bots.bind`; one bot may be bound to several apps. Linking Telegram uses the existing Telegram page | new |
 | A7 | Remove `dataLimit` (128 KiB) and the 32-writes-per-job cap from `data.write`. Paging uses the 256 KiB frame | relax |
-| B1–B5 | **Intake routing and unattended jobs, shared with Knowledge Telegram**: §3 | new/extend |
+| A8 | **Agent hand-off to intake** (was B5): generic agent tool `oep_app_submit { app, attachment, rule? }` hands a conversation attachment to an app's intake (I2 job, I4 reply). See APP_INTAKE_AND_UNATTENDED_JOBS, "Later interfaces" | new |
+| A9 | **Retire the built-in 業務訪談 template** when 拜訪記錄 ships: it leaves the new-assistant list. Old Sales notes are not migrated (owner decision); assistants already made from it are left as they are | remove |
 
 **1.0.69: schedules and connections (core C), plus 開發看板 1.0.0 and 官網資訊 1.0.0**
 
 | # | Core change | Kind |
 | --- | --- | --- |
-| C1 | **Schedules**: `components.schedules[] { id, worker, every: 15m\|1h\|6h\|1d, label }`. Core runs each one as an unattended job (B2). Page calls `schedules.list`, `schedules.update { id, every?, paused? }` and `schedules.run { id }`. At most one run per schedule at a time: a tick that finds a run still going is skipped, not queued. A tick missed while OEP was closed runs once at start. This generic scheduler replaces nothing for now: the legacy `bi.inboxschedule` stays frozen | new |
+| C1 | **Schedules**: `components.schedules[] { id, worker, every: 15m\|1h\|6h\|1d, label }`. Core runs each one as an unattended job (I2, `trigger.kind: "schedule"`). Page calls `schedules.list`, `schedules.update { id, every?, paused? }` and `schedules.run { id }`. At most one run per schedule at a time: a tick that finds a run still going is skipped, not queued. A tick missed while OEP was closed runs once at start. This generic scheduler replaces nothing for now: the legacy `bi.inboxschedule` stays frozen | new |
 | C2 | **Connections**: `components.connections[] { id, label, auth: none\|bearer\|header\|basic, header? }`. Page call `connections.set { id }` opens **OEP's own host-rendered secure dialog**, not the page, for the base URL plus token or user and password. The secret goes to Windows Credential Manager as `OEP/APP/<app>/<id>`, and the URL into core's record. `connections.list` returns `{ id, origin, configured }`, never the secret. `connections.clear { id }` | new |
 | C3 | `network.request { connection, path, method?, query?, headers?, body? }`: core builds the URL on the connection's origin, adds the authorization header, follows redirects only within that origin (the header is dropped otherwise), and redacts the secret from the response. The worker never holds the token. The origin the person set is the allowed host, so `outboundHosts` is not needed. The 1.0.x `credentials.use` environment-variable path keeps working for existing apps, but the SDK and Skill no longer teach it | extend |
 
@@ -52,8 +55,8 @@ held back.
 - **Scope.** Every `records.*`, `schedules.*`, `bots.*` and `connections.*` call acts on the calling app only. Core
   derives the app id from the page grant or the job. There is no cross-app call. An agent that needs two apps uses two
   apps' tools.
-- **Who may write.** Agents with `can_write` (A5): the main agent and the app's bound bots by default, others by the
-  owner's grant on the Agents page. Content is never validated or refused (owner policy): a schema only drives display,
+- **Who may write.** Agents with `can_write` (A5): the main agent and the app's bound bots by default (the owner can turn
+  either off on the Agents page), others by the owner's grant there. Content is never validated or refused (owner policy): a schema only drives display,
   indexes and tool descriptions.
 - **Undo instead of confirmation.** Every write, from a person, agent, bot, intake or schedule, is a revision in one
   batch per page save, tool call or job run. The page's 變更紀錄 lists the batches by actor and offers 撤銷 per batch or
@@ -68,29 +71,31 @@ held back.
 - **Telegram.** Unchanged: the existing account binding and allowlist decide who reaches a bot. The routing of §3 only
   decides which app gets what a bound bot receives.
 
-## 3. Shared interface: intake routing and unattended jobs (gap b, with Knowledge Telegram)
+## 3. Shared interface: intake routing and unattended jobs (with Knowledge Telegram)
 
 Today an intake rule pins `assistant: <agent id>` at pack time, which an app author cannot know. Intake runs with a
-630 s timeout and may ask a choice question in chat. The proposal for both designs:
+630 s timeout and may ask a choice question in chat. Revision 1 proposed B1–B5 here; they are now merged with the
+Knowledge Telegram design's G1–G5 into I1–I6 of [APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md),
+which ship in **OEP 1.0.67**:
 
-| # | Core change |
-| --- | --- |
-| B1 | **Route by binding, not by name.** An intake source `{ type: 'telegram' }` without `assistant` means "the bots bound to this app" (A6 `app_bots`). A photo or file sent to a bound bot that matches exactly one rule of a bound app runs that rule without a question. Several matches keep today's choice buttons. Plain text goes to the bot's conversation, where the bot uses the app's write tools. The pinned-`assistant` form stays for existing packages |
-| B2 | **Unattended job**: a worker job core starts without a page (intake, schedule, `jobs.enqueue`). Input `{ trigger: { kind: intake\|schedule\|stage\|tool, … }, settings }`. It may use every worker call (`records.*`, `repo.*`, `documents.ocr`, `models.generate`, `network.request`) and `helpers.run` (today page-only). It runs **without a time limit**: the 630 s intake timeout goes. Cancel and OEP shutdown still end it, and a parked or interrupted run resumes as today |
-| B3 | `jobs.enqueue { worker, input, outputs? }` (worker → core): start the next stage as a new unattended job when this one ends successfully. This is how Knowledge drives convert → cards → index unattended |
-| B4 | `intake.reply { text }` (worker → core): send one message back to the conversation the intake came from, for example 「已建立 王小明（範例科技）· 可在名片頁修改或撤銷」. Only that conversation. Unattended job progress is listed by page call `jobs.list { since? }` |
-| B5 | Generic agent tool `oep_app_submit { app, attachment, rule? }`. The main agent (or any agent with write access) hands a conversation attachment to an app's intake, for example "存這張名片" in main chat. It needs no worker of its own |
+| Was | Now | What the data apps use it for |
+| --- | --- | --- |
+| B1 route by binding | I1 App bots and intake routing (`app_bots`, `bots.list/bind/unbind`, `intake.settings`) | The cards bot's photos go to the cards rule. The visits app has no intake rule, so text to its bot stays a conversation that writes through tools |
+| B2 unattended job | I2 Unattended jobs (no time limit, slot wait, `out/`) | The cards worker; schedules in 1.0.69. **Changed:** `helpers.run` is not offered; background work is Gateway-only (owner decision) |
+| B3 `jobs.enqueue` | I3 result `next` with a durable queue | **Dropped** as a call: chaining is the result's `next`, the same contract as the page chain |
+| B4 `intake.reply` | I4 result field `reply`; `jobs.list` is I6 | 「已建立 範例人物（範例科技）· 可在名片頁修改或撤銷」 |
+| B5 `oep_app_submit` | A8, in 1.0.68 | "存這張名片" in the main chat |
+| — | I5 links fetched at intake | Not used in 1.0.68 |
 
-Knowledge Telegram uses B1 to B4 with its own rules and stages. The data apps use B1, B2, B4 and B5. Neither design adds
-an app-specific branch to core. The `bi` inbox and `inboxApplications` stay frozen as legacy.
+Neither design adds an app-specific branch to core. The `bi` inbox and `inboxApplications` stay frozen as legacy.
 
 ## 4. SDK, template and Skill
 
 - **SDK** (`apps/app-sdk`, bundled in OEP and mirrored to the external OEP-plugin repo after the owner approves the
   push): `oep-app new data-app`. `lib/oep-records.js` is the page client for `records.*` plus three plain components: an
   editable table (inline edit, filter, search), a history drawer with 撤銷, and KPI tiles and bar or line charts in the
-  OEP tokens. `lib/oep_app.py` gives worker helpers for records, OCR, generate, `network.request` by connection, reply
-  and enqueue. The `oep-app preview` fake host gains an in-memory `records.*`, schedules and connections stub, so a page
+  OEP tokens. `lib/oep_app.py` gives worker helpers for records, OCR, generate, `network.request` by connection, and
+  building a result with `reply` and `next`. The `oep-app preview` fake host gains an in-memory `records.*`, schedules and connections stub, so a page
   works before install. `validate` reports unknown collections in tools and missing workers. It does not judge content.
 - **Template `data-app`**: one collection with a `dataSchemas` entry (`x-oep-index`, `x-oep-title`), a page with 表格,
   儀表板 and 變更紀錄 tabs, declarative read and write tools, one bot template with its Skill, one intake rule with a
@@ -108,12 +113,14 @@ an app-specific branch to core. The `bi` inbox and `inboxApplications` stay froz
 
 **(1) 名片 + 組織圖 `oep.cards` (1.0.68).** Collections: `companies { name, aliases[], domain }` and
 `people { name, name_en, company_id, title, department, phones[], emails[], address, card_files[], reports_to,
-rank, notes }`. The intake rule takes JPEG, PNG and HEIC from the cards bot (B1) or `oep_app_submit` (B5). The worker
-runs `documents.ocr` and then `models.generate`, which returns the fields as JSON. It keeps the photo under `files/`
-and calls `records.put` matched on email, then phone, then name plus company, so a second card of the same person
-merges and person-edited fields stay (A3). It creates the company if it is missing. It guesses `rank` and
-`reports_to` from the title only while they are empty, and ends with `intake.reply`. The page has three tabs:
-- **名片**: a table, and a detail view with the photo, every field editable.
+rank, notes }`. The intake rule takes JPEG, PNG and HEIC from the cards bot (I1) or `oep_app_submit` (A8). One photo
+gives one record (owner decision). The worker runs `documents.ocr` and then `models.generate`, which returns the
+fields as JSON. It keeps the photo under `files/` and calls `records.put` matched on email, then phone, then name plus
+company, so the back side, or a second card of the same person, merges automatically and person-edited fields stay
+(A3). It creates the company if it is missing. It guesses `rank` and `reports_to` from the title only while they are
+empty, and ends with a `reply` (I4). The page has three tabs:
+- **名片**: a table, and a detail view with the photos, every field editable. **拆開** splits a wrong merge: the chosen
+  photo and the fields read from it become a new record (one batch, undoable).
 - **組織圖**: pick a company. The tree is drawn from `reports_to`. Drag a node to change its manager, edit a node in
   place, and see the unplaced people in a side list.
 - **變更紀錄**.
@@ -123,7 +130,9 @@ Tools: `oep_cards_find`, `oep_cards_get`, `oep_cards_put`, `oep_cards_update` (d
 
 **(2) 拜訪記錄 `oep.visits` (1.0.68, built by OEP's agent).** Collections: `customers { name, industry, contact,
 stage: 接觸|需求|提案|報價|成交|暫停 }` and `visits { customer_id, date, attendees, purpose, summary, next_steps,
-next_date, stage_after }`. It is fully declarative, with no worker. The bot template 拜訪記錄 bot asks for missing
+next_date, stage_after }`. Attendees stay free text: there are no links to 名片 records in 1.0.x (owner decision); the
+agent queries both apps when asked. It is fully declarative, with no worker. Its bot replaces the built-in 業務訪談 bot
+(A9). The bot template 拜訪記錄 bot asks for missing
 fields one or two at a time and writes as soon as it has a customer and a date (no confirmation step, per the owner).
 Later answers update the same visit. The page has:
 - **儀表板**: visits per week, customers per stage, overdue next steps, and customers not visited in 30 days.
@@ -154,11 +163,11 @@ has no bot of its own: the main agent queries it with the read tools.
 
 - **Core unit tests**: records CRUD, query and aggregate, `uniqueKey` merge, person wins, history, undo per revision
   and per batch, undo after a later change, soft delete and purge. Grants (a write tool without `can_write` is
-  answered `runtime-forbidden`). The bot binding and B1 routing run on the fake Telegram transport, with one match, two
-  matches and plain text. Unattended jobs run past 630 s on a fake clock, plus cancel and resume, `jobs.enqueue`
-  chains and `intake.reply`. Schedules on a fake clock cover skip-while-running and missed-at-start. Connections use a
+  answered `runtime-forbidden`). The shared I1–I6 tests (1.0.67, see APP_INTAKE_AND_UNATTENDED_JOBS) cover bot binding,
+  routing, unattended jobs past 630 s, chains, replies and holds; 1.0.68 adds `bots.create`, `oep_app_submit`, the
+  default main-agent grant and turning it off, and a split of a merged card. Schedules on a fake clock cover skip-while-running and missed-at-start. Connections use a
   fake token `tok-SYNTHETIC-0000`, which must never appear in worker env, frames, results, logs or the page, plus a
-  redirect to another origin. Knowledge Telegram reuses the B tests.
+  redirect to another origin.
 - **SDK**: `new data-app`, then `validate`, then `pack` in CI. Preview-host fixtures. Template worker tests.
 - **App tests**: about 12 synthetic card PNGs rendered by the test, with fake names on 範例科技 and example.com
   addresses. OCR is mocked in CI, plus one live OCR run on a synthetic card. Fake GitLab and Confluence HTTP servers
@@ -176,40 +185,64 @@ has no bot of its own: the main agent queries it with the read tools.
 
 ## 7. Estimate (AI-agent time, no human buffers)
 
+Per release, all three designs together. 1.0.67 is the shared core of APP_INTAKE_AND_UNATTENDED_JOBS plus Knowledge
+Telegram; this design's earlier B1–B5 line (2 h) is now inside it.
+
+**OEP 1.0.67**
+
+| Step | Time |
+| --- | --- |
+| Pending field fixes (`t3/1066-field-fixes`): merge and gates | 0.5 h |
+| Shared core I1–I6 with tests | 7.5 h |
+| Knowledge Telegram app (worker chain, 設定, page, app tests, E2E) | 5 h |
+| Review round (Gemini) and fixes, 1.0.67 build | 1.5 h |
+| **1.0.67 total** | **≈ 14.5 h** (about 8 h wall clock: core and app in parallel after the I3 contract) |
+
+**OEP 1.0.68**
+
 | Step | Time |
 | --- | --- |
 | A1–A3 records store, calls, history, undo, person wins, tests | 2.5 h |
-| A4–A5 write tools in Gateway, helper MCP and broker, grants migration, Agents page column | 1.5 h |
-| A6 bot templates and binding | 1 h |
-| B1–B5 routing and unattended jobs (shared; cut in half if Knowledge Telegram builds it first) | 2 h |
+| A4–A5 write tools in Gateway, helper MCP and broker, grants migration, main-agent default, Agents page column | 1.5 h |
+| A6 bot templates (binding already in 1.0.67) | 0.5 h |
+| A8 `oep_app_submit`, A9 retire 業務訪談 | 0.5 h |
 | SDK: records client and components, Python helpers, preview host, `data-app` template | 2 h |
 | Skill rewrite and references | 0.5 h |
-| 名片 + 組織圖 app (OCR flow, merge, org-chart editor) | 3 h |
+| 名片 + 組織圖 app (OCR flow, merge and split, org-chart editor) | 3 h |
 | 拜訪記錄 by OEP's agent (acceptance run plus fixes back into the SDK or Skill) | 1.5 h |
 | Review round (Gemini) and fixes, 1.0.68 build | 1 h |
+| **1.0.68 total** | **≈ 13 h** |
+
+**OEP 1.0.69**
+
+| Step | Time |
+| --- | --- |
 | C1–C3 schedules and connections, tests | 2 h |
 | 開發看板 app with fake servers | 2 h |
 | 官網資訊 app | 1.5 h |
 | Review round and fixes, 1.0.69 build | 1 h |
-| **Total** | **≈ 21.5 h** (1.0.68 ≈ 15 h, 1.0.69 ≈ 6.5 h) |
+| **1.0.69 total** | **≈ 6.5 h** |
 
-## 8. Open questions for the owner
+**All three releases: ≈ 34 h of agent time.** 1.0.69 cannot start its two apps until the owner answers §8.
 
-1. **Default write access.** Should the main agent get read and write to every data app automatically on install
-   (recommended, matches 「主智能體可查詢與寫入」), or only after a checkbox on the Agents page?
-2. **業務訪談 built-in bot.** After 拜訪記錄 ships, should the built-in template be retired in favour of the app's
-   bot? Recommended: yes. Old Sales notes stay where they are, with no migration.
-3. **Where tokens are listed.** GitLab and Confluence as app connections (recommended; they also appear read-only on
-   the 連接器 page), or as core connectors that agents can also use through MCP? Also: is Confluence Cloud (email plus
-   API token) or Server/Data Center (personal access token)?
-4. **Card photos.** One card per photo, with the back side merged by the email or phone match (recommended), or should
-   the bot pair front and back photos explicitly?
-5. **Website.** Which site URL or URLs, which information matters (news, products, events, job openings), and is daily
+## 8. Owner decisions (2026-12-18) and open questions
+
+Decided (see `docs/DECISIONS.md`):
+- Release split: 1.0.67 = field fixes, shared core I1–I6, Knowledge Telegram; 1.0.68 = records store, write tools,
+  bot templates, SDK, template, Skill, 名片 1.0.0, 拜訪記錄 1.0.0; 1.0.69 = schedules, connections, 開發看板, 官網資訊.
+- The main agent gets read and write to every data app on install; it can be turned off on the Agents page.
+- The 拜訪記錄 bot replaces the built-in 業務訪談 bot; old Sales notes are not migrated.
+- Card photos: one record per photo, the back side merged automatically by email or phone, a wrong merge split in the
+  page.
+- One bot per app, with the option of binding one bot to several apps.
+- No cross-app links in 1.0.x.
+- Pushing the SDK, template and Skill to the external OEP-plugin repo needs a separate owner approval later.
+
+Open:
+1. **Confluence** (owner): Cloud (email plus API token) or Server/Data Center (personal access token)?
+2. **Website** (owner): which addresses, which information (news, products, events, job openings), and is daily
    refresh enough?
-6. **Bots.** One bot per app (recommended, the owner's "domain specialist" model), with the option of binding one bot
-   to several apps?
-7. **Cross-app links.** Visits referring to people in 名片. Recommended: not in 1.0.x. Attendees stay free text, and
-   the agent queries both apps.
-8. **External OEP-plugin repo.** Approve pushing the SDK, template and Skill mirror there after 1.0.68 passes review.
-9. **Release split.** Is 1.0.68 = framework plus 名片 plus 拜訪記錄, and 1.0.69 = schedules, connections and the two
-   dashboards (recommended), acceptable, or should everything wait for one release?
+3. **Where tokens are listed** (owner, confirm): app connections (C2, also read-only on the 連接器 page), as the 1.0.69
+   plan "connections with token injection" implies, rather than core connectors.
+4. **業務訪談 assistants already made** (owner, confirm): A9 only removes the template; existing assistants and notes
+   stay untouched.

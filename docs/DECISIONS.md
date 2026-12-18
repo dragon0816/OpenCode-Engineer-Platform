@@ -9481,3 +9481,56 @@ content, no approval gates, no time or turn limits, and the stage tabs and 設�
   `repo.apply` in `apps/adapter/src/plugins/repositories.ts` uses the same `add -A`, so a same-size rewrite within the
   timestamp tick of the committed file could in theory be missed there too (it would answer `committed: false`, not
   fail). People do not save twice within one tick, so this is recorded, not fixed, in this app-only release.
+
+## 2026-12-18 · Shared app intake and unattended jobs; release plan 1.0.67–1.0.69 (branch `t3/apps-intake-design`)
+
+Design only. The Knowledge Telegram design (G1–G5) and the data Applications design (B1–B5) each proposed their own core
+interfaces. They are merged into one set, I1–I6, defined once in `docs/design/APP_INTAKE_AND_UNATTENDED_JOBS.md`;
+`KNOWLEDGE_TELEGRAM_INTAKE.md` and `DATA_APPLICATIONS.md` reference it. Owner decisions of 2026-12-18 and the designer's
+resolutions:
+
+- **Release plan (owner).** 1.0.67: the pending field fixes, the shared core interfaces (routing, unattended jobs,
+  chaining, replies, link fetch) and Knowledge Telegram intake. 1.0.68: app records store with history and undo, write
+  agent tools, bot templates, SDK, `data-app` template, Skill, 名片 1.0.0 and 拜訪記錄 1.0.0. 1.0.69: schedules,
+  connections with token injection, the GitLab/Confluence dashboard and the website dashboard.
+  *Why:* the shared core is needed by both designs and Knowledge Telegram is ready first; the data framework is large
+  enough for its own release; schedules and connections wait on owner answers. *Rejected:* one release for everything
+  (holds back the field fixes and Telegram intake), and the data-apps design's "nothing in 1.0.67" (the shared core
+  would then be built twice or wait).
+- **Knowledge Telegram (owner).** Background runs use the Gateway model only (no `helpers.run`; helpers need a viewer).
+  Plain text to the intake bot is a raw note, so the bot is intake-only; `/` commands still reach it. Links are fetched
+  into files at intake. The quiet time is 10 s. A local KB's background run ends at stage 4/5 with 已完成 and no push
+  stage, consistent with Knowledge 1.0.6 showing stage 6 with 放到知識服務 for local KBs. Never push from the background;
+  the person pushes in the page. *Rejected:* helpers in the background (another core change, needs a viewer), files
+  and links only (the owner wants notes), keeping only the link (the page content is what the KB needs).
+- **Data apps (owner).** The main agent gets read/write to every data app on install, which can be turned off on the
+  Agents page. The 拜訪記錄 bot replaces the built-in 業務訪談 bot; old Sales notes are not migrated. Card photos: one
+  record per photo, the back side merged automatically by email or phone, and a wrong merge split in the page. One bot
+  per app, with the option to bind one bot to several apps. No cross-app links in 1.0.x. Pushing the SDK, template and
+  Skill to the external OEP-plugin repo needs a separate owner approval. *Rejected:* a checkbox before the main agent
+  can write (an extra step for the common case), explicit front/back pairing by the bot (more questions per card),
+  links from visits to card records (cross-app scope in core).
+- **Bot selection: one binding table (designer).** `app_bots` and `bots.list/bind/unbind` ship in 1.0.67 (I1); the
+  Knowledge 設定 selector and the 1.0.68 bot templates both use it, and rule settings are saved with `intake.settings`.
+  *Rejected:* `intake.assistants` / `intake.assign` (a second, rule-level binding for the same thing).
+- **Plain text routing (designer).** Text from a bound bot goes to an intake rule only when a bound app's rule accepts
+  `text`; otherwise to the bot's conversation. *Why:* Knowledge wants notes, the visits bot wants conversation; this is
+  one generic rule. *Rejected:* a per-bot "intake-only" switch (another setting).
+- **No time limit (designer, from owner policy).** The 630 s intake timeout is removed for unattended jobs; cancel and
+  shutdown end them. *Rejected:* per-job worker timeouts (G2), which are a time limit.
+- **Chaining is the result's `next` (designer).** Core follows `next` without a page, with a durable keyed queue,
+  merge-while-queued and a `quiet` delay. *Rejected:* `jobs.enqueue` (B3), a second API for the same thing that could
+  also start work before the current job succeeded.
+- **Replies are a result field (designer).** `reply` on a job result, sent with effect keys only to the run's source
+  conversations. *Rejected:* `intake.reply` (B4) as a call (mid-run chatter, harder to make retry-safe).
+- **Repository access (designer).** Unattended follow-ups get `repo.read`/`repo.apply` only by `next.repo` staging with
+  the `jobs.start` check (own repositories). No worker can push.
+- **Page vs background (designer).** Page holds (`jobs.hold`/`jobs.release`), which end when the page closes, plus
+  `jobs.list`/`jobs.changed` so the page can disable its buttons. *Rejected:* the page marker file with a 15-minute stale
+  rule and `defer` (G3): app-specific, and a time heuristic.
+- **Agent hand-off (`oep_app_submit`) moves to 1.0.68** with the data framework, since only data apps use it.
+- **Estimates (AI-agent time):** 1.0.67 ≈ 14.5 h (shared core 7.5 h, Knowledge Telegram 5 h, field fixes 0.5 h, review
+  and build 1.5 h); 1.0.68 ≈ 13 h; 1.0.69 ≈ 6.5 h.
+- **Still open (owner):** Confluence Cloud or Server/DC; the website addresses, fields and refresh; confirm app
+  connections rather than core connectors for tokens; confirm that retiring 業務訪談 leaves existing assistants as they
+  are. Knowledge Telegram ships as the next free Knowledge version (expected 1.0.7).

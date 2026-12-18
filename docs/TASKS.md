@@ -4451,7 +4451,21 @@ adapter or desktop change. See DECISIONS 2026-12-18 「Knowledge 1.0.4」. Candi
 Design: [DATA_APPLICATIONS](design/DATA_APPLICATIONS.md). No product code.
 - [x] Design draft: core records store with history and undo, write tools, app bots, shared intake routing and
   unattended jobs (with Knowledge Telegram), schedules, connections; SDK `data-app` template; Skill rewrite; four apps.
-- [ ] Owner answers to §8 open questions.
+- [x] Owner answers to most §8 questions (2026-12-18, DECISIONS 「Shared app intake and unattended jobs」).
+- [ ] Owner answers still open: Confluence Cloud or Server/DC; website addresses, fields and refresh; confirm app
+  connections for tokens; confirm 業務訪談 retirement leaves existing assistants.
 - [ ] Gemini review of the design.
-- [ ] Align §3 with `docs/design/KNOWLEDGE_TELEGRAM_INTAKE.md` once that design is written.
-- [ ] Implementation: 1.0.68 (cores A and B, SDK, Skill, 名片, 拜訪記錄), 1.0.69 (core C, 開發看板, 官網資訊).
+- [x] Align §3 with `docs/design/KNOWLEDGE_TELEGRAM_INTAKE.md`: merged into
+  [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.md) I1–I6 (branch `t3/apps-intake-design`).
+- [ ] Implementation: 1.0.68 (core A, A8 hand-off, A9, SDK, Skill, 名片, 拜訪記錄, ≈ 13 h), 1.0.69 (core C, 開發看板,
+  官網資訊, ≈ 6.5 h).
+
+## Shared app intake and unattended jobs, OEP 1.0.67 (2026-12-18, branch `t3/apps-intake-design`)
+
+Design: [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.md), with
+[KNOWLEDGE_TELEGRAM_INTAKE](design/KNOWLEDGE_TELEGRAM_INTAKE.md). No product code.
+- [x] Merge the Knowledge Telegram (G1–G5) and data-apps (B1–B5) core proposals into I1–I6; record owner decisions.
+- [ ] Gemini review of the merged design.
+- [ ] 1.0.67 implementation (≈ 14.5 h): pending field fixes; core I1–I6 with tests; Knowledge Telegram intake (next
+  free Knowledge version, expected 1.0.7); review round; build; owner field test.
+- [ ] Not pushed, not merged to `main`.
