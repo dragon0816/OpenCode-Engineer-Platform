@@ -95,14 +95,13 @@ function plainCard(id: string, rawSha: string) {
 }
 
 /** A PDF with one text page and one image-only ("scanned") page (the app's tests build the same in fixtures.py). */
-function scannedPdf() {
+function scannedPdf(pages: [string, string][] = [['text', 'Synthetic X400 manual, page one.'], ['image', '']]) {
   const objects = new Map<number, Buffer>();
   objects.set(1, Buffer.from('<< /Type /Catalog /Pages 2 0 R >>'));
   objects.set(3, Buffer.from('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'));
   const pixels = Buffer.from(Array.from({ length: 64 }, (_, index) => index * 4));
   objects.set(4, Buffer.concat([Buffer.from('<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray ' +
     '/BitsPerComponent 8 /Length 64 >>\nstream\n'), pixels, Buffer.from('\nendstream')]));
-  const pages: [string, string][] = [['text', 'Synthetic X400 manual, page one.'], ['image', '']];
   const kids: number[] = [];
   let number = 5;
   for (const [kind, text] of pages) {
@@ -400,7 +399,7 @@ const STAGE = {
   questionsSave: ['questions.json', '.index/index.sqlite', '.index/summary.json'],
 };
 
-test('stage jobs on real core: a header-less Skill, store, raw-list, select, generate, card-list, verify, settings and raw-text',
+test('stage jobs on real core: a header-less Skill, store, raw-list, select, generate, card-list, verify, settings, raw-text, raw-bytes and db-*',
   { skip: !ready, timeout: 900_000 }, async () => {
     const root = dataDirectory();
     const at = await launch(root);
@@ -479,6 +478,37 @@ test('stage jobs on real core: a header-less Skill, store, raw-list, select, gen
       assert.equal(text.found, true);
       assert.equal(text.marks.length, 1);
       assert.equal(text.text.slice(text.marks[0][0], text.marks[0][1]), 'Calibration interval: 18 months.');
+
+      // 1.0.5 raw-bytes: the stored file's bytes in ranges through core's repo.read (the job stages nothing).
+      const rawPath = (await job({ op: 'raw-list' }, STAGE.rawList)).raw.find((row: Json) => row.sha256 === SHA_A).path as string;
+      const first = await job({ op: 'raw-bytes', path: rawPath, offset: 0 }, []);
+      assert.deepEqual([Buffer.from(first.base64, 'base64').toString('utf8'), first.size, first.next], [RAW_A, Buffer.byteLength(RAW_A), null]);
+      await assert.rejects(core.job({ input: { op: 'raw-bytes', path: 'kb.json', offset: 0 }, repo: { id: kb, stage: [] } }), { code: 'run-invalid' });
+      const large = await pick(at, core, join(root, 'in', 'large'), { 'large.txt': 'Synthetic line of a long manual.\n'.repeat(9000) });
+      await run(core, { kb, input: { op: 'run', kind: 'store', expectedHead: await now() }, picks: [large], processor: 'gateway', stage: STAGE.store });
+      const largePath = (await job({ op: 'raw-list' }, STAGE.rawList)).raw.find((row: Json) => row.name === 'large.txt').path as string;
+      const parts: Buffer[] = [];
+      for (let offset: number | null = 0; offset !== null;) {
+        const part = await job({ op: 'raw-bytes', path: largePath, offset }, []);
+        parts.push(Buffer.from(part.base64, 'base64'));
+        offset = part.next;
+      }
+      assert.equal(parts.length, 3, 'three 128 KiB ranges');
+      assert.equal(Buffer.concat(parts).toString('utf8'), 'Synthetic line of a long manual.\n'.repeat(9000));
+
+      // 1.0.5 ④ 資料庫內容: the index read-only in the sandboxed worker.
+      await run(core, { kb, input: { op: 'index', expectedHead: await now() }, processor: 'gateway', stage: STAGE.index });
+      const tables = await job({ op: 'db-tables' }, ['.index/index.sqlite']);
+      assert.equal(tables.tables.find((table: Json) => table.name === 'raw').rows, 3);
+      assert.equal(tables.builtFrom, await now());
+      const sorted = await job({ op: 'db-rows', table: 'raw', sort: 'bytes', desc: true }, ['.index/index.sqlite']);
+      assert.equal(sorted.rows[0][sorted.columns.indexOf('path')], largePath);
+      const query = await job({ op: 'db-query', sql: 'SELECT path FROM raw ORDER BY bytes' }, ['.index/index.sqlite']);
+      assert.deepEqual([query.rows.length, query.rows.at(-1)[0], query.more], [3, largePath, false]);
+      assert.equal((await job({ op: 'db-query', sql: 'DELETE FROM raw' }, ['.index/index.sqlite'])).failed.kind, 'write');
+      assert.equal((await job({ op: 'db-query', sql: "ATTACH DATABASE 'x.db' AS x" }, ['.index/index.sqlite'])).failed.kind, 'write');
+      assert.equal((await job({ op: 'db-query', sql: 'SELECT 1; SELECT 2' }, ['.index/index.sqlite'])).failed.kind, 'multiple');
+      assert.equal((await job({ op: 'db-tables' }, ['.index/index.sqlite'])).tables.find((table: Json) => table.name === 'raw').rows, 3);
     } finally { await at.adapter.close(); }
   });
 
@@ -606,6 +636,17 @@ test('the real page: create a KB with a Skill against real core, and the Git-mis
     headers: { 'X-OEP-Plugin': (await at.json(await at.request(`${route}/pages/${pageId}/${packKnowledgePlugin().digest}`))).token } }))).repos;
   assert.deepEqual(listed.map((repo: Json) => [repo.title, repo.head?.kind]), [['Example devices', 'skill']]);
 
+  // 1.0.5: a stored PDF previews in OEP's real app frame (the packaged pdf.js under the page's own CSP, its fonts through
+  // assets.pdf), read from the repository in ranges by the raw-bytes job.
+  writeFileSync(join(skillFolder, 'x500.pdf'), scannedPdf([['text', 'Synthetic X500 sheet, page one.'], ['text', 'Page two.']]));
+  at.picks.push([join(skillFolder, 'x500.pdf')]);
+  await click(frame, '#raw-files');
+  await frame.ready(`${text('#raw-picked')} === '1 個檔案'`, 30_000);
+  await click(frame, '#run-raw');
+  await click(frame, '[data-preview]', 300_000);
+  await frame.ready(`document.querySelector('#pdf-paper')?.dataset.rendered === '1'`, 120_000);
+  assert.equal(await frame.dom<string>(text('#pdf-count')), '/ 2');
+
   // Git missing: OEP cannot find Git, and the page says how to install it instead of a list.
   const missing = await launch(join(root, 'missing'), { git: null });
   t.after(() => missing.adapter.close());
@@ -699,7 +740,7 @@ test('Knowledge 1.0.0 beside the legacy Knowledge-Base 1.2.21 and BI Knowledge 1
   const { core } = await knowledgePage(at);
   const installed = await at.json(await at.request('/api/applications')) as Json[];
   assert.deepEqual(installed.map(plugin => [plugin.id, plugin.version, plugin.status]).sort(),
-    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.4', 'enabled']]);
+    [['oep.bi-knowledge', '1.9.8', 'enabled'], ['oep.kb-sources', '1.2.21', 'enabled'], [app, '1.0.5', 'enabled']]);
   // Each opens its own page; Knowledge works with its own repositories while the legacy apps are installed.
   for (const [id, page, digest] of [['oep.kb-sources', 'oep.kb-sources.build', verifyPackage(kb.bytes).digest],
     ['oep.bi-knowledge', 'oep.bi-knowledge.build', verifyPackage(bi).digest]]) {

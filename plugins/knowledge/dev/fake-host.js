@@ -21,7 +21,7 @@ let bridge;
 
 const handlers = {
   'host.info': () => ({ bridge: bridgeVersion, locale: $('locale').value, theme: theme(),
-    application: { id: 'oep.knowledge', version: '1.0.4' }, page: { id: 'oep.knowledge.page', title: 'Knowledge' },
+    application: { id: 'oep.knowledge', version: '1.0.5' }, page: { id: 'oep.knowledge.page', title: 'Knowledge' },
     permissions: {}, methods: bridgeMethods(handlers, runtimeMethods), preview: true }),
   'ui.ready': () => { document.body.dataset.ready = ''; $('state').textContent = 'Page ready'; return { ok: true }; },
   'ui.title': ({ title }) => { document.title = String(title); return null; },
@@ -53,6 +53,16 @@ const handlers = {
   },
   'nav.open': params => { fake.opened.push({ ...params }); fake.calls.push({ method: 'nav.open', params: { ...params } }); return { opened: true }; },
   'nav.external': params => { fake.opened.push({ target: 'external', ...params }); return { opened: true }; },
+  // As OEP's app frame (1.0.5 PDF preview): pdf.js's CMaps, standard fonts and decoders from the host's copy of pdf.js.
+  'assets.pdf': async ({ path }) => {
+    if (typeof path !== 'string' || !/^(?:cmaps\/[\w-]+\.bcmap|standard_fonts\/Foxit\w+\.pfb|wasm\/(?:jbig2|openjpeg|qcms_bg)\.wasm)$/.test(path)) {
+      throw Object.assign(new Error('bridge-invalid'), { code: 'bridge-invalid' });
+    }
+    fake.calls.push({ method: 'assets.pdf', params: { path } });
+    const response = await fetch('/pdfjs/' + path);
+    if (!response.ok) throw Object.assign(new Error('bridge-failed'), { code: 'bridge-failed' });
+    return { bytes: await response.arrayBuffer() };
+  },
 };
 
 function open() {

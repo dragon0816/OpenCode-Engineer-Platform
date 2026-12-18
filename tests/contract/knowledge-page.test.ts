@@ -72,7 +72,9 @@ test('the page calls only the bridge methods of design §6.2 and never a worker-
     'viewer.list', 'jobs.start', 'jobs.watch', 'jobs.unwatch', 'jobs.cancel', 'files.pick', 'repo.list', 'repo.create', 'repo.update', 'repo.delete',
     'repo.revert', 'repo.discard', 'repo.service', 'repo.serviceList', 'repo.clone', 'repo.remote', 'nav.open', 'helpers.list', 'helpers.run',
     // 1.0.1: 名稱與說明 updates core's record; 下載範例 Skill saves a file through OEP.
-    'ui.download']);
+    'ui.download',
+    // 1.0.5: the PDF preview reads pdf.js's CMaps and standard fonts from OEP's copy (a host method of every page).
+    'assets.pdf']);
   const called = new Set<string>();
   for (const name of [...scripts, 'app-bridge.js']) {
     const visit = (node: ts.Node) => {

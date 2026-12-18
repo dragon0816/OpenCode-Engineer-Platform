@@ -216,8 +216,9 @@ test('stage 1 keeps raw files with their conversion state and preview; stage 2 m
   // Names as the person gave them, without the stored file's hash prefix.
   assert.match(await read('#raw-list'), /scan-b\.pdf/);
   assert.doesNotMatch(await read('#raw-list'), /[0-9a-f]{12}-/);
-  // 預覽轉檔文字 shows the text rendition inside the page.
+  // A file's 原始碼 (1.0.5; 預覽轉檔文字 before) shows the text rendition inside the page.
   await frame.dom(`[...document.querySelectorAll('#raw-list [data-preview]')][0].click()`);
+  await click('#preview-mode-source');
   await ready(`${text('#raw-preview pre')}.startsWith('Synthetic text rendition of')`);
   await screenshot('4-stage-raw');
   // Drawing the screen again shows the same preview without a new raw-text job (OEP allows 20 jobs a minute).
@@ -980,6 +981,15 @@ test('全部自動執行 (1.0.4): a question set that cannot be read is reported
   await tab('test');
   await ready(`Boolean(document.querySelector('#questions-empty'))`, 30_000);
   assert.equal(await frame.dom(`document.querySelector('#test-results').hidden`), true, 'no test run of the deleted knowledge base');
+  // 1.0.5: nor its remembered scores, also after the page loads again from the viewer store.
+  assert.ok(await frame.dom(`Boolean(document.querySelector('#test-history-none'))`), 'no score history of the deleted knowledge base');
+  await browser.evaluate(`window.reopen()`);
+  await browser.ready(`document.body.hasAttribute('data-ready')`, 30_000);
+  frame = await frameAt(browser, '/ui/index.html');
+  await browser.evaluate(`document.querySelector('iframe').focus()`);
+  await openKb('Example procedures');
+  await tab('test');
+  await ready(`Boolean(document.querySelector('#test-history-none'))`, 30_000);
 });
 
 test('a new visit of the same knowledge base is not drawn over by a run of the earlier visit (1.0.3 item C)', async () => {
@@ -1008,6 +1018,11 @@ test('a raw-file preview starts one raw-text job while it loads; the card panel 
   await open();
   await openKb('Example instruments');
   await ready(`Boolean(document.querySelector('#raw-list [data-preview]'))`);
+  // 原始碼 is chosen before the file (1.0.5: the view is kept when another file is chosen).
+  await frame.dom(`document.querySelector('#raw-list [data-preview]').click()`);
+  await click('#preview-mode-source');
+  await frame.dom(`document.querySelector('#raw-preview-close').click()`);
+  await ready(`Boolean(document.querySelector('#preview-empty'))`);
   await fake(`fake.jobDelay = 300`);
   await frame.dom(`document.querySelector('#raw-list [data-preview]').click()`);
   for (const locale of ['en', 'zh-TW']) {
@@ -1022,4 +1037,197 @@ test('a raw-file preview starts one raw-text job while it loads; the card panel 
   await ready(`Boolean(document.querySelector('#card-raw'))`);
   assert.match(await read('#card-raw li'), /x100-user-manual\.pdf/);
   assert.doesNotMatch(await read('#card-raw li'), /raw\/[0-9a-f]{12}-/);
+});
+
+// ---- 1.0.5 ----
+
+const byteReads = (path?: string) => fake<number>(`fake.byteReads.filter(read => ${path ? `read.path === ${JSON.stringify(path)}` : 'true'}).length`);
+
+/** Chooses a raw file in the list of 1 原始資料 by its name and waits for the right pane to show it. */
+async function showFile(name: string) {
+  await ready(`[...document.querySelectorAll('#raw-list [data-preview]')].some(button => button.textContent === ${q(name)})`);
+  await frame.dom(`[...document.querySelectorAll('#raw-list [data-preview]')].find(button => button.textContent === ${q(name)}).click()`);
+  await ready(`${text('#raw-preview-title')} === ${q(name)}`);
+}
+
+test('1.0.5 stage 1 previews in two panes: HTML without scripts, PDF, PNG, Office text with 用系統開啟, 原始碼, and one load per file', async () => {
+  await open();
+  const files = await fake<{ sha256: string; path: string; name: string }[]>(`fake.addPreviewFiles()`);
+  const path = (name: string) => files.find(file => file.name === name)!.path;
+  await openKb('Example instruments');
+  await ready(`${text('#raw-list-title')} === '知識庫裡的原始資料（7）'`);
+  // Two panes: the list (with 選用) on the left, the preview on the right.
+  assert.ok(await frame.dom(`Boolean(document.querySelector('#raw-panes > #raw-files-block #raw-list input[type=checkbox]') && document.querySelector('#raw-panes > #raw-preview'))`));
+  assert.equal(await read('#preview-empty'), '在左邊選一個檔案，這裡會顯示它的內容。');
+  const [left, right] = await frame.dom<number[]>(`[document.querySelector('#raw-files-block').getBoundingClientRect().left, document.querySelector('#raw-preview').getBoundingClientRect().left]`);
+  assert.ok(right > left + 200, 'side by side');
+
+  // HTML: a sandboxed frame without scripts; the sanitised document has no script, event attribute, remote image or form.
+  await frame.evaluate(`window.__messages = []; addEventListener('message', event => { if (typeof event.data === 'string') window.__messages.push(event.data); })`);
+  await showFile('x100-overview.html');
+  await ready(`Boolean(document.querySelector('#preview-html'))`);
+  assert.equal(await frame.dom(`document.querySelector('#preview-html').getAttribute('sandbox')`), '');
+  const srcdoc = await frame.dom<string>(`document.querySelector('#preview-html').srcdoc`);
+  assert.match(srcdoc, /<h1>X100 overview<\/h1>/);
+  assert.match(srcdoc, /<td>18 months<\/td>/);
+  assert.doesNotMatch(srcdoc, /<script|onclick|example\.com|<form|<iframe|<style|postMessage/i);
+  await delay(800);
+  assert.deepEqual(await frame.evaluate<string[]>(`window.__messages.filter(message => message.startsWith('kb-html'))`), [], 'no script of the file ran');
+  assert.equal(await frame.dom(`document.querySelector('#preview-mode-preview').getAttribute('aria-pressed')`), 'true');
+  await screenshot('A1-stage-raw-html-preview');
+  // 原始碼 of a text type is the file's own text (the HTML source, shown as text).
+  await click('#preview-mode-source');
+  await ready(`${text('#preview-source')}.includes('<script>parent.postMessage')`);
+  assert.equal(await frame.dom(`document.querySelectorAll('#preview-source script').length`), 0);
+  assert.equal(await byteReads(path('x100-overview.html')), 1, 'the bytes were read once for both views');
+  await click('#preview-mode-preview');
+  await ready(`Boolean(document.querySelector('#preview-html'))`);
+
+  // PDF: drawn with pdf.js inside the page, page by page.
+  await showFile('x100-datasheet.pdf');
+  await ready(`document.querySelector('#pdf-paper')?.dataset.rendered === '1'`, 30_000);
+  assert.equal(await read('#pdf-count'), '/ 2');
+  assert.ok(await frame.dom(`document.querySelector('#pdf-paper canvas').width > 100`));
+  await screenshot('A2-stage-raw-pdf-preview');
+  await click('#pdf-next');
+  await ready(`document.querySelector('#pdf-paper')?.dataset.rendered === '2'`, 30_000);
+  // 原始碼 of a PDF is its stored text rendition.
+  await click('#preview-mode-source');
+  await ready(`${text('#raw-preview pre')}.startsWith('Synthetic text rendition of x100-datasheet.pdf')`);
+  await click('#preview-mode-preview');
+
+  // PNG: shown as an image.
+  await showFile('x100-response-chart.png');
+  await ready(`document.querySelector('#preview-image')?.complete && document.querySelector('#preview-image').naturalWidth === 480`, 30_000);
+  assert.match(await frame.dom<string>(`document.querySelector('#preview-image').src`), /^blob:/);
+  await screenshot('A3-stage-raw-image-preview');
+
+  // Word: the converted text and 用系統開啟 (OEP's Office preview is not reachable from an Application page).
+  await showFile('x100-service-notes.docx');
+  await ready(`${text('#preview-fallback')}.startsWith('Office 檔案在這裡顯示轉檔後的文字') && ${text('#raw-preview pre')}.startsWith('Synthetic text rendition')`);
+  assert.equal(await byteReads(path('x100-service-notes.docx')), 0, 'an Office file needs no bytes');
+  await click('#preview-open');
+  await browser.ready(`window.fake.opened.some(item => item.target === 'repo-file' && item.path === ${q(path('x100-service-notes.docx'))})`);
+  await screenshot('A4-stage-raw-office-fallback');
+
+  // A large file waits for 載入預覽: nothing is read before.
+  await showFile('x900-large-scan.pdf');
+  await ready(`${text('#preview-large')}.startsWith('這個檔案有 3.0 MB，預覽要分 25 次讀取')`);
+  assert.equal(await byteReads(path('x900-large-scan.pdf')), 0);
+  await screenshot('A5-stage-raw-large-file');
+
+  // Back to earlier files and a language switch: drawn from the kept bytes, no new job.
+  const before = await byteReads();
+  await showFile('x100-overview.html');
+  await ready(`Boolean(document.querySelector('#preview-html'))`);
+  await showFile('x100-datasheet.pdf');
+  await ready(`document.querySelector('#pdf-paper')?.dataset.rendered === '1'`, 30_000);
+  for (const locale of ['en', 'zh-TW']) {
+    await browser.evaluate(`(() => { const select = document.querySelector('#locale'); select.value = ${q(locale)}; select.dispatchEvent(new Event('change')); })()`);
+  }
+  await ready(`document.querySelector('#pdf-paper')?.dataset.rendered === '1'`, 30_000);
+  assert.equal(await byteReads(), before, 'no new raw-bytes job');
+  assert.deepEqual(await unlabelled(), []);
+
+  // A card's raw file opens here too (在原始資料中查看).
+  await tab('ingest');
+  await ready(`Boolean(document.querySelector('#cards-list [data-card="x100-calibration-interval"]'))`);
+  await click('#cards-list [data-card="x100-calibration-interval"]');
+  await ready(`Boolean(document.querySelector('#card-raw [data-show]'))`);
+  await click('#card-raw [data-show]');
+  await ready(`document.querySelector('#tab-raw-button').getAttribute('aria-selected') === 'true' && ${text('#raw-preview-title')} === 'x100-user-manual.pdf'`);
+  assert.ok(await frame.dom(`!document.querySelector('#card-panel')`), 'the card panel closed');
+  await ready(`document.querySelector('.select-row[aria-current=true] [data-preview]')?.textContent === 'x100-user-manual.pdf'`);
+});
+
+test('1.0.5 stage 1 preview: a large file loads in ranges after 載入預覽 and an unreadable PDF says so in plain words', async () => {
+  await open();
+  const files = await fake<{ sha256: string; path: string; name: string }[]>(`fake.addPreviewFiles()`);
+  await openKb('Example instruments');
+  await showFile('x900-large-scan.pdf');
+  await ready(`${text('#preview-large')}.startsWith('這個檔案有 3.0 MB，預覽要分 25 次讀取')`);
+  // The fake answers 1 MiB ranges (core: 128 KiB), so the 3 MB file takes 4 jobs here and stays inside OEP's 20 a minute.
+  await fake(`fake.rangeBytes = 1048576`);
+  await click('#preview-load');
+  // ← and back during the load: it stops, keeps its ranges and goes on from there (each range is read once).
+  await fake(`fake.jobDelay = 250`);
+  await ready(`${text('#preview-loading')}.startsWith('正在讀取檔案… 33%')`, 30_000);
+  await tab('ingest');
+  await tab('raw');
+  await showFile('x900-large-scan.pdf');
+  await fake(`fake.jobDelay = 60`);
+  await ready(`Boolean(document.querySelector('#preview-pdf-error'))`, 60_000);
+  assert.equal(await read('#preview-pdf-error'), '這個 PDF 無法在這裡顯示，請按「用系統開啟」，或切換到「原始碼」看轉檔文字。');
+  const reads = await fake<{ path: string; offset: number }[]>(`fake.byteReads`);
+  assert.ok(reads.every(item => item.path === files.find(file => file.name === 'x900-large-scan.pdf')!.path));
+  // Every range was asked for once, in order (a range cancelled in flight is asked for again).
+  assert.deepEqual([...new Set(reads.map(item => item.offset))], [0, 1048576, 2097152, 3145728]);
+  assert.ok(reads.length <= 5, JSON.stringify(reads));
+});
+
+test('1.0.5 ④ 資料庫內容: tables with row counts, sorted and paged rows, a read-only query, refused writes in plain words', async () => {
+  await open();
+  await fake(`fake.dbPage = 2`);
+  await openKb('Example instruments');
+  await tab('edition');
+  await click('#edition-view-db');
+  await ready(`document.querySelectorAll('#db-tables [data-table]').length === 6`, 30_000);
+  assert.deepEqual(await frame.dom<string[]>(`[...document.querySelectorAll('#db-tables [data-table]')].map(item => item.textContent)`),
+    ['card_tags6 列', 'cards3 列', 'meta3 列', 'raw2 列', 'relations2 列', 'tags5 列']);
+  await click('#db-tables [data-table="cards"]');
+  await ready(`Boolean(document.querySelector('#db-rows table'))`, 30_000);
+  const titles = () => frame.dom<string[]>(`(() => {
+    const heads = [...document.querySelectorAll('#db-rows thead th')].map(item => item.querySelector('button').dataset.sort);
+    return [...document.querySelectorAll('#db-rows tbody tr')].map(row => row.children[heads.indexOf('title')].textContent);
+  })()`);
+  await click('#db-rows [data-sort="title"]');
+  await ready(`document.querySelector('#db-rows th[aria-sort]')?.getAttribute('aria-sort') === 'ascending'`, 30_000);
+  assert.deepEqual(await titles(), ['X100 calibration interval', 'X100 front panel overview']);
+  assert.equal(await read('#db-rows-range'), '第 1–2 列，共 3 列');
+  await click('#db-rows-next');
+  await ready(`${text('#db-rows-range')} === '第 3–3 列，共 3 列'`, 30_000);
+  assert.deepEqual(await titles(), ['X200 safety notes']);
+  await click('#db-rows [data-sort="title"]');
+  await ready(`document.querySelector('#db-rows th[aria-sort]')?.getAttribute('aria-sort') === 'descending'`, 30_000);
+  assert.deepEqual(await titles(), ['X200 safety notes', 'X100 front panel overview'], 'descending, back on the first page');
+  assert.match(await read('#db-rows th[aria-sort]'), /title ↓/);
+  await screenshot('B1-edition-database-table');
+
+  // A read-only query: its rows in the same table, sorted in the page.
+  await type('#db-sql', 'SELECT id, title FROM cards');
+  await click('#db-run');
+  await ready(`${text('#db-query-note')} === '共 3 列。'`, 30_000);
+  await click('#db-query-rows [data-sort="id"]');
+  await click('#db-query-rows [data-sort="id"]');
+  await ready(`document.querySelector('#db-query-rows th[aria-sort]')?.getAttribute('aria-sort') === 'descending'`);
+  assert.equal(await read('#db-query-rows tbody tr td'), 'x200-safety-notes');
+  await frame.dom(`document.querySelector('#db-query-title').scrollIntoView({ block: 'start' })`);
+  await screenshot('B2-edition-database-query');
+  // At most N rows come back; the page says it shows the first N.
+  await fake(`fake.queryCap = 2`);
+  await click('#db-run');
+  await ready(`${text('#db-query-note')} === '顯示前 2 列（最多顯示 2 列）。'`, 30_000);
+
+  // Writes, ATTACH and several statements are refused; SQLite's errors are plain text.
+  const refused = async (sql: string, message: string) => {
+    await type('#db-sql', sql);
+    await click('#db-run');
+    await ready(`${text('#db-query-error')} === ${q(message)}`, 30_000);
+  };
+  await refused('DELETE FROM cards', '資料庫只能讀取：這個查詢（DELETE）會改動資料或使用不允許的指令，所以沒有執行。');
+  await refused("ATTACH DATABASE 'other.db' AS other", '資料庫只能讀取：這個查詢（ATTACH）會改動資料或使用不允許的指令，所以沒有執行。');
+  await refused('SELECT id FROM cards; DELETE FROM cards', '一次只能執行一個查詢，請把多個查詢分開執行。');
+  await refused('SELECT * FROM nowhere', '查詢沒有成功：no such table: nowhere');
+  // A typo is SQLite's syntax error, not a refused write.
+  await refused('SELEC title FROM cards', '查詢沒有成功：near "SELEC": syntax error');
+  await frame.dom(`document.querySelector('#db-query-title').scrollIntoView({ block: 'start' })`);
+  await screenshot('B3-edition-database-refused');
+  assert.equal(await fake(`fake.head('example-instruments').kind`), 'import', 'nothing changed');
+  assert.deepEqual(await unlabelled(), []);
+  // The cards view is one click away; the database view is kept for this visit.
+  await click('#edition-view-cards');
+  await ready(`Boolean(document.querySelector('#card-list'))`, 30_000);
+  await click('#edition-view-db');
+  await ready(`Boolean(document.querySelector('#db-rows table'))`, 30_000);
+  await fake(`fake.dbPage = null; fake.queryCap = null`);
 });

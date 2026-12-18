@@ -32,6 +32,57 @@ const workerFailure = (code, params = {}) => ({ error: code, params, reason: { c
 
 const exampleSkill = { name: 'example-instrument-specs', tags: { product: { required: true }, topic: { required: true, values: ['calibration', 'interface', 'safety', 'specifications'] } }, sections: ['Specifications', 'Procedure'] };
 
+// ---- 1.0.5: synthetic file bytes for 1 原始資料's preview (raw-bytes) ----
+
+/** A small valid PDF of `pages` pages, each with one line of Helvetica text (ASCII only, offsets counted exactly). */
+export function syntheticPdf(lines) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', ''];
+  const kids = [];
+  for (const line of lines) {
+    const page = objects.length + 1;
+    const stream = `BT /F1 20 Tf 60 700 Td (${line.replace(/[()\\]/g, '')}) Tj ET 0.2 0.4 0.8 rg 60 600 300 40 re f`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${page + 1} 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>`);
+    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+    kids.push(`${page} 0 R`);
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`;
+  let text = '%PDF-1.4\n';
+  const offsets = [];
+  objects.forEach((body, index) => { offsets.push(text.length); text += `${index + 1} 0 obj\n${body}\nendobj\n`; });
+  const xref = text.length;
+  text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` + offsets.map(at => String(at).padStart(10, '0') + ' 00000 n \n').join('');
+  text += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(text);
+}
+
+/** A synthetic PNG chart drawn on a canvas of the host page. */
+function syntheticPng() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 300;
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, 480, 300);
+  context.fillStyle = '#1b2630';
+  context.font = '20px sans-serif';
+  context.fillText('Synthetic X100 response chart', 24, 36);
+  [[60, 120], [140, 80], [220, 160], [300, 200], [380, 140]].forEach(([x, height], index) => {
+    context.fillStyle = ['#2f6fb2', '#3f8f5f', '#b2742f', '#8a4fb2', '#b23f5a'][index];
+    context.fillRect(x, 270 - height, 56, height);
+  });
+  const binary = atob(canvas.toDataURL('image/png').split(',')[1]);
+  return Uint8Array.from(binary, char => char.charCodeAt(0));
+}
+
+/** A synthetic web page with things the preview must not run or load: a script, an event attribute, a remote image. */
+export const syntheticHtml = `<!doctype html><html><head><meta charset="utf-8"><title>X100 overview</title>
+<style>h1 { color: red; }</style>
+<script>parent.postMessage('kb-html-script-ran', '*'); document.title = 'script ran';</script></head>
+<body><h1>X100 overview</h1><p onclick="parent.postMessage('kb-html-click-ran', '*')">Synthetic overview of the fictional X100 bench instrument.</p>
+<table><thead><tr><th>Property</th><th>Value</th></tr></thead><tbody><tr><td>Calibration interval</td><td>18 months</td></tr></tbody></table>
+<p><a href="https://example.com/x100">Example link</a> <img src="https://example.com/remote.png" alt="remote"></p>
+<form action="https://example.com/submit"><input name="q"></form><iframe src="https://example.com/"></iframe></body></html>`;
+
 function card(id, title, tags, origin, raw) {
   return { id, title, tags, origin, raw, relations: [], sections: [
     { name: 'Summary', body: `${title}. Synthetic example text.` },
@@ -64,6 +115,9 @@ export function createFake() {
     /** raw-text marks to answer instead of the located quotes. */
     rawMarks: null,
     jobDelay: 60,
+    /** 1.0.5: bytes per raw-bytes answer (core's repo.read range is 128 KiB), and every raw-bytes request made. */
+    rangeBytes: 131072,
+    byteReads: [],
     calls: [],
     opened: [],
     downloads: [],
@@ -102,6 +156,72 @@ export function createFake() {
       cards: [card('proc-warm-up', 'Warm-up procedure', { product: ['X100'], topic: ['specifications'] }, 'import', [{ n: 1, ...raw[1] }])], raw: [raw[1]],
       kind: 'import', undoable: false });
   };
+
+  /** 1.0.5: adds preview files to a knowledge base (one commit): HTML, PDF, PNG, Word, and a PDF too large to load by itself. */
+  fake.addPreviewFiles = (id = 'example-instruments') => {
+    const kb = fake.repos.get(id);
+    const files = [
+      ['x100-overview.html', new TextEncoder().encode(syntheticHtml)],
+      ['x100-datasheet.pdf', syntheticPdf(['Synthetic X100 datasheet page 1', 'Synthetic X100 datasheet page 2'])],
+      ['x100-response-chart.png', syntheticPng()],
+      ['x100-service-notes.docx', new TextEncoder().encode('PK synthetic docx bytes')],
+      ['x900-large-scan.pdf', null],
+    ];
+    const raw = new Map(head(kb).raw);
+    for (const [name, data] of files) {
+      const item = { sha256: sha(name), path: `raw/${sha(name).slice(0, 12)}-${name}`, name, data, bytes: data ? data.length : 3 * 1024 * 1024 + 4321 };
+      raw.set(item.sha256, item);
+    }
+    commit(kb, 'import', new Map(head(kb).cards), raw);
+    kb.indexHead = head(kb).id;
+    return [...raw.values()].filter(item => item.data !== undefined).map(({ sha256, path, name }) => ({ sha256, path, name }));
+  };
+
+  /** 1.0.5 ④ 資料庫內容: the index as tables, from the indexed commit (as kbapp/index.py builds them). */
+  function indexTables(kb) {
+    const state = kb.commits.find(item => item.id === kb.indexHead);
+    const cards = [...state.cards.values()].filter(item => !kb.selection.cards.has(item.id));
+    const tags = [];
+    for (const item of cards) for (const [name, values] of Object.entries(item.tags ?? {})) for (const value of values) if (!tags.some(tag => tag[1] === name && tag[2] === value)) tags.push([tags.length + 1, name, value]);
+    return {
+      meta: { columns: ['key', 'value'], rows: [['format', 'oep.kb-index/1'], ['built_from', kb.indexHead], ['skill_name', kb.skill?.name ?? '']] },
+      cards: { columns: ['id', 'format', 'origin', 'title', 'path', 'summary', 'body'], rows: cards.map(item =>
+        [item.id, 'oep.card/1', item.origin, item.title, `cards/${item.id}.md`, item.sections?.[0]?.body ?? '', (item.sections ?? []).map(section => section.body).join('\n\n')]) },
+      raw: { columns: ['path', 'sha256', 'bytes', 'media_type', 'text_chars'], rows: [...state.raw.values()].map(item =>
+        [item.path, item.sha256, item.bytes ?? 2048, /\.pdf$/.test(item.name) ? 'application/pdf' : 'text/plain', /blank/.test(item.name) ? null : 1200]) },
+      tags: { columns: ['id', 'name', 'value'], rows: tags },
+      card_tags: { columns: ['card_id', 'tag_id'], rows: cards.flatMap(item => Object.entries(item.tags ?? {}).flatMap(([name, values]) =>
+        values.map(value => [item.id, tags.find(tag => tag[1] === name && tag[2] === value)[0]]))) },
+      relations: { columns: ['from_id', 'type', 'to_id', 'resolved'], rows: cards.flatMap(item => (item.relations ?? []).map(relation =>
+        [item.id, relation.type, relation.card, relation.resolved === false ? 0 : 1])) },
+    };
+  }
+  const compareCells = (a, b) => (a === null) - (b === null) || (typeof a === 'number' && typeof b === 'number' ? a - b : String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0);
+  const shownCell = value => typeof value === 'string' && value.length > 2000 ? { text: value.slice(0, 2000), cut: value.length } : value;
+
+  /** The fake's read-only SQL: SELECT <columns | *> FROM <table> [LIMIT n]; anything that would write is refused as SQLite would. */
+  const writes = new Set(['INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'CREATE', 'DROP', 'ALTER', 'ATTACH', 'DETACH', 'PRAGMA',
+    'VACUUM', 'REINDEX', 'ANALYZE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'END']);
+  function fakeQuery(kb, sql) {
+    const text = String(sql ?? '').trim();
+    if (!text) return { failed: { kind: 'empty', message: '' } };
+    if (/;\s*\S/.test(text)) return { failed: { kind: 'multiple', message: 'You can only execute one statement at a time.' } };
+    const word = text.split(/\s+/)[0].toUpperCase().replace(/;$/, '');
+    // As SQLite does: a statement it knows that would change something is refused by the authorizer; a word it does
+    // not know (a typo such as SELEC) is a syntax error.
+    if (writes.has(word)) return { failed: { kind: 'write', message: 'not authorized', statement: word } };
+    if (word !== 'SELECT' && word !== 'WITH') return { failed: { kind: 'sql', message: 'near "' + text.split(/\s+/)[0] + '": syntax error' } };
+    const match = /^select\s+(.+?)\s+from\s+(\w+)(?:\s+limit\s+(\d+))?\s*;?$/i.exec(text);
+    if (!match) return { failed: { kind: 'sql', message: 'near "' + text.split(/\s+/).slice(-1)[0] + '": syntax error' } };
+    const table = indexTables(kb)[match[2]];
+    if (!table) return { failed: { kind: 'sql', message: 'no such table: ' + match[2] } };
+    const wanted = match[1].trim() === '*' ? table.columns : match[1].split(',').map(name => name.trim());
+    const missing = wanted.find(name => !table.columns.includes(name));
+    if (missing) return { failed: { kind: 'sql', message: 'no such column: ' + missing } };
+    const cap = fake.queryCap ?? 500;
+    const rows = table.rows.slice(0, match[3] ? Number(match[3]) : undefined).map(row => wanted.map(name => shownCell(row[table.columns.indexOf(name)])));
+    return { columns: wanted, rows: rows.slice(0, cap), shown: Math.min(cap, rows.length), more: rows.length > cap, cap };
+  }
 
   // ---- the bridge calls of design §6.2 ----
   const listRepo = kb => ({ id: kb.id, title: kb.title, about: kb.about, created: kb.created, updated: head(kb)?.time ?? kb.created, remote: kb.remote,
@@ -270,7 +390,7 @@ export function createFake() {
       }
       case 'raw-list': {
         const rows = [...head(kb).raw.values()].sort((a, b) => a.path.localeCompare(b.path)).map(item => ({
-          sha256: item.sha256, path: item.path, name: item.path.replace(/^raw\/[0-9a-f]{12,64}-/, '').replace(/^raw\//, ''), bytes: 2048 + item.name.length * 100,
+          sha256: item.sha256, path: item.path, name: item.path.replace(/^raw\/[0-9a-f]{12,64}-/, '').replace(/^raw\//, ''), bytes: item.bytes ?? 2048 + item.name.length * 100,
           converted: !/blank/i.test(item.name), chars: 1200, processed: kb.skillRaw.includes(item.sha256),
           cards: [...head(kb).cards.values()].filter(entry => entry.raw?.some(source => source.sha256 === item.sha256)).length,
           used: !kb.selection.raw.has(item.sha256) }));
@@ -303,6 +423,40 @@ export function createFake() {
         if (input.title === kb.title && (input.about ?? '') === (kb.about ?? '')) return { changed: false, head: head(kb).id };
         commit(kb, 'settings', new Map(head(kb).cards), new Map(head(kb).raw));
         return { changed: true, head: head(kb).id, title: input.title, about: input.about ?? '' };
+      }
+      // 1.0.5: one range of a raw file's bytes (kbapp/pageops.py raw_bytes_job), and ④ 資料庫內容 (kbapp/dbview.py).
+      case 'raw-bytes': {
+        const item = [...head(kb).raw.values()].find(entry => entry.path === input.path);
+        fake.byteReads.push({ path: input.path, offset: input.offset });
+        if (!item) return workerFailure('raw-missing');
+        const data = item.data ?? new TextEncoder().encode('%PDF-1.4 synthetic ' + item.name);
+        const size = item.data === null ? item.bytes : data.length;
+        const offset = Number(input.offset ?? 0);
+        const part = (item.data === null ? new Uint8Array(Math.max(0, Math.min(fake.rangeBytes, size - offset))) : data.subarray(offset, offset + fake.rangeBytes));
+        let binary = '';
+        for (const byte of part) binary += String.fromCharCode(byte);
+        const next = offset + part.length < size && part.length ? offset + part.length : null;
+        return { path: item.path, offset, size, base64: btoa(binary), next };
+      }
+      case 'db-tables': {
+        if (!kb.indexHead) return workerFailure('index-unavailable');
+        return { builtFrom: kb.indexHead, tables: Object.entries(indexTables(kb)).sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, table]) => ({ name, rows: table.rows.length, columns: table.columns })) };
+      }
+      case 'db-rows': {
+        if (!kb.indexHead) return workerFailure('index-unavailable');
+        const table = indexTables(kb)[input.table];
+        if (!table) return { failed: { kind: 'table', message: 'no such table: ' + input.table } };
+        const page = fake.dbPage ?? 50;
+        const column = table.columns.indexOf(input.sort);
+        const sorted = column < 0 ? table.rows : [...table.rows].sort((a, b) => compareCells(a[column], b[column]) * (input.desc ? -1 : 1));
+        const offset = Number(input.offset ?? 0);
+        return { table: input.table, columns: table.columns, rows: sorted.slice(offset, offset + page).map(row => row.map(shownCell)), total: table.rows.length,
+          offset, limit: page, sort: column < 0 ? null : input.sort, desc: column >= 0 && Boolean(input.desc), cut: false };
+      }
+      case 'db-query': {
+        if (!kb.indexHead) return workerFailure('index-unavailable');
+        return fakeQuery(kb, input.sql);
       }
       case 'raw-text': {
         const item = head(kb).raw.get(input.sha256);
