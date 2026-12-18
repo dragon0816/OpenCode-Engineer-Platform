@@ -1,6 +1,6 @@
 # Knowledge: Telegram intake (design)
 
-Design note · 2026-12-18 · revision 3 (after the Gemini review) · first drafted on `t3/knowledge-telegram-design` from `main` `6828c6d` (OEP 1.0.66,
+Design note · 2026-12-18 · revision 3 (after the Gemini review; updated after its re-check, no time guards left) · first drafted on `t3/knowledge-telegram-design` from `main` `6828c6d` (OEP 1.0.66,
 Knowledge 1.0.4); aligned on `t3/apps-intake-design` with the data-apps design and the owner decisions of 2026-12-18.
 Owner request: files, URLs or text sent to OEP on Telegram land in a chosen knowledge base as raw data. They run
 1 原始資料 → 2 擷取卡片 → 3 建立關聯資料庫 → 4 產出知識庫 → 5 測試 (when the KB has questions) without the page open. The background
@@ -157,7 +157,11 @@ the page's `next` shape, the processor is a saved rule setting, and interrupted 
   a missing repository parks as `settings` and resumes when `intake.settings` is saved; the Telegram item completes
   with the receipt while the job is still running, and a second message in the same chat is answered meanwhile; a job
   that runs past 120 s, 630 s and its manifest `timeoutMs` on a fake clock is not aborted, and the wrapper gets
-  `OEP_PLUGIN_TIMEOUT=0`; a follow-up stages the repository and carries outputs as `runs.js` does (omitted
+  `OEP_PLUGIN_TIMEOUT=0`; on a fake clock no timeout fires for a worker that never reports ready, a Telegram file
+  read or link read that never answers, or a helper run (I7 or the page's `helpers.run`) that never returns, and
+  `jobs.cancel` aborts each of those waits and frees the slot; a run that commits stage 1 and then fails stage 2 is
+  retried with the same staged handles; the saved helper processor reaches `input.processor` of the first `op: "run"`
+  job; a follow-up stages the repository and carries outputs as `runs.js` does (omitted
   `next.outputs` keeps them); a burst of 5 items gives 1 run; a `next` inside a running run never joins a queued run
   with the same key; a hold delays a run and ends 30 s after its event stream drops; restart marks a run interrupted,
   `jobs.retry` finishes it, and `prune()` keeps its handles; `jobs.cancel` of another app's run is refused; one final
@@ -197,14 +201,15 @@ the page's `next` shape, the processor is a saved rule setting, and interrupted 
 
 | Part | Time |
 | --- | --- |
-| Shared core I1–I7 with tests (APP_INTAKE_AND_UNATTENDED_JOBS) | 14 h |
+| Shared core I1–I7 with tests (APP_INTAKE_AND_UNATTENDED_JOBS) | 14.5 h |
 | App worker chain `kind: telegram` (early raw commit, `input.processor`, stage 5 `queue` in `bench.py`) | 2.5 h |
 | App 設定 (bot, KB, processor, parked count), banner, holds, 重試, 待推送 / 已完成 | 1.5 h |
 | App tests | 1 h |
 | E2E | 1 h |
 
-Total: **about 20 h of agent time** (core 14 h + app 6 h). Revision 3 added about 5.5 h: the admission split and the
-time-limit removal (3.5 h), retry and event-stream holds (1 h) and the stage-5 queue (0.5 h), plus tests. Core and app
+Total: **about 20.5 h of agent time** (core 14.5 h + app 6 h). Revision 3 added about 5.5 h: the admission split and the
+time-limit removal (3.5 h), retry and event-stream holds (1 h) and the stage-5 queue (0.5 h), plus tests. The re-check
+of 2026-12-18 added 0.5 h (removing the remaining guards, with cancel tests). Core and app
 run in parallel after the I3 and I7 contracts are fixed, about 11 h of wall clock. The 1.0.67 release total (with the pending field fixes, review and build) is in
 DATA_APPLICATIONS §7.
 
@@ -215,7 +220,13 @@ default, or Claude Code, Codex or another supported helper; this replaces the ea
 per-computer 預設處理方式 only pre-fills it), and a missing or signed-out helper stops the
 run with a plain reply and a page notice; plain text is stored as a raw note and
 the bot is intake-only (`/` commands still reach it); links are fetched at intake; the quiet time is 10 s; a local KB
-ends 已完成 with no push stage; nothing is pushed from the background.
+ends 已完成 with no push stage; nothing is pushed from the background. Every remaining time guard on this path is
+removed (the 30 s worker start, the 30 s Telegram file read, the 8 s link read and the page's 600 s `helpers.run` cap):
+a hung read, start or helper holds Knowledge's job slot, and the Telegram items behind it wait, until someone cancels
+the run (page 取消 / `jobs.cancel`) or OEP shuts down; every one of those waits takes the cancel signal
+(APP_INTAKE_AND_UNATTENDED_JOBS I2, closing its open question 4). The early stage-1 commit no longer releases the run's
+staged files, so stages 2–5 and 重試 still find them (I3), and core puts the saved processor in `input.processor` (I3).
 
 Open: the Knowledge version number for this release (expected 1.0.7, after 1.0.5 and 1.0.6, which are in progress);
-the remaining time guards on reads and start-up (APP_INTAKE_AND_UNATTENDED_JOBS, open question 4).
+whether the Telegram dispatcher's 120 s item budget, which still bounds the admission read, stays
+(APP_INTAKE_AND_UNATTENDED_JOBS, open question 5).

@@ -16,11 +16,14 @@ slot; every time limit on the unattended path is listed and removed; the `next` 
 already uses (`ui/runs.js`); links use the HTML page reader; `key` merging only joins runs that have not started;
 interrupted runs are retried instead of carried over; holds live on an app event stream, not on the page grant. The
 review items and their resolutions are listed at the end (§ "Review of 2026-12-18").
+Revision 4 (2026-12-18, after the Gemini re-check of `2a0f94d`): the owner removed every remaining time guard on these
+paths (open question 4 is now a decision, I2); output handles survive early commits (I3); the run's processor is set by
+core and persisted (I3, I7); see § "Re-check of 2026-12-18".
 
 Policy for everything below: simplicity first; no new approval, permission or classification gate; no time or turn
-limit on work (the only owner-approved time guards in OEP are the 2 s launcher force-exit and the 180 s Antigravity
-download stall guard); user content is never validated or refused (a check may only park an item and ask, never drop
-it). Examples are synthetic.
+limit on work or on the reads and start-up around it (owner decision 2026-12-18: the only owner-approved time limits in
+OEP are the 2 s launcher force-exit and the 180 s Antigravity download stall guard); user content is never validated or
+refused (a check may only park an item and ask, never drop it). Examples are synthetic.
 
 ## Shared core interfaces (OEP 1.0.67)
 
@@ -83,7 +86,14 @@ the same chat. In 1.0.67:
    record in `plugin_intakes`, inserts a durable row in `plugin_jobs` (state `queued`) and returns at once.
 2. The Telegram work item completes with the **admission receipt** written by core, e.g.
    「已收到《範例報價單.pdf》，交給「知識庫」處理。」. Choice buttons and `settings` parking also happen here, before any job
-   exists. The 120 s budget and the serial key now cover only these seconds.
+   exists. The 120 s budget and the serial key now cover only these seconds. A choice button press
+   (`intake.ts` `choose()`, lines 237-247, which today calls `run()` inline) also only admits: it stores the choice and
+   inserts the queued `plugin_jobs` row; it never runs the worker inside the Telegram item.
+   - **Re-match after the read** (`intake.ts:180`, `matchesInput(rule, input, …)`): for a link fetched by I5 the item
+     is now a file, so the re-match is done against the item **as sent** (`kind: url`), not as stored. A rule whose
+     `match.kinds` omits `file` or sets `extensions` therefore never rejects a fetched page. The only effect of the
+     re-match is narrowing the candidate tier; it never refuses an item that matched before the read (no candidate left
+     parks the item as `choice` with the original tier).
 3. Core's job runner (not the Telegram dispatcher) starts queued jobs when the app's slot is free. Every later message
    (the job's own `reply`, the final run reply, failures) goes out through the durable outbound spool
    (`inbox.enqueueOutbound`) with an effect key (I4).
@@ -103,9 +113,10 @@ the same chat. In 1.0.67:
   (I4) and is retryable from `jobs.list` / the page (I6). Items that were only admitted (app disabled, not yet started)
   stay `queued` and start on enable.
 
-**No time limit.** The host adds no total time or turn limit to an unattended job or an I7 helper run. A job ends when
-the worker returns, fails, is cancelled (I6 `jobs.cancel`) or OEP shuts down. Every limit on that path today, and what
-1.0.67 does with it:
+**No time limit.** The host adds no total time, stall or turn limit to an unattended job, an I7 helper run, the page's
+`helpers.run`, a worker start, or the reads at admission (owner decision 2026-12-18, which closes former open
+question 4). A job ends when the worker returns, fails, is cancelled (I6 `jobs.cancel`, the page, or Telegram) or OEP
+shuts down. Every limit on that path today, and what 1.0.67 (1.0.69 for `network.request`) does with it:
 
 | Where | Limit today | 1.0.67 |
 | --- | --- | --- |
@@ -115,12 +126,32 @@ the worker returns, fails, is cancelled (I6 `jobs.cancel`) or OEP shuts down. Ev
 | `plugins/runtime.ts:481` `worker.timeoutMs` | abort after the manifest timeout | Not armed for unattended jobs (`trigger` set); page jobs keep it |
 | `plugins/package.ts:325-327` | manifest `timeoutMs` default 120 s, max 600 s | Unchanged for page jobs; ignored for unattended jobs |
 | `plugins/python.ts:266` → `scripts/windows/plugin-job.py:362,417` `OEP_PLUGIN_TIMEOUT` | wrapper kills the process | Unattended jobs pass `OEP_PLUGIN_TIMEOUT=0`; the wrapper treats 0 as "no limit" (owner death and the stop file still end it) |
-| `runs/external-delegations.ts:36,304-309` `appHelperTimeoutMs` | 600 s per helper run | Not applied to I7 runs (`appHelperRun` gets `timeoutMs: undefined`); the page's `helpers.run` keeps it unless the owner says otherwise (open question 4) |
-| `plugins/runtime.ts:470,509` `startTimeoutMs` 30 s | worker must report ready within 30 s of launch | Kept as a start-up guard (a sandbox that never starts); not a work limit. Owner to confirm (open question 4) |
+| `runs/external-delegations.ts:36,297,304-309` `appHelperTimeoutMs` | 600 s per helper run (its one caller is `helperRun`, `runtime.ts:1363`, used by the page's `helpers.run` and by I7) | Removed for every helper run, I7 and the page's `helpers.run` alike. `appHelperRun` arms no timer at all: the constant, the `appHelperTimeoutMs` option (`:27`) and the `options.appHelperTimeoutMs ?? appHelperTimeoutMs` fallback (`:304`) are deleted, so there is no `timeoutMs: undefined` that could fall back through `??`. The run's only bound is its caller's `signal`. The `timeout` failure code stays in the type for old receipts but is no longer produced |
+| `plugins/runtime.ts:177,470,509` `startTimeoutMs` 30 s | worker must report ready within 30 s of launch (and of staging) | Removed for every job: neither timer is armed; `pluginStartTimeoutMs` (`main.ts:792`) goes |
+| `plugins/intake.ts:175` `AbortSignal.timeout(30_000)` | 30 s to read a Telegram file at admission | Removed: the read runs under the admission signal and the intake service's stop signal only |
+| `packages/knowledge/src/bi/link-intake.ts:71` `AbortSignal.timeout(8000)` | 8 s for the link reader (I5) | Removed for I5 reads (an option `deadline: false` of `readApprovedPage`, so the frozen legacy BI callers keep theirs) |
+| `plugins/network.ts:39` `AbortSignal.timeout(15_000)` | 15 s total per `network.request` | 1.0.69 (DATA_APPLICATIONS C3): removed; no total timeout and no stall guard |
 
-Admission-time I/O guards (30 s Telegram file read, `intake.ts:175`; the link reader's 8 s, I5) and the 15 s
-`network.request` guard (1.0.69, DATA_APPLICATIONS C3) are reads, not work; open question 4 asks the owner to approve
-them, or to turn them into stall guards (no bytes for N s) like the approved Antigravity one.
+**Consequence, accepted by the owner.** A read or start that hangs (a Telegram download that never finishes, a site that
+never answers, a sandbox that never reports ready, a helper that never returns) holds the app's single job slot, and
+the queue behind it waits, until someone cancels it or OEP shuts down. Nothing times out by itself.
+
+**Cancel reaches every wait.** Because cancel is the only way out, each of these waits takes an `AbortSignal` that
+cancel aborts, and tests prove it (below):
+- worker start and staging: the job's `controller` (already aborted by `jobs.cancel` and by the grant's `stop`,
+  `runtime.ts:222,233,242`); `stageJob` already receives `signal`;
+- I7 and page helper runs: `appHelperRun(…, signal)` with the run's signal (I6 `jobs.cancel`) or the page call's signal;
+- admission reads (Telegram file, I5 link): the admission signal, which is aborted by the Telegram item's cancel and by
+  intake shutdown (`this.stop`); the page's 取消 on a web-page intake aborts the same signal;
+- `network.request` (1.0.69): the calling job's signal.
+`jobs.cancel` on a run in admission (no job yet) aborts the admission signal; on a queued run it removes the row; on a
+running run it aborts the job's controller, which ends whichever wait it is in.
+
+**Not on the owner's list (flagged).** The Telegram dispatcher's own 120 s item budget (`telegram/poller.ts:7`) applies
+to every Telegram message, not only to intake, so this design keeps it. It therefore still ends an admission whose
+Telegram file read or I5 link read hangs for 120 s; the item is then retried by the dispatcher as today. If the owner
+wants admission reads unbounded too, the read moves out of the Telegram item into the job (the item stores only the
+Telegram file id or the link); that is a small change to I2 and is not in this revision.
 
 **Manifest.** Nothing new. The app's existing worker, permissions and intake rules apply.
 
@@ -163,7 +194,13 @@ How core follows it, step for step as `runs.js` does:
 4. The processor is put in the first job's input as `input.processor` (as `runs.js:40` does). For background runs it
    comes from the rule's persisted `processor` setting (I1), because the page's choice lives in its per-computer
    `viewer.json` (`ui/state.js:50-63`), which background workers cannot read; `kb.json` holds no processor
-   (`kbapp/kbmeta.py:43`).
+   (`kbapp/kbmeta.py:43`). Concretely: when core creates a queued run from an intake job's `next`, it resolves the
+   rule's `processor` setting (saved value, else the setting's default, else `gateway`) and **persists it on the run's
+   `plugin_jobs` row** (`processor` column). On the run's first job whose `input.op` is `"run"`, core sets
+   `input.processor` to that value if `next.input` does not already carry one; later jobs of the run keep what the
+   chain passes on. Without this, `chain.py:148` (`request.get("processor") or "gateway"`) would silently fall back to
+   Gateway for a run whose owner chose a helper. I7 reads the helper from the row, not from the job input, so a retry
+   (I6) uses the same processor.
 5. The run ends at a result with `summary`, or with neither `next` nor `summary`, or at a failure. A top-level `reply`
    of the last result is the run's final reply (I4).
 
@@ -182,6 +219,14 @@ spec, carried output handles, source conversations and timestamps.
 - `JobOutputs.prune()` (`plugins/job-staging.ts:85-96`, 7-day sweep at start) skips every handle referenced by a
   `plugin_jobs` row that is queued, running, interrupted or failed (retryable). Those handles are released when the run
   succeeds, is cancelled or is dismissed in the page.
+- **Commits do not release a run's outputs.** Today `repo.apply` releases the job's staged outputs when it commits
+  (`runtime.ts:1506-1510`, `dashboard.outputs?.release(grant.id, job.stagedOutputs)`). That breaks the Knowledge
+  `kind: telegram` chain, which commits stage 1 early and then stages the same outputs for stages 2–5, and it breaks
+  `jobs.retry` after a later stage fails: `stageJob` then fails on a released handle (`job-staging.ts:64`,
+  `runtime-forbidden`). For a job that belongs to a `plugin_jobs` run, `repo.apply` therefore **does not release** any
+  output handle. Core releases a run's handles only when `next.outputs` replaces them (the replaced handles that are no
+  longer carried) or when the run ends as `succeeded`, `cancelled` or dismissed (`jobs.dismiss`). Page jobs keep
+  today's release on commit.
 
 **Frame.** The `next` spec comes from one worker result, so it already fits the 256 KiB frame; core stores it in the
 run's row as received and adds only handles.
@@ -234,6 +279,8 @@ worker cannot message anyone else.
   (`http:`, a port, an IP address, credentials). In 1.0.67 that rejection, and any read failure (status, type, size,
   time), admits the item as the link text with `input.fetch: "failed"` and the reason; the worker keeps it as a `.url`
   note.
+- **No read deadline.** The reader's 8 s deadline (`link-intake.ts:71`) is not armed for I5 reads (owner decision,
+  I2); the read ends with the page, a failure, or the admission signal (cancel, shutdown).
 
 **Manifest.** `match.fetch: true` on a rule whose kinds include `url`.
 
@@ -245,8 +292,10 @@ text. No worker network permission is needed or granted.
 
 ### I6. Job list, cancel, retry and holds
 
-**App event stream.** Each open app page holds one server-sent event stream to core (`/plugins/<app>/events`, opened
-by the bridge, not by app code). It carries `jobs.changed` (1.0.67) and `records.changed` (1.0.68) to the page's
+**App event stream.** Each open app page holds one server-sent event stream to core at
+`/api/applications/<app>/runtime/events` (opened by the bridge, not by app code). This is the existing route family:
+today the bridge opens `/api/applications/<app>/runtime/events/<job>` per job (`apps/web/src/plugins.js:131,167`,
+served by `plugins/http.ts:221`); the app stream is the same route without a job id. It carries `jobs.changed` (1.0.67) and `records.changed` (1.0.68) to the page's
 existing `on()`, and it is what keeps holds alive.
 
 **Contract.** Page calls (calling app only):
@@ -275,8 +324,9 @@ background runs; the records store's person-wins rule and undo handle concurrent
 - Today the page runs helper tasks: a worker job returns `next.helpers`, the page calls `helpers.run` once per task,
   and the helpers' output handles are carried to the next job (`runs.js:57-66`). I7 is core doing the same in an
   unattended run (I3 step 2), through the same host path (`helperRun` → `appHelperRun`), one task after another.
-- The helper is the run's processor (`input.processor`). A `next.helpers` on a run whose processor is `gateway` ends
-  the run `run-invalid`, as `runs.js:61` does.
+- The helper is the run's processor, as persisted on its `plugin_jobs` row (I3 step 4; the same value core put in
+  `input.processor`). A `next.helpers` on a run whose processor is `gateway` ends the run `run-invalid`, as
+  `runs.js:61` does.
 - A task that fails ends the run with its code, as a failing `helpers.run` ends the page's run today. The app's
   existing 重試 path handles it.
 - **Readiness.** Before the first task, core asks for the helper's readiness:
@@ -290,7 +340,7 @@ background runs; the records store's person-wins rule and undo handle concurrent
   (the page shows a notice and 重試), and core sends a plain reply to the run's conversations, for example
   「無法使用 Claude Code（未登入），處理已停止。請在 OEP 登入後，到應用程式頁重試。」. Core never falls back to another processor
   and never keeps the run waiting for a sign-in. Items that arrive later start a new run as usual.
-- No time or turn limit (I2 table).
+- No time or turn limit (I2 table). `jobs.cancel` aborts the running task through `appHelperRun`'s `signal`.
 
 **Manifest.** Nothing new: an app that may call `helpers.run` from its page may ask for helpers in `next`.
 
@@ -301,6 +351,24 @@ person's own processor choice in the app's settings.
 
 **Used by.** Knowledge Telegram: a KB whose background processor is Claude Code or Codex runs 2 擷取卡片 (and 5 測試, when its
 answers use a helper) through I7. The data apps do not use it in 1.0.68.
+
+### Core tests added in revision 4
+
+- **No timeout fires** (fake clock advanced by 24 h, fake transports that never answer): a worker that never reports
+  ready, a staged worker that never reports ready, a Telegram file read, an I5 link read, an I7 helper run, a page
+  `helpers.run`, and (1.0.69) a `network.request` all stay pending; no `timed-out` or `timeout` code and no aborted
+  state appears. `appHelperRun` is called with no timeout option at all.
+- **Cancel aborts each wait**: for each of the same seven waits, `jobs.cancel` (or the page's 取消, or the Telegram
+  item's cancel for admission reads) aborts the wait within one tick, the run ends `cancelled`, the slot is free and the
+  next queued run starts.
+- **Outputs survive an early commit**: a run commits in its first job, a later job fails, and `jobs.retry` stages the
+  same handles successfully; the handles are released only after the run succeeds, is cancelled or dismissed, or when
+  `next.outputs` replaces them. A page job still releases on commit.
+- **Processor**: a rule saved with a helper processor gives `input.processor` on the first `op: "run"` job and the
+  `plugin_jobs` row; a `next.input` that carries its own `processor` is not overwritten; `jobs.retry` uses the row's
+  value.
+- **Choice and re-match**: pressing a choice button only queues a job (the Telegram item completes at once); a fetched
+  link reaches a rule whose `match.kinds` is `[url]` with `fetch: true` and no `file`.
 
 ### SDK preview host (1.0.67)
 
@@ -322,7 +390,10 @@ dismiss/hold/release` and a fake `jobs.changed` event, so a page that uses them 
 
 - **1.0.68 · Agent hand-off to intake.** Generic agent tool `oep_app_submit { app, attachment, rule? }`: an agent with
   write access to the app hands a conversation attachment to that app's intake (I2 admission), with I4 replies to that
-  conversation. See DATA_APPLICATIONS A8 for how attachments reach it from Telegram and web chat.
+  conversation. See DATA_APPLICATIONS A8 for how attachments reach it from Telegram and web chat. Because this core tool
+  is `oep_app_submit`, `app` joins OEP's reserved tool prefixes in both checks (`plugins/package.ts:425` and
+  `opencode/permissions.ts:59-61`, which today differ: the packer reserves `custom|knowledge|help|file|web|browser|build|
+  capability`, the broker only `custom|knowledge|help`; both get `app`). No installed app uses an `oep_app_*` name.
 - **1.0.68 · Bot templates.** `components.botTemplates[]` and `bots.create { template }` create a Gateway assistant with
   the app's Skill and bind it in `app_bots` (I1).
 - **1.0.69 · Schedules** start I2 jobs with `trigger.kind: "schedule"`; **connections** add `network.request` with token
@@ -351,7 +422,7 @@ dismiss/hold/release` and a fake `jobs.changed` event, so a page that uses them 
 | --- | --- |
 | I1 binding table, routing (bound bot before `externalSource`, whole-text links), `bots.*`, `intake.settings` with resume | 1.5 h |
 | I2 admission split from work, `plugin_jobs`, job runner with slot wait, restart | 2.5 h |
-| Time limits removed on the unattended path (runtime, wrapper `OEP_PLUGIN_TIMEOUT=0`, helper runs), with tests | 1 h |
+| Time limits removed (runtime, wrapper `OEP_PLUGIN_TIMEOUT=0`, all helper runs, worker start, admission reads), cancel wired into each wait, with fake-clock and cancel tests | 1.5 h |
 | I3 `next` in the `runs.js` shape, queue with key/quiet for new runs only, prune guard | 2 h |
 | I4 admission receipt, spool replies, one effect-key scheme, stored reply, per-conversation dedupe | 1 h |
 | I5 `readApprovedPage`, failed fetch admitted as text | 0.5 h |
@@ -359,7 +430,10 @@ dismiss/hold/release` and a fake `jobs.changed` event, so a page that uses them 
 | I7 helper tasks in core, readiness (await `checking`, `helper-missing` mapping) | 1.5 h |
 | SDK preview host stubs | 0.5 h |
 | Core tests (fake Telegram transport, fake clock, synthetic app, fake helpers) | 2 h |
-| **Total** | **14 h** |
+| **Total** | **14.5 h** |
+
+Revision 4 adds 0.5 h (the wider guard removal and the cancel tests); the output-release, processor, choice and
+re-match changes fit inside the I2 and I3 lines.
 
 Release totals are in [DATA_APPLICATIONS §7](DATA_APPLICATIONS.md#7-estimate-ai-agent-time-no-human-buffers) and
 [KNOWLEDGE_TELEGRAM_INTAKE §7](KNOWLEDGE_TELEGRAM_INTAKE.md#7-estimate-ai-agent-time).
@@ -381,6 +455,23 @@ Each claim was checked against the code at `99e2434` before the design changed.
 | 9 | Data framework items | Confirmed | DATA_APPLICATIONS A1–A9 |
 | Nits | Tool-name shadowing, `samePermissions`, preview stubs, `runIntake` staging | Confirmed (`runtime.ts:563-570`, `registry.ts:37-41`, `runtime.ts:715`) | DATA_APPLICATIONS A4/C2, SDK preview host above; `runIntake` is replaced by the job runner, which always passes staging `{ picks: [], outputs: [...] }` |
 
+## Re-check of 2026-12-18 (Gemini, approved `2a0f94d` with fixes)
+
+Each item was checked against the code before the design changed.
+
+| # | Item | Checked | Resolution |
+| --- | --- | --- | --- |
+| A | Owner: remove every remaining time guard | Confirmed in code: `runtime.ts:177,470,509` (30 s start), `intake.ts:175` (30 s read), `link-intake.ts:71` (8 s), `network.ts:39` (15 s), `external-delegations.ts:36,304` (600 s) | I2 table and cancel wiring; I5; open question 4 closed; DATA_APPLICATIONS C3; tests above. The Telegram 120 s item budget is not on the list and is flagged (I2) |
+| B | `repo.apply` releases outputs on commit | Confirmed (`runtime.ts:1506-1510`, `job-staging.ts:64`) | I3: no release inside a `plugin_jobs` run |
+| C | Processor missing falls back to Gateway | Confirmed (`chain.py:148`) | I3 step 4, I7: core sets `input.processor`, persists it on the row |
+| D | Secret redaction misses embedded encodings | Confirmed (`runtime.ts:674-683` only decodes a value that is wholly base64) | DATA_APPLICATIONS C3 |
+| E1 | Broker also marks app tools read-only | Confirmed (`opencode/broker-mcp.ts:99-101`, `annotations: readOnly`) | DATA_APPLICATIONS A4 |
+| E2 | Reserve `app` prefix; grandfather `oep_kb_*` | Confirmed (`package.ts:425`, `permissions.ts:59-61`; Knowledge's manifest uses `oep_kb_find`, `oep_kb_list`, …) | Later interfaces above; DATA_APPLICATIONS A4 |
+| E3 | `choose()` runs inline; re-match may reject a fetched URL | Confirmed (`intake.ts:167-182, 237-247`) | I2 step 2 |
+| E4 | `timeoutMs: undefined` falls back via `??` | Confirmed (`external-delegations.ts:304`) | I2 table: no timer and no option at all |
+| E5 | Event path; `origins` for multi-URL connections | Confirmed (`plugins.js:131,167`; the route is `plugins/http.ts:221`, not the top-level `http.ts`) | I6; DATA_APPLICATIONS C2 |
+| E6 | Main-chat line in `router.ts` | Confirmed: `chatMessage` for `main` is line 260 | DATA_APPLICATIONS A8 |
+
 ## Open questions
 
 Answered later on 2026-12-18 (see DATA_APPLICATIONS §5 and §8): Confluence is self-hosted Server/Data Center with a
@@ -392,8 +483,10 @@ personal access token; the website app collects product information only, daily,
    and leaves assistants already made from it, and their notes, untouched.
 3. **Knowledge version** (release owner): Knowledge 1.0.5 and 1.0.6 are in progress, so Telegram intake ships as the
    next free number, expected 1.0.7.
-4. **Remaining time guards** (owner, decide). Recommended: keep these as guards on reads and start-up, not on work —
-   the 30 s worker start guard, the 30 s Telegram file read and 8 s link read at admission, and (1.0.69) the
-   `network.request` guard turned into a 60 s stall guard (no bytes for 60 s) instead of today's 15 s total; and keep
-   the page's own 10-minute `helpers.run` cap unchanged. Alternative: remove them all, accepting that a stuck read
-   holds the app's slot until cancelled.
+4. ~~Remaining time guards~~ **Decided 2026-12-18 (owner): remove them all.** The 30 s worker start guard, the 30 s
+   Telegram file read, the 8 s link read, the (1.0.69) 15 s `network.request` guard (no total timeout and no stall
+   guard) and the page's 600 s `helpers.run` cap all go. A hung read or start holds the app's job slot until someone
+   cancels it; cancel and shutdown are the way out, and each wait takes the cancel signal (I2).
+5. **Telegram 120 s item budget** (owner, confirm; new). It bounds every Telegram message, not only intake, and was
+   not on the owner's list, so it stays and still ends an admission read that hangs for 120 s. Alternative: move the
+   admission reads into the job (I2, "Not on the owner's list").

@@ -9632,3 +9632,39 @@ entry differs from the entry before it (I7 `helperRuns`, the processor read from
 - **Estimates (AI-agent time).** 1.0.67 ≈ 22 h (field fixes 0.5 h, shared core 14 h, Knowledge Telegram 6 h, review
   and build 1.5 h; about 12 h wall clock); 1.0.68 ≈ 16 h; 1.0.69 ≈ 9 h; about 47 h in all. The reviewer suggested
   19–22 h, 16–20 h and 9–11 h.
+
+## 2026-12-18 · No time guards left on app paths; re-check fixes (branch `t3/apps-intake-design-1`)
+
+A Gemini re-check approved `2a0f94d` with fixes; each was checked against the code first (table in
+APP_INTAKE_AND_UNATTENDED_JOBS, "Re-check of 2026-12-18"). Where this entry differs from the entries above (open
+question 4, the `helpers.run` cap, the 15 s `network.request` guard), this entry wins.
+
+- **Every remaining time guard is removed (owner).** The 30 s worker start guard (`runtime.ts:470,509`), the 30 s
+  Telegram file read at admission (`intake.ts:175`), the link reader's 8 s for I5, the page's 600 s `helpers.run` cap
+  (`appHelperTimeoutMs`, for every helper run; no timer and no option, so nothing falls back through `??`) and, in
+  1.0.69, the 15 s `network.request` guard (no total timeout and no stall guard). The only owner-approved time limits
+  in OEP stay the 2 s launcher force-exit and the 180 s Antigravity download stall guard. *Consequence, accepted:* a
+  hung read, start or helper holds the app's job slot until someone cancels it or OEP shuts down; every such wait takes
+  the cancel signal (`jobs.cancel`, the page, Telegram) and tests prove that cancel aborts each one and that no timeout
+  fires on a fake clock. *Rejected:* keeping them as read/start guards or 60 s stall guards (the designer's earlier
+  recommendation).
+- **Flagged, not decided:** the Telegram dispatcher's 120 s item budget (`telegram/poller.ts:7`) bounds every Telegram
+  message and was not on the owner's list, so it stays and still bounds the admission read. Alternative for the owner:
+  move admission reads into the job.
+- **Run outputs survive commits (designer).** Inside a `plugin_jobs` run, `repo.apply` no longer releases staged output
+  handles (`runtime.ts:1506-1510`); core releases them when `next.outputs` replaces them or the run succeeds, is
+  cancelled or dismissed. Page jobs keep release on commit. *Why:* Knowledge commits stage 1 early, and later stages
+  and `jobs.retry` stage the same handles (`job-staging.ts:64` fails on a released one).
+- **Core sets the processor (designer).** The rule's processor setting is persisted on the run's `plugin_jobs` row and
+  put in `input.processor` of the first `op: "run"` job when `next.input` lacks it; I7 reads the row. *Why:*
+  `chain.py:148` otherwise falls back to Gateway.
+- **Connection redaction (designer).** `network.request` replaces the secret in plain, base64, base64url and
+  percent-encoded form in the raw response before encoding `bodyBase64`, in addition to `markSecret`. *Why:* today's
+  job redaction only catches a value that is wholly base64.
+- **Smaller fixes (designer).** The agent broker (`broker-mcp.ts:99-101`) as well as the helper bridge marks write
+  tools `readOnlyHint: false, destructiveHint: true`; `app` joins the reserved tool prefixes because of
+  `oep_app_submit`, and `oep.knowledge`'s `oep_kb_*` names are grandfathered in SDK `validate`/`pack`; `choose()`
+  only queues a job, and the post-read re-match uses the item as sent so a fetched link is not rejected; the app event
+  stream is `/api/applications/<app>/runtime/events`; `connections.list` gains `origins?: string[]`.
+- **Estimates.** Shared core 14.5 h (+0.5 h for the wider guard removal and cancel tests); 1.0.67 ≈ 22.5 h; all three
+  releases ≈ 47.5 h.
