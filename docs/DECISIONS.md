@@ -9809,3 +9809,35 @@ the release split above (connections and schedules in 1.0.69), this entry wins.
   A4 rule. The existing agent-runtime MCP tool budgets are left unchanged for now (open question).
 - **Estimates (AI-agent time).** 1.0.68 ≈ 25.5 h (was 16 h: + C1–C3 4 h moved, + the app 3.5 h, A11 1 h, C3 codes
   0.5 h, review 0.5 h); 1.0.69 ≈ 5 h (was 9 h); 1.0.67 unchanged at ≈ 22.5 h; all three ≈ 53 h.
+
+## 2026-12-18 · 公司 AI 助理 review fixes and owner answers (branch `t3/ai-assistants-app-design`)
+
+A Gemini review of `90e8696` requested changes; each item was checked against the code at `f0e8a43` first and all
+were confirmed. Where this entry differs from the previous one, this entry wins.
+
+- **Owner answers (2026-12-18).** Identity: every ask uses the owner's PAT; accepted with the settings page's notice
+  only, no new gate. The agent bridges' ~79 s tool budget (`broker-mcp.ts:184`, `helper-mcp.ts:18,79`) stays in 1.0.68
+  and is removed later as a separate core change; the tool description tells the agent to relay the bridge's English
+  `tool-execution-timeout` in Traditional Chinese (*rejected:* localizing the bridge text now, a core change for every
+  tool). No assistant exposed by default, with a bulk-expose button; 20 platform sessions; app id `oep.aiassist`; no
+  dedicated bot in 1.0.68.
+- **Shared slot (designer).** `slotFree` lets a page job and a tool job of one app run together
+  (`runtime.ts:538-542,638`). Tool jobs that may write the app's `data` (A11, apps with connections) take the main
+  slot like page jobs, so 清除/重新整理 never race an ask on `data/*.json`. *Rejected:* file locks in the worker.
+- **A12 (designer).** Application tools never reach Telegram (`telegram/service.ts:48` builds its own `ChatService`;
+  `main.ts:824` wires only the web chat's), and the knowledge toggle hides all of them (`chat.ts:868-870`). 1.0.68
+  passes the same `applicationTools` to the Telegram service and limits the toggle to repository-reading tools.
+- **A11 details (designer).** `stage` becomes optional with `repository` (rejected alone); `runTool` skips repositories
+  and staging for repository-free tools; the helper bridge's "read-only, only repositories" guidance is reworded.
+- **Sessions (designer).** Ledger row written after `create-chat-session` and before `send-chat-message`; LRU eviction
+  only after a successful create; only `active` rows count toward 20; `delete_failed` rows retried and capped at 50;
+  CSPRNG handles; `session_id` must be a UUID or integer before it goes into a delete URL; a 404 from
+  `send-chat-message` restarts the session (`conversation_restarted`), while a 404 on create means the assistant is
+  missing. Results are cut to fit the whole 256 KiB result frame (`python.ts:146,327`).
+- **C3 error codes (designer).** `network-dns`; `network-unreachable` including the OS's own `ETIMEDOUT` (no OEP
+  timer); `connection-address-blocked`; `connection-certificate-untrusted`; `connection-tls-failed`; `network-failed`
+  as the fallback.
+- **A10 deletes the app's data folder (designer, owner to confirm).** Uninstall removes `plugin-data/<app>/`, where
+  today the registry keeps it (`registry.ts:64`). *Rejected:* keeping it (the records store and app ledgers would
+  outlive the app's credentials and grants, and the AI app's ledger would point at a platform it can no longer reach).
+- **Estimates (AI-agent time).** A12 adds 0.5 h: 1.0.68 ≈ 26 h, 1.0.69 ≈ 5 h, 1.0.67 ≈ 22.5 h; all three ≈ 53.5 h.

@@ -4518,7 +4518,7 @@ Design: [DATA_APPLICATIONS](design/DATA_APPLICATIONS.md). No product code.
 - [x] Align §3 with `docs/design/KNOWLEDGE_TELEGRAM_INTAKE.md`: merged into
   [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.md) I1–I6 (branch `t3/apps-intake-design`).
 - [ ] Implementation: 1.0.68 (core A, A8 hand-off, A9, A11, core C moved from 1.0.69, SDK, Skill, 名片, 拜訪記錄,
-  公司 AI 助理, ≈ 25.5 h), 1.0.69 (開發看板, 官網資訊, ≈ 5 h). Estimates per DATA_APPLICATIONS §7 revision 4.
+  A12, 公司 AI 助理, ≈ 26 h), 1.0.69 (開發看板, 官網資訊, ≈ 5 h). Estimates per DATA_APPLICATIONS §7 revision 4.
 
 ## 公司 AI 助理 design (2026-12-18, branch `t3/ai-assistants-app-design`)
 
@@ -4526,10 +4526,14 @@ Design: [AI_ASSISTANTS_APP](design/AI_ASSISTANTS_APP.md), §5 (5) of DATA_APPLIC
 - [x] Design: connection (C2/C3), settings page, `oep_aiassist_list` / `oep_aiassist_ask`, follow-up sessions with a
   20-session cleanup, Telegram through the main agent, error messages, tests with a fake Onyx server, estimate.
 - [x] Move core C1–C3 from 1.0.69 to 1.0.68; add A11 (repository-free tool jobs with connections); revise totals.
-- [ ] Owner answers to AI_ASSISTANTS_APP §10 (tool budgets, default exposure, session cap, app id, bound bot, identity).
-- [ ] Gemini review of the design.
+- [x] Owner answers to AI_ASSISTANTS_APP §10 (2026-12-18): budget kept in 1.0.68, none exposed by default, 20 sessions,
+  `oep.aiassist`, no bound bot, identity notice only.
+- [x] Gemini review of `90e8696` (changes requested) and revision 2 fixes: shared main slot, A12 Telegram wiring and
+  knowledge toggle, A11 `stage`/`runTool`, ledger order and bounds, error codes, result size, A10 data folder.
+- [ ] Owner confirmation: A10 deletes `plugin-data/<app>/` on uninstall (recommended).
+- [ ] Gemini re-check of revision 2.
 - [ ] Fixture capture: one anonymized live reply (answer, citations, model, error body) from the company platform.
-- [ ] Implementation in 1.0.68 (≈ 3.5 h app + 1 h A11 + 0.5 h C3 codes + 0.5 h review, on the moved C1–C3).
+- [ ] Implementation in 1.0.68 (≈ 3.5 h app + 1 h A11 + 0.5 h A12 + 0.5 h C3 codes + 0.5 h review, on the moved C1–C3).
 
 ## Shared app intake and unattended jobs, OEP 1.0.67 (2026-12-18, branch `t3/apps-intake-design`)
 

@@ -163,8 +163,8 @@ kept the deadline for non-chat work), so it is listed in the 1.0.67 release note
 **Security.** Same scope as any worker job: own app data, own repositories when staged, no network beyond the app's
 declared permissions, helpers only through I7, no repository push (push is not a worker call).
 
-**Used by.** Both designs: Knowledge's intake and stage jobs; the cards worker; in 1.0.68 the schedules of the
-development board and website apps.
+**Used by.** Both designs: Knowledge's intake and stage jobs; the cards worker; from 1.0.69 the schedules of the
+development board and website apps, which stay in 1.0.69 and use the schedules (C1) that ship in 1.0.68.
 
 ### I3. Chained jobs and a durable queue
 
