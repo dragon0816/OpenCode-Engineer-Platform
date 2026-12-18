@@ -301,7 +301,10 @@ text. No worker network permission is needed or granted.
 `/api/applications/<app>/runtime/events` (opened by the bridge, not by app code). This is the existing route family:
 today the bridge opens `/api/applications/<app>/runtime/events/<job>` per job (`apps/web/src/plugins.js:131,167`,
 served by `plugins/http.ts:221`); the app stream is the same route without a job id. It carries `jobs.changed` (1.0.67) and `records.changed` (1.0.68) to the page's
-existing `on()`, and it is what keeps holds alive.
+existing `on()`, and it is what keeps holds alive. From 1.0.68 (DATA_APPLICATIONS A11) `jobs.changed` is also sent
+whenever **any** job in the app's main slot ends, including agent tool jobs of apps with connections, which carry no
+run row; the event then has no arguments or results, only that the slot is free, so a page answered `runtime-busy`
+retries.
 
 **Contract.** Page calls (calling app only):
 - `jobs.list { since? }` → queued, running, interrupted, failed and recent succeeded runs:

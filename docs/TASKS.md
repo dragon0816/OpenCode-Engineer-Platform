@@ -4530,8 +4530,12 @@ Design: [AI_ASSISTANTS_APP](design/AI_ASSISTANTS_APP.md), §5 (5) of DATA_APPLIC
   `oep.aiassist`, no bound bot, identity notice only.
 - [x] Gemini review of `90e8696` (changes requested) and revision 2 fixes: shared main slot, A12 Telegram wiring and
   knowledge toggle, A11 `stage`/`runTool`, ledger order and bounds, error codes, result size, A10 data folder.
-- [ ] Owner confirmation: A10 deletes `plugin-data/<app>/` on uninstall (recommended).
-- [ ] Gemini re-check of revision 2.
+- [x] Owner decision on A10 (2026-12-18): data kept on uninstall unless the unchecked 「同時刪除這個應用程式的資料」 box is
+  ticked; credentials always deleted; `oep.aiassist` empties its ledger itself when the connection is gone or changed.
+- [x] Gemini re-check of `9d4e677` (changes requested) and revision 3 fixes: `jobs.changed` for main-slot tool jobs,
+  `undefined` to both `slotFree` and `launch` with OCR gated on `!tool`, full C3 code list, no DELETE to a new host,
+  `ApplicationTools` filter, page cancel path noted for the later budget removal.
+- [ ] Gemini re-check of revision 3.
 - [ ] Fixture capture: one anonymized live reply (answer, citations, model, error body) from the company platform.
 - [ ] Implementation in 1.0.68 (≈ 3.5 h app + 1 h A11 + 0.5 h A12 + 0.5 h C3 codes + 0.5 h review, on the moved C1–C3).
 

@@ -9837,7 +9837,37 @@ were confirmed. Where this entry differs from the previous one, this entry wins.
 - **C3 error codes (designer).** `network-dns`; `network-unreachable` including the OS's own `ETIMEDOUT` (no OEP
   timer); `connection-address-blocked`; `connection-certificate-untrusted`; `connection-tls-failed`; `network-failed`
   as the fallback.
-- **A10 deletes the app's data folder (designer, owner to confirm).** Uninstall removes `plugin-data/<app>/`, where
+- **A10 deletes the app's data folder (designer, owner to confirm; superseded by the owner decision in the next
+  entry: data kept unless a checkbox is ticked).** Uninstall removes `plugin-data/<app>/`, where
   today the registry keeps it (`registry.ts:64`). *Rejected:* keeping it (the records store and app ledgers would
   outlive the app's credentials and grants, and the AI app's ledger would point at a platform it can no longer reach).
 - **Estimates (AI-agent time).** A12 adds 0.5 h: 1.0.68 ≈ 26 h, 1.0.69 ≈ 5 h, 1.0.67 ≈ 22.5 h; all three ≈ 53.5 h.
+
+## 2026-12-18 · Uninstall keeps app data unless asked; 公司 AI 助理 re-check fixes (branch `t3/ai-assistants-app-design`)
+
+A Gemini re-check of `9d4e677` requested changes; each item was checked against the code at `f0e8a43`. Where this
+entry differs from the previous one, this entry wins.
+
+- **A10: app data is kept on uninstall by default (owner, 2026-12-18).** `plugin-data/<app>/` (records store,
+  `data/`, files) stays, as the registry does today (`registry.ts:64`), so a reinstall sees it. The uninstall dialog
+  (`apps/web/src/plugins.js:886-889`) adds an **unchecked** checkbox 「同時刪除這個應用程式的資料」; only when it is
+  checked is the folder deleted. The app's connection credentials (`OEP/APP/<app>/*`) are always deleted.
+  `applications.uninstall-help` stays truthful (data kept unless the box is ticked). *Rejected:* always deleting the
+  folder (revision 2's proposal; a reinstall would lose the person's records).
+- **`oep.aiassist` starts clean on its own (owner).** Its ledger stores the origin it was written for; when
+  `connections.list` (now also callable from jobs) shows `configured: false` or another origin, the worker empties
+  `data/sessions.json` locally and sends no DELETE, so session ids are never sent to a different host. *Rejected:*
+  deleting the old sessions on the new host (wrong host) or keeping the rows (stale handles).
+- **`jobs.changed` for main-slot tool jobs (designer).** A `runTool` job ending emits nothing today
+  (`runtime.ts:638-650`); PluginRuntime now emits `jobs.changed` on the app stream (I6) whenever any main-slot job of
+  the app ends, so a page answered `runtime-busy` retries.
+- **Exact slot wiring (designer).** For an app with connections `runTool` passes `dashboardRead` undefined to both the
+  `slotFree` wait (`:638`) and `launch` (`:643`, stored at `:463`, re-checked at `:455`); generic OCR (`:474`) is
+  gated on `!tool` as well, so tool jobs still get none.
+- **Smaller (designer).** DATA_APPLICATIONS lists the full revision-4 C3 code set; the `ApplicationTools` interface
+  (`chat.ts:495`, `main.ts:824-828`) gains the repository-tool filter for A12. For the later removal of the ~79 s
+  bridge budget: a hung ask can be cancelled from chat Stop, Telegram cancel, disable/uninstall and shutdown but not
+  from the page (`jobs.cancel` checks the owner; tool jobs are `agent-tool`), so that change must add a page cancel
+  path (the busy notice names the blocking job and offers 停止), never a time limit.
+- **Estimates.** Unchanged: these fixes fit inside the A11, A10 and app lines. 1.0.68 ≈ 26 h, 1.0.69 ≈ 5 h, all three
+  ≈ 53.5 h.

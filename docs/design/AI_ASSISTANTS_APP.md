@@ -1,6 +1,7 @@
 # 公司 AI 助理 `oep.aiassist`: ask the company's self-hosted AI assistants from OEP
 
-Design · 2026-12-18 · revision 2 (after the Gemini review of `90e8696` and the owner's answers to §10) · branch `t3/ai-assistants-app-design` (based on `f0e8a43`) · no product code.
+Design · 2026-12-18 · revision 3 (after the Gemini review of `90e8696`, its re-check of `9d4e677`, and the owner's
+answers in §10) · branch `t3/ai-assistants-app-design` (based on `f0e8a43`) · no product code.
 Owner decision of 2026-12-18: build this data/tool application in **OEP 1.0.68**. It is §5 (5) of
 [DATA_APPLICATIONS](DATA_APPLICATIONS.md) and uses its core changes (A4, A5, A10, C2, C3) plus two new ones: A11
 (repository-free tool jobs, §4) and A12 (application tools on Telegram and outside the knowledge toggle, §5).
@@ -151,7 +152,7 @@ list carries the text 「尚未開放任何助理，請到「公司 AI 助理」
 
 **Follow-up and cleanup (decision; 20 sessions confirmed by the owner 2026-12-18).** Keep the session for
 follow-ups, bounded by count, not by time:
-- The worker keeps a ledger in `data/sessions.json`: `{ handle, session_id, persona_id, state: active|delete_failed,
+- The worker keeps a ledger in `data/sessions.json`: `{ origin, rows: [...] }`, one row per session `{ handle, session_id, persona_id, state: active|delete_failed,
   created_at, last_used_at, delete_error? }`. The handle is 128 random bits from a CSPRNG (Python `secrets.token_urlsafe(16)`),
   not the platform id, so a guessed or stale handle cannot reach a session OEP did not create.
 - **Order of an ask without a usable handle:** (1) `create-chat-session`; (2) on success, write the new row
@@ -165,13 +166,20 @@ follow-ups, bounded by count, not by time:
 - **Ids in URLs.** Before building `DELETE /api/chat/delete-chat-session/{id}`, the worker checks that the stored
   `session_id` is a UUID or a decimal integer (the two forms the platform's ids take); a row with any other id is
   dropped from the ledger without a request. The id is percent-encoded into the path in any case.
-- 清除 on the settings page, 清除連線, and a change of base URL delete every ledger session (best effort, failures
-  listed). A change of base URL empties the ledger after the attempt, since the old platform may be unreachable.
-- **Uninstall (A10).** A10 is aligned so uninstall removes the app's whole data folder `plugin-data/<app>/` (records
-  store, `data/*.json`, files) and the app's credentials. Today the registry keeps the data folder on uninstall
-  (`plugins/registry.ts:64`, §6.4 of the applications design); DATA_APPLICATIONS A10 records the change. Sessions still
-  on the platform at that point are only visible in the owner's own platform chat history; the uninstall dialog's
-  generic list adds 「平台上可能仍有 OEP 建立的對話，請先在設定按清除」 when the app declares connections.
+- 清除 on the settings page deletes every ledger session on the configured host (best effort, failures listed).
+  清除連線 first runs that 清除 while the connection still exists, then calls `connections.clear`.
+- **Ledger bound to its host; starts clean on its own.** The ledger stores the `origin` it was written for. Every page
+  job and tool job reads the connection first (`connections.list`, which C2 also offers to jobs: no secret in it) and,
+  when it shows `configured: false` or an `origin` different from the ledger's, **empties `data/sessions.json` locally
+  and sends no DELETE**: session ids of one host are never sent to another. This covers a changed base URL, a cleared
+  connection, and a reinstall that kept the data folder (A10) but lost the credential. Sessions left on the old host
+  stay only in the owner's own platform history there.
+- **Uninstall (A10, owner decision 2026-12-18).** Uninstall keeps `plugin-data/<app>/` by default, so a reinstall
+  finds the cached assistant list, the exposure choices and the default models again. The uninstall dialog has an
+  unchecked checkbox 「同時刪除這個應用程式的資料」; only when it is checked is the folder deleted. The app's
+  credentials (`OEP/APP/oep.aiassist/platform`) are always deleted on uninstall, so a kept `sessions.json` is emptied
+  by the rule above on the first job after reinstall. The dialog's generic list adds 「平台上可能仍有 OEP 建立的對話，請先在
+  設定按清除」 when the app declares connections.
 - Why not a time-based expiry: the owner's no-time-guard policy; a count bound keeps the platform tidy with no clock.
 - Why not one-shot plus delete: the platform's follow-up context (earlier retrieval, the assistant's own memory of the
   thread) would be lost, and the agent would have to restate every earlier turn. One-shot remains what happens when the
@@ -193,12 +201,19 @@ builds repositories and staging from it (`:611-630`), and a tool job may only ca
   tool call's `signal` (the agent turn's stop, Telegram's cancel, shutdown), which aborts the running
   `network.request`. The existing agent-runtime tool budgets stay in 1.0.68 (§10, question 1).
 - **Slot.** Today `slotFree(plugin, dashboardRead)` (`runtime.ts:538-542`) lets an app run one page job
-  (`dashboardRead` undefined) **and** one dashboard-read or tool job (`runTool` passes `true`, `:638`) at the same
-  time, so a page 清除 or 重新整理 could race an ask on `data/*.json`. A11 tool jobs that may write `data` (every tool
-  of an app that declares `connections`) take the app's **main** slot instead (`slotFree(plugin)`), the same one page
-  jobs take, so page jobs and these tool jobs of one app never overlap and each waits for the other (tool jobs wait as
-  today through `slotChanged`; a page job that finds the slot busy keeps today's `runtime-busy` answer and the page
-  retries when told by `jobs.changed`). Repository tools keep the side slot.
+  (`dashboardRead` undefined) **and** one dashboard-read or tool job at the same time. `runTool` passes
+  `dashboardRead = true` twice: to its wait on `slotFree` (`:638`) and to `launch` (`:643`), which stores it on the job
+  (`:463`) and re-checks `slotFree` with it (`:455`). So a page 清除 or 重新整理 could race an ask on `data/*.json`.
+  For a tool of an app that declares `connections`, `runTool` passes **`undefined` to both** (the wait and `launch`),
+  so the job takes and holds the app's **main** slot, the same one page jobs take; page jobs and these tool jobs of one
+  app never overlap. The generic OCR choice (`runtime.ts:474`, `!dashboardRead`) must stay off for tool jobs whatever
+  the slot, so A11 gates it on `!tool` as well: such a tool job still gets no generic OCR. Repository tools keep the
+  side slot (`true` to both, unchanged).
+- **Waking the page.** Tool jobs wait for the slot as today through `slotChanged`. A page job that finds the slot busy
+  keeps today's `runtime-busy` answer, and the page retries on `jobs.changed`. Today no event is sent when a `runTool`
+  job ends (`runtime.ts:638-650`), so A11 (with I6) makes PluginRuntime emit `jobs.changed` on the app's event stream
+  whenever **any** main-slot job of the app ends, tool jobs included. A tool job's event carries no arguments or
+  result, only that the slot is free.
 - **Bridge guidance.** The helper bridge's fixed text says app tools "are read-only and answer only from the
   repositories the owner granted" (`help/helper-mcp.ts:20-21`). A4/A11 change it to say that app tools answer from the
   app's granted repositories or the app's own connected service, that the tool description says what each one reads,
@@ -219,6 +234,10 @@ in today's code stop the path above:
   A12: `startTelegram`'s result exposes a setter (or its `ChatService`), and `main.ts:824` hands the **same**
   `applicationTools` object to both services, so grants (A5) and `runTool` are shared. The same applies to the
   Telegram conversations of bound bots (A6, I1).
+- *Interface.* The `ApplicationTools` type (`http/chat.ts:495`, built at `main.ts:824-828`) has `names(agent)` only.
+  A12 extends it with the repository-tool filter, e.g. `names(agent, { knowledge: false })` or a second list
+  `repositoryNames(agent)`, backed by `agentToolsFor` (which knows each tool's `repository`), so `ChatService` can drop
+  only the repository tools when knowledge is off.
 - *The knowledge toggle hides every application tool.* `applicationToolNames(agent, disabled, task)`
   (`http/chat.ts:868-870`, also used at `:853` and `:1366-1367`) returns `[]` when the conversation turned knowledge
   off (`knowledgeDisabled`). A12: the toggle hides only tools that read knowledge repositories (worker tools with
@@ -311,7 +330,14 @@ with a status, an error body, a delay that never ends, or a token echo.
 - **Result size.** A fake answer of 300 KiB returns a result whose serialized size is under 256 KiB, with
   `truncated: true` and the 「（回覆過長，已截斷）」 ending; a small answer is returned whole.
 - **Slot.** While a page 清除 job runs, an ask waits and starts after it; while an ask runs, a page 重新整理 is answered
-  `runtime-busy`; a repository tool of another app still runs beside a page job (side slot unchanged).
+  `runtime-busy`, and the page gets `jobs.changed` when the ask ends and its retry succeeds; the ask's job is stored
+  with `dashboardRead` undefined and gets no generic OCR; a repository tool still runs beside a page job (side slot
+  unchanged).
+- **Host change.** With ledger rows for `https://ai.example.test`, changing the base URL to a second fake origin, or
+  clearing the connection, empties `sessions.json` on the next job, and neither fake server receives a DELETE.
+- **Uninstall (A10).** Box unchecked: `plugin-data/oep.aiassist/` stays, a reinstall sees the cached assistants and
+  exposure choices, and its first job empties `sessions.json` (no credential, no DELETE sent). Box checked: the folder
+  is deleted and a reinstall starts empty. In both cases `OEP/APP/oep.aiassist/platform` is deleted.
 - **Secret redaction.** With the fake token `tok-SYNTHETIC-0000`, a server that echoes it in the answer text, in a
   citation link, base64-encoded and percent-encoded returns `[redacted]` in all four places; the token never appears in
   worker env, frames, tool results, page data, `data/*.json`, logs or the §6 messages.
@@ -327,7 +353,8 @@ with a status, an error body, a delay that never ends, or a token echo.
   knowledge turned off, `oep_aiassist_*` are still offered and `oep_kb_*` are not.
 - **End to end**, isolated OEP profile, fake Telegram transport and fake server: install, set the connection through
   the secure-dialog test hook, refresh, expose two assistants, ask from the web chat and from the main chat over fake
-  Telegram (answer with links), ask a follow-up, uninstall (credential and data gone).
+  Telegram (answer with links), ask a follow-up, uninstall with the box unchecked (credential gone, data kept),
+  reinstall, uninstall with the box checked (data gone).
 - **Owner acceptance** (company network, real platform, never recorded in the repo): ask three exposed assistants a
   question each from Telegram, one follow-up, one model override, and one ask off the company network; record the
   failure codes only.
@@ -360,13 +387,21 @@ All six questions of revision 1 are answered (DECISIONS 2026-12-18 「公司 AI 
    English `tool-execution-timeout` (`broker-mcp.ts:205-206`, `helper-mcp.ts:85-87`). **Decided:** keep them unchanged
    in 1.0.68; remove them later as a separate core change tested across helpers. Because the app cannot word that
    message, the tool description tells the agent to relay it in Traditional Chinese (§4); the bridge text is not
-   localized.
+   localized. **For the later removal:** a chat or Telegram ask that hangs holds the app's main slot (A11). It can be
+   cancelled from chat Stop, Telegram cancel, disabling or uninstalling the app, and shutdown, but not from the page:
+   `jobs.cancel` checks the job's owner, and tool jobs are owned by `agent-tool`. While the ~79 s budget exists it ends
+   such a wait; once it is removed, the same change must give the page a cancel path. No time limit may be added for
+   this (owner policy). For example, the page's busy notice names the blocking job (「AI 正在詢問產品規格助理」) and
+   offers 停止, which cancels that tool job through a page-owned call on the app's own main-slot job.
 2. **Default exposure.** **Decided:** none, with 開放目前搜尋結果 for bulk exposure.
 3. **Session cap.** **Decided:** 20 active sessions, count-based, no clock; 清除 on demand.
 4. **App id.** **Decided:** `oep.aiassist` (display name 公司 AI 助理), tools `oep_aiassist_*`.
 5. **Bound bot.** **Decided:** none in 1.0.68; the Skill-only 「AI 助理轉接」 template stays a possible later addition.
 6. **Whose identity.** **Decided:** accepted with the connection card's notice only; no new gate.
 
-Still open (raised by this revision): A10 now deletes the whole `plugin-data/<app>/` folder on uninstall for every
-app, where today's registry keeps it (`registry.ts:64`). *Recommendation:* accept, since A10 already deletes the
-records store and credentials that live there and the uninstall dialog lists what goes; a reinstall then starts empty.
+7. **Uninstall and app data (A10).** **Decided (replaces revision 2's proposal to always delete it):** uninstall keeps
+   `plugin-data/<app>/` by default, as the registry does today (`registry.ts:64`). The uninstall dialog
+   (`apps/web/src/plugins.js:886-889`) adds an unchecked checkbox 「同時刪除這個應用程式的資料」, and only when it is
+   checked is the folder deleted; a reinstall otherwise sees the data. Credentials of the app's connections are always
+   deleted. `applications.uninstall-help` keeps saying the data is kept, adding "unless you tick the box". This app
+   starts clean on its own after such a reinstall (§4, ledger bound to its host).
