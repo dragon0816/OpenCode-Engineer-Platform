@@ -67,10 +67,12 @@ function withBytes(box, kb, item, draw, redraw) {
   const failed = failures.get(key);
   if (failed) {
     box.replaceChildren(h('p', { class: 'error', role: 'alert', id: 'preview-error' }, failed.code === 'raw-missing' ? t('preview.missing') : describe(failed).text),
-      h('button', { type: 'button', id: 'preview-retry', onclick: () => { failures.delete(key); redraw(); } }, t('action.retry')));
+      // 再試一次 starts the load again at once, also for a large file that waited for 載入預覽 (review N9).
+      h('button', { type: 'button', id: 'preview-retry', onclick: () => { failures.delete(key); startLoad(kb, item); redraw(); } }, t('action.retry')));
     return;
   }
-  const known = Number(item.bytes);
+  // An unknown size (null or empty) is unknown, not 0 bytes (review N8).
+  const known = item.bytes === null || item.bytes === undefined || item.bytes === '' ? NaN : Number(item.bytes);
   const started = loadState(item.sha256).received > 0 || active?.key === key;
   if (!started && !(Number.isFinite(known) && known <= AUTO_BYTES)) {
     box.replaceChildren(h('p', { class: 'muted', id: 'preview-large' }, Number.isFinite(known)
@@ -133,6 +135,8 @@ const raster = /^data:image\/(?:png|jpeg|gif|webp);base64,[\w+/]+=*$/i;
 export function sanitizedHtml(source) {
   const parsed = new DOMParser().parseFromString(String(source), 'text/html');
   const body = parsed.body ?? parsed.createElement('body');
+  // The body's own attributes (onload, style, background, …) are never kept (review S4): only its children are.
+  for (const attribute of [...body.attributes]) body.removeAttributeNode(attribute);
   for (const node of [...body.querySelectorAll('*')]) {
     if (!body.contains(node)) continue;
     const tag = node.localName;
@@ -230,6 +234,7 @@ export function previewPane(kb, item, state, { onMode, cache, onClose }) {
         const watch = new MutationObserver(() => { if (!box.isConnected) { controller.abort(); watch.disconnect(); } });
         watch.observe(document.body, { childList: true, subtree: true });
         renderPdf(box, data, controller.signal).catch(() => {
+          watch.disconnect(); // review N11: a failed document watches nothing any more
           if (controller.signal.aborted) return;
           box.replaceChildren(h('p', { class: 'error', role: 'alert', id: 'preview-pdf-error' }, t('preview.pdfFailed')));
         });

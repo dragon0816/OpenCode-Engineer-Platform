@@ -55,6 +55,10 @@ export async function loadBytes(kb, item, { signal, onProgress } = {}) {
   if (entry.bytes) return entry.bytes;
   // Another view is loading the same file: wait for its range in flight, then go on from where it is.
   while (entry.loading) await entry.loading.catch(() => {});
+  // Review S5: the other load may have finished the file (or this one was stopped meanwhile); never start over on
+  // top of finished bytes.
+  signal?.throwIfAborted();
+  if (entry.bytes) return entry.bytes;
   let finish;
   entry.loading = new Promise((resolve, reject) => { finish = { resolve, reject }; });
   try {

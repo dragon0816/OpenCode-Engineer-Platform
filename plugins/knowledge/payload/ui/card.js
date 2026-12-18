@@ -151,7 +151,7 @@ export function rawTextView(kb, item, quotes, cache = null) {
   const box = h('div', { class: 'raw-text', role: 'region', 'aria-live': 'polite' }, h('p', { class: 'muted', role: 'status' }, t('page.loading')));
   const kept = cache?.get(item.sha256);
   if (kept && !(kept instanceof Promise)) {
-    showRawText(box, kb, item, quotes, kept);
+    showRawText(box, kb, item, quotes, kept, cache);
     return box;
   }
   const pending = kept ?? (async () => {
@@ -165,14 +165,11 @@ export function rawTextView(kb, item, quotes, cache = null) {
   })();
   if (cache && !kept) {
     cache.set(item.sha256, pending);
-    // A missing rendition stays missing until the raw file changes; other failures are tried again next time.
-    void pending.then(answer => {
-      if (cache.get(item.sha256) !== pending) return;
-      if (answer.result || answer.error?.code === 'text-unavailable') cache.set(item.sha256, answer);
-      else cache.delete(item.sha256);
-    });
+    // The answer is kept, a failure too (1.0.6, review B2): drawing again never starts the job again by itself; a
+    // failure other than a missing rendition offers 再試一次.
+    void pending.then(answer => { if (cache.get(item.sha256) === pending) cache.set(item.sha256, answer); });
   }
-  void pending.then(answer => showRawText(box, kb, item, quotes, answer));
+  void pending.then(answer => showRawText(box, kb, item, quotes, answer, cache));
   return box;
 }
 
@@ -193,10 +190,14 @@ export function clampMarks(marks, length) {
   return out;
 }
 
-function showRawText(box, kb, item, quotes, { result, error }) {
+function showRawText(box, kb, item, quotes, { result, error }, cache = null) {
   if (error) {
     const missing = error?.code === 'text-unavailable';
     fill(box, h('p', { class: missing ? 'muted' : 'error', role: missing ? 'status' : 'alert' }, missing ? t('card.rawMissing') : describe(error).text),
+      missing ? null : h('button', { type: 'button', class: 'raw-retry', onclick: () => {
+        cache?.delete(item.sha256);
+        box.replaceWith(rawTextView(kb, item, quotes, cache));
+      } }, t('action.retry')),
       item.path ? h('button', { type: 'button', class: 'raw-open', onclick: () => void openRaw(kb, item.path, box) }, t('card.openFile')) : null);
     return;
   }
