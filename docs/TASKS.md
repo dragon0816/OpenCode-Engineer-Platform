@@ -4445,3 +4445,13 @@ adapter or desktop change. See DECISIONS 2026-12-18 「Knowledge 1.0.4」. Candi
 - [ ] Core follow-up to consider (not in this release): `repo.apply` uses `git add -A`, which could miss a same-size
   rewrite within one timestamp tick (DECISIONS 1.0.4, last item).
 - [ ] Not pushed, not merged to `main`.
+
+## Data Applications design (2026-12-18, branch `t3/data-apps-design`)
+
+Design: [DATA_APPLICATIONS](design/DATA_APPLICATIONS.md). No product code.
+- [x] Design draft: core records store with history and undo, write tools, app bots, shared intake routing and
+  unattended jobs (with Knowledge Telegram), schedules, connections; SDK `data-app` template; Skill rewrite; four apps.
+- [ ] Owner answers to §8 open questions.
+- [ ] Gemini review of the design.
+- [ ] Align §3 with `docs/design/KNOWLEDGE_TELEGRAM_INTAKE.md` once that design is written.
+- [ ] Implementation: 1.0.68 (cores A and B, SDK, Skill, 名片, 拜訪記錄), 1.0.69 (core C, 開發看板, 官網資訊).
