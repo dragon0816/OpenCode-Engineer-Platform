@@ -12,6 +12,12 @@ export const upstreamBlockingHits = ['runtime gateway value', 'credential token'
 export const pdfVendorNames = Object.freeze(['pdf.mjs', 'pdf-worker.js']);
 const pdfPackageEntry = /^payload\/ui\/vendor\/(pdf\.mjs|pdf-worker\.js)$/;
 const pdfReleaseCopy = /^plugins\/(?:bi-knowledge|kb-sources)\/payload\/ui\/vendor\/(pdf\.mjs|pdf-worker\.js)$/;
+// The Knowledge Application (1.0.5+) carries pdfjs-dist's own build files, unchanged, in payload/ui/vendor/pdfjs/
+// (scripts/plugins/knowledge.mjs). Same rule: the upstream policy only when the bytes are those of
+// node_modules/pdfjs-dist/build/ (`pdfDigests` names them 'pdf.min.mjs' and 'pdf.worker.min.mjs', from
+// pdfjsBuildFiles()).
+export const pdfjsBuildNames = Object.freeze(['pdf.min.mjs', 'pdf.worker.min.mjs']);
+const pdfjsPackageEntry = /^payload\/ui\/vendor\/pdfjs\/(pdf\.min\.mjs|pdf\.worker\.min\.mjs)$/;
 
 function upstreamPdf(name, bytes, pdfDigests) {
   if (!name || !bytes || !pdfDigests || typeof pdfDigests[name] !== 'string') return false;
@@ -28,5 +34,5 @@ export function upstreamReleaseText(path, bytes, pdfDigests) {
 // The release scan reads the first-party packages entry by entry, and only these entries get the upstream policy; the
 // payload copies the release unpacks under plugins/<folder>/ get it through upstreamReleaseText.
 export function upstreamPackageEntry(path, bytes, pdfDigests) {
-  return upstreamPdf(pdfPackageEntry.exec(path)?.[1], bytes, pdfDigests);
+  return upstreamPdf(pdfPackageEntry.exec(path)?.[1] ?? pdfjsPackageEntry.exec(path)?.[1], bytes, pdfDigests);
 }

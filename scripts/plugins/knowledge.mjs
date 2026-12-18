@@ -29,8 +29,26 @@ export function vendorPdfjs() {
   return to;
 }
 
+/** The pdfjs-dist build files the page carries, by their vendored name (the release scan's digests, release-scan.mjs). */
+export function pdfjsBuildFiles() {
+  const from = fileURLToPath(new URL('../../node_modules/pdfjs-dist/', import.meta.url));
+  return Object.fromEntries(pdfjsFiles.map(([file, name]) => [name, readFileSync(join(from, file))]));
+}
+
+// 1.0.6 (review N12): the standalone .oepapp carries pdf.js's Apache-2.0 licence text, outside ui/ (the page serves
+// ui/ only). Not committed (.gitignore), copied from node_modules/pdfjs-dist/LICENSE before packing.
+export function licensePdfjs() {
+  const target = join(source, 'payload', 'licenses', 'pdfjs-LICENSE.md');
+  const data = readFileSync(fileURLToPath(new URL('../../node_modules/pdfjs-dist/LICENSE', import.meta.url)));
+  mkdirSync(dirname(target), { recursive: true });
+  let same = false;
+  try { same = readFileSync(target).equals(data); } catch { /* not copied yet */ }
+  if (!same) writeFileSync(target, data);
+  return target;
+}
+
 // manifest.json carries the page's ui block and the agent tools; the packer lists every payload file (ui/ included).
-export const packKnowledgePlugin = () => { vendorPdfjs(); return packPlugin(source); };
+export const packKnowledgePlugin = () => { vendorPdfjs(); licensePdfjs(); return packPlugin(source); };
 
 export function testKnowledgePlugin() {
   const python = process.env.OEP_PYTHON || 'python';

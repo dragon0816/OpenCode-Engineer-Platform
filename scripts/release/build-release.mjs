@@ -17,7 +17,7 @@ import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, frozenBi, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
-import { knowledgeArtifact, packKnowledgePlugin } from '../plugins/knowledge.mjs';
+import { knowledgeArtifact, packKnowledgePlugin, pdfjsBuildFiles } from '../plugins/knowledge.mjs';
 import { pdfVendorFiles } from '../plugins/application-ui.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
@@ -292,7 +292,8 @@ async function main() {
     const shipped = unzipSync(zip);
     // pdf.js in the Application packages is read with the upstream policy only if it is byte for byte the copy built
     // from node_modules/pdfjs-dist.
-    const pdfDigests = Object.fromEntries(Object.entries(await pdfVendorFiles()).map(([name, bytes]) => [name, sha256(bytes)]));
+    // The Knowledge Application carries pdfjs-dist's build files themselves (payload/ui/vendor/pdfjs/, review B3).
+    const pdfDigests = Object.fromEntries(Object.entries({ ...await pdfVendorFiles(), ...pdfjsBuildFiles() }).map(([name, bytes]) => [name, sha256(bytes)]));
     scan(shipped, pdfDigests);
     // Every program and library in the archive must be a third party's, from a pinned download. OEP ships none of its own.
     const binaries = checkReleaseBinaries(shipped, { ptyBinary });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { pdfVendorFiles } from '../../scripts/plugins/application-ui.mjs';
-import { pdfVendorNames, upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from '../../scripts/release/release-scan.mjs';
+import { pdfjsBuildNames, pdfVendorNames, upstreamBlockingHits, upstreamPackageEntry, upstreamReleaseText } from '../../scripts/release/release-scan.mjs';
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -46,5 +46,36 @@ test('the unpacked payload copies of the first-party Applications use the upstre
     'plugins/kb-sources/payload/ui/vendor/sub/pdf.mjs', 'plugins/kb-sources/payload/convert.py',
     'plugins/kb-sources/payload/ui/vendor/helper.js']) {
     assert.equal(upstreamReleaseText(path, files['pdf.mjs'], digests), false, path);
+  }
+});
+
+// Knowledge 1.0.6 (review B3): the Knowledge Application carries pdfjs-dist's build files as they are, in
+// payload/ui/vendor/pdfjs/. They get the upstream policy only byte for byte; the packed .oepapp passes the release scan.
+test('the Knowledge Application\'s unchanged pdfjs-dist files get the upstream policy, and its package passes the release scan', async () => {
+  const { packKnowledgePlugin, pdfjsBuildFiles } = await import('../../scripts/plugins/knowledge.mjs');
+  const { unzipSync } = await import('fflate');
+  const { decodeText, detect } = await import('../../scripts/phase0/secret-scan.mjs');
+  const files = pdfjsBuildFiles();
+  assert.deepEqual(Object.keys(files).sort(), [...pdfjsBuildNames].sort());
+  const digests = { ...Object.fromEntries(Object.entries(await pdfVendorFiles()).map(([name, bytes]) => [name, sha256(bytes)])),
+    ...Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, sha256(bytes as Uint8Array)])) };
+  for (const name of pdfjsBuildNames) {
+    const bytes = files[name] as Buffer;
+    assert.equal(upstreamPackageEntry('payload/ui/vendor/pdfjs/' + name, bytes, digests), true, name);
+    assert.equal(upstreamPackageEntry('payload/ui/vendor/pdfjs/' + name, Buffer.concat([bytes, Buffer.from('\n// changed')]), digests), false, name + ' changed');
+    assert.equal(upstreamPackageEntry('payload/ui/vendor/' + name, bytes, digests), false, name + ' outside pdfjs/');
+    assert.equal(upstreamPackageEntry('payload/ui/vendor/pdfjs/' + name, bytes, undefined), false, name + ' without digests');
+  }
+  // Every entry of the packed package, as build-release.mjs scans it.
+  const { bytes } = packKnowledgePlugin();
+  const entries = unzipSync(bytes);
+  assert.ok(entries['payload/ui/vendor/pdfjs/pdf.worker.min.mjs'], 'pdf.js is in the package');
+  // Review N12: pdf.js's licence text travels with the standalone package, outside ui/.
+  assert.match(decodeText(entries['payload/licenses/pdfjs-LICENSE.md']), /Apache License\s+Version 2\.0/);
+  for (const [entry, data] of Object.entries(entries)) {
+    assert.deepEqual(detect(entry, []), [], entry);
+    const hits = detect(decodeText(data), []);
+    const blocked = upstreamPackageEntry(entry, data, digests) ? hits.filter(hit => upstreamBlockingHits.includes(hit)) : hits;
+    assert.deepEqual(blocked, [], entry);
   }
 });

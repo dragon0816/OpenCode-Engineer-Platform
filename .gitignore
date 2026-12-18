@@ -13,3 +13,4 @@ __pycache__/
 /dist/
 # pdf.js for the Knowledge page, copied from node_modules at build time (scripts/plugins/knowledge.mjs)
 /plugins/knowledge/payload/ui/vendor/
+/plugins/knowledge/payload/licenses/
