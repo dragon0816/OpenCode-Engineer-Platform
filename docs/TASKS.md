@@ -4496,7 +4496,12 @@ carries pdf.js).
   file name.
 - [x] One full run on `187bec8`: lint (1 489 files), typecheck, `npm run scan` (0 hits), `test:app:knowledge` (283),
   `test:e2e:knowledge-page` (47/47), `test:e2e:knowledge-pipeline` (6/6), release-scan contract test (5/5).
-- [x] Candidate: `OEP-ops/candidates/Knowledge-1.0.6.oepapp` (SHA-256
-  `92648563e761275960c41ec876ad950b11340217c85145f0f85df42f3d7121cd`, 2 409 054 bytes).
+- [x] Re-check of the second review: a cancel while `jobs.start` is still answering now sends `jobs.cancel`, and a
+  busy-start wait ends at once on cancel; an earlier `columnsCut` is kept; a card is marked `cut` only when its
+  sections were cut. Each with a test that fails on the old code.
+- [x] One full run on `3790b20`: lint (1 489 files), typecheck, `npm run scan` (0 hits), `test:app:knowledge` (284),
+  `test:e2e:knowledge-page` (49/49), `test:e2e:knowledge-pipeline` (6/6), release-scan contract test (5/5).
+- [x] Candidate (replaced again before any install): `OEP-ops/candidates/Knowledge-1.0.6.oepapp` (SHA-256
+  `85bf6840627f8ba0bb4ec75703c79b43e73b02357656046f6f7b4ad9e9bc7835`, 2 409 763 bytes).
 - [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.6.oepapp` over 1.0.5.
 - [ ] Not pushed, not merged to `main`.
