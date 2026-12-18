@@ -6,6 +6,9 @@ Owner request of 2026-12-17 (four data apps, agent and bot writes, dogfooding, "
 The intake-routing and unattended-job interfaces it shares with Knowledge Telegram
 ([KNOWLEDGE_TELEGRAM_INTAKE](KNOWLEDGE_TELEGRAM_INTAKE.md)) are defined once in
 [APP_INTAKE_AND_UNATTENDED_JOBS](APP_INTAKE_AND_UNATTENDED_JOBS.md) as I1–I7 and ship in OEP 1.0.67 (§3).
+Revision 4 (owner decision 2026-12-18, branch `t3/ai-assistants-app-design`): a fifth app, 公司 AI 助理, joins 1.0.68
+([AI_ASSISTANTS_APP](AI_ASSISTANTS_APP.md)); the schedules and connections core C1–C3 moves with it from 1.0.69 to
+1.0.68, and A11 (repository-free tool jobs with connections) is added. 開發看板 and 官網資訊 stay in 1.0.69.
 
 ## 0. Recommendation in one paragraph
 
@@ -28,28 +31,33 @@ record edit are too heavy, and records need field-level merges.
 Telegram intake.** Nothing app-specific from this design ships yet, but the bot binding table, unattended jobs and
 replies that the data apps need are in place.
 
-**1.0.68: data framework (core A), agent hand-off, SDK, template and Skill, plus 名片 1.0.0 and 拜訪記錄 1.0.0**
+**1.0.68: data framework (core A), agent hand-off, SDK, template and Skill, schedules and connections (core C, moved from 1.0.69), plus 名片 1.0.0, 拜訪記錄 1.0.0 and 公司 AI 助理 1.0.0**
 
 | # | Core change | Kind |
 | --- | --- | --- |
 | A1 | **App records store**: `plugin-data/<app>/records.sqlite`, owned and opened only by core. Tables: `records(collection, id, rev, data JSON, person_fields JSON, created_at, updated_at, deleted_at)` and `revisions(rev, batch, collection, id, before JSON, after JSON, actor_kind, actor_id, at)`. `before` and `after` are **whole-row snapshots** `{ data, person_fields, deleted_at }`, so undo also restores which fields a person owns and whether the record was deleted. Indexes on the fields that `dataSchemas` mark `x-oep-index`. The app id always comes from the grant or job, never from parameters | new |
 | A2 | Calls (page and worker): `records.query { collection, where?, search?, orderBy?, cursor? }`, `records.get`, `records.aggregate { collection, groupBy, count\|sum, where? }`, `records.put { collection, data, match?, expectedRev? }` (create, or merge into the record whose `uniqueKey` or `match` fields agree; array fields marked `x-oep-merge: union` in `dataSchemas`, such as `card_files[]`, `phones[]`, `emails[]`, are merged as a set union instead of replaced; with `expectedRev` a stale write fails `record-changed`), `records.update { id, set, expectedRev? }`, `records.delete { id }` (soft), `records.history { collection?, id?, batch?, cursor? }`, `records.undo { rev \| batch }`, `records.purge { id }` (page only). Page event `records.changed { collection, ids, actor }` on the existing bridge `on()` | new |
 | A3 | **Person wins**: a field last written by a person (page edit) is never overwritten by an agent, bot, intake or schedule write. The skipped fields are returned as `kept`. The page can still change them, and so can an agent with `records.update { force: true }` when the user asked for it in conversation. `force` and agent `records.delete` have no confirmation: they rely on the one-click 撤銷 of the batch (§2) | new |
-| A4 | **Write agent tools**. `components.agentTools[]` accept `records: { collection, action: query\|get\|put\|update\|delete\|history\|undo }`, and core answers them directly, without a worker. Worker-backed tools may declare `writes: true`, and their tool job may then call `records.*` and `schedules.run` (1.0.69; still no repository writes, network or Git). Every call is one `batch` with `actor_kind agent\|bot` and the agent id. Code changes: `agentToolsFor` (`runtime.ts:589-593`) today offers an app's tools only to agents with a repository grant; it becomes "a repository grant **or** an `agent_app_access` row", and drops the write tools (`records` put/update/delete/undo and `writes: true`) when `can_write = 0`. Both MCP bridges stop calling every app tool read-only: the helper bridge (`help/helper-mcp.ts:20-21, 73`) and the agent broker (`opencode/broker-mcp.ts:99-101`, which sets `annotations: readOnly` on every app tool) give write tools `readOnlyHint: false, destructiveHint: true`, and the guidance text says which tools write. **Names.** Today the first enabled app (by id) wins a duplicate tool name (`runtime.ts:563-570`). First-party OEP tools now always win, and the SDK's `validate` and the packer require app tool names to start with `oep_<app suffix>_` (the last segment of the app id, e.g. `oep_cards_*` for `oep.cards`), so two apps cannot collide. The existing `oep.knowledge` tools (`oep_kb_find`, `oep_kb_list`, … in its manifest) are grandfathered: `validate` and `pack` accept `oep_kb_*` for `oep.knowledge` only. `app` is added to the reserved prefixes (`package.ts:425`, `permissions.ts:59-61`) because of the core tool `oep_app_submit` (A8) | extend |
+| A4 | **Write agent tools**. `components.agentTools[]` accept `records: { collection, action: query\|get\|put\|update\|delete\|history\|undo }`, and core answers them directly, without a worker. Worker-backed tools may declare `writes: true`, and their tool job may then call `records.*` and `schedules.run` (still no repository writes, network or Git; network only per A11). Every call is one `batch` with `actor_kind agent\|bot` and the agent id. Code changes: `agentToolsFor` (`runtime.ts:589-593`) today offers an app's tools only to agents with a repository grant; it becomes "a repository grant **or** an `agent_app_access` row", and drops the write tools (`records` put/update/delete/undo and `writes: true`) when `can_write = 0`. Both MCP bridges stop calling every app tool read-only: the helper bridge (`help/helper-mcp.ts:20-21, 73`) and the agent broker (`opencode/broker-mcp.ts:99-101`, which sets `annotations: readOnly` on every app tool) give write tools `readOnlyHint: false, destructiveHint: true`, and the guidance text says which tools write. **Names.** Today the first enabled app (by id) wins a duplicate tool name (`runtime.ts:563-570`). First-party OEP tools now always win, and the SDK's `validate` and the packer require app tool names to start with `oep_<app suffix>_` (the last segment of the app id, e.g. `oep_cards_*` for `oep.cards`), so two apps cannot collide. The existing `oep.knowledge` tools (`oep_kb_find`, `oep_kb_list`, … in its manifest) are grandfathered: `validate` and `pack` accept `oep_kb_*` for `oep.knowledge` only. `app` is added to the reserved prefixes (`package.ts:425`, `permissions.ts:59-61`) because of the core tool `oep_app_submit` (A8) | extend |
 | A5 | **Access grants**: migration `agent_app_access (agent_id, plugin_id, can_write)` (next free number), separate from `agent_app_reads`, which stays for repositories. On the **first** install of an app, the main agent gets read and write automatically (owner decision), and the app's bound bots get it when they are bound. Updates and re-enables never re-grant: an access the owner turned off stays off. The owner can turn any of these off, and give other bots access, with the existing Agents page checkboxes (讀取 / 寫入). This is no new gate: it is the 1.0.66 grant model plus one column | extend |
 | A6 | **Bot templates**: `components.botTemplates[] { id, name, introduction, instructions, skill }`. Page call `bots.create { template }` creates an ordinary Gateway assistant through the existing agent-template path (`runs/agent-templates.ts`), with the app's Skill and read and write access, and binds it in the `app_bots` table of I1 (1.0.67). Reusing an existing bot is I1's `bots.bind`; one bot may be bound to several apps. Linking Telegram uses the existing Telegram page | new |
 | A7 | Remove `dataLimit` (128 KiB) and the 32-writes-per-job cap from `data.write`. Paging uses the 256 KiB frame | relax |
 | A8 | **Agent hand-off to intake** (was B5): generic agent tool `oep_app_submit { app, attachment, rule? }` hands a conversation attachment to an app's intake (I2 admission, I4 replies). **Attachments.** `attachment` is the id of a file already in the conversation's attachment store (`runs/attachments.ts`). Web chat already stores uploads there. On Telegram, `router.ts:260` sends a main-chat message to `chatMessage`, which reads only the text, so a photo with no intake match is dropped today; 1.0.68 stores such a photo or document as a conversation attachment and starts the turn with its id (caption as text), so the agent can pass it on. **Replies.** The admission receipt is the tool's result. The job's later `reply` goes to the source conversation: for Telegram through the spool (I4); for web chat it is appended to the chat session as an assistant notice (`oep_app_submit` stores the session id as the reply target) | new |
 | A9 | **Retire the built-in 業務訪談 template** when 拜訪記錄 ships: it leaves the new-assistant list. Old Sales notes are not migrated (owner decision); assistants already made from it are left as they are | remove |
-| A10 | **Uninstall cleanup.** `plugins.onUninstall` (`main.ts:819-822`) today revokes repository reads and clears job outputs. It also removes the app's `app_bots` rows, its `plugin_jobs` rows and their output handles (already covered by `jobOutputs.clear`), its `plugin_schedules` (1.0.69), its `agent_app_access` rows, its records store, and every `OEP/APP/<app>/*` credential in Credential Manager (1.0.69). The uninstall dialog lists these so the person sees what goes (no new gate) | extend |
+| A11 | **Repository-free tool jobs with connections** (revision 4, for 公司 AI 助理). `agentTools[].repository` becomes optional; such a tool's job gets `{ format, tool, args }` with no repositories or staging. A tool job of an app that declares `connections` may call `network.request` by connection (C3) and `data.read`/`data.write` on its own data folder; it stays a read tool (no `can_write`, `readOnlyHint: true`). Like unattended jobs, tool jobs arm no `worker.timeoutMs` and pass `OEP_PLUGIN_TIMEOUT=0`; the tool call's signal is the only bound. Today `runTool` requires a repository (`runtime.ts:600-648`) and tool jobs may only call `repo.read` and `progress.emit` (`runtime.ts:1403`). See [AI_ASSISTANTS_APP](AI_ASSISTANTS_APP.md) §4 | extend |
+| A10 | **Uninstall cleanup.** `plugins.onUninstall` (`main.ts:819-822`) today revokes repository reads and clears job outputs. It also removes the app's `app_bots` rows, its `plugin_jobs` rows and their output handles (already covered by `jobOutputs.clear`), its `plugin_schedules`, its `agent_app_access` rows, its records store, and every `OEP/APP/<app>/*` credential in Credential Manager. The uninstall dialog lists these so the person sees what goes (no new gate) | extend |
 
-**1.0.69: schedules and connections (core C), plus 開發看板 1.0.0 and 官網資訊 1.0.0**
+**Also in 1.0.68 (moved from 1.0.69 in revision 4): schedules and connections (core C).** 公司 AI 助理 needs C2–C3;
+C1 moves with them so the core C contract ships at once. Nothing in C1–C3 changes except two C3 error codes
+(`network-dns`, `network-unreachable`, AI_ASSISTANTS_APP §2).
 
 | # | Core change | Kind |
 | --- | --- | --- |
 | C1 | **Schedules**: `components.schedules[] { id, worker, every: 15m\|1h\|6h\|1d, label }`. Core runs each one as an unattended job (I2, `trigger.kind: "schedule"`). Page calls `schedules.list`, `schedules.update { id, every?, paused? }` and `schedules.run { id }`. At most one run per schedule at a time: a tick that finds a run still going is skipped, not queued. A tick missed while OEP was closed runs once at start. This generic scheduler replaces nothing for now: the legacy `bi.inboxschedule` stays frozen | new |
 | C2 | **Connections**: `components.connections[] { id, label, auth: none\|bearer\|header\|basic, header? }`. Declaring connections counts as a permission: `samePermissions` (`registry.ts:37-41`) compares `connections` too, so an update that adds one shows in the normal update preview, and a job of an app with connections gets the larger `networkFrameLimit` (`python.ts:295`, today only for `outboundHosts`). Page call `connections.set { id }` opens **OEP's own host-rendered secure dialog**, not the page, for the base URL plus token or user and password. The secret goes to Windows Credential Manager as `OEP/APP/<app>/<id>`, and the URL into core's record. `connections.list` returns `{ id, origin, origins?: string[], configured }`, never the secret; `origins` lists every base URL of an `auth: none` connection that holds several (`origin` is then the first). `connections.clear { id }`. A connection with `auth: none` holds no secret, so it may instead be set from the app's own 設定 with `connections.set { id, urls: [...] }` and may hold several base URLs (for a website app) | new |
 | C3 | `network.request { connection, path \| url, method?, query?, headers?, body? }`: core builds the URL on the connection's base URL (origin plus any path prefix, such as a self-hosted Confluence context path; for a several-URL connection, `url` must be under one of them), adds the authorization header, and redacts the secret from the response. The worker never holds the token. **Redaction:** before core encodes `bodyBase64`, it replaces, in the raw response bytes and in the response headers, every occurrence of the connection's secret (and, for `basic`, of the user:password pair) in plain, standard base64, base64url and URL-encoded (percent-encoded) form with `[redacted]`, in addition to `markSecret`. Today's job redaction (`runtime.ts:674-683`) only catches a value that is wholly one base64 string, so a token echoed inside a JSON or HTML body, or encoded inside a URL, would pass. **No time limit** (owner decision 2026-12-18): today's 15 s total (`network.ts:39`) is removed, with no total timeout and no stall guard; a request ends with the response, a failure, or the calling job's signal (`jobs.cancel`, shutdown), so a server that never answers holds the app's job slot until cancelled. The origin the person set is the allowed host, so `outboundHosts` is not needed. **Base-URL match** is by path segment: base `https://wiki.example.test/confluence` allows `/confluence` and `/confluence/rest/...`, not `/confluence-admin`; `..` and encoded slashes are normalized before the check. **Addresses** (today's `network.ts` allows no port and only public IPv4, `pinIpv4(…, false)`): a connection with `auth` other than `none` must be HTTPS and may use a port and an RFC 1918 address (10/8, 172.16/12, 192.168/16), because self-hosted GitLab and Confluence usually live on the company LAN; loopback 127/8, link-local 169.254/16 and the other special ranges stay blocked (tests inject a fake transport instead). A connection with `auth: none` (the website app) keeps today's rule: public IPv4 only, no port. **Redirects:** a redirect to another origin is refused (`connection-redirect`); a same-origin redirect is followed with the header kept, at most 5 hops, each hop re-checked against the base-URL match and address rules. **Response cap:** 8 MiB per response (today 512 KiB), inside the `networkFrameLimit` frame; a larger body fails `network-response-limit` and the app pages its request. The 1.0.x `credentials.use` environment-variable path keeps working for existing apps, but the SDK and Skill no longer teach it. **TLS:** requests run in the OEP service, which already starts with Node's `--use-system-ca` (`apps/desktop/src/main.ts`), so a self-hosted server with a company or private CA that Windows trusts works with no extra step. There is no per-connection certificate prompt or pinning (no new gate); an untrusted certificate fails with `connection-certificate-untrusted`, and the page says to have the company CA installed in Windows | extend |
+
+**1.0.69: 開發看板 1.0.0 and 官網資訊 1.0.0** on the core C that shipped in 1.0.68. No core change of its own.
 
 ## 2. Security model
 
@@ -83,7 +91,7 @@ which ship in **OEP 1.0.67**:
 | Was | Now | What the data apps use it for |
 | --- | --- | --- |
 | B1 route by binding | I1 App bots and intake routing (`app_bots`, `bots.list/bind/unbind`, `intake.settings`) | The cards bot's photos go to the cards rule. The visits app has no intake rule, so text to its bot stays a conversation that writes through tools |
-| B2 unattended job | I2 Unattended jobs (no time limit, slot wait, `out/`) | The cards worker; schedules in 1.0.69. Helpers run through I7 (a result step, same sandbox as the page); the data apps do not need them in 1.0.68 |
+| B2 unattended job | I2 Unattended jobs (no time limit, slot wait, `out/`) | The cards worker; schedules in 1.0.68 (C1). Helpers run through I7 (a result step, same sandbox as the page); the data apps do not need them in 1.0.68 |
 | B3 `jobs.enqueue` | I3 result `next` with a durable queue | **Dropped** as a call: chaining is the result's `next`, the same contract as the page chain |
 | B4 `intake.reply` | I4 result field `reply`; `jobs.list` is I6 | 「已建立 範例人物（範例科技）· 可在名片頁修改或撤銷」 |
 | B5 `oep_app_submit` | A8, in 1.0.68 | "存這張名片" in the main chat |
@@ -114,7 +122,7 @@ Neither design adds an app-specific branch to core. The `bi` inbox and `inboxApp
   helper to have the person run it in the Terminal tab (a known limit). The mirror to OEP-plugin needs the owner's
   approval before any push.
 
-## 5. The four apps (only public SDK and core calls)
+## 5. The five apps (only public SDK and core calls)
 
 **(1) 名片 + 組織圖 `oep.cards` (1.0.68).** Collections: `companies { name, aliases[], domain }` and
 `people { name, name_en, company_id, title, department, phones[], emails[], address, card_files[], reports_to,
@@ -178,6 +186,16 @@ tokens only in the secure dialog when this app is built.
   變更紀錄; and 設定 for the addresses.
 - It has no bot of its own: the main agent queries it with the read tools.
 
+**(5) 公司 AI 助理 `oep.aiassist` (1.0.68, revision 4).** Lets the main agent, and Telegram users through it, ask the
+company's self-hosted Onyx assistants. One `bearer` connection (base URL and Personal Access Token in the secure
+dialog, C2), requests through C3. A settings page shows the connection status, lists the platform's assistants with
+search, a 開放給 OEP checkbox per assistant (default none) and an optional default model, refreshes the list, and
+clears the platform sessions OEP created. Read tools `oep_aiassist_list` and `oep_aiassist_ask { assistant, question,
+model?, conversation? }` (answer, citations as title and link, model used, follow-up handle; at most 20 platform
+sessions kept, least recently used deleted first). Platform and network errors map to plain Traditional Chinese
+messages. It has no records collections and no bot of its own (an optional Skill-only bot is proposed for later).
+Full design, error table, tests and estimate: [AI_ASSISTANTS_APP](AI_ASSISTANTS_APP.md).
+
 ## 6. Tests and acceptance (synthetic data only)
 
 - **Core unit tests**: records CRUD, query and aggregate, `uniqueKey` merge, person wins, history, undo per revision
@@ -214,6 +232,8 @@ tokens only in the secure dialog when this app is built.
   3. The main agent writes through `oep_cards_update`. Undo it on the page.
   4. A visit conversation with the visits bot. The dashboard updates.
   5. A devboard and website schedule run against the fakes.
+  6. 公司 AI 助理 against a fake Onyx server: list, ask with citations, model override, follow-up, 403, a platform
+     error, cancel, session cleanup and secret redaction (AI_ASSISTANTS_APP §8).
 - **Owner acceptance**: inside OEP, the main agent (Gateway) follows `oep-plugin-developer`. It runs
   `oep-app new data-app`, then builds 拜訪記錄, then runs `validate`, `pack` and install through the UI. It creates the
   bot, records two visits in conversation and shows the dashboard in zh-TW and en, and one 撤銷 works. This joins the
@@ -247,29 +267,35 @@ Telegram; this design's earlier B1–B5 line (2 h) is now inside it.
 | Skill rewrite and references | 0.5 h |
 | 名片 + 組織圖 app (OCR flow, unreadable formats kept, merge and split, org-chart editor) | 3 h |
 | 拜訪記錄 by OEP's agent (acceptance run plus fixes back into the SDK or Skill) | 1.5 h |
-| Review round (Gemini) and fixes, 1.0.68 build | 1.5 h |
-| **1.0.68 total** | **≈ 16 h** |
+| C1 schedules (fake clock, skip-while-running, missed-at-start), moved from 1.0.69 | 1 h |
+| C2–C3 connections: secure dialog, Credential Manager, LAN and port rules, redirects, segment match, 8 MiB cap, frame limit, `samePermissions`, TLS error, tests (moved from 1.0.69, 3 h) plus the `network-dns` / `network-unreachable` codes (0.5 h) | 3.5 h |
+| A11 repository-free tool jobs with `network.request` and `data.*`, no tool-job timeout, tests | 1 h |
+| 公司 AI 助理 app: worker (client, session ledger and cleanup, error mapping) 1 h, settings page 1 h, fake Onyx server and app tests 1 h, end to end 0.5 h | 3.5 h |
+| Review round (Gemini) and fixes, 1.0.68 build (1.5 h, plus 0.5 h for the added app and core C) | 2 h |
+| **1.0.68 total** | **≈ 25.5 h** (revision 3: 16 h) |
 
 **OEP 1.0.69**
 
 | Step | Time |
 | --- | --- |
-| C1 schedules (fake clock, skip-while-running, missed-at-start) | 1 h |
-| C2–C3 connections: secure dialog, Credential Manager, LAN and port rules, redirects, segment match, 8 MiB cap, frame limit, `samePermissions`, TLS error, tests | 3 h |
 | 開發看板 app with fake servers | 2 h |
 | 官網資訊 app | 1.5 h |
 | Review round and fixes, 1.0.69 build | 1.5 h |
-| **1.0.69 total** | **≈ 9 h** |
+| **1.0.69 total** | **≈ 5 h** (revision 3: 9 h; C1–C3 moved to 1.0.68) |
 
-**All three releases: ≈ 47.5 h of agent time** (revision 2 said 36.5 h; the review added the admission split, the
-time-limit removal, retry, the connection address rules and the data-framework fixes; the re-check of 2026-12-18 added
-0.5 h for removing the remaining time guards in 1.0.67; its C3 redaction and no-timeout changes fit in the C2–C3 line).
+**All three releases: ≈ 53 h of agent time** (revision 3 said 47.5 h; revision 4 adds 5.5 h: 公司 AI 助理 3.5 h, A11
+1 h, the two C3 error codes 0.5 h and 0.5 h of review; moving C1–C3 by itself changes no total. Revision 2 said
+36.5 h; the review added the admission split, the time-limit removal, retry, the connection address rules and the
+data-framework fixes; the re-check of 2026-12-18 added 0.5 h for removing the remaining time guards in 1.0.67; its C3
+redaction and no-timeout changes fit in the C2–C3 line). An optional Skill-only bot for 公司 AI 助理 would add 0.25 h.
 
 ## 8. Owner decisions (2026-12-18) and open questions
 
 Decided (see `docs/DECISIONS.md`):
 - Release split: 1.0.67 = field fixes, shared core I1–I7, Knowledge Telegram; 1.0.68 = records store, write tools,
   bot templates, SDK, template, Skill, 名片 1.0.0, 拜訪記錄 1.0.0; 1.0.69 = schedules, connections, 開發看板, 官網資訊.
+  **Revised later on 2026-12-18 (owner):** 公司 AI 助理 1.0.0 joins 1.0.68, and schedules and connections (C1–C3) move
+  with it to 1.0.68 (plus A11); 1.0.69 = 開發看板 and 官網資訊 only.
 - The main agent gets read and write to every data app on install; it can be turned off on the Agents page.
 - The 拜訪記錄 bot replaces the built-in 業務訪談 bot; old Sales notes are not migrated.
 - Card photos: one record per photo, the back side merged automatically by email or phone, a wrong merge split in the
@@ -283,9 +309,13 @@ Decided (see `docs/DECISIONS.md`):
   record per product page plus a per-refresh change list (new, changed, removed).
 - No time guards on app paths: `network.request` (C3) has no total timeout and no stall guard, like the 1.0.67 paths
   (APP_INTAKE_AND_UNATTENDED_JOBS I2); cancel and shutdown end a hung request.
+- 公司 AI 助理 (later on 2026-12-18): a 1.0.68 app that asks the company's self-hosted Onyx assistants with the
+  owner's Personal Access Token through an app connection, using only the chat endpoints that work with it. Not one
+  OEP agent per assistant, no import of answers into Knowledge, no use of the platform's OpenAI-compatible gateway.
 
 Open:
 1. **Where tokens are listed** (owner, confirm): app connections (C2, also read-only on the 連接器 page), as the 1.0.69
-   plan "connections with token injection" implies, rather than core connectors.
+   (now 1.0.68) plan "connections with token injection" implies, rather than core connectors.
 2. **業務訪談 assistants already made** (owner, confirm): A9 only removes the template; existing assistants and notes
    stay untouched.
+3. **公司 AI 助理** (owner, six questions with recommendations): see [AI_ASSISTANTS_APP](AI_ASSISTANTS_APP.md) §10.

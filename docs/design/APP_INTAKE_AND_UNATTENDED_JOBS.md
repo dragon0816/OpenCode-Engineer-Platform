@@ -100,11 +100,11 @@ the same chat. In 1.0.67:
 
 **Contract.**
 - An unattended job is a worker job that core starts without a page: an intake job, a follow-up from I3, a retry (I6),
-  or (1.0.69) a schedule tick.
+  or (1.0.68) a schedule tick.
 - Input: `{ trigger: { kind: "intake" | "stage" | "schedule", run, key? }, settings, …the job's own input }`.
 - It has an `out/` folder (handle `$self`, as in the page chain).
 - It may use every worker call that its permissions allow: `models.generate` (Gateway), `documents.ocr`,
-  `data.read`/`data.write`, `repo.read`/`repo.apply` when staged (I3), and from 1.0.68 `records.*`, from 1.0.69
+  `data.read`/`data.write`, `repo.read`/`repo.apply` when staged (I3), and from 1.0.68 `records.*` and
   `network.request`.
 - Helper tasks (Claude Code, Codex or any helper the app supports) run through I7, the same way the page runs them.
 - **No busy parking.** If the app's single job slot is taken, the queued job waits for it (the way agent tools wait on
@@ -116,7 +116,7 @@ the same chat. In 1.0.67:
 **No time limit.** The host adds no total time, stall or turn limit to an unattended job, an I7 helper run, the page's
 `helpers.run`, a worker start, or the reads at admission (owner decision 2026-12-18, which closes former open
 question 4). A job ends when the worker returns, fails, is cancelled (I6 `jobs.cancel`, the page, or Telegram) or OEP
-shuts down. Every limit on that path today, and what 1.0.67 (1.0.69 for `network.request`) does with it:
+shuts down. Every limit on that path today, and what 1.0.67 (1.0.68 for `network.request`) does with it:
 
 | Where | Limit today | 1.0.67 |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ shuts down. Every limit on that path today, and what 1.0.67 (1.0.69 for `network
 | `plugins/runtime.ts:177,470,509` `startTimeoutMs` 30 s | worker must report ready within 30 s of launch (and of staging) | Removed for every job: neither timer is armed; `pluginStartTimeoutMs` (`main.ts:792`) goes |
 | `plugins/intake.ts:175` `AbortSignal.timeout(30_000)` | 30 s to read a Telegram file at admission | Removed: the read runs under the admission signal and the intake service's stop signal only |
 | `packages/knowledge/src/bi/link-intake.ts:71` `AbortSignal.timeout(8000)` | 8 s for the link reader (I5) | Removed for I5 reads (an option `deadline: false` of `readApprovedPage`, so the frozen legacy BI callers keep theirs) |
-| `plugins/network.ts:39` `AbortSignal.timeout(15_000)` | 15 s total per `network.request` | 1.0.69 (DATA_APPLICATIONS C3): removed; no total timeout and no stall guard |
+| `plugins/network.ts:39` `AbortSignal.timeout(15_000)` | 15 s total per `network.request` | 1.0.68 (DATA_APPLICATIONS C3): removed; no total timeout and no stall guard |
 
 **Consequence, accepted by the owner.** A read or start that hangs (a Telegram download that never finishes, a site that
 never answers, a sandbox that never reports ready, a helper that never returns) holds the app's single job slot, and
@@ -143,7 +143,7 @@ cancel aborts, and tests prove it (below):
 - I7 and page helper runs: `appHelperRun(…, signal)` with the run's signal (I6 `jobs.cancel`) or the page call's signal;
 - admission reads (Telegram file, I5 link): the admission signal, which is aborted by the Telegram item's cancel and by
   intake shutdown (`this.stop`); the page's 取消 on a web-page intake aborts the same signal;
-- `network.request` (1.0.69): the calling job's signal.
+- `network.request` (1.0.68): the calling job's signal.
 `jobs.cancel` on a run in admission (no job yet) aborts the admission signal; on a queued run it removes the row; on a
 running run it aborts the job's controller, which ends whichever wait it is in.
 
@@ -163,7 +163,7 @@ kept the deadline for non-chat work), so it is listed in the 1.0.67 release note
 **Security.** Same scope as any worker job: own app data, own repositories when staged, no network beyond the app's
 declared permissions, helpers only through I7, no repository push (push is not a worker call).
 
-**Used by.** Both designs: Knowledge's intake and stage jobs; the cards worker; in 1.0.69 the schedules of the
+**Used by.** Both designs: Knowledge's intake and stage jobs; the cards worker; in 1.0.68 the schedules of the
 development board and website apps.
 
 ### I3. Chained jobs and a durable queue
@@ -361,7 +361,7 @@ answers use a helper) through I7. The data apps do not use it in 1.0.68.
 
 - **No timeout fires** (fake clock advanced by 24 h, fake transports that never answer): a worker that never reports
   ready, a staged worker that never reports ready, a Telegram file read, an I5 link read, an I7 helper run, a page
-  `helpers.run`, and (1.0.69) a `network.request` all stay pending; no `timed-out` or `timeout` code and no aborted
+  `helpers.run`, and (1.0.68) a `network.request` all stay pending; no `timed-out` or `timeout` code and no aborted
   state appears. `appHelperRun` is called with no timeout option at all.
 - **Cancel aborts each wait**: for each of the same seven waits, `jobs.cancel` (or the page's 取消, or the Telegram
   item's cancel for admission reads) aborts the wait within one tick, the run ends `cancelled`, the slot is free and the
@@ -401,7 +401,7 @@ dismiss/hold/release` and a fake `jobs.changed` event, so a page that uses them 
   capability`, the broker only `custom|knowledge|help`; both get `app`). No installed app uses an `oep_app_*` name.
 - **1.0.68 · Bot templates.** `components.botTemplates[]` and `bots.create { template }` create a Gateway assistant with
   the app's Skill and bind it in `app_bots` (I1).
-- **1.0.69 · Schedules** start I2 jobs with `trigger.kind: "schedule"`; **connections** add `network.request` with token
+- **1.0.68 (moved from 1.0.69 on 2026-12-18, DATA_APPLICATIONS revision 4) · Schedules** start I2 jobs with `trigger.kind: "schedule"`; **connections** add `network.request` with token
   injection. See DATA_APPLICATIONS §1.
 
 ## Conflicts between the two proposals, resolved
@@ -482,14 +482,14 @@ Each item was checked against the code before the design changed.
 Answered later on 2026-12-18 (see DATA_APPLICATIONS §5 and §8): Confluence is self-hosted Server/Data Center with a
 personal access token; the website app collects product information only, daily, from addresses the person enters.
 
-1. **Where tokens live** (owner, confirm): the version plan puts "connections with token injection" in 1.0.69, read here
+1. **Where tokens live** (owner, confirm): the version plan puts "connections with token injection" in 1.0.69 (moved to 1.0.68 on 2026-12-18 with 公司 AI 助理), read here
    as app connections (also listed read-only on the 連接器 page), not core connectors.
 2. **Retiring 業務訪談** (owner, confirm): the design removes the built-in template from the new-assistant list in 1.0.68
    and leaves assistants already made from it, and their notes, untouched.
 3. **Knowledge version** (release owner): Knowledge 1.0.5 and 1.0.6 are in progress, so Telegram intake ships as the
    next free number, expected 1.0.7.
 4. ~~Remaining time guards~~ **Decided 2026-12-18 (owner): remove them all.** The 30 s worker start guard, the 30 s
-   Telegram file read, the 8 s link read, the (1.0.69) 15 s `network.request` guard (no total timeout and no stall
+   Telegram file read, the 8 s link read, the (1.0.68) 15 s `network.request` guard (no total timeout and no stall
    guard) and the page's 600 s `helpers.run` cap all go. A hung read or start holds the app's job slot until someone
    cancels it; cancel and shutdown are the way out, and each wait takes the cancel signal (I2).
 5. ~~Telegram 120 s item budget~~ **Decided 2026-12-18 (owner): removed for every Telegram item** (I2). Binding

@@ -9775,3 +9775,37 @@ question 4, the `helpers.run` cap, the 15 s `network.request` guard), this entry
   stream is `/api/applications/<app>/runtime/events`; `connections.list` gains `origins?: string[]`.
 - **Estimates.** Shared core 14.5 h (+0.5 h for the wider guard removal and cancel tests); 1.0.67 ≈ 22.5 h; all three
   releases ≈ 47.5 h.
+
+## 2026-12-18 · 公司 AI 助理 app in OEP 1.0.68; connections core moves to 1.0.68 (branch `t3/ai-assistants-app-design`)
+
+Design: [AI_ASSISTANTS_APP](design/AI_ASSISTANTS_APP.md), DATA_APPLICATIONS revision 4. Where this entry differs from
+the release split above (connections and schedules in 1.0.69), this entry wins.
+
+- **New app 公司 AI 助理 in 1.0.68 (owner).** The company's self-hosted Onyx platform (about 150 assistants, many backed
+  by company documents) becomes reachable from the OEP main agent, and from Telegram through it, by two read tools,
+  `oep_aiassist_list` and `oep_aiassist_ask`. The owner enters the base URL and Personal Access Token in OEP's secure
+  dialog; the token lives in Credential Manager and never reaches the page, worker or agent. Only the PAT chat
+  endpoints verified by the owner are used (`/api/me`, `/api/persona`, `/api/llm/provider`, create/send/delete chat
+  session). *Rejected:* one OEP agent per assistant (≈150 agents, grants and Skills to maintain, a list that drifts
+  from the platform); importing answers into Knowledge (stale copies of company documents on the PC, loses the
+  platform's access control); the platform's OpenAI-compatible gateway (`/api/gateway/v1` answers 403 for the PAT, has
+  no assistant retrieval or citations).
+- **Connections core C1–C3 moves from 1.0.69 to 1.0.68 (owner).** The app needs C2–C3; C1 schedules moves with them so
+  core C ships at once. Every C2/C3 rule already decided applies unchanged (secure dialog, Credential Manager, HTTPS
+  with LAN and ports for authenticated connections, loopback and link-local blocked, cross-origin redirects refused,
+  redaction, 8 MiB cap, no time limit, cancel by signal). C3 gains the codes `network-dns` and `network-unreachable`
+  so an app can say the PC is off the company network. 1.0.69 keeps 開發看板 and 官網資訊 only.
+- **A11 repository-free tool jobs (designer).** A worker tool may have no repository; a tool job of an app with
+  connections may call `network.request` by connection and `data.read`/`data.write` on its own folder, stays a read
+  tool, and arms no worker timeout (the tool call's signal is the bound). *Rejected:* making the ask tool a
+  `writes: true` tool so it could keep its ledger in the records store (it would need `can_write` and be marked
+  destructive for a read).
+- **Follow-up sessions with a count bound (designer, owner to confirm).** `oep_aiassist_ask` returns a `conversation`
+  handle; passing it continues the platform chat session. OEP keeps at most 20 sessions it created and deletes the
+  least recently used, plus 清除 on the settings page. *Rejected:* one-shot plus delete (loses the platform's follow-up
+  context); time-based expiry (owner policy: no time guards).
+- **Defaults (designer, owner to confirm).** No assistant is exposed to OEP until the owner ticks it; no bound bot in
+  1.0.68 (a Skill-only 「AI 助理轉接」 bot template proposed for later); app id `oep.aiassist` so tool names follow the
+  A4 rule. The existing agent-runtime MCP tool budgets are left unchanged for now (open question).
+- **Estimates (AI-agent time).** 1.0.68 ≈ 25.5 h (was 16 h: + C1–C3 4 h moved, + the app 3.5 h, A11 1 h, C3 codes
+  0.5 h, review 0.5 h); 1.0.69 ≈ 5 h (was 9 h); 1.0.67 unchanged at ≈ 22.5 h; all three ≈ 53 h.
