@@ -9529,8 +9529,18 @@ resolutions:
   `jobs.list`/`jobs.changed` so the page can disable its buttons. *Rejected:* the page marker file with a 15-minute stale
   rule and `defer` (G3): app-specific, and a time heuristic.
 - **Agent hand-off (`oep_app_submit`) moves to 1.0.68** with the data framework, since only data apps use it.
+- **Confluence is self-hosted Server/Data Center (owner).** Personal access token (Bearer) against a base URL the person
+  enters, which may carry a context path. TLS reuses what OEP already has: the service runs with Node's
+  `--use-system-ca`, so a company or private CA trusted by Windows works; an untrusted certificate fails with
+  `connection-certificate-untrusted`. *Rejected:* Cloud (email plus API token, not the owner's setup); a per-connection
+  certificate prompt or fingerprint pinning (a new gate); turning off certificate checks.
+- **官網資訊 collects product information only, refreshed daily (owner).** The person enters the site address(es) in
+  the app's 設定 (an `auth: none` connection that may hold several base URLs); no company URL is ever built in, and
+  tests use a synthetic site. One product record per product page (upserted by URL, `removed_at` instead of deletion)
+  plus one `refreshes` record per run with new, changed and removed products for the dashboard. *Rejected:* news,
+  events and jobs (not wanted); deleting removed products (the dashboard must show them as removed).
 - **Estimates (AI-agent time):** 1.0.67 ≈ 14.5 h (shared core 7.5 h, Knowledge Telegram 5 h, field fixes 0.5 h, review
-  and build 1.5 h); 1.0.68 ≈ 13 h; 1.0.69 ≈ 6.5 h.
-- **Still open (owner):** Confluence Cloud or Server/DC; the website addresses, fields and refresh; confirm app
-  connections rather than core connectors for tokens; confirm that retiring 業務訪談 leaves existing assistants as they
-  are. Knowledge Telegram ships as the next free Knowledge version (expected 1.0.7).
+  and build 1.5 h); 1.0.68 ≈ 13 h; 1.0.69 ≈ 7 h (connections gain several-URL and base-path handling and the TLS error
+  test); about 34.5 h in all.
+- **Still open (owner, confirm):** app connections rather than core connectors for tokens; that retiring 業務訪談
+  leaves existing assistants as they are. Knowledge Telegram ships as the next free Knowledge version (expected 1.0.7).

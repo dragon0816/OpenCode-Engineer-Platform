@@ -215,13 +215,12 @@ Release totals are in [DATA_APPLICATIONS §7](DATA_APPLICATIONS.md#7-estimate-ai
 
 ## Open questions
 
-1. **Confluence type** (owner): Cloud (email plus API token) or Server/Data Center (personal access token)? Needed
-   before 1.0.69.
-2. **Website** (owner): which addresses, which information (news, products, events, jobs), and is daily refresh enough?
-   Needed before 1.0.69.
-3. **Where tokens live** (owner, confirm): the version plan puts "connections with token injection" in 1.0.69, read here
+Answered later on 2026-12-18 (see DATA_APPLICATIONS §5 and §8): Confluence is self-hosted Server/Data Center with a
+personal access token; the website app collects product information only, daily, from addresses the person enters.
+
+1. **Where tokens live** (owner, confirm): the version plan puts "connections with token injection" in 1.0.69, read here
    as app connections (also listed read-only on the 連接器 page), not core connectors.
-4. **Retiring 業務訪談** (owner, confirm): the design removes the built-in template from the new-assistant list in 1.0.68
+2. **Retiring 業務訪談** (owner, confirm): the design removes the built-in template from the new-assistant list in 1.0.68
    and leaves assistants already made from it, and their notes, untouched.
-5. **Knowledge version** (release owner): Knowledge 1.0.5 and 1.0.6 are in progress, so Telegram intake ships as the
+3. **Knowledge version** (release owner): Knowledge 1.0.5 and 1.0.6 are in progress, so Telegram intake ships as the
    next free number, expected 1.0.7.

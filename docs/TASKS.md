@@ -4452,13 +4452,14 @@ Design: [DATA_APPLICATIONS](design/DATA_APPLICATIONS.md). No product code.
 - [x] Design draft: core records store with history and undo, write tools, app bots, shared intake routing and
   unattended jobs (with Knowledge Telegram), schedules, connections; SDK `data-app` template; Skill rewrite; four apps.
 - [x] Owner answers to most §8 questions (2026-12-18, DECISIONS 「Shared app intake and unattended jobs」).
-- [ ] Owner answers still open: Confluence Cloud or Server/DC; website addresses, fields and refresh; confirm app
-  connections for tokens; confirm 業務訪談 retirement leaves existing assistants.
+- [x] Confluence: self-hosted Server/DC, PAT Bearer, Windows trust store for a private CA (owner, 2026-12-18).
+- [x] 官網資訊: product information only, daily, addresses entered in 設定, synthetic site in tests (owner, 2026-12-18).
+- [ ] Owner confirmations still open: app connections for tokens; 業務訪談 retirement leaves existing assistants.
 - [ ] Gemini review of the design.
 - [x] Align §3 with `docs/design/KNOWLEDGE_TELEGRAM_INTAKE.md`: merged into
   [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.md) I1–I6 (branch `t3/apps-intake-design`).
 - [ ] Implementation: 1.0.68 (core A, A8 hand-off, A9, SDK, Skill, 名片, 拜訪記錄, ≈ 13 h), 1.0.69 (core C, 開發看板,
-  官網資訊, ≈ 6.5 h).
+  官網資訊, ≈ 7 h).
 
 ## Shared app intake and unattended jobs, OEP 1.0.67 (2026-12-18, branch `t3/apps-intake-design`)
 

@@ -47,8 +47,8 @@ replies that the data apps need are in place.
 | # | Core change | Kind |
 | --- | --- | --- |
 | C1 | **Schedules**: `components.schedules[] { id, worker, every: 15m\|1h\|6h\|1d, label }`. Core runs each one as an unattended job (I2, `trigger.kind: "schedule"`). Page calls `schedules.list`, `schedules.update { id, every?, paused? }` and `schedules.run { id }`. At most one run per schedule at a time: a tick that finds a run still going is skipped, not queued. A tick missed while OEP was closed runs once at start. This generic scheduler replaces nothing for now: the legacy `bi.inboxschedule` stays frozen | new |
-| C2 | **Connections**: `components.connections[] { id, label, auth: none\|bearer\|header\|basic, header? }`. Page call `connections.set { id }` opens **OEP's own host-rendered secure dialog**, not the page, for the base URL plus token or user and password. The secret goes to Windows Credential Manager as `OEP/APP/<app>/<id>`, and the URL into core's record. `connections.list` returns `{ id, origin, configured }`, never the secret. `connections.clear { id }` | new |
-| C3 | `network.request { connection, path, method?, query?, headers?, body? }`: core builds the URL on the connection's origin, adds the authorization header, follows redirects only within that origin (the header is dropped otherwise), and redacts the secret from the response. The worker never holds the token. The origin the person set is the allowed host, so `outboundHosts` is not needed. The 1.0.x `credentials.use` environment-variable path keeps working for existing apps, but the SDK and Skill no longer teach it | extend |
+| C2 | **Connections**: `components.connections[] { id, label, auth: none\|bearer\|header\|basic, header? }`. Page call `connections.set { id }` opens **OEP's own host-rendered secure dialog**, not the page, for the base URL plus token or user and password. The secret goes to Windows Credential Manager as `OEP/APP/<app>/<id>`, and the URL into core's record. `connections.list` returns `{ id, origin, configured }`, never the secret. `connections.clear { id }`. A connection with `auth: none` holds no secret, so it may instead be set from the app's own 設定 with `connections.set { id, urls: [...] }` and may hold several base URLs (for a website app) | new |
+| C3 | `network.request { connection, path \| url, method?, query?, headers?, body? }`: core builds the URL on the connection's base URL (origin plus any path prefix, such as a self-hosted Confluence context path; for a several-URL connection, `url` must be under one of them), adds the authorization header, follows redirects only within that origin (the header is dropped otherwise), and redacts the secret from the response. The worker never holds the token. The origin the person set is the allowed host, so `outboundHosts` is not needed. The 1.0.x `credentials.use` environment-variable path keeps working for existing apps, but the SDK and Skill no longer teach it. **TLS:** requests run in the OEP service, which already starts with Node's `--use-system-ca` (`apps/desktop/src/main.ts`), so a self-hosted server with a company or private CA that Windows trusts works with no extra step. There is no per-connection certificate prompt or pinning (no new gate); an untrusted certificate fails with `connection-certificate-untrusted`, and the page says to have the company CA installed in Windows | extend |
 
 ## 2. Security model
 
@@ -139,8 +139,10 @@ Later answers update the same visit. The page has:
 - **表格**: visits and customers, editable.
 - **變更紀錄**.
 
-**(3) 開發看板 `oep.devboard` (1.0.69).** Connections `gitlab` (`header: PRIVATE-TOKEN`) and `confluence` (`bearer`;
-`basic` for a Cloud email plus token). A schedule, `1h` by default, fetches through C3 and upserts by external id.
+**(3) 開發看板 `oep.devboard` (1.0.69).** Connections `gitlab` (`header: PRIVATE-TOKEN`) and `confluence`
+(`bearer`, a personal access token). Confluence is self-hosted Server/Data Center (owner decision): the person enters
+its base URL, which may include a context path such as `https://wiki.example.test/confluence`, and the app calls the
+Server REST API (`/rest/api/content`, `/rest/api/space`) under it. A private CA is handled by C3's TLS rule. A schedule, `1h` by default, fetches through C3 and upserts by external id.
 Collections:
 - `projects { name, url, open_mrs, open_issues, last_pipeline }`
 - `merge_requests { project, title, author, state, updated_at, url }`
@@ -153,11 +155,23 @@ settings card has 設定 GitLab / 設定 Confluence (the secure dialog) and the 
 answers questions and has the worker tool `oep_devboard_refresh`, which calls `schedules.run`. The owner enters the
 tokens only in the secure dialog when this app is built.
 
-**(4) 官網資訊 `oep.website` (1.0.69).** Connection `site` (`auth: none`; the person sets the site URL). A daily
-schedule reads `sitemap.xml`, or the listed pages, and stores `pages { url, title, hash, text, changed_at }`. On a
-change, `models.generate` updates `items { kind: news|product|event, title, date, url, summary }` and adds
-`changes { url, at, summary }`. The page has a dashboard (latest news, product list, change timeline) and tables. It
-has no bot of its own: the main agent queries it with the read tools.
+**(4) 官網資訊 `oep.website` (1.0.69).** Product information only, refreshed daily (owner decision).
+- **Settings.** The person enters the site address or addresses in the app's 設定 (connection `site`, `auth: none`,
+  several base URLs, C2). No address is built in; the repo is public, so tests use a synthetic site.
+- **Refresh.** A daily schedule (`1d`, C1; 立即更新 runs it now) reads each address's `sitemap.xml`, or follows links
+  under the address when there is none, and fetches the pages through C3. A page whose text hash is unchanged is
+  skipped. For a new or changed page, `models.generate` says whether it is a product page and returns the product
+  fields as JSON.
+- **Collections.**
+  - `products { url, name, category, summary, specs, image_url, hash, first_seen, last_changed, removed_at }`: one
+    record per product page, upserted by `url`. Person-edited fields stay (A3).
+  - `refreshes { at, added[], changed[], removed[], pages_read, errors }`: one record per refresh. A product page that
+    is gone (404, or no longer in the sitemap) gets `removed_at` and is listed as removed; it is not deleted.
+  - Field-level changes come from the records history (A2 `records.history`).
+- **Page.** A dashboard with new, changed and removed products since the last refresh (from the latest `refreshes`
+  record, each with its field changes), the product list with a filter by category, and a refresh timeline; a table;
+  變更紀錄; and 設定 for the addresses.
+- It has no bot of its own: the main agent queries it with the read tools.
 
 ## 6. Tests and acceptance (synthetic data only)
 
@@ -170,8 +184,11 @@ has no bot of its own: the main agent queries it with the read tools.
   redirect to another origin.
 - **SDK**: `new data-app`, then `validate`, then `pack` in CI. Preview-host fixtures. Template worker tests.
 - **App tests**: about 12 synthetic card PNGs rendered by the test, with fake names on 範例科技 and example.com
-  addresses. OCR is mocked in CI, plus one live OCR run on a synthetic card. Fake GitLab and Confluence HTTP servers
-  serve fixture JSON, and a local static site with synthetic pages and a sitemap stands in for the website.
+  addresses. OCR is mocked in CI, plus one live OCR run on a synthetic card. Fake GitLab and Confluence Server HTTP servers
+  serve fixture JSON (Confluence under a context path, one of them over HTTPS with a test CA to check both the trusted
+  path and the `connection-certificate-untrusted` error). A local static site with synthetic product pages and a
+  sitemap stands in for the website; a second refresh after adding, editing and removing pages must list exactly those
+  as new, changed and removed.
 - **End to end**, in an isolated OEP profile with the fake Telegram transport, never the real bot:
   1. A card photo to the cards bot gives a record and a reply. A second card merges into it.
   2. Edit the org chart, send a new card, and check that the edit is kept.
@@ -217,13 +234,13 @@ Telegram; this design's earlier B1–B5 line (2 h) is now inside it.
 
 | Step | Time |
 | --- | --- |
-| C1–C3 schedules and connections, tests | 2 h |
+| C1–C3 schedules and connections (several-URL `auth: none`, base-URL paths, TLS error), tests | 2.5 h |
 | 開發看板 app with fake servers | 2 h |
 | 官網資訊 app | 1.5 h |
 | Review round and fixes, 1.0.69 build | 1 h |
-| **1.0.69 total** | **≈ 6.5 h** |
+| **1.0.69 total** | **≈ 7 h** |
 
-**All three releases: ≈ 34 h of agent time.** 1.0.69 cannot start its two apps until the owner answers §8.
+**All three releases: ≈ 34.5 h of agent time.**
 
 ## 8. Owner decisions (2026-12-18) and open questions
 
@@ -237,12 +254,13 @@ Decided (see `docs/DECISIONS.md`):
 - One bot per app, with the option of binding one bot to several apps.
 - No cross-app links in 1.0.x.
 - Pushing the SDK, template and Skill to the external OEP-plugin repo needs a separate owner approval later.
+- Confluence is self-hosted Server/Data Center: a personal access token (Bearer) against a base URL the person enters;
+  a private CA works through the Windows trust store OEP already uses, with no new gate.
+- 官網資訊 collects product information only, refreshed daily, from addresses the person enters in 設定; one product
+  record per product page plus a per-refresh change list (new, changed, removed).
 
 Open:
-1. **Confluence** (owner): Cloud (email plus API token) or Server/Data Center (personal access token)?
-2. **Website** (owner): which addresses, which information (news, products, events, job openings), and is daily
-   refresh enough?
-3. **Where tokens are listed** (owner, confirm): app connections (C2, also read-only on the 連接器 page), as the 1.0.69
+1. **Where tokens are listed** (owner, confirm): app connections (C2, also read-only on the 連接器 page), as the 1.0.69
    plan "connections with token injection" implies, rather than core connectors.
-4. **業務訪談 assistants already made** (owner, confirm): A9 only removes the template; existing assistants and notes
+2. **業務訪談 assistants already made** (owner, confirm): A9 only removes the template; existing assistants and notes
    stay untouched.
