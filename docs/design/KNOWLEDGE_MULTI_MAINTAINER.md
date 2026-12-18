@@ -1,6 +1,6 @@
 # Knowledge: several maintainers of one knowledge base (design)
 
-Status: design, revision 3 (2026-12-18).
+Status: design, revision 4, approved by the Gemini re-check (2026-12-18).
 - Revision 2 records the owner's answers (§15) and resolves the Gemini review of `dbf0f60` (list in DECISIONS
   2026-12-18 「Knowledge multi-maintainer design, revision 2」).
 - Revision 3 resolves the re-check of `0edbaba` (DECISIONS 「… revision 3」).
