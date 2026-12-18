@@ -1,7 +1,7 @@
 # Test Solution 卡片 Application (`oep.testsolution` 1.0.0)
 
-Design · 2026-12-18 · revision 4 (owner decisions of 2026-12-18, the Gemini review of `bbb6478` and its re-checks of
-`140c7a0` and `f955085`; phase 1: design only, no product code) · branch `t3/testsolution-app` (from `main` `e2081dc`) · target
+Design · 2026-12-18 · revision 5 (owner decisions of 2026-12-18, the Gemini review of `bbb6478` and its re-checks of
+`140c7a0`, `f955085` and `b3b5ee7`; phase 1: design only, no product code) · branch `t3/testsolution-app` (from `main` `e2081dc`) · target
 **OEP 1.0.67** with generic core changes T1, T4–T7 and T11 (§11); no 1.0.66 preview (owner). Next step: a re-check, then
 implementation.
 
@@ -309,8 +309,9 @@ One job of the **kit worker** `oep.testsolution.kit` (`op: kit`) for the approve
         3. C `fflush(NULL)` through `ctypes` (`ctypes.CDLL("ucrtbase").fflush(None)`, else `msvcrt`), because the UCRT
            `FILE*` stdout is block-buffered on a pipe and bytes a C extension `printf`-ed would otherwise flush later
            into the RPC pipe;
-        4. `os.dup2(saved1, 1)` if `saved1` is set; 5. `os.dup2(saved2, 2)` if `saved2` is set;
-        6. close `saved1`; 7. close `saved2`; 8. close `log_fd`;
+        4. `os.dup2(saved1, 1)` if `saved1 is not None`; 5. `os.dup2(saved2, 2)` if `saved2 is not None`;
+        6. close `saved1`, 7. close `saved2` and 8. close `log_fd`, each only if `is not None` (descriptor 0 is a
+           valid value, so a truthiness test would be wrong);
         9. restore `sys.stdout` and `sys.stderr` to the saved objects;
         10. restore the six `oep_app` attributes.
         
@@ -525,11 +526,12 @@ The page calls `files.export { repo: { id, paths, exclude }, format: 'folder' | 
    gets `-2`, `-3`, … (no overwrite, no question).
 4. **ZIP:** a **streaming** writer (`fflate` `Zip` with `ZipPassThrough` for already-compressed files and `ZipDeflate`
    for text, piped to a file write stream with back-pressure; the abort signal ends the stream). Never `zipSync`.
-5. The repository is read under its per-repository commit lock (`plugins/repositories.ts:161`), so no commit
-   interleaves with the copy. The lock holds back only that workspace's commits, undo and discard; 停止 releases it.
-   **Index writes are not held back:** a message-less `.index/`-only `repo.apply` takes a separate per-repository index
-   lock instead of the commit lock (§11 T6), so the automatic index rebuild of §1 finishes during an export and never
-   sits in the app's main slot waiting for it.
+5. The repository is read under its per-repository commit lock only (`plugins/repositories.ts:161`), so no
+   change to the repository interleaves with the copy. The lock holds back only that workspace's changing operations
+   (commits, undo, discard, delete, pull); 停止 releases it. **Index writes are not held back:** a message-less
+   `.index/`-only `repo.apply` takes only the separate per-repository index lock (§11 T6), so the automatic index
+   rebuild of §1 finishes during an export and never sits in the app's main slot waiting for it. Every changing
+   operation takes both locks, so it never runs alongside an index rebuild.
 6. The export has its own job slot, so the automatic index rebuild and other stages keep working while it runs (§11 T6).
 
 **`exclude` semantics.** A list of globs over repository paths (`/` separators), matched case-insensitively: `*` matches
@@ -662,7 +664,10 @@ fires and that cancel ends a running step. The `helpers.run` 600 s cap removal i
     `name?: string` parameter on `ReferencePicker`, passed as `-Name`. `scripts/windows/Pick-OEPLocalReference.ps1`
     adds them to its `ValidateSet` and a `-Name` parameter; its folder branch (line ~120, `if ($Kind -eq 'folder')`)
     becomes `if ($Kind -eq 'folder' -or $Kind -eq 'save-folder')`, and `save-file` uses
-    `System.Windows.Forms.SaveFileDialog` with the `.zip` filter and `FileName = $Name`. Its 120 s `timeout`
+    `System.Windows.Forms.SaveFileDialog` with the `.zip` filter and `FileName = $Name`. Both export kinds get their own
+    titles in both locales instead of the folder default (「Attach a read-only folder to OEP」, which would be wrong for
+    a save): `save-folder` "Choose where to export the folder" / 選擇匯出資料夾的位置, `save-file` "Save the export
+    as ZIP" / 將匯出存成 ZIP (written as `[char[]]` code points like the existing Chinese titles). Its 120 s `timeout`
     (`reference-picker.ts:16`) is removed; `signal` stays.
   - **Method allowlists.** `files.export` is added to `runtimeMethods` in `apps/web/src/app-frame.js:15-18` and to the
     SDK preview host's method list and permission switch (`apps/app-sdk/src/preview.ts:40-42` with the same rule as
@@ -685,27 +690,39 @@ fires and that cancel ends a running step. The `helpers.run` 600 s cap removal i
 - **Progress detail.** `Update` (`plugins/runtime.ts:60`) gains `detail?: string` (the current repository path, cut to
   200 characters) and `bytes?: { done, total }`; any job may set them. The page shows 「正在匯出 BI/…/x.md（12%）」.
 - **Repository lock.** The copy holds that workspace's per-repository commit lock (`plugins/repositories.ts:161`), so
-  during an export only **that workspace's** committing `repo.apply`, `repo.revert` and `repo.discard` wait; other
-  workspaces, reads, tool calls (staged copies) and the page are not blocked. 停止 aborts the copy and releases the lock
-  at once; the partial output is deleted.
-- **A separate index lock, so an export never blocks the index rebuild.** Without it, the rebuild started on entering
-  ⑤ would wait in `serialize` behind the export with its message-less `.index/`-only `repo.apply`
+  during an export only **that workspace's** changing operations wait (committing `repo.apply`, `repo.revert`,
+  `repo.discard`, `repo.delete`, `repo.update`, remote pull and push); other workspaces, reads, tool calls (staged
+  copies), the index rebuild and the page are not blocked. 停止 aborts the copy and releases the lock at once; the
+  partial output is deleted.
+- **Two locks per repository, so an export never blocks the index rebuild.** Without them, the rebuild started on
+  entering ⑤ would wait in `serialize` behind the export with its message-less `.index/`-only `repo.apply`
   (`plugins/repositories.ts:338`) while holding the app's only main slot and a global slot, blocking ① and ② on every
   workspace. Change in `repositories.ts`:
-  - `serialize` gains a lock name: `'commit'` (today's lock, every call that commits, reverts, discards or exports) and
-    `'index'`. A message-less apply (only `.index/` may change, `:360`) takes **only** the `'index'` lock. A committing
-    apply whose tree also holds `.index/` paths takes `'commit'` and then `'index'` (always in that order, so no
-    deadlock).
-  - The index-only path makes no Git change and must not race a concurrent commit on Git's own lock file: it skips the
-    dirty check (`clean`, which only concerns tracked files, and `.index/` is excluded anyway) and reads HEAD for its
-    `expectedHead` check with `git --no-optional-locks rev-parse HEAD`. If a commit lands between the index build and
-    its apply, the check fails with `repo-changed`, and the page's automatic rebuild (§1) runs again for the new HEAD.
+  - `serialize(plugin, id, work, { locks, signal })` keeps two promise chains per repository, `'commit'` and
+    `'index'`. **The default is both**, acquired `'commit'` first and then `'index'`, always in that order (no
+    deadlock), with `signal?.throwIfAborted()` after each acquire. So every operation that changes the repository folder
+    holds both, without naming each one: `create` (`:248`), `update` (`:268`), `delete` (`:280`, whose `rmSync` at
+    `:285` would otherwise race the index writes), every committing `apply` (`:338`, whether or not its tree carries
+    `.index/` paths), `revert` (`:433`), `discard` (`:460`), and the knowledge service's clone (`knowledge-service/
+    repos.ts:165`) and remote `create`/`push`/`pull` (`:194`). Exactly two callers narrow it: the **export** takes
+    `['commit']` only (it reads, and never reads `.index/`), and the **message-less `.index/`-only apply** takes
+    `['index']` only.
+  - So the index-only apply runs alongside an export and nothing else that touches the repository: no `git add -A`
+    (`:398`) can stage half-written `.index/` temporary files (`:365-389`), no `rmSync` removes the folder under it,
+    and HEAD cannot move between its `expect` (`:340`) and its `head()` (`:363`), so the `{ head }` it returns always
+    equals the `built_from` the page wrote into `.index/`. If a commit landed **before** the index-only apply got its
+    lock, `expect` fails with `repo-changed` and the page's automatic rebuild (§1) runs again for the new HEAD.
+  - The index-only path skips the dirty check (`clean`, which concerns tracked files only) and reads HEAD through the
+    existing `head()` (`:183`, `rev-parse --verify -q HEAD^{commit}`, so a repository without commits and
+    `expectedHead: null` still yields `null`) with `--no-optional-locks` added, so the read never refreshes Git's index
+    file while an export runs.
+  - Belt and braces: the commit step's `git add -A -- .` (`:398`) becomes `git add -A -- . ':(exclude).index'`, so
+    Git never even opens files under `.index/` (today it adds them and takes them out again with `rm --cached`,
+    `:399`; that line stays for repositories where `.index/` was once tracked).
   - *Why this and not deferring the rebuild:* the export never reads `.index/` (it is always excluded), so the two
     cannot conflict; deferring would need page state per workspace and would show a stale consistency report in ⑤
-    for the whole export.
-- **Abort after acquiring a lock.** Every callback passed to `serialize` (`apply` at `repositories.ts:338-339`, revert,
-  discard, export) starts with `signal?.throwIfAborted()`, so work queued behind a long lock does not start after its
-  caller was cancelled.
+    for the whole export. *Rejected:* listing the lock per call site (a new mutating call that forgot it would race
+    again; the safe default is both).
 - **Streaming ZIP** with `fflate` `Zip` into a file stream, honouring the signal (§9.2); `.git/` and `.index/` always
   excluded; the `exclude` glob rules of §9.2.
 - Permission: the existing `dataScope: "plugin-workspace"` (own repositories only); no new gate.
@@ -755,14 +772,20 @@ wait; T6 save dialogs without timer in desktop and browser mode, export folder a
 with flat memory, `.git/` and `.index/` always excluded, glob rules, an index rebuild job runs during an export, page
 close and 停止 end the export, delete the partial output and release the repository lock, `detail` and `bytes` in the
 job updates, an index-only `repo.apply` completes while an export holds the commit lock, a committing apply waits for
-it, work queued behind a lock does not start after its signal was aborted, `files.export` allowed by `app-frame.js` and
-the SDK preview host, desktop `save-folder`/`save-file` through the shell's dialogs and browser-mode through the
-PowerShell chooser with the suggested name; T7 `-X utf8`; T11 21 `jobs.start` calls within a minute succeed and the
+the export; with a gate that pauses the index-only apply between its temporary writes and its renames: a committing
+apply without `.index/` paths, a `repo.revert`, a `repo.discard`, a `repo.delete` and a remote pull each start only
+after it finished, the commit never stages a file under `.index/`, and the returned `head` equals the `built_from`
+written; an index-only apply started after a commit fails with `repo-changed`; an empty repository with
+`expectedHead: null` returns `head: null`; work queued behind either lock does not start after its signal was
+aborted; `files.export` allowed by `app-frame.js` and the SDK preview host, desktop `save-folder`/`save-file` through
+the shell's dialogs and browser-mode through the PowerShell chooser with the suggested name and the export titles in
+both locales; T7 `-X utf8`; T11 21 `jobs.start` calls within a minute succeed and the
 601st within 60 s gets `bridge-busy`.
 
 **Kit runner tests (app):** a kit step that calls each of the six `oep_app` attributes gets the stub error in its log
 and the runner's own `progress.emit` works afterwards; a step that replaces `sys.stdout` with a closed file, and one that
-`printf`s from C through `ctypes`, still leave fd 1 and the RPC stream intact (the next frame parses); the prepare
+`printf`s from C through `ctypes`, still leave fd 1 and the RPC stream intact (the next frame parses); a failure while
+opening the log (`log_fd` still `None`) restores fd 1 and 2 and closes nothing it did not open; the prepare
 job's copy of the `blocked` regex matches the core regex on a shared name list (including `mcp.json.bak` and
 `config.toml.example`), and dot-leading segments are cut by their staged length.
 
@@ -781,7 +804,7 @@ past 2,000 rows, in en and zh-TW. **Release gates:** `test:plugins`, the app's t
 | --- | --- | --- | --- |
 | S0 | Spike: stage, diff and `repo.apply` 730 MB of synthetic sources (staging copy, worker copy, commit); a synthetic kit tool via `runpy` with the data pack | 1 | 0.5 |
 | C1 | Core T1, T4 (pins, Pillow licence and notices, closure check, opt-in staging with the exclude filter), T5 (complete, with the OCR timer and `files.pick` abort), T7, T11 | 5.5 | 2.5 |
-| C2 | Core T6: save dialogs in desktop (launcher channel, desktop service and main) and browser mode (picker, PowerShell chooser with name), routing in `web.ts`, method allowlists in `app-frame.js` and the SDK preview, picker timers, export job class and slot, page-linked signal, `Update` detail, separate index lock and abort after acquiring, streaming zip, globs | 6.5 | 3 |
+| C2 | Core T6: save dialogs in desktop (launcher channel, desktop service and main) and browser mode (picker, PowerShell chooser with name), routing in `web.ts`, method allowlists in `app-frame.js` and the SDK preview, export dialog titles, picker timers, export job class and slot, page-linked signal, `Update` detail, two repository locks (both by default, export and index-only apply narrowed) with abort after each acquire, `.index` pathspec exclude, streaming zip, globs | 7 | 3.5 |
 | A1 | Front matter parser, card model, index, summary, automatic rebuild | 2.5 | 1 |
 | A2 | Gap rules and checks, fill rates | 1.5 | 1 |
 | A3 | Converter (copied) plus HTML/PNG/`.ppt` notes, hash detection, workspace import, kit load with exclusions | 1.5 | 1 |
@@ -790,13 +813,14 @@ past 2,000 rows, in en and zh-TW. **Release gates:** `test:plugins`, the app's t
 | A6 | Six agent tools with paging | 1.5 | 1 |
 | A7 | Page: stages, ⚙ 設定, split viewer, safe Markdown with wikilinks and table fix, paged virtual list, gaps view, export view, help, en/zh-TW | 8 | 2.5 |
 | A8 | Synthetic kit fixtures, end to end, independent review round and fixes, build entry | 1 | 2.5 |
-| **Total** | | **36** | **17.5** |
+| **Total** | | **36.5** | **18** |
 
-**≈ 53.5 agent-hours** (core ≈ 17.5 h: C1 8 h, C2 9.5 h; S0 1.5 h; app ≈ 34.5 h). Revision 3 said 50.5 h, which the
-second re-check called realistic. Revision 4 adds T11 (C1 +0.5 h), the desktop shell and routing files, the method
-allowlists, the suggested name and the separate index lock (C2 +2 h), and the complete RPC guard with a failure-proof
-restore (A4 +0.5 h). Order: S0 first; then core C1 and C2 in parallel (two agents, 8 h and 9.5 h) and app A1–A6 in
-parallel, A7 against a fake core; then A8. Critical path ≈ 20 h.
+**≈ 54.5 agent-hours** (core ≈ 18.5 h: C1 8 h, C2 10.5 h; S0 1.5 h; app ≈ 34.5 h). Revision 3 said 50.5 h, which the
+second re-check called realistic; revision 4 said 53.5 h after adding T11 (C1 +0.5 h), the desktop shell and routing
+files, the method allowlists, the suggested name and the index lock (C2 +2 h), and the complete RPC guard (A4
++0.5 h). Revision 5 adds both locks for every changing operation, the `.index` pathspec exclude, the export dialog
+titles and the race tests with a pause gate (C2 +1 h). Order: S0 first; then core C1 and C2 in parallel (two agents,
+8 h and 10.5 h) and app A1–A6 in parallel, A7 against a fake core; then A8. Critical path ≈ 21 h.
 
 ## 13. Owner decisions (2026-12-18, all resolved)
 
@@ -857,9 +881,19 @@ Resolved in the re-check: B2, B4, S2–S7. The remaining items were checked agai
 | Item | Finding | Where |
 | --- | --- | --- |
 | S1 export blocks the index rebuild | Confirmed (`repositories.ts:161,338-360`): one lock per repository. Chosen: separate `'commit'` and `'index'` locks, `.index/`-only applies take only the index lock, skip the clean check and read `HEAD` with `--no-optional-locks`; a commit landing meanwhile makes the rebuild fail with `repo-changed` and retry. Rejected: deferring the rebuild until the export ends (agents would query a stale index for minutes). Every `serialize` callback starts with `signal?.throwIfAborted()` | §9.2, §11 T6 |
-| S2 RPC guard | All six `oep_app` attributes stubbed; `saved1`, `saved2`, `log_fd` set to `None` before `try`; each restore step in its own `try`/`except`. Correction: bootstrap writes frames through `sys.stdout.buffer` (`bootstrap.py:59`), that is fd 1, so a failed restore ends the worker with `os._exit(70)` | §4.3 |
+| S2 RPC guard | All six `oep_app` attributes stubbed; `saved1`, `saved2`, `log_fd` set to `None` before `try`; each restore step in its own `try`/`except`. Correction: bootstrap writes frames through `sys.stdout.buffer` (`bootstrap.py:59`), that is fd 1, so a failed restore ends the worker with `os._exit(70)` | §4.4 |
 | S3 `files.export` file scope | Full list: launcher channel, desktop `service.ts:76-91` and `main.ts:261-265`, `web.ts:61-62` routing, picker kinds and `name`, the PowerShell chooser (`-Name`, folder branch for `save-folder`), allowlists in `app-frame.js:15-18` and SDK `preview.ts:40-42,78`; C2 now 6.5 + 3 h | §11 T6 |
 | N1 signal form | `AbortSignal.any([grant.stop.signal, ...(client ? [client] : [])])` | §11 T5 |
 | N2 regex and `dot-` length | Regex mirrored verbatim (no `$` on the four config names); segment length measured after the `dot-` rewrite, cut to 110 characters plus 8 hex of the hash | §4.2 |
 | N3 bridge rate | T11: `jobs.start` limit raised from 20 to 600 per 60 s; rejected: exempting read jobs (the bridge does not know which jobs only read) and removing the limit; the page also queues its reads and retries `bridge-busy` quietly | §8, §11 T11 |
 | Estimate | ≈ 53.5 h (C1 +0.5, C2 +2, A4 +0.5); critical path ≈ 20 h | §12 |
+
+## 17. Re-check of 2026-12-18 (Gemini, one blocker on `b3b5ee7`)
+
+| Item | Finding | Where |
+| --- | --- | --- |
+| S1 index lock against other changing operations | Confirmed (`repositories.ts:248,268,280,285,338-340,363-399,433,460`; `knowledge-service/repos.ts:165,194`): in revision 4 only a committing apply with `.index/` paths took both locks, so an index-only apply could run alongside a commit, revert, discard, delete or pull (`git add` racing the temporary files, `rmSync` removing the folder, HEAD moving between `expect` and `head()`). Fixed: `serialize` takes **both** locks by default, `'commit'` then `'index'`, with `signal?.throwIfAborted()` after each acquire; only the export narrows to `'commit'` and only the index-only apply to `'index'`; `git add` excludes `.index`; `head()` keeps `rev-parse --verify -q HEAD^{commit}` (empty repository and `expectedHead: null` give `null`). Tests use a pause gate inside the index-only apply | §9.2, §11 T6, §12 |
+| N1 `is not None` | The restore steps test `saved1`, `saved2` and `log_fd` with `is not None` (descriptor 0 is valid) | §4.4 |
+| N2 wrong section | §16's RPC guard row now points at §4.4 | §16 |
+| N3 export dialog titles | `save-folder` and `save-file` get their own titles in en and zh-TW in `Pick-OEPLocalReference.ps1`, not 「Attach a read-only folder to OEP」 | §11 T6 |
+| Estimate | ≈ 54.5 h (C2 +1 h); critical path ≈ 21 h | §12 |

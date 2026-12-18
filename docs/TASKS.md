@@ -4570,10 +4570,13 @@ its output never enter this repository; fixtures are synthetic.
   acquiring, six-attribute RPC guard with a failure-proof restore, full `files.export` file scope (desktop shell,
   routing, suggested name, allowlists), signal form, verbatim regex and `dot-` length, T11 bridge rate 600 per 60 s,
   estimate ≈ 53.5 h.
-- [ ] Gemini re-check of revision 4.
+- [x] Gemini re-check of revision 4 (one blocker) and revision 5: both repository locks by default for every changing
+  operation (export and index-only apply narrowed), `.index` pathspec exclude, `is not None` restore checks, export
+  dialog titles, estimate ≈ 54.5 h.
+- [ ] Gemini re-check of revision 5.
 - [ ] Core for OEP 1.0.67: T1 `helpers.run` output types, T4 Python data pack for app workers (PyYAML, python-pptx,
   Pillow with licence and notices, XlsxWriter, closure check, exclude filter), T5 no job timers (incl. OCR timer and
-  `files.pick` abort), T6 `files.export`, T7 UTF-8 workers, T11 bridge `jobs.start` rate (≈ 17.5 h with tests).
+  `files.pick` abort), T6 `files.export`, T7 UTF-8 workers, T11 bridge `jobs.start` rate (≈ 18.5 h with tests).
 - [ ] App 1.0.0 (≈ 36 h incl. S0): S0 spike, A1–A8 of §12; owner field test with the real kit on the company test PC
   only.
 - [ ] 1.0.68: dedicated bot through A6 bot templates and A12 Telegram tools.

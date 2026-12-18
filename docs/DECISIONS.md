@@ -10034,3 +10034,25 @@ supersedes the export lock and the estimate of the previous entry; everything el
   length after the `dot-` rewrite, cutting to 110 characters plus 8 hex characters of the hash.
 - **Estimate (AI-agent time).** ≈ 53.5 h: core ≈ 17.5 h (C1 8 h, C2 9.5 h), S0 1.5 h, app ≈ 34.5 h; critical path
   ≈ 20 h.
+
+## 2026-12-18 · Test Solution 卡片: revision 5, both repository locks by default (branch `t3/testsolution-app`)
+
+Design: [TESTSOLUTION_APP](design/TESTSOLUTION_APP.md) revision 5 (re-check of `b3b5ee7`). This entry supersedes the
+lock rule and the estimate of the previous entry; everything else there stands.
+
+- **Both locks by default (designer, re-check S1).** `serialize(plugin, id, work, { locks, signal })` in
+  `plugins/repositories.ts` acquires `'commit'` and then `'index'` unless told otherwise, with
+  `signal?.throwIfAborted()` after each acquire. Every operation that changes a repository folder therefore holds
+  both: create, update, delete, every committing apply, revert, discard, and the knowledge service's clone and remote
+  create, push and pull. Only two callers narrow it: the export takes `'commit'` only and the message-less
+  `.index/`-only apply takes `'index'` only, so those two can run together and nothing else runs alongside an index
+  write. The commit step's `git add` excludes `.index` by pathspec, and `head()` keeps
+  `rev-parse --verify -q HEAD^{commit}` (with `--no-optional-locks` on the index-only path). *Why:* revision 4 gave
+  both locks only to committing applies that carried `.index/` paths, so a commit, revert, discard, delete or pull
+  could run alongside an index write (`git add` racing its temporary files, `rmSync` removing the folder, HEAD moving
+  between the check and the returned `head`). *Rejected:* naming the locks at each call site (a new changing call that
+  forgot them would race again).
+- **Nits.** Restore steps test descriptors with `is not None`; the export kinds get their own dialog titles in the
+  PowerShell chooser.
+- **Estimate (AI-agent time).** ≈ 54.5 h: core ≈ 18.5 h (C1 8 h, C2 10.5 h), S0 1.5 h, app ≈ 34.5 h; critical path
+  ≈ 21 h.
