@@ -12,7 +12,7 @@ from core with ``{tool, args, kb, head}``.
 | ``rebuild`` | missing renditions and a new index (rebuild, clone, pull) |
 | ``index-status`` | whether the index reflects HEAD |
 | ``raw-bytes`` | one byte range of a raw file for the page's preview (1.0.5) |
-| ``db-tables``, ``db-rows``, ``db-query`` | ④ 資料庫內容: the index's tables and rows, read-only (kbapp/dbview.py) |
+| ``db-tables``, ``db-schema``, ``db-rows``, ``db-query`` | ④ 資料庫內容: the index's tables and rows, read-only (kbapp/dbview.py) |
 | ``questions``, ``questions-save``, ``questions-import``, ``ask`` | stage 5 測試: the question set and one benchmark
   question (kbapp/bench.py) |
 """
@@ -109,6 +109,7 @@ OPERATIONS = {
     "raw-bytes": raw_bytes_job,
     # ④ 資料庫內容 (1.0.5).
     "db-tables": dbview.tables_job,
+    "db-schema": dbview.schema_job,
     "db-rows": dbview.rows_job,
     "db-query": dbview.query_job,
     "settings": settings_job,
@@ -124,7 +125,7 @@ OPERATIONS = {
 }
 
 
-PAGE_OPS = ("run", "index", "summary", "browse", "card", "raw-text", "raw-bytes", "db-tables", "db-rows", "db-query",
+PAGE_OPS = ("run", "index", "summary", "browse", "card", "raw-text", "raw-bytes", "db-tables", "db-schema", "db-rows", "db-query",
             "settings", "raw-list", "card-list", "verify", "select", "questions", "questions-save", "questions-import",
             "ask")
 
