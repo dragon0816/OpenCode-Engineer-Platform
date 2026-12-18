@@ -97,6 +97,21 @@ One page, three cards. All platform calls run in a page job of the app's worker 
 `data/settings.json`) so the agent tools answer without a 7 s platform call. Page jobs and A11 tool jobs of this app
 share the app's one main job slot (§4), so a 重新整理 or 清除 never runs at the same time as an ask.
 
+**No time limit on page jobs, and always a 停止.** Page jobs of an app that declares `connections` arm no
+`worker.timeoutMs` and pass `OEP_PLUGIN_TIMEOUT=0` (today the manifest default is 120 s: `package.ts:322-327`,
+`runtime.ts:481`, `python.ts:266`), like I2 unattended jobs and A11 tool jobs (DATA_APPLICATIONS C3). They end when
+the worker returns or fails, or on cancel: the page's 停止, shutdown, disabling or uninstalling the app. While 測試連線,
+重新整理 or 清除 runs, the card shows 停止, which calls the page's existing job cancel (`jobs.cancel { id }`,
+`apps/web/src/plugins.js:558`) and aborts the running `network.request`.
+
+**清除連線 is never trapped.** It runs 清除 (remote DELETEs on the still-configured host) and then `connections.clear`:
+- pressing 停止 during that 清除 cancels the job, which stops the remaining DELETE attempts, and the page still calls
+  `connections.clear` at once;
+- if the main slot is busy (`runtime-busy`, for example a hung ask), the notice offers 「直接清除連線」, which skips the
+  remote deletes and calls `connections.clear` at once (a core page call, no job, no slot);
+- in both cases the ledger rows that were not deleted remotely are emptied locally by the next job under the §4 rule
+  (connection `configured: false`), and no DELETE is sent later.
+
 1. **連線** – status from `GET /api/me`: 已連線（顯示平台上的使用者名稱）, 未設定, or the §6 message. Buttons 設定連線,
    清除連線, 測試連線. The card states plainly: 「透過 OEP 提問都以您的帳號送出；回覆可能引用只有您能看的文件，能與主代理
    對話的人（含 Telegram）都看得到回覆。」 (information, not a gate; owner decision 2026-12-18).
@@ -167,7 +182,8 @@ follow-ups, bounded by count, not by time:
   `session_id` is a UUID or a decimal integer (the two forms the platform's ids take); a row with any other id is
   dropped from the ledger without a request. The id is percent-encoded into the path in any case.
 - 清除 on the settings page deletes every ledger session on the configured host (best effort, failures listed).
-  清除連線 first runs that 清除 while the connection still exists, then calls `connections.clear`.
+  清除連線 first runs that 清除 while the connection still exists, then calls `connections.clear`; 停止 or 「直接清除連線」
+  skip the remaining deletes and clear at once (§3).
 - **Ledger bound to its host; starts clean on its own.** The ledger stores the `origin` it was written for. Every page
   job and tool job reads the connection first (`connections.list`, which C2 also offers to jobs: no secret in it) and,
   when it shows `configured: false` or an `origin` different from the ledger's, **empties `data/sessions.json` locally
@@ -194,7 +210,9 @@ builds repositories and staging from it (`:611-630`), and a tool job may only ca
 - **`runTool`.** A tool without `repository` skips the grant and repository lookup and the head reads, gets input
   `{ format: "oep.app.tool/v1", tool, args }`, and launches with `staging` undefined.
 - A tool job of an app that declares `connections` may call `network.request` with a `connection` (C3; never the
-  `outboundHosts` form) and `data.read`/`data.write` on the app's own data folder. These are not record writes, so the
+  `outboundHosts` form), `connections.list` (no secret in it) and `data.read`/`data.write` on the app's own data
+  folder; these join `repo.read` and `progress.emit` on the tool-job allowlist that `runtime.ts:1403` enforces. They
+  are not record writes, so the
   tool stays a read tool for grants (A5 `can_write` not needed) and MCP hints. Still no `records.*` writes, Git,
   `models.generate` or events.
 - Like unattended jobs, a tool job arms no `worker.timeoutMs` and passes `OEP_PLUGIN_TIMEOUT=0`; its only bound is the
@@ -282,7 +300,9 @@ The host name in the network message is the configured origin, read from `connec
 
 ## 7. Owner policies, as applied
 
-- **No time limits.** C3 has none; A11 tool jobs arm none; the only ends are the response, cancel and shutdown. The
+- **No time limits.** C3 has none; A11 tool jobs and this app's page jobs arm none (no `worker.timeoutMs`,
+  `OEP_PLUGIN_TIMEOUT=0`); the only ends are the response, cancel (including the page's 停止), disable or uninstall,
+  and shutdown. The
   session cleanup is count-based. The agent runtimes' existing MCP tool budgets (about 79 s) stay in 1.0.68 by owner
   decision and are removed later as a separate core change (§10, question 1).
 - **No validation or refusal of content.** Questions are sent as typed; answers are returned whole (cut only at the
@@ -333,6 +353,11 @@ with a status, an error body, a delay that never ends, or a token echo.
   `runtime-busy`, and the page gets `jobs.changed` when the ask ends and its retry succeeds; the ask's job is stored
   with `dashboardRead` undefined and gets no generic OCR; a repository tool still runs beside a page job (side slot
   unchanged).
+- **Page jobs and 停止.** On a fake clock advanced past 120 s (and then 24 h) a 重新整理 against a server that never
+  answers is still running; 停止 ends it at once with 已取消. With ledger rows and an old host that hangs on DELETE,
+  清除連線 then 停止 ends the 清除 job, `connections.clear` is still called, no further DELETE is sent, and the next job
+  empties `sessions.json`. With a hung ask holding the main slot, 清除連線 gets `runtime-busy`, the notice offers
+  「直接清除連線」, and pressing it clears the connection without any DELETE; the ledger is emptied by the next job.
 - **Host change.** With ledger rows for `https://ai.example.test`, changing the base URL to a second fake origin, or
   clearing the connection, empties `sessions.json` on the next job, and neither fake server receives a DELETE.
 - **Uninstall (A10).** Box unchecked: `plugin-data/oep.aiassist/` stays, a reinstall sees the cached assistants and

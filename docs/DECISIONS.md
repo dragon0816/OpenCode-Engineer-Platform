@@ -9871,3 +9871,20 @@ entry differs from the previous one, this entry wins.
   path (the busy notice names the blocking job and offers 停止), never a time limit.
 - **Estimates.** Unchanged: these fixes fit inside the A11, A10 and app lines. 1.0.68 ≈ 26 h, 1.0.69 ≈ 5 h, all three
   ≈ 53.5 h.
+
+## 2026-12-18 · No timeout on page jobs of apps with connections; 清除連線 never trapped (branch `t3/ai-assistants-app-design`)
+
+Gemini re-checked `8583f2d` with no blockers and two should-fix items. This entry adds to the previous ones.
+
+- **No time limit on page jobs of apps that declare `connections` (designer, per owner policy).** They arm no
+  `worker.timeoutMs` and pass `OEP_PLUGIN_TIMEOUT=0`, like I2 unattended jobs and A11 tool jobs; today's 120 s
+  manifest default (`package.ts:322-327`, `runtime.ts:481`, `python.ts:266`) would otherwise cut a slow 重新整理 or
+  a hung DELETE. They end by the page's 停止 (`jobs.cancel { id }`), shutdown, disable or uninstall; app pages show
+  停止 while such a job runs. Page jobs of other apps keep their manifest timeout. *Rejected:* keeping the 120 s
+  default for these jobs (a time guard on an app path, against owner policy).
+- **清除連線 can always finish (designer).** 停止 during its 清除 stops the remote deletes and `connections.clear` still
+  runs at once; when the main slot is busy, 「直接清除連線」 skips the remote deletes and clears at once. The ledger is
+  then emptied locally (no DELETE) by the host/unconfigured rule.
+- **Tool-job allowlist (designer).** A11 adds `connections.list` beside `network.request` and `data.read`/`data.write`
+  to the list `runtime.ts:1403` enforces.
+- **Estimates.** Unchanged (inside the C2–C3, A11 and app lines).
