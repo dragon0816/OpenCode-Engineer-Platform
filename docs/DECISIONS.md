@@ -9971,3 +9971,36 @@ entry wins.
 - **Estimate (AI-agent time).** ≈ 46 h: core ≈ 12.5 h (C1 7 h, C2 5.5 h), S0 1.5 h, app ≈ 32 h (page 9.5 h); critical
   path ≈ 17 h. The reviewer suggested 40–44 h; the difference is T5's wrapper work, T10, the prepare job and the sixth
   tool.
+
+## 2026-12-18 · Test Solution 卡片: T10 dropped; revision 3 after the Gemini re-check (branch `t3/testsolution-app`)
+
+Design: [TESTSOLUTION_APP](design/TESTSOLUTION_APP.md) revision 3. This entry supersedes the T10 item and the estimate
+of the previous entry; everything else there stands.
+
+- **T10 dropped (owner, 2026-12-18).** Claude Code helpers keep `WebSearch` and `WebFetch` in the `bi-conversion`
+  staged-run profile; Codex keeps web search off. No core change; the difference is documented in the design (§4.2)
+  and the help page. *Rejected:* removing the web tools from Claude Code (revision 2's T10).
+- **T4 against the current code (designer, re-check B1).** Pillow's `HPND` / `MIT-CMU` licence is added as permissive
+  to `compliance.mjs` (which has neither, so `complianceArtifacts` would throw) and `MIT-CMU` to `python-env.ts`, with an
+  allowlist record; a release test requires every native library bundled in Pillow to be named in its collected notice
+  text, and missing notices are supplied from `scripts/release/licenses/`. Libraries are passed only when
+  `dataPackInfo().available` (an absent folder makes `stageLibraries` throw, `python.ts:189`). Staging uses a new
+  `excludeEntries` filter for the numeric packages instead of the exact-match include list (`python.ts:193-194`), so
+  single-file modules, native-library folders and `dist-info` are kept. *Rejected:* a static include list (drops
+  `typing_extensions.py`, `_yaml`, Pillow's libraries and metadata); resolving entries from RECORD files (more code for
+  the same result).
+- **Kit runner stdio (designer, re-check S1).** Before restoring fd 1 and 2 the runner flushes Python streams and the C
+  runtime (`fflush(NULL)` through `ucrtbase`, else `msvcrt`), then restores and closes the saved fds; while redirected,
+  `oep_app.call` and `progress` raise at once so kit code cannot write an RPC frame into the log and hang.
+- **Export job (designer, re-check S2).** Export jobs get their own per-app slot outside the global three, so the
+  automatic index rebuild and other stages are not blocked; their signal is linked to `grant.stop` so page close aborts
+  them; `serialize` checks the signal before copying; `Update` gains `detail` and `bytes`; browser-mode OEP gets
+  `save-folder`/`save-file` in `reference-picker.ts` and `Pick-OEPLocalReference.ps1`. The per-repository lock holds
+  back only that workspace's commits, undo and discard; 停止 releases it.
+- **Remaining timers and aborts (designer, re-check S3, owner policy).** The 8 s OCR reading timer (`windows-ocr.ts:18`)
+  is removed under T5 (the signal stays); `files.pick` gets the client abort (`http.ts:249-251`, `runtime.ts:1556`).
+- **Helper-copy path rules (designer, re-check N1).** The prepare job mirrors every rule of `external-copy.ts:17,90-101`
+  and `blockedExternalName`: all blocked names, `staging-`, 120-character segments and 16-segment depth, renaming
+  instead of dropping.
+- **Estimate (AI-agent time).** ≈ 50.5 h: core ≈ 15 h (C1 7.5 h, C2 7.5 h), S0 1.5 h, app ≈ 34 h (page 10.5 h);
+  critical path ≈ 19 h.

@@ -1,8 +1,9 @@
 # Test Solution 卡片 Application (`oep.testsolution` 1.0.0)
 
-Design · 2026-12-18 · revision 2 (owner decisions of 2026-12-18 and the Gemini review of `bbb6478`; phase 1: design
-only, no product code) · branch `t3/testsolution-app` (from `main` `e2081dc`) · target **OEP 1.0.67** with generic
-core changes T1, T4–T7 and T10 (§11); no 1.0.66 preview (owner). Next step: a re-check, then implementation.
+Design · 2026-12-18 · revision 3 (owner decisions of 2026-12-18, the Gemini review of `bbb6478` and its re-check of
+`140c7a0`; phase 1: design only, no product code) · branch `t3/testsolution-app` (from `main` `e2081dc`) · target
+**OEP 1.0.67** with generic core changes T1 and T4–T7 (§11); no 1.0.66 preview (owner). Next step: a re-check, then
+implementation.
 
 ## 0. Summary
 
@@ -201,12 +202,27 @@ bundle into `out/files/` (an output handle), so it respects every limit of the h
 - It copies `skills/<chosen>/` and `docs/` (minus the gap rules file and `excludeAlways` matches), plus
   `.index/schema/` (type list and templates, from a kit-worker job running `schemaTool --list-types` and
   `--emit-templates`).
-- **Names the helper copy refuses are renamed, never dropped.** `ExternalCopy` refuses `AGENTS.md`, `CLAUDE.md`,
-  `GEMINI.md`, `.claude*`, `.env`, `mcp.json`, `auth.json`, `config.toml`, `hooks.json`, `credentials*`, `secrets*`,
-  `*.pem`, `*.pfx`, `*.key` (`runs/external-copy.ts:17`) and `blockedExternalName` refuses similar names
-  (`runs/external-sources.ts:22`). The prepare job prefixes such a name with `kit-` (`docs/AGENTS.md` →
-  `docs/kit-AGENTS.md`; a key-like extension gets `.txt` appended) and writes a `RENAMED.md` list so the helper knows.
-  Dot-leading segments become `dot-` as core already does.
+- **Paths the helper copy refuses are renamed, never dropped.** The prepare job applies, per path segment, a Python
+  mirror of every rule of `copyPathAllowed`/`checkedCopyPath` (`runs/external-copy.ts:90-101`) and
+  `blockedExternalName` (`runs/external-sources.ts:22`):
+  - **Blocked names** (`blocked`, `external-copy.ts:17`, case-insensitive): `agents.md`, `agents.override.md`,
+    `claude.md`, `claude.local.md`, `.claude` and `.claude.*`, `.cursor`, `.cursorrules`, `.gemini`, `gemini.md`,
+    `.env`, `mcp.json` and `.mcp.json`, `auth.json`, `config.toml`, `hooks.json`, `credentials` / `credentials.*`,
+    `credentials-*`, `credentials_*`, `secrets` and the same forms, and any name ending in `.pem`, `.pfx`, `.key`; plus
+    from `blockedExternalName` `.git`, `.ssh`, `.codex`, `.copilot`, `.oep` segments. Such a segment gets the prefix
+    `kit-` (`docs/AGENTS.md` → `docs/kit-AGENTS.md`, `.cursor` → `kit-.cursor`); a key-like extension also gets
+    `.txt` appended (`a.key` → `kit-a.key.txt`).
+  - **`staging-` prefix** (`/^staging-/i`, `external-copy.ts:93,99`): prefixed with `kit-` as well.
+  - **Segment length** over 120 characters: cut to 110 characters plus `-` and the first 8 hex of the segment's
+    SHA-256.
+  - **Depth** over 16 segments (`parts.length > 16`, `:92,98`): the segments from the 16th on are joined with `__` into
+    the 16th segment (then length-cut as above).
+  - **Leading dots** become `dot-` as core already does for staged inputs.
+  - **Provider-specific folders** (`helperCustomization`, `external-copy.ts:18-24`) apply only to Antigravity and
+    Copilot, which this app does not use; they are mirrored anyway so a later helper choice does not fail.
+  
+  Two renamed paths that collide get `-2`, `-3`. The job writes `RENAMED.md` (original → staged path) so the helper
+  can follow the Skill's references.
 - **Path count.** `helpers.run` takes at most 256 paths per input (`plugins/runtime.ts:1330`, `:1347`). The bundle is
   passed as one handle (all its files), so the path cap does not apply to its file count; the rendition part is a
   second, single-path input.
@@ -228,13 +244,12 @@ bundle into `out/files/` (an output handle), so it respects every limit of the h
   replaced). Drafts are committed at once (`Kind: draft`), so nothing is lost if the page closes.
 - Helper failures use the existing typed codes (`helper-missing`, `helper-signed-out`, `helper-failed` with `failure`);
   the stage shows them per source and continues with the next. 停止 cancels the current run (the page's client signal).
-- **Web access differs by helper (documented, aligned by T10).** App helper runs use the staged-run profile
-  `purpose: 'bi-conversion'` (`runs/external-delegations.ts:245`). For Codex that turns off web search and leaves out
-  MCP servers (`runs/external-cli.ts:430-431`, `runs/external-executor.ts:674-689`). For Claude Code it leaves out MCP
-  (`--safe-mode`, `mcp__*` denied) but keeps `WebSearch` and `WebFetch` in its tool list
-  (`runs/external-cli.ts:54`), blocking only private addresses (`claudeWebDeny`, `:55-59`). Core T10 removes
-  `WebSearch` and `WebFetch` from Claude Code's tools in this profile, so both helpers draft from the staged material
-  only and company text never goes into a web query.
+- **Web access differs by helper (documented; owner 2026-12-18: kept as it is).** App helper runs use the staged-run
+  profile `purpose: 'bi-conversion'` (`runs/external-delegations.ts:245`). For Codex that turns off web search and
+  leaves out MCP servers (`runs/external-cli.ts:430-431`, `runs/external-executor.ts:674-689`). For Claude Code it
+  leaves out MCP (`--safe-mode`, `mcp__*` denied) but keeps `WebSearch` and `WebFetch` in its tool list
+  (`runs/external-cli.ts:54`), blocking only private addresses (`claudeWebDeny`, `:55-59`). So a Claude Code drafting
+  run may search the web or fetch a public page while a Codex run cannot; the help page says so. No core change.
 
 ### 4.3 Review and approve (stage ②)
 
@@ -266,10 +281,23 @@ One job of the **kit worker** `oep.testsolution.kit` (`op: kit`) for the approve
      child-free code that reads it; real UTF-8 mode comes from T7), and redirect `sys.stdout`/`sys.stderr` to the step
      log.
    - **File descriptor 1.** The worker's JSON-RPC frames go over the process's standard output (`stdio` pipes,
-     `plugins/python.ts:263-264`). Python-level prints are caught by the redirect above, but C extensions or
-     `os.write(1, …)` would write straight into the frame stream. The runner makes no core call during a step, so it
-     saves fd 1 and fd 2 with `os.dup`, points them at the step log with `os.dup2` for the step, and restores them
-     afterwards (`try/finally`), before the next `progress.emit`.
+     `plugins/python.ts:263-264`; the bootstrap already points `sys.stdout` at `sys.stderr`,
+     `workers/plugins/bootstrap.py:128-129`). C extensions or `os.write(1, …)` would still write straight into the frame
+     stream. The runner makes no core call during a step, so:
+     1. **Before the step:** flush `sys.stdout`, `sys.stderr` and the C runtime's streams (below); `saved1 = os.dup(1)`,
+        `saved2 = os.dup(2)`; open the step log as `log_fd`; `os.dup2(log_fd, 1)` and `os.dup2(log_fd, 2)`.
+     2. **RPC guard while redirected:** the runner replaces `call` and `progress` on the `oep_app` module object
+        (`sys.modules['oep_app']`, the same object as `oep_plugin`, `bootstrap.py:120-127`) with a stub that raises
+        `RuntimeError("core call during a kit step")`, so an accidental core call from kit code fails at once in the
+        step log instead of writing a frame into the log and waiting forever for an answer. The originals are kept by
+        reference and put back in step 4.
+     3. **Run the step** (below).
+     4. **After the step (`finally`, in this order):** `sys.stdout.flush()` and `sys.stderr.flush()`; C `fflush(NULL)`
+        through `ctypes` (`ctypes.CDLL("ucrtbase").fflush(None)`, falling back to `msvcrt` when `ucrtbase` cannot be
+        loaded; errors ignored), because the UCRT `FILE*` stdout is block-buffered on a pipe and bytes a C extension
+        `printf`-ed would otherwise flush later into the RPC pipe; then `os.dup2(saved1, 1)`, `os.dup2(saved2, 2)`;
+        close `saved1`, `saved2` and `log_fd`; restore `oep_app.call` and `progress`. Only then may the runner call
+        `progress.emit` again.
    - **Run:** `runpy.run_path(script, run_name="__main__")`. `SystemExit` is caught (its code is the step's exit code);
      any other exception is logged with its traceback (exit code 1).
    - **After (finally):** restore everything saved; `logging.shutdown()` and remove handlers the step added to the root
@@ -472,7 +500,8 @@ The page calls `files.export { repo: { id, paths, exclude }, format: 'folder' | 
 4. **ZIP:** a **streaming** writer (`fflate` `Zip` with `ZipPassThrough` for already-compressed files and `ZipDeflate`
    for text, piped to a file write stream with back-pressure; the abort signal ends the stream). Never `zipSync`.
 5. The repository is read under its per-repository lock (`plugins/repositories.ts:161`), so no commit interleaves with
-   the copy.
+   the copy. The lock holds back only that workspace's commits, undo and discard; 停止 releases it (§11 T6).
+6. The export has its own job slot, so the automatic index rebuild and other stages keep working while it runs (§11 T6).
 
 **`exclude` semantics.** A list of globs over repository paths (`/` separators), matched case-insensitively: `*` matches
 within one segment, `**` across segments, `?` one character; a pattern without `/` matches the file name at any depth;
@@ -490,7 +519,8 @@ is unticked (a leading `!` re-includes a path, last match wins).
   `docs/gap-rules.yaml`, a `docs/AGENTS.md` (rename test), a `tools/llm_config.yaml` with a fake key (exclusion test),
   and generated PDF/PPTX/PNG/HTML samples. `npm run scan` stays at 0 hits.
 - **Sandboxing as core provides it.** Kit tools and all app code run in the worker sandbox (§4.4); helpers run in their
-  existing sandboxed copy with only staged inputs and no MCP, and with T10 no web tools; their output is limited to
+  existing sandboxed copy with only staged inputs and no MCP (Claude Code keeps public web search and fetch, §4.2);
+  their output is limited to
   the files they write under `output/`. The app holds no network permission (`modelBroker` only for the OCR image-model
   fallback, as Knowledge).
 - **Secrets.** LLM config files are not imported, never staged for helpers, never exported; the helper secret check
@@ -515,7 +545,6 @@ is unticked (a leading `!` re-includes a path, last match wins).
 | T7 | Workers do not run in UTF-8 mode (no `-X utf8` or `PYTHONUTF8` in `plugins/python.ts`, `scripts/windows/plugin-job.py`) | `pythonWorkers[].utf8: true` starts that worker with `-X utf8` | 1.0.67 |
 | T8 | Telegram turns get no application tools (`telegram/service.ts:48`, `main.ts:824`) | **A12**, already planned | 1.0.68 |
 | T9 | No way for an app to create its own bot | **A6** bot templates, already planned (template 「Test Solution 缺口顧問」) | 1.0.68 |
-| T10 | Claude Code keeps `WebSearch`/`WebFetch` in the staged-run profile while Codex turns web search off (`runs/external-cli.ts:54-59`, `:430-431`) | In `purpose: 'bi-conversion'` runs Claude Code gets the tool list without `WebSearch,WebFetch` | 1.0.67 |
 | — | `files.pick` handles live only for the page grant (`plugins/runtime.ts:1559-1561`) | None: the kit is copied into the workspace (§2.3) | — |
 | — | Tool-call wait of about 79 s on the agent bridges (`opencode/broker-mcp.ts:184`) | None here; its planned removal after 1.0.68 also covers these tools | later |
 
@@ -532,19 +561,42 @@ pinned in `config/runtime.pin.json` `pythonData`), today used by the builder san
 **PyYAML** is already a pinned, licence-checked SearXNG wheel.
 
 **Change.**
-- `config/runtime.pin.json` `pythonData`: add `PyYAML` to `fromSearxng` (no new download); add pinned wheels for
-  `python-pptx` (MIT), `Pillow` (HPND / MIT-CMU), `XlsxWriter` (BSD-2-Clause). They pass `compliance.mjs` and the licence
-  categories of `runs/python-env.ts:26-28` (HPND and BSD are permissive). `noticeText` collects their licence texts.
+- **Wheels.** `config/runtime.pin.json` `pythonData`: add `PyYAML` to `fromSearxng` (no new download); add pinned
+  wheels for `python-pptx` (MIT), `XlsxWriter` (BSD-2-Clause) and `Pillow`.
+- **Pillow's licence must be added to both lists.** Pillow's wheel metadata is `HPND`, and `MIT-CMU` from Pillow 10.4
+  on; the pin records the wheel's own expression. Neither is in the release classifier (`scripts/release/compliance.mjs:54-60`),
+  so `classify` returns `unknown` and `complianceArtifacts` throws 「授權未通過審核」 (`:81-85`) unless
+  `config/license-allowlist.json` has the purl. The change adds `HPND` and `MIT-CMU` as `permissive` to the
+  `compliance.mjs` categories and `MIT-CMU` to `permissive` in `runs/python-env.ts:26-28` (which already has `HPND`),
+  so neither the allowlist nor a justification is needed; an allowlist entry for `pkg:pypi/pillow@<version>` is added
+  anyway as the reviewed record of the decision (justification: image reading for the PowerPoint library of the kit
+  worker).
+- **Pillow's bundled C libraries.** Pillow's Windows wheels ship native libraries (JPEG, PNG/zlib, TIFF, WebP, FreeType,
+  LittleCMS, OpenJPEG and others) in `pillow.libs/` or beside `PIL/`. `noticeText` (`scripts/release/python-data.mjs:16-21`)
+  copies every file under `*.dist-info/licenses/` and every `LICENSE`/`COPYING`/`NOTICE`/`AUTHORS` file there.
+  **Not verified offline here:** whether the pinned wheel's `dist-info/licenses/` holds the third-party notices of
+  every bundled library. The C1 step checks it when it pins the wheel: a release test lists the native files of the
+  Pillow entry and requires that each library's name appears in the collected notice text. If a notice is missing,
+  its licence file is added under `scripts/release/licenses/` and appended to Pillow's notice by `unpackDataPack`
+  (the same way the OpenCode licence is supplied today). FreeType is dual-licensed (FTL or GPL-2.0); the notice uses
+  FTL.
 - **Transitive closure is checked at build time.** A new release check reads each pack wheel's `Requires-Dist`
   (without extras and environment markers that do not apply to Windows CPython 3.12) and fails the build if a required
   distribution is not in the pack. Today's closure: `python-pptx` → `Pillow`, `XlsxWriter`, `lxml`,
   `typing-extensions`; `python-docx` → `lxml`, `typing-extensions`; `openpyxl` → `et-xmlfile`; `PyYAML` → none.
-- **Opt-in by the app worker.** Manifest `pythonWorkers[].libraries: ["data-pack"]` (only that value in 1.0.67). Core
-  passes `libraries: [defaultDataPack()]` (`runs/python-env.ts:122-124`) to `runPythonJob`, staged read-only by
-  `stageLibraries` with `libraryEntries` limited to the top-level folders and `.dist-info` of the non-numeric packages
-  (`yaml`, `docx`, `pptx`, `PIL`, `xlsxwriter`, `lxml`, `typing_extensions`, `openpyxl`, `et_xmlfile`, `defusedxml`),
-  so `numpy` and `pandas` are not copied for every job. Nothing is validated at install: a missing pack (developer
-  checkout) only means the import fails in the step's log with the module name.
+- **Opt-in by the app worker.** Manifest `pythonWorkers[].libraries: ["data-pack"]` (only that value in 1.0.67).
+  - Core calls `dataPackInfo()` (`runs/python-env.ts:127-135`) for each job of such a worker and passes
+    `libraries: [info.folder]` to `runPythonJob` **only when `available` is true**. Otherwise it passes no libraries:
+    `stageLibraries` runs `checkDirectory(from)` first and would throw on an absent folder (`plugins/python.ts:189`).
+    A job without the pack still runs; the kit step's import fails with the module name in its log. Nothing is
+    validated at install.
+  - **Exclude, not include.** `stageLibraries` keeps a top-level entry only when it equals one of `libraryEntries`
+    exactly (`plugins/python.ts:193-194`), so a static include list would drop `typing_extensions.py`, `_yaml/`,
+    `pillow.libs/` and every `*.dist-info/`. T4 adds an `excludeEntries` option beside `libraryEntries`: a top-level
+    entry is skipped when its name, lowercased, equals one of `numpy`, `numpy.libs`, `pandas`, `pandas.libs`,
+    `dateutil`, `tzdata`, or starts with `numpy-`, `pandas-`, `python_dateutil-` or `tzdata-` and ends with
+    `.dist-info`. Everything else in the pack is staged, so future additions need no list change. The builder sandbox
+    keeps its include list unchanged.
 - Also removed per owner policy: the 12 s `timeout` of the dependency inspection (`plugins/python.ts:54`).
 
 ### T5 — No timer on app jobs (complete list)
@@ -556,6 +608,8 @@ pinned in `config/runtime.pin.json` `pythonData`), today used by the builder san
 | `plugins/runtime.ts:177`, `:470`, `:509` | 30 s `startTimeoutMs` | removed for every job (as decided for I2, DECISIONS 2026-12-18 "No time guards left on app paths") |
 | `plugins/python.ts:266` | `OEP_PLUGIN_TIMEOUT = timeoutMs + 5000` (0 would become 5,000) | `'0'` when `timeoutMs` is 0 |
 | `scripts/windows/plugin-job.py:417` | kills when `elapsed ≥ timeout` (0 would kill at once) | `timeout > 0 and elapsed ≥ timeout` |
+| `bi/windows-ocr.ts:18` | `timeout: 8_000` on `bi-ocr.ps1`, reached by stage ① through `documents.ocr` | removed; the call already passes `signal`, so job cancel and shutdown end the reading |
+| `plugins/http.ts:249-251`, `plugins/runtime.ts:1556` | `files.pick` gets no client abort; its only end besides the person was the picker's 120 s timer (removed in T6) | `files.pick` joins the abort-wired method list, and `runtime.ts:1556` passes `AbortSignal.any([grant.stop.signal, client])` to the picker, so closing the page closes the dialog wait |
 
 Cancel keeps working through the existing paths: `jobs.cancel` aborts the controller, the stop file is written, and the
 wrapper's `stopped()` and owner-exit checks (`plugin-job.py:417`) end the Job. Tests use a fake clock to prove no timer
@@ -563,15 +617,33 @@ fires and that cancel ends a running step. The `helpers.run` 600 s cap removal i
 
 ### T6 — `files.export`
 
-- **Save IPC.** `apps/launcher/src/desktop-channel.ts` gains `save-folder` (choose a parent folder) and `save-file`
-  (save-as `.zip`) messages with **no timer**. The existing `pick-folder` 120 s timer (`desktop-channel.ts:97`) and the
-  reference picker's 120 s `timeout` (`runs/reference-picker.ts:16`) are removed too (owner policy); a dialog wait
-  ends by the person, page close or shutdown.
+- **Save dialogs in both hosts, no timer.**
+  - Desktop: `apps/launcher/src/desktop-channel.ts` gains `save-folder` (choose a parent folder) and `save-file`
+    (save-as `.zip`) messages. The existing `pick-folder` 120 s timer (`desktop-channel.ts:97`) is removed.
+  - Browser-mode OEP: the dialog is the PowerShell chooser, so `runs/reference-picker.ts` gains the kinds
+    `save-folder` and `save-file` (`PickerKind`), and `scripts/windows/Pick-OEPLocalReference.ps1` gains them in its
+    `-Kind` set: `save-folder` reuses its folder dialog, `save-file` uses `System.Windows.Forms.SaveFileDialog` with the
+    `.zip` filter and the suggested name. Its 120 s `timeout` (`reference-picker.ts:16`) is removed; `signal` stays.
+  - A dialog wait ends by the person, page close (client abort, below) or shutdown.
 - **Async with progress and cancel.** Today a page call is one request and response (`plugins/http.ts:244-263`), and
-  only a few methods get the client's abort signal. `files.export` returns at once after the dialog; the copy is an
-  export job (§9.2) on the job table, so progress and cancel reuse `jobs.status`, `jobs.cancel` and the job event
-  stream. The dialog itself is awaited with the client signal (`files.export` joins the abort-wired list at
-  `http.ts:249`).
+  only a few methods get the client's abort signal. `files.export` joins that list (`http.ts:249-251`) for the dialog
+  wait, then returns `{ id }` at once; the copy runs as an export job (§9.2), so progress and cancel reuse
+  `jobs.status`, `jobs.cancel` and the job event stream.
+- **Export jobs have their own slot.** In the job table an export would count as a main-slot job of the app
+  (`slotFree`, `plugins/runtime.ts:539-542`) and block the automatic index rebuild and every other page job, and it would
+  take one of the three global slots. Export jobs get a third per-app class `export` (at most one per app) and are
+  **not** counted in the global three (they run no Python worker; they only copy files). `slotFree` ignores them for the
+  other classes.
+- **Linked to the page.** `launch` links only `parent` (`plugins/runtime.ts:460-462`), and page close aborts only
+  `grant.stop` (`retire`, `:242`). An export job's signal is `AbortSignal.any([controller.signal, grant.stop.signal])`,
+  so closing the page stops the export like 停止 does, and the export calls `signal.throwIfAborted()` inside the
+  repository's `serialize` callback before the first file.
+- **Progress detail.** `Update` (`plugins/runtime.ts:60`) gains `detail?: string` (the current repository path, cut to
+  200 characters) and `bytes?: { done, total }`; any job may set them. The page shows 「正在匯出 BI/…/x.md（12%）」.
+- **Repository lock.** The copy holds that workspace's per-repository lock (`plugins/repositories.ts:161`), so during an
+  export only **that workspace's** `repo.apply`, `repo.revert` and `repo.discard` wait; other workspaces, reads, tool
+  calls (staged copies) and the page are not blocked. 停止 aborts the copy and releases the lock at once; the partial
+  output is deleted.
 - **Streaming ZIP** with `fflate` `Zip` into a file stream, honouring the signal (§9.2); `.git/` and `.index/` always
   excluded; the `exclude` glob rules of §9.2.
 - Permission: the existing `dataScope: "plugin-workspace"` (own repositories only); no new gate.
@@ -596,13 +668,17 @@ persisted under `.index/runs/`; path pre-check listing unstorable names; size-th
 row replacement; approve all and some rows; table cell with `[[a|b]]`; list paging; export inclusion and exclusion and
 the consistency report.
 
-**Core tests:** T1 `outputTypes` filter and default; T4 data-pack opt-in staging only the listed entries, import of
-`yaml`, `pptx`, `docx` in a worker job, absent pack leaves the job running, build-time `Requires-Dist` closure check
-fails on a missing dependency, compliance inventory lists the new wheels; T5 on a fake clock no timer at `timeoutMs: 0`
-(runtime, wrapper environment, wrapper loop), no start timer, cancel and shutdown end the job; T6 save IPC without timer,
-export folder and streaming zip of a 1 GB synthetic tree with flat memory, `.git/` and `.index/` always excluded, glob
-rules, cancel mid-copy deletes the partial output, `jobs.status` progress; T7 `-X utf8`; T10 Claude Code arguments
-without web tools in the staged-run profile.
+**Core tests:** T1 `outputTypes` filter and default; T4 data-pack opt-in staging with the exclude filter (numeric
+packages and their `dist-info` absent; `typing_extensions.py`, `_yaml`, Pillow's native libraries and every other
+`dist-info` present), import of `yaml`, `pptx`, `docx`, `PIL` in a worker job, an absent pack passes no libraries and
+the job still runs, build-time `Requires-Dist` closure check fails on a missing dependency, `classify('HPND')` and
+`classify('MIT-CMU')` are permissive, the compliance inventory lists the new wheels, and every native library in the
+Pillow entry is named in its notice text; T5 on a fake clock no timer at `timeoutMs: 0` (runtime, wrapper environment,
+wrapper loop), no start timer, no OCR reading timer, cancel and shutdown end the job, page close ends a `files.pick`
+wait; T6 save dialogs without timer in desktop and browser mode, export folder and streaming zip of a 1 GB synthetic tree
+with flat memory, `.git/` and `.index/` always excluded, glob rules, an index rebuild job runs during an export, page
+close and 停止 end the export, delete the partial output and release the repository lock, `detail` and `bytes` in the
+job updates; T7 `-X utf8`.
 
 **End to end** (synthetic kit, real core): create a workspace from the fixture kit, add one source of each type, draft
 with a fake helper, approve some rows, run the kit steps, see cards, findings and stats; a failing step shows its log;
@@ -618,21 +694,24 @@ past 2,000 rows, in en and zh-TW. **Release gates:** `test:plugins`, the app's t
 | Step | Work | Code h | Test h |
 | --- | --- | --- | --- |
 | S0 | Spike: stage, diff and `repo.apply` 730 MB of synthetic sources (staging copy, worker copy, commit); a synthetic kit tool via `runpy` with the data pack | 1 | 0.5 |
-| C1 | Core T1, T4 (pins, closure check, opt-in staging), T5 (complete), T7, T10 | 4.5 | 2.5 |
-| C2 | Core T6: save IPC and picker timers, export jobs, streaming zip, globs | 3.5 | 2 |
+| C1 | Core T1, T4 (pins, Pillow licence and notices, closure check, opt-in staging with the exclude filter), T5 (complete, with the OCR timer and `files.pick` abort), T7 | 5 | 2.5 |
+| C2 | Core T6: save dialogs in desktop and browser mode, picker timers, export job class and slot, page-linked signal, `Update` detail, streaming zip, globs | 5 | 2.5 |
 | A1 | Front matter parser, card model, index, summary, automatic rebuild | 2.5 | 1 |
 | A2 | Gap rules and checks, fill rates | 1.5 | 1 |
 | A3 | Converter (copied) plus HTML/PNG/`.ppt` notes, hash detection, workspace import, kit load with exclusions | 1.5 | 1 |
-| A4 | Kit runner with per-step isolation, fd 1 handling, TEMP, path pre-check, diff, failed-run logs | 3 | 1.5 |
-| A5 | Prepare job, helper drafting, draft merge, review and approve, promote | 2.5 | 1 |
+| A4 | Kit runner with per-step isolation, fd 1 and C stdio handling, RPC guard, TEMP, path pre-check, diff, failed-run logs | 3.5 | 1.5 |
+| A5 | Prepare job with the full helper-copy path rules, helper drafting, draft merge, review and approve, promote | 3 | 1 |
 | A6 | Six agent tools with paging | 1.5 | 1 |
-| A7 | Page: stages, ⚙ 設定, split viewer, safe Markdown with wikilinks and table fix, paged virtual list, gaps view, export view, help, en/zh-TW | 7.5 | 2 |
+| A7 | Page: stages, ⚙ 設定, split viewer, safe Markdown with wikilinks and table fix, paged virtual list, gaps view, export view, help, en/zh-TW | 8 | 2.5 |
 | A8 | Synthetic kit fixtures, end to end, independent review round and fixes, build entry | 1 | 2.5 |
-| **Total** | | **30** | **16** |
+| **Total** | | **33.5** | **17** |
 
-**≈ 46 agent-hours** (core ≈ 12.5 h, S0 1.5 h, app ≈ 32 h). The reviewer suggested 40–44 h; this is slightly higher
-because T5's wrapper and start-timer work, T10, the prepare job and the sixth tool were added in this revision. Order:
-S0 first; then core (C1, C2) and app (A1–A6) in parallel, A7 against a fake core; then A8. Critical path ≈ 17 h.
+**≈ 50.5 agent-hours** (core ≈ 15 h, S0 1.5 h, app ≈ 34 h). Revision 2 said 46 h and the re-check put it at about
+45.5 h without T10, flagging A7 and C2 as tight. This revision drops T10 (−0.5 h) and adds the Pillow licence work,
+the exclude filter, the OCR timer and `files.pick` abort (C1 +1 h), browser-mode dialogs, the export slot, the
+page-linked signal and progress detail (C2 +2.5 h), C stdio and the RPC guard (A4 +0.5 h), the full path rules (A5
++0.5 h) and more page time (A7 +1 h). Order: S0 first; then core C1 and C2 in parallel (two agents, ≈ 7.5 h each) and
+app A1–A6 in parallel, A7 against a fake core; then A8. Critical path ≈ 19 h.
 
 ## 13. Owner decisions (2026-12-18, all resolved)
 
@@ -645,6 +724,8 @@ S0 first; then core (C1, C2) and app (A1–A6) in parallel, A7 against a fake co
 - **Q5 — Target version. Resolved:** OEP 1.0.67, no 1.0.66 preview; the dedicated bot in 1.0.68 (§11).
 - **Q6 — Gateway drafting. Resolved:** not in 1.0.0 (§3.1).
 - **Gaps. Resolved:** built-in generic rule checks with the rules file from the kit, plus AI conversation (§6).
+- **Helper web access. Resolved (owner, 2026-12-18):** no core change; Claude Code helpers keep `WebSearch` and
+  `WebFetch` in the staged-run profile, Codex keeps web search off; the difference is documented (§4.2).
 - **Policy (owner, standing).** No time limits anywhere except the 2 s launcher force-exit and the 180 s Antigravity
   download stall guard; cancel and shutdown always abort waits; never validate or refuse user content; no new gates.
 
@@ -664,7 +745,24 @@ Each item was checked against the code at `e2081dc` before it was accepted.
 | S4 helper limits | Confirmed (`attachments.ts:14`, `external-copy.ts:17,33`, `runtime.ts:1330`); prepare job | §4.2 |
 | S5 double copy of sources | Accepted: staged only for `link`; size-then-hash diff; S0 benchmark | §4.4, §12 |
 | S6 viewer | Confirmed (`markdown.js:106-115`, `dispatch.py:37`) | §5.1, §8 |
-| S7 estimate | Accepted, ≈ 46 h | §12 |
+| S7 estimate | Accepted, ≈ 46 h in revision 2 (now ≈ 50.5 h, §15) | §12 |
 | N1 `excludeAlways` on package import | Accepted | §2.3 |
 | N2 `open` patching misses `pathlib` | Moot: the 1.0.66 preview and its patch are dropped (owner) | — |
-| N3 web access differs by helper | Confirmed (`external-cli.ts:54-59,430-431`); documented and aligned by T10 | §4.2, §11 |
+| N3 web access differs by helper | Confirmed (`external-cli.ts:54-59,430-431`); documented. (Revision 2 proposed T10 to align them; the owner dropped T10 on 2026-12-18, see below) | §4.2 |
+
+## 15. Re-check of 2026-12-18 (Gemini, "Changes requested" on `140c7a0`)
+
+Resolved in the re-check: B2, B4, S2–S7. The remaining items were checked against the code at `e2081dc`; all confirmed.
+
+| Item | Verdict | Where |
+| --- | --- | --- |
+| Owner: drop T10 | Done: Claude Code keeps `WebSearch`/`WebFetch` in the staged-run profile; only the §4.2 note stays | §4.2, §10, §11 |
+| B1.1 Pillow licence | Confirmed (`compliance.mjs:54-60` lacks `HPND` and `MIT-CMU`, throw at `:81-85`; `python-env.ts:26-28` lacks `MIT-CMU`). Both added to both lists, plus an allowlist record; bundled C library notices checked by a release test (not verified offline) | §11 T4 |
+| B1.2 absent pack | Confirmed (`python.ts:189` `checkDirectory` throws). Libraries passed only when `dataPackInfo().available` | §11 T4 |
+| B1.3 exact top-level match | Confirmed (`python.ts:193-194`). New `excludeEntries` filter for the numeric packages instead of an include list | §11 T4 |
+| S1 C stdio and RPC during a step | Accepted: flush, `fflush(NULL)` via `ucrtbase`/`msvcrt`, restore order, saved fds closed; `oep_app.call`/`progress` stubbed while redirected | §4.4 step 2 |
+| S2 export job slot, page link, detail, browser mode, lock | Confirmed (`runtime.ts:539-542`, `:460-462`, `:242`, `:60`; `reference-picker.ts`, `Pick-OEPLocalReference.ps1` know only `file`/`folder`). Own `export` class outside the global three, signal linked to `grant.stop`, `throwIfAborted` in `serialize`, `detail`/`bytes`, browser-mode kinds, lock scope stated | §9.2, §11 T6 |
+| S3 OCR timer and `files.pick` abort | Confirmed (`windows-ocr.ts:18`, `http.ts:249-251`, `runtime.ts:1556`) | §11 T5 |
+| N1 full helper-copy path rules | Confirmed (`external-copy.ts:17,90-101`): every blocked name, `staging-`, 120-character segments, 16-segment depth | §4.2 |
+| N2 T10 cleanup | Done | — |
+| Estimate | ≈ 50.5 h (A7 and C2 raised as flagged) | §12 |
