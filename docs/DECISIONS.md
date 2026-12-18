@@ -9888,3 +9888,47 @@ Gemini re-checked `8583f2d` with no blockers and two should-fix items. This entr
 - **Tool-job allowlist (designer).** A11 adds `connections.list` beside `network.request` and `data.read`/`data.write`
   to the list `runtime.ts:1403` enforces.
 - **Estimates.** Unchanged (inside the C2–C3, A11 and app lines).
+
+## 2026-12-18 · Several maintainers of one Knowledge KB: merge on pull, AI-merged cards (branch `t3/kb-merge-design`)
+
+Design: [KNOWLEDGE_MULTI_MAINTAINER](design/KNOWLEDGE_MULTI_MAINTAINER.md). Core in OEP 1.0.67, app in Knowledge
+1.0.8 (with the Telegram intake). Supersedes "pull is fast-forward only" in KNOWLEDGE_PIPELINE_APP §3.5 for callers
+that ask for a merge.
+
+- **Owner decision: several people may maintain the same KB** through the knowledge service. One KB per domain stays
+  the documented simple option, because agents already query every granted KB.
+- **Owner decision: card conflicts are merged by AI with a merge Skill.** A default merge Skill ships with the app; a
+  KB may override it with `skill/merge.md` (versioned and pushed). 設定 shows which one is used, with 使用預設 and
+  上傳自訂合併 Skill. A file that does not read as text falls back to the default silently (no validation).
+  - The AI gets the ancestor, mine, theirs, the processing Skill and the merge Skill, and returns one card. That card
+    goes through the normal card check; a failure falls back to 保留我的 / 保留對方的 / 兩者都保留.
+  - The AI runs on the KB's processing route (Gateway, Claude Code or Codex) through the existing chain runner.
+  - AI results are applied with no approval step. The page lists them afterwards with a four-pane view and
+    改用我的 / 改用對方的 (a new `Kind: merge-fix` commit). The merge commit lists every resolution as a trailer.
+  - Cancel keeps the cards finished so far in the pending merge; 取消合併 drops everything.
+- **File-level three-way merge with Git plumbing (designer).** A temporary index, `commit-tree` with two parents, and
+  one `reset --keep` checkout. The KB's working folder and HEAD are never half-merged; the open merge lives in core's
+  repository record and two `refs/oep/merge/*` refs. *Rejected:*
+  - `git merge` in the working folder (a crash or conflict leaves a dirty KB that every change refuses);
+  - a temporary worktree (a second copy on disk, long paths, clean-up);
+  - `git merge-tree` line merging (Git 2.38 or newer, and well-formed but wrong card or JSON merges);
+  - rebase (it rewrites the commits that undo and `Run:` refer to).
+- **Non-card conflicts use fixed rules (designer, owner question 3).**
+  - `selection.json`: three-way set merge;
+  - `kb.json`: per field, theirs on a double change, and `skillRaw` follows the Skill;
+  - `skill/*.md`: theirs;
+  - `questions.json`: per question id;
+  - `.gitignore`: union;
+  - other paths: theirs.
+
+  Each can be switched afterwards.
+- **An open merge blocks nothing (designer).** Imports, undo and Telegram background commits continue. At commit
+  time core recomputes against the current HEAD and reuses resolutions whose blobs still match.
+- **Undo (designer).** 撤銷上一次 stays import-only, so it is unavailable right after a merge. There is no
+  「回到合併前」 in 1.0.8 (owner question 2), because a Git merge revert makes later pulls skip the other side's changes.
+- **Maintainer trailers (designer, owner question 1).** Core adds `Maintainer: <service member>` to commits on linked
+  KBs, and merges list `Maintainers-Ours` / `Maintainers-Theirs`. The author stays the app identity.
+- **Knowledge service: no change.** A merge push is a fast-forward. The existing secret scan (new objects only), the
+  size bounds and the history retention apply unchanged.
+- **Estimate.** ≈ 15.5 h AI-agent time: core ≈ 5.5 h, app ≈ 8 h, integration and review ≈ 2 h. Without the AI merge it
+  would be ≈ 12 h.

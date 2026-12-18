@@ -4549,3 +4549,20 @@ Design: [APP_INTAKE_AND_UNATTENDED_JOBS](design/APP_INTAKE_AND_UNATTENDED_JOBS.m
 - [ ] 1.0.67 implementation (≈ 16.5 h): pending field fixes; core I1–I7 with tests; Knowledge Telegram intake (next
   free Knowledge version, expected 1.0.7); review round; build; owner field test.
 - [ ] Not pushed, not merged to `main`.
+
+## Several maintainers of one Knowledge KB, OEP 1.0.67 + Knowledge 1.0.8 (2026-12-18, branch `t3/kb-merge-design`)
+
+Design: [KNOWLEDGE_MULTI_MAINTAINER](design/KNOWLEDGE_MULTI_MAINTAINER.md); decision in DECISIONS 2026-12-18
+「Several maintainers of one Knowledge KB」. No product code.
+- [x] Design: file-level three-way merge on pull (no half-merged working tree), merge state, cancel and crash
+  recovery, push flow 「先取得更新再推送」, undo and history, knowledge service checked (no change), core calls, app
+  page, worker, help text, older-core fallback, tests, estimate.
+- [x] Owner addition (2026-12-18): card conflicts merged by AI with a default or per-KB merge Skill (`skill/merge.md`),
+  applied without approval, reviewed afterwards with 改用我的 / 改用對方的; fallback to manual when the card check fails.
+- [ ] Owner answers to §15 (member names in history, no 回到合併前, theirs wins for non-card files, one helper run per
+  card, automatic pull-merge on 跑完自動推送).
+- [ ] Gemini review of the design.
+- [ ] Core in OEP 1.0.67 (≈ 5.5 h incl. tests 1–10).
+- [ ] Knowledge 1.0.8 with the Telegram intake (≈ 8 h incl. tests 11–20); integration gate with two data folders
+  and a local kb-server (≈ 2 h incl. review).
+- [ ] Not pushed, not merged to `main`.

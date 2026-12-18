@@ -298,6 +298,12 @@ page shows the install message of §1. That message is the only consequence; the
 A KB lives on this computer by default and can also be created on, cloned from, pushed to and pulled from the
 knowledge service. Push and pull are manual; pull is fast-forward only; there is no merge and no automatic sync.
 
+> **Superseded for pull from OEP 1.0.67 / Knowledge 1.0.8 (owner, 2026-12-18):** several people may maintain one KB.
+> A diverged pull merges (file-level three-way merge, card conflicts merged by AI with a merge Skill, `Kind: merge`)
+> instead of refusing with `repo-diverged`, and a refused push offers 「先取得更新再推送」. See
+> [KNOWLEDGE_MULTI_MAINTAINER](KNOWLEDGE_MULTI_MAINTAINER.md). Push stays manual and fast-forward only; the service is
+> unchanged. One KB per domain remains the simple option (that design §1).
+
 - **Additive service change** (the KB server is shared with the frozen legacy app, so nothing existing changes):
   `POST /v1/kbs` accepts a new `kind: "repo"` (today only `bi` and `document`, `repositories.ts:221-263`). For
   `repo`, the server creates an **empty** repository (no `auto_init`, no `manifest.json` commit), so the local root
@@ -467,6 +473,8 @@ certificate reaches the page or a worker.
   first commit; the request key is derived from the local repository, so a retry reuses the same service KB); `push` →
   `{ head, pushed: true }`; `pull` → `{ head, updated, ahead? }` (refused with `repo-dirty` on manual edits and
   `repo-diverged` when not a fast-forward). Core's record keeps `remote: { serviceId, repositoryId, kbId }`.
+  From 1.0.67, `pull` with `merge: true` merges instead, and `repo.resolve`, `repo.mergeStatus`, `repo.mergeCommit`
+  and `repo.mergeAbort` are added ([KNOWLEDGE_MULTI_MAINTAINER](KNOWLEDGE_MULTI_MAINTAINER.md) §9).
 - Failures: `service-refused` carries `params.reason`: `non-fast-forward`, `secret` (the service's secret scan),
   `too-large` (HTTP 413: one Git request is limited to 95,000,000 bytes, S0), `service-outdated` (a server from before
   `kind: "repo"` answers 400; the page shows 「知識服務版本太舊」) or `refused`; `too-large` also carries `params.limit` (95000000, bytes). Connection problems keep the
