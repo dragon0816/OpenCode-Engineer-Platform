@@ -9568,3 +9568,21 @@ person writes (Skill, cards, questions, SQL) is validated or refused; only datab
     (「查詢太久，已停止」); S7 a stale database state never redraws; N8 unknown size is unknown; N9 再試一次 restarts at
     once; N10 comments skipped when naming a refused statement; N11 the PDF observer disconnects on failure; N12
     `payload/licenses/pdfjs-LICENSE.md` ships in the package. BLOB size uses `len()`.
+
+## 2026-12-18 · Knowledge 1.0.6 second review: no query time limit, card answers fitted, release copies of pdf.js
+
+- **Decision:** the database viewer's query keeps only its step budget (`QUERY_STEPS`); the 20 s wall-clock limit is
+  removed (owner policy: no time limits). 取消, or running a new query, cancels the job; OEP stops the worker (stop
+  file, then kill after 5 s). The Run button stays enabled while a query runs.
+- **Decision:** a card answer is fitted to the worker frame like the database answers (`pageops.fit_card`): the
+  parsed header goes first, then section bodies are cut in order; the answer names `cards/<id>.md`, which the panel
+  offers to open whole. A card that cannot fit is answered `stripped`; the panel shows a notice, never an empty card.
+- **Decision:** `db-schema` is cut by measured size (indexes, then the CREATE statement, then columns), each step
+  marked, instead of fixed 20 000-character / 50-index cuts.
+- **Decision:** the release scan accepts `plugins/knowledge/payload/ui/vendor/pdfjs/{pdf.min.mjs,pdf.worker.min.mjs}`
+  with the upstream policy only when their bytes match `pdfjs-dist`. The per-file text scan moved from
+  build-release.mjs into `release-scan.mjs` (`scanReleaseEntry`) so the contract test runs the same code over a
+  release-shaped tree.
+- **Rejected:** a shorter time limit or a confirmation before long queries (both are time or approval gates);
+  enabling the old 1.0.5 behaviour of dropping a too-large card to plain values (looked like an empty card).
+

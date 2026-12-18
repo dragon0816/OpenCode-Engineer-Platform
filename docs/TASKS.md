@@ -4487,7 +4487,16 @@ carries pdf.js).
 - [x] 1.0.5 review findings B1–N12 fixed with tests.
 - [x] One full run on `1481d21`: lint (1 488 files), typecheck, `test:app:knowledge` (273), `test:e2e:knowledge-page`
   (42/42), `test:e2e:knowledge-pipeline` (6/6, real sandboxed worker).
+- [x] First candidate (SHA-256 `4667a641…`), replaced once, before any install, after the second review.
+- [x] Second review of 1.0.6 (Changes requested), each fixed with a test: release copies of the Knowledge pdf.js
+  accepted by digest (`scanReleaseEntry` shared with build-release); `fit_answer` stops after a shrunk first row;
+  card detail fitted to the frame with a notice and 開啟完整卡片檔案; `db-schema` cut by measured size; no query time
+  limit (step budget kept, 取消 or a new query cancels, checked on real core); start-wait cleared in `finally`; export
+  keeps its own result; create service failure kept in `view.error`; `_Stopped` removed; stage 2 outcome next to the
+  file name.
+- [x] One full run on `187bec8`: lint (1 489 files), typecheck, `npm run scan` (0 hits), `test:app:knowledge` (283),
+  `test:e2e:knowledge-page` (47/47), `test:e2e:knowledge-pipeline` (6/6), release-scan contract test (5/5).
 - [x] Candidate: `OEP-ops/candidates/Knowledge-1.0.6.oepapp` (SHA-256
-  `4667a6412fa41a25cf47b09cf626b4634110521e1c7856c7b2bd619c6c929085`, 2 403 560 bytes).
+  `92648563e761275960c41ec876ad950b11340217c85145f0f85df42f3d7121cd`, 2 409 054 bytes).
 - [ ] Field check on the company test PC with OEP 1.0.66: install `Knowledge-1.0.6.oepapp` over 1.0.5.
 - [ ] Not pushed, not merged to `main`.
