@@ -9648,9 +9648,12 @@ question 4, the `helpers.run` cap, the 15 s `network.request` guard), this entry
   the cancel signal (`jobs.cancel`, the page, Telegram) and tests prove that cancel aborts each one and that no timeout
   fires on a fake clock. *Rejected:* keeping them as read/start guards or 60 s stall guards (the designer's earlier
   recommendation).
-- **Flagged, not decided:** the Telegram dispatcher's 120 s item budget (`telegram/poller.ts:7`) bounds every Telegram
-  message and was not on the owner's list, so it stays and still bounds the admission read. Alternative for the owner:
-  move admission reads into the job.
+- **Telegram 120 s item budget removed (owner, 2026-12-18).** The dispatcher's `workDeadline` / `expiresAt` budget
+  (`telegram/poller.ts:7`, `dispatch.ts:64`) goes for every Telegram item: admission reads, knowledge `/ask`, BI intake,
+  Workflows and the wait behind a running turn. This revises the 2026-12-01 Telegram entry that kept it for non-chat
+  work. *Why:* owner policy, no time limits on work. Binding changes are still caught by the binding-revision check in
+  `dispatch.ts` `connection()`, not by a clock; a hung item ends by cancel or shutdown. *Rejected:* keeping it for
+  non-intake items; moving only admission reads into the job.
 - **Run outputs survive commits (designer).** Inside a `plugin_jobs` run, `repo.apply` no longer releases staged output
   handles (`runtime.ts:1506-1510`); core releases them when `next.outputs` replaces them or the run succeeds, is
   cancelled or dismissed. Page jobs keep release on commit. *Why:* Knowledge commits stage 1 early, and later stages

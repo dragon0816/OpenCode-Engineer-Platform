@@ -121,7 +121,7 @@ shuts down. Every limit on that path today, and what 1.0.67 (1.0.69 for `network
 | Where | Limit today | 1.0.67 |
 | --- | --- | --- |
 | `plugins/intake.ts:196` | 630 s abort of an intake run | Removed: the run moves to the job runner |
-| `telegram/poller.ts:7`, `dispatch.ts:64` | 120 s work budget of a Telegram item | Kept, but it now bounds only admission (I2 step 1–2) |
+| `telegram/poller.ts:7`, `dispatch.ts:64` | 120 s work budget of a Telegram item (`expiresAt`), for every non-chat item: plugin intake, knowledge `/ask`, BI intake, Workflows, and the wait before a message starts | Removed (owner 2026-12-18): `workDeadline`, `expiresAt` and the `budget` signal go; an item ends when its work returns, fails, is cancelled, or the binding changes (see below) |
 | `dispatch.ts:175` `serialKey` | chat blocked until the worker returns | Released at admission |
 | `plugins/runtime.ts:481` `worker.timeoutMs` | abort after the manifest timeout | Not armed for unattended jobs (`trigger` set); page jobs keep it |
 | `plugins/package.ts:325-327` | manifest `timeoutMs` default 120 s, max 600 s | Unchanged for page jobs; ignored for unattended jobs |
@@ -147,11 +147,16 @@ cancel aborts, and tests prove it (below):
 `jobs.cancel` on a run in admission (no job yet) aborts the admission signal; on a queued run it removes the row; on a
 running run it aborts the job's controller, which ends whichever wait it is in.
 
-**Not on the owner's list (flagged).** The Telegram dispatcher's own 120 s item budget (`telegram/poller.ts:7`) applies
-to every Telegram message, not only to intake, so this design keeps it. It therefore still ends an admission whose
-Telegram file read or I5 link read hangs for 120 s; the item is then retried by the dispatcher as today. If the owner
-wants admission reads unbounded too, the read moves out of the Telegram item into the job (the item stores only the
-Telegram file id or the link); that is a small change to I2 and is not in this revision.
+**Telegram 120 s item budget: removed (owner, 2026-12-18).** The dispatcher's item budget (`telegram/poller.ts:7`
+`workDeadline`, `dispatch.ts:64` `budget`) goes for every Telegram item, not only intake: admission reads (Telegram
+file, I5 link), knowledge `/ask`, BI intake, Workflows, and the time a message waits behind a running turn in the same
+conversation. The expiry today also drops messages whose binding changed while they waited; that protection stays
+without a clock, because `connection()` (`dispatch.ts:25-27`) already refuses an item whose `bindingRevision` or agent
+no longer matches the live account, and the serial key includes the binding revision (`dispatch.ts:175`). A hung
+Telegram item is ended by the person (the existing 停止 / cancel command, which aborts the item's signal) or by OEP
+shutdown; tests prove both, and that no item ends by itself on a fake clock. The "expired" reply text is no longer
+produced. This changes existing behaviour outside the app work (DECISIONS 2026-12-01 Telegram chat-turn entry, which
+kept the deadline for non-chat work), so it is listed in the 1.0.67 release notes.
 
 **Manifest.** Nothing new. The app's existing worker, permissions and intake rules apply.
 
@@ -487,6 +492,5 @@ personal access token; the website app collects product information only, daily,
    Telegram file read, the 8 s link read, the (1.0.69) 15 s `network.request` guard (no total timeout and no stall
    guard) and the page's 600 s `helpers.run` cap all go. A hung read or start holds the app's job slot until someone
    cancels it; cancel and shutdown are the way out, and each wait takes the cancel signal (I2).
-5. **Telegram 120 s item budget** (owner, confirm; new). It bounds every Telegram message, not only intake, and was
-   not on the owner's list, so it stays and still ends an admission read that hangs for 120 s. Alternative: move the
-   admission reads into the job (I2, "Not on the owner's list").
+5. ~~Telegram 120 s item budget~~ **Decided 2026-12-18 (owner): removed for every Telegram item** (I2). Binding
+   changes are still caught by the binding-revision check, not by a clock.

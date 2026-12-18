@@ -228,5 +228,5 @@ the run (page 取消 / `jobs.cancel`) or OEP shuts down; every one of those wait
 staged files, so stages 2–5 and 重試 still find them (I3), and core puts the saved processor in `input.processor` (I3).
 
 Open: the Knowledge version number for this release (expected 1.0.7, after 1.0.5 and 1.0.6, which are in progress);
-whether the Telegram dispatcher's 120 s item budget, which still bounds the admission read, stays
-(APP_INTAKE_AND_UNATTENDED_JOBS, open question 5).
+the Telegram dispatcher's 120 s item budget is removed too (owner 2026-12-18; APP_INTAKE_AND_UNATTENDED_JOBS I2,
+open question 5).
