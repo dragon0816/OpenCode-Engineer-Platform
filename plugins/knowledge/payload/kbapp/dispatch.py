@@ -11,19 +11,21 @@ from core with ``{tool, args, kb, head}``.
 | ``place`` | check, place and commit a run; build the index |
 | ``rebuild`` | missing renditions and a new index (rebuild, clone, pull) |
 | ``index-status`` | whether the index reflects HEAD |
+| ``raw-bytes`` | one byte range of a raw file for the page's preview (1.0.5) |
+| ``db-tables``, ``db-rows``, ``db-query`` | ④ 資料庫內容: the index's tables and rows, read-only (kbapp/dbview.py) |
 | ``questions``, ``questions-save``, ``questions-import``, ``ask`` | stage 5 測試: the question set and one benchmark
   question (kbapp/bench.py) |
 """
 
 import json
 
-from . import bench, index
+from . import bench, dbview, index
 from .chain import page_reason, run_step
 from .convertjob import run_convert
 from .db import connect_readonly
 from .host import Host
 from .jobdir import Job, walk_files
-from .pageops import (browse_job, card_job, card_list_job, index_job, raw_list_job, raw_text_job, select_job,
+from .pageops import (browse_job, card_job, card_list_job, index_job, raw_bytes_job, raw_list_job, raw_text_job, select_job,
                       settings_job, summary_job, verify_job)
 from .place import existing_cards, init, picked_skill, place, raw_inventory
 from .reasons import Refusal, reason
@@ -104,6 +106,11 @@ OPERATIONS = {
     "browse": browse_job,
     "card": card_job,
     "raw-text": raw_text_job,
+    "raw-bytes": raw_bytes_job,
+    # ④ 資料庫內容 (1.0.5).
+    "db-tables": dbview.tables_job,
+    "db-rows": dbview.rows_job,
+    "db-query": dbview.query_job,
     "settings": settings_job,
     "raw-list": raw_list_job,
     "card-list": card_list_job,
@@ -117,8 +124,9 @@ OPERATIONS = {
 }
 
 
-PAGE_OPS = ("run", "index", "summary", "browse", "card", "raw-text", "settings", "raw-list", "card-list", "verify",
-            "select", "questions", "questions-save", "questions-import", "ask")
+PAGE_OPS = ("run", "index", "summary", "browse", "card", "raw-text", "raw-bytes", "db-tables", "db-rows", "db-query",
+            "settings", "raw-list", "card-list", "verify", "select", "questions", "questions-save", "questions-import",
+            "ask")
 
 
 TRIMMED = ("rejected", "removed", "skipped")  # summary lists the page shows a part of, with <key>Total

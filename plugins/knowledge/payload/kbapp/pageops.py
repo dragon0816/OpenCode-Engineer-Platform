@@ -4,6 +4,7 @@ card panel's side view of a cited raw file) and settings (名稱與說明).
 They answer the shapes the page codes against; failures are ``{error, params, reason}`` like run jobs.
 """
 
+import base64
 import json
 import re
 import uuid
@@ -235,6 +236,35 @@ def raw_text_job(job, host, request):
              if begin >= start and end <= start + len(window)]
     return {"sha256": sha, "text": window, "offset": start, "length": len(text), "marks": marks,
             "found": bool(marks)}
+
+
+def raw_bytes_job(job, host, request):
+    """1 原始資料 → 預覽 (1.0.5): one byte range of a stored raw file, for the page's own preview of PDF, images and
+    HTML. The page binds the job to the repository and stages nothing; the bytes come through ``repo.read`` (one range
+    per job, so the answer stays inside the worker frame). The page keeps the ranges per SHA-256 and asks for the next
+    one with ``offset`` = ``next``. Answer: ``{path, offset, size, base64, next}`` (``next`` is null at the end)."""
+    path = request.get("path")
+    if not isinstance(path, str) or not path.startswith("raw/") or "\\" in path or any(
+            part in ("", ".", "..") for part in path.split("/")):
+        return failure("run-invalid", detail="path")
+    try:
+        offset = max(0, int(request.get("offset") or 0))
+    except (TypeError, ValueError):
+        return failure("run-invalid", detail="offset")
+    try:
+        reply = host.call("repo.read", path=path, offset=offset)
+    except HostError as error:
+        missing = error.code in ("file-not-found", "not-found", "runtime-input")
+        return failure("raw-missing" if missing else error.code)
+    reply = reply if isinstance(reply, dict) else {}
+    data = str(reply.get("base64") or "")
+    try:
+        length = len(base64.b64decode(data, validate=True))
+        size = int(reply.get("size") or 0)
+    except (ValueError, TypeError):
+        return failure("raw-missing")
+    following = offset + length if length and offset + length < size else None
+    return {"path": path, "offset": offset, "size": size, "base64": data, "next": following}
 
 
 def settings_job(job, host, request):
